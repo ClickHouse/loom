@@ -20,7 +20,7 @@ from .mcp_client import (
     MCPSourceClient,
     MCPSourceConfig,
     MCPSourceError,
-    _endpoint_url,
+    endpoint_url,
 )
 from .protocol import (
     AccountBinding,
@@ -65,7 +65,7 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 def _endpoint(value: str) -> bool:
     """Whether value is an `https` URL spelled as a profile's MCP endpoint must be."""
     try:
-        _endpoint_url(value)
+        endpoint_url(value)
     except MCPSourceError:
         return False
     return True
@@ -75,7 +75,7 @@ def _loopback(value: str) -> bool:
     """Whether value is an `http` URL under the endpoint spelling whose host is written
     exactly as one of the loopback names: the redirect address of a local install."""
     try:
-        _endpoint_url(value, scheme="http")
+        endpoint_url(value, scheme="http")
     except MCPSourceError:
         return False
     authority = urlsplit(value).netloc

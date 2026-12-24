@@ -127,9 +127,9 @@ def branch(task: dict[str, Any]) -> str:
     return "master" if task["repository"] in MASTER else "main"
 
 
-def settings() -> str:
-    """The lines a Loom stack's .env needs for the 23 tasks: one org, one code namespace and one
-    clone a task, then SERVER."""
+def settings(listed: list[dict[str, Any]]) -> str:
+    """The lines a Loom stack's .env needs for the tasks `listed`: one org, one code namespace and
+    one clone a task, then SERVER."""
     entries = [
         {
             "org": org(t),
@@ -138,17 +138,16 @@ def settings() -> str:
             "git_branch": branch(t),
             "git_dir": f"var/code_repos/{code_namespace(t)}.git",
         }
-        for t in tasks()
+        for t in listed
     ]
     repos = f"CODE_REPOS_JSON={json.dumps(entries, separators=(',', ':'))}"
     return "\n".join(f"LOOM_{line}" for line in (repos, *SERVER.split()))
 
 
-def index(args: argparse.Namespace) -> None:
+def index(task: dict[str, Any], args: argparse.Namespace) -> None:
     """One task's repository indexed at its base commit in the server container --server names,
-    from a clone that ends at that commit, with its graph statistics, and a token that reads it.
-    It restarts that container, so one `index` runs at a time and no session runs beside it."""
-    task = task_of(args.task)
+    from a clone that ends at that commit, with its graph statistics. It restarts that container,
+    so one `index` runs at a time and no session runs beside it."""
     name, base = code_namespace(task), task["base_commit"]
     git = f"git -C /app/var/code_repos/{name}.git"
     cut = (
@@ -163,7 +162,7 @@ def index(args: argparse.Namespace) -> None:
         ["loom", "code", "backfill", *scope, "--commit", base, "--embed"],
     ):
         if subprocess.run(["docker", "exec", args.server, *command], check=False).returncode:
-            sys.exit(f"{args.task}: `{' '.join(command)[:60]}` failed in {args.server}")
+            sys.exit(f"{task['id']}: `{' '.join(command)[:60]}` failed in {args.server}")
     # The index's graph statistics (file ranks, the map between tests and sources) are computed
     # when the server's workers start and find an index without them: restart it and wait.
     docker("restart", args.server)
@@ -173,17 +172,23 @@ def index(args: argparse.Namespace) -> None:
         if re.search(r'symbol_stats_summary\s+\{"n": [1-9]', stats):
             break
     else:
-        sys.exit(f"{args.task}: no graph statistics 20 minutes after {args.server} restarted")
+        sys.exit(f"{task['id']}: no graph statistics 20 minutes after {args.server} restarted")
+    print(f"{task['id']}: indexed at {base[:10]} in {name}")
+
+
+def token(task: dict[str, Any], args: argparse.Namespace) -> None:
+    """A token that reads the task's index and a memory namespace of its own, in --tokens."""
+    name = code_namespace(task)
     memory = name.replace("code-", "fix-", 1)
     mint = ["loom", "mint-token", "--subject", "issue-fix-long", "--org", org(task)]
     minted = docker("exec", args.server, *mint, "--namespaces", memory, name, "--saves-to", memory)
     if minted.returncode:
-        sys.exit(f"{args.task}: no token\n{minted.stderr[-1000:]}")
-    file = Path(args.tokens) / f"{args.task}.txt"
+        sys.exit(f"{task['id']}: no token\n{minted.stderr[-1000:]}")
+    file = Path(args.tokens) / f"{task['id']}.txt"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.touch(mode=0o600)
     file.write_text(minted.stdout.strip().splitlines()[-1], encoding="utf-8")
-    print(f"{args.task}: indexed at {base[:10]} in {name}; token in {file}")
+    print(f"{task['id']}: token in {file}")
 
 
 def bug_report(task: dict[str, Any]) -> str:
@@ -367,9 +372,11 @@ def main() -> None:
             subprocess.run(["docker", "build", "-t", IMAGE, str(HERE)], check=False).returncode
         )
     if args.action == "settings":
-        print(settings())
+        print(settings(tasks()))
     elif args.action == "index":
-        index(args)
+        task = task_of(args.task)
+        index(task, args)
+        token(task, args)
     else:
         session(args)
 

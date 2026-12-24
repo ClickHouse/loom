@@ -182,7 +182,7 @@ def parse(schema: Any) -> list[ProfileProperty]:
         raise _bad(f"at most {MAX_PROPERTIES} properties, got {len(props)}")
     out: list[ProfileProperty] = []
     for name, spec in props.items():
-        if not FIELD_RE.match(name):
+        if not FIELD_RE.fullmatch(name):
             raise _bad(f"property name {name!r} must match {FIELD_RE.pattern}")
         if not isinstance(spec, dict):
             raise _bad(f"property {name!r} must be an object")

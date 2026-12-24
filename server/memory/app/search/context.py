@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
 from server.memory.app.identity import EntityIdentity
+from server.memory.domain.search_types import Looked
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
@@ -108,6 +109,8 @@ class SearchContext:
     # These two are the ONLY fields reassigned while stages are executing.
     all_hits: list[_MemorySearchHit] = field(default_factory=list)
     final_hits: list[_MemorySearchHit] = field(default_factory=list)
+    # What of `namespaces` the main vector legs did not read; the output keeps it.
+    looked: Looked = field(default_factory=Looked)
     # The ranked pool past the served block, and the distinct candidate count, filled by the
     # assemble stage.
     page_tail: list[_MemorySearchHit] = field(default_factory=list)

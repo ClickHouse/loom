@@ -105,7 +105,9 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     except Exception as e:  # noqa: BLE001 — a person's notes never fail a search of the team
         log.warning("memory.search: the caller's private notes were not read: %s", type(e).__name__)
         degradations.partial("memory.search", "private_notes_unread", e)
+        output._looked.notes = "failed"
         return
+    output._looked.notes = "read"
     output.private_results = hits
     output._private_verdict = (not hits, found.confidence)
 

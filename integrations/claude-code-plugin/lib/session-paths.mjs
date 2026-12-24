@@ -18,10 +18,17 @@ export function sessionPathKeys(sessionId) {
   return readLog(KIND, sessionId).flatMap(({ k }) => (Array.isArray(k) ? k : []));
 }
 
+/** The files the tool call of `payload` reads or edits. Absolute: a patch names a file of
+ *  the checkout's root by its name alone. */
+export const callFiles = ({ tool_name: tool, tool_input: input, cwd = process.cwd() }) => [
+  ...readPaths(tool, input, cwd),
+  ...targetPaths(tool, input).map((file) => path.resolve(cwd, file)),
+];
+
 /** Note the files the finished tool call of `payload` read or edited, each once a session. */
-export function notePaths({ session_id: sessionId, tool_name: tool, tool_input: input, cwd = process.cwd() }) {
-  // Absolute: a patch names a file of the checkout's root by its name alone.
-  const files = [...readPaths(tool, input, cwd), ...targetPaths(tool, input).map((file) => path.resolve(cwd, file))];
+export function notePaths(payload) {
+  const { session_id: sessionId } = payload;
+  const files = callFiles(payload);
   if (!files.length) return;
   const known = new Set(sessionPathKeys(sessionId));
   for (const keys of files.map(pathKeys)) {

@@ -3462,8 +3462,8 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 
 async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The namespaces a person owns, one of which a private save is addressed to, the heads a
-    namespace holds under a note's keys, whether it holds a note about a team, and
-    memory.list's page and count of those notes."""
+    namespace holds under a note's keys, whether it holds a note about a team, which of the
+    keys a run's report names it holds, and memory.list's page and count of those notes."""
     from server.auth.personal_namespace import OWN_PREFIXES
     from server.memory.store import private_notes
     from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
@@ -3471,6 +3471,7 @@ async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await private_notes.owned_namespaces(ORG, "alice@example.test", OWN_PREFIXES)
     await private_notes.heads(ORG, NS, ["k1", "k2"])
     await private_notes.tagged(ORG, NS, "private-to:team")
+    await private_notes.keys_held(ORG, NS, ["k1", "k2"])
     every = Identity(org=ORG, namespace=NS, agent="*")
     notes: dict[str, Any] = {"scope": WHOLE_NAMESPACE, "private_tag": "private-to:team", "ch": ch}
     await list_by_namespace(every, preview=True, limit=51, **notes)

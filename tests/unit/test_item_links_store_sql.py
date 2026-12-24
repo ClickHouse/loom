@@ -3,8 +3,9 @@
 key, tombstones included, for the owners asked in the org and namespace asked; the
 derivation records read their newest version. A source's retraction marks the current
 records it wrote `pending`, then, a page of items at a time, tombstones the live rows of
-its asserter classes and every alias of those items, the end rows and the owner-keyed
-aliases with them, and marks the page's records still pending retracted, last: a
+its asserter classes and every alias and facet value of those items, the end rows, the
+owner-keyed aliases and the item-keyed facets with them, and marks the page's records
+still pending retracted, last: a
 declarer's rows, another source's items and another org's or namespace's rows stay, a
 failed statement leaves the records of its page and the pages after it pending for the
 retry, which starts at that page and whose link statement sends again the tombstones a
@@ -19,7 +20,8 @@ failure that leaves a record `current` over tombstoned links; a record statement
 retracts an item whose rows landed after the tombstones read; a retry that leaves the end
 rows of a cut attempt's tombstone live; a retry that writes again a page a cut attempt
 finished. A source's pending items are those whose newest record reads pending, and it
-holds items while one reads pending or current.
+holds items while one reads pending or current. The facet reads answer the newest
+version of each key for the owners asked, and an item's live values by field and value.
 Skips without the clickhouse binary."""
 
 from __future__ import annotations
@@ -35,6 +37,12 @@ from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
 from server.knowledge.domain import item_links as item_links_domain
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import FAILED_ALONE, RETRACT_PAGE_ROWS, owns
+from server.knowledge.store.document_facets import (
+    FacetsRecord,
+    facets_record,
+    item_facets,
+    live_facets,
+)
 from server.knowledge.store.item_links import (
     derivation_records,
     holds_items,
@@ -45,7 +53,7 @@ from server.knowledge.store.item_links import (
 )
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
-from tests.unit.item_link_rows import ORG, alias, derivation, link
+from tests.unit.item_link_rows import ORG, alias, derivation, facet, link
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -130,6 +138,78 @@ async def test_keyed_reads_answer_the_newest_version_of_each_key(tmp_path: Path)
     )
 
 
+async def test_facet_reads_answer_the_newest_version_and_an_items_live_values(
+    tmp_path: Path,
+) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    due = {
+        **facet(D, "due", "2026-12-01T09:30:00.000Z", value_type="datetime", revision=3),
+        "value_time": "2026-12-01 09:30:00.000",
+        "explain": '{"input":"metadata.due"}',
+    }
+    version = {**facet(D, "version", "26.10", value_type="version"), "value_version": [26, 10]}
+    await _seed(
+        ch,
+        "document_facets",
+        [
+            facet(D, "team", "Billing", version=1),
+            facet(D, "team", "Billing", version=2, removed=True),
+            facet(D, "team", "Search", version=3),
+            due,
+            version,
+            facet(D, "team", "Other", ns="team"),
+            {**facet(D, "team", "Other"), "org": "globex"},
+            facet(E, "team", "Billing", version=5),
+        ],
+    )
+    held = await live_facets(ORG, "pub", [D, "kb://docs/none.md"], ch=ch)
+    assert list(held) == [D]
+    by_value = {k.value: r for k, r in held[D].items()}
+    assert {v: (r.removed, r.version) for v, r in by_value.items()} == {
+        "Billing": (1, 2),
+        "Search": (0, 3),
+        "2026-12-01T09:30:00.000Z": (0, 1),
+        "26.10": (0, 1),
+    }
+    assert by_value["2026-12-01T09:30:00.000Z"].value_time == datetime(2026, 12, 1, 9, 30)
+    assert by_value["26.10"].value_version == (26, 10)
+    assert by_value["Search"].value_type == "keyword" and by_value["Search"].removed_at.year == 1970
+    live = await item_facets(ORG, "pub", D, limit=10, ch=ch)
+    assert [(f.field, f.value, f.value_type) for f in live] == [
+        ("due", "2026-12-01T09:30:00.000Z", "datetime"),
+        ("team", "Search", "keyword"),
+        ("version", "26.10", "version"),
+    ]
+    assert (live[0].revision, live[0].explain) == (3, {"input": "metadata.due"})
+    assert len(await item_facets(ORG, "pub", D, limit=2, ch=ch)) == 2
+
+
+async def test_a_facets_record_answers_the_newest_record_and_its_count(tmp_path: Path) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    newest = {
+        **derivation(D, revision=4, version=2),
+        "profile_digest": "facets=0123456789abcdef",
+        "counts": {"facet:rule_unknown": 2, "facet:cap": 1},
+    }
+    await _seed(
+        ch,
+        "item_derivations",
+        [
+            derivation(D, state="pending", revision=3, version=1),
+            newest,
+            derivation(E, version=1),
+            {**newest, "org": "globex", "revision": 9},
+        ],
+    )
+    assert await facets_record(ORG, "pub", D, count="facet:rule_unknown", ch=ch) == FacetsRecord(
+        4, "current", "facets=0123456789abcdef", 2
+    )
+    assert (await facets_record(ORG, "pub", E, count="facet:rule_unknown", ch=ch)) == (
+        FacetsRecord(1, "current", "d", 0)
+    )
+    assert await facets_record(ORG, "pub", "kb://docs/none.md", count="x", ch=ch) is None
+
+
 async def _source_world(ch: KeptCH) -> None:
     """d (current record) and e (pending) of the source `docs`; f, whose record is
     retracted; g, another source's; d again in another namespace and another org."""
@@ -157,6 +237,19 @@ async def _source_world(ch: KeptCH) -> None:
             alias(D, "kb://docs/D.md", D, version=1, user="bo"),
             {**alias(D, "kb://old/d.md", D, version=1), "reason": "moved"},
             alias("kb://docs/g.md", "ext:g", "kb://docs/g.md", version=1),
+        ],
+    )
+    await _seed(
+        ch,
+        "document_facets",
+        [
+            facet(D, "team", "Billing", user="bo"),
+            # a value already tombstoned is not written again
+            facet(D, "team", "Search"),
+            facet(D, "team", "Search", version=2, removed=True),
+            # a live version past the clock: the tombstone passes it
+            facet(E, "team", "Billing", version=NOW_NS + 5),
+            facet("kb://docs/g.md", "team", "Billing"),
         ],
     )
     await _seed(
@@ -245,6 +338,22 @@ async def test_a_source_retraction_tombstones_its_items_rows_and_runs_once(
             (REMOVER, "bo"),
             (REMOVER, "ana"),
         }
+    for table, key_columns in (
+        ("document_facets", "org, namespace, field, value, source_uri"),
+        ("document_facet_items", "org, namespace, source_uri, field, value"),
+    ):
+        facets = await _newest(
+            ch, table, key_columns, "source_uri, value, removed, actor, user_id, version"
+        )
+        assert sorted(
+            (f["source_uri"], f["value"], f["removed"], f["actor"], f["user_id"], int(f["version"]))
+            for f in facets
+        ) == [
+            (D, "Billing", 1, REMOVER, "bo", NOW_NS),
+            (D, "Search", 1, "human:ana", "ana", 2),  # not written again
+            (E, "Billing", 1, REMOVER, "ana", NOW_NS + 6),
+            ("kb://docs/g.md", "Billing", 0, "human:ana", "ana", 1),
+        ]
     records = await _newest(
         ch,
         "item_derivations",
@@ -331,6 +440,7 @@ async def test_the_records_go_last_so_a_retry_finds_the_items_left(tmp_path: Pat
         "loom.item_derivations",
         "loom.item_links",
         "loom.address_aliases",
+        "loom.document_facets",
         "loom.item_derivations",
     ]
     aliases = await live_aliases(ORG, "pub", [D], ch=ch)
@@ -451,7 +561,12 @@ async def test_each_retry_starts_at_the_page_a_cut_attempt_left(
     assert pages == [
         (table, page)
         for page in uris[2:]
-        for table in ("loom.item_links", "loom.address_aliases", "loom.item_derivations")
+        for table in (
+            "loom.item_links",
+            "loom.address_aliases",
+            "loom.document_facets",
+            "loom.item_derivations",
+        )
     ]
     versions = await ch.query_all(
         "SELECT owner_uri, groupArray(version) AS versions FROM (SELECT owner_uri, version "

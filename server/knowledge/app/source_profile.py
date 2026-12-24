@@ -2,8 +2,8 @@
 stored profile, its check against the namespace's relation registry and the limits, a
 namespace admin's change under the sources lease, the preview of a change over a stable
 sample of the source's stored items, read as the caller may read them, and the
-profile's reference extractors as the derive runs them (`compiled_extractors`,
-`extraction_contributor`, `known_numbers`).
+profile's reference extractors and facet rules as the derive runs them
+(`compiled_extractors`, `extraction_contributor`, `known_numbers`, `compiled_facets`).
 
 A profile is stored under the source's registration namespace, never a mirror, as rows
 of the rules table under the source's id, of the kinds `source_profile.RUN_KINDS` names.
@@ -18,12 +18,21 @@ import asyncio
 import contextlib
 import logging
 from collections import Counter
-from collections.abc import AsyncGenerator, Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import (
+    AsyncGenerator,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+    Set,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final
 
+from server.core.caller_regex import compile_caller_regex
 from server.core.ch import query_step_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
@@ -33,6 +42,7 @@ from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_sources import (
     PreviewBackfill,
+    PreviewFacet,
     PreviewItem,
     PreviewKey,
     PreviewLink,
@@ -41,7 +51,7 @@ from server.knowledge.api.models_sources import (
     ProfilePreview,
 )
 from server.knowledge.app import copy_freshness, source_publication
-from server.knowledge.domain import extraction, reference_rules
+from server.knowledge.domain import extraction, facets, reference_rules
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.addresses import (
@@ -110,6 +120,8 @@ PREVIEW_MATCHES_PER_ITEM: Final = 10
 EXTRACTOR_KEYS: Final = frozenset({"extractors", "container"})
 # not a setting: the keys a listed item shows
 PREVIEW_KEYS_PER_ITEM: Final = 20
+# not a setting: the facet values a listed item shows, added and removed ones first
+PREVIEW_FACETS_PER_ITEM: Final = 50
 # The placeholder ends a field rule's relation is checked with.
 _FROM, _TO = "profile:from", "profile:to"
 # Counts that say how a link was stored or a range check or scan went, not that one was
@@ -117,6 +129,11 @@ _FROM, _TO = "profile:from", "profile:to"
 _STORED_AS: Final = frozenset({"signature_stripped", "range_unchecked", extraction.READ_IN_PART})
 # The sources, by profile digest, whose extractors this build does not run were logged.
 _UNLOADABLE_LOGGED = LogOnce()
+# Each profile's compiled facet patterns and path lookups by the digest of the facets
+# class, which covers every facet rule; equal profiles share one entry.
+_FACET_COMPILED: TtlCache[str, Mapping[str, Any]] = TtlCache(
+    3600, name="knowledge.facets.compiled", maxsize=512
+)
 # The highest number stored under a container prefix, by (org, namespace, prefix,
 # container pattern); 0 when none is.
 _KNOWN: TtlCache[tuple[str, str, str, str], int] = TtlCache(
@@ -376,16 +393,95 @@ def validate(p: SourceProfile, index: RelationIndex) -> None:
 
 
 async def validate_all(
-    org: str, namespace: str, p: SourceProfile, sent: Set[str] | None = None
+    org: str,
+    namespace: str,
+    p: SourceProfile,
+    sent: Set[str] | None = None,
+    *,
+    unread: Collection[str] = (),
 ) -> None:
     """The one check of a merged profile, which an apply, a preview and an add run: its
-    field rules, then its extractors and container rule. `sent` holds the keys a change
-    sends (None on an add, which sends them all): the extractors' own checks run only for
-    a change that sends one of EXTRACTOR_KEYS (`validate_extractors`)."""
+    field rules, then its extractors and container rule, then its facet rules beside the
+    stored ones of a kind this build does not read (`unread`, by rule id). `sent` holds
+    the keys a change sends (None on an add, which sends them all): the extractors' own
+    checks run only for a change that sends one of EXTRACTOR_KEYS
+    (`validate_extractors`)."""
     if p.links:
         validate(p, await load_relations(org, namespace))
     own = sent is None or not sent.isdisjoint(EXTRACTOR_KEYS)
     await validate_extractors(org, namespace, p, own=own)
+    validate_facets(p, unread=unread)
+
+
+def _facet_refused(where: str, reason: str, text: str) -> ValidationError:
+    return ValidationError(f"{where}: {text}", reason=reason, field=where)
+
+
+def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
+    """Refuse a profile's facet rules this build would not run as written, or that would
+    overwrite the stored rules of a kind it does not read (`unread`, by rule id, which an
+    apply keeps): more than `knowledge_facet_rules_per_source_max` of them with the
+    unread ones (`facet_rules_max`), the id of an unread one (`facet_id_unread`), an enum
+    without its values (`facet_enum_values`), a derived rule whose input no rule before it
+    sets, or whose duration does not read two datetime fields (`facet_derived_input`), a
+    pattern RE2 refuses (`facet_pattern`), and a field two rules set with two types
+    (`facet_field_type`). Each a ValidationError with its reason and the field at
+    fault."""
+    rules = p.facets
+    if (held := len(rules) + len(unread)) > (cap := settings.knowledge_facet_rules_per_source_max):
+        beside = f" ({len(unread)} stored of a kind this build does not read)" if unread else ""
+        raise ValidationError(
+            f"the profile holds {held} facet rules{beside}, more than the {cap} one source "
+            "may hold (knowledge_facet_rules_per_source_max)",
+            reason="facet_rules_max",
+            field="profile.facets",
+            limit=cap,
+        )
+    types: dict[str, str] = {}
+    set_before: dict[str, str] = {}  # field -> type, of the non-derived rules so far
+    for i, r in enumerate(rules):
+        where = f"profile.facets[{i}]"
+        if r.id in unread:
+            raise _facet_refused(
+                f"{where}.id",
+                "facet_id_unread",
+                f'facets[{i}].id "{r.id}" names a stored rule of a kind this build does not '
+                "read; give the rule another id",
+            )
+        if r.type == "enum" and not r.values:
+            raise _facet_refused(
+                where, "facet_enum_values", f"facets[{i}] is an enum; list its values"
+            )
+        if (was := types.setdefault(r.field, r.type)) != r.type:
+            raise _facet_refused(
+                f"{where}.type",
+                "facet_field_type",
+                f'facet field "{r.field}" is declared as {was} and {r.type}',
+            )
+        rule = r.rule
+        if isinstance(rule, facets.DerivedRule):
+            for f in rule.inputs:
+                if f not in set_before:
+                    raise _facet_refused(
+                        f"{where}.rule.inputs",
+                        "facet_derived_input",
+                        f'facets[{i}].rule.inputs names "{f}", which no facet rule before it sets',
+                    )
+            if rule.op == "duration" and (
+                len(rule.inputs) != 2 or any(set_before[f] != "datetime" for f in rule.inputs)
+            ):
+                raise _facet_refused(
+                    f"{where}.rule.inputs",
+                    "facet_derived_input",
+                    f"facets[{i}]: a duration takes two datetime fields, start then end",
+                )
+        else:
+            set_before.setdefault(r.field, r.type)
+        if (pattern := facets.patterned(r)) is not None:
+            try:
+                compile_caller_regex(pattern)
+            except ValidationError as e:
+                raise _facet_refused(f"{where}.rule.pattern", "facet_pattern", e.message) from None
 
 
 def _extractor_refused(
@@ -666,6 +762,40 @@ async def source_extractors(
     return loaded
 
 
+def compiled_facets(stored: StoredProfile, *, source: str = "") -> Mapping[str, Any]:
+    """Each facet rule's pattern compiled and each path map's lookup built
+    (`facets.path_lookup`), by rule id, cached by the digest of the facets class. Read on
+    the event loop and passed to the derive (`DeriveInput.facet_compiled`): the cache is
+    not thread-safe. A stored pattern this build cannot compile is left out, and the
+    rule's values are counted `pattern_unloadable` on each item; logged once per digest,
+    by rule id and never the pattern."""
+    p = stored.profile
+    if not p.facets:  # before the digest, which dumps the whole profile
+        return {}
+    digest = profiles.class_digests(p, (profiles.FACETS_CLASS,))[profiles.FACETS_CLASS]
+    if (hit := _FACET_COMPILED.get(digest)) is not None:
+        return hit
+    out: dict[str, Any] = {}
+    skipped: list[str] = []
+    for r in p.facets:
+        if isinstance(r.rule, facets.PathMapRule):
+            out[r.id] = facets.path_lookup(r.rule)
+        elif (pattern := facets.patterned(r)) is not None:
+            try:
+                out[r.id] = compile_caller_regex(pattern)
+            except ValidationError:
+                skipped.append(r.id)
+    if skipped:
+        log.warning(
+            "source profile facet patterns not loaded: source=%s digest=%s rules=%s",
+            source,
+            digest,
+            ",".join(skipped),
+        )
+    _FACET_COMPILED.put(digest, out)
+    return out
+
+
 def extraction_contributor(inp: DeriveInput) -> Contribution:
     """The `extractors` contributor: the links and mentions the profile's extractors
     assert of one item, and every version of the ones it does not run held. It reads the
@@ -776,7 +906,13 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
         with query_step_tag("knowledge.source.profile"):
             rows, before = await _stored(src)
             p = profiles.merge(before.profile, sent)
-            await validate_all(src.org, src.namespace, p, sent.model_fields_set)
+            await validate_all(
+                src.org,
+                src.namespace,
+                p,
+                sent.model_fields_set,
+                unread=before.unread_facet_rules(),
+            )
             digest = profiles.digest(p)
             if digest == profiles.digest(before.profile):
                 return ProfileAnswer(profile_version=before.version, digest=digest, changed=False)
@@ -816,11 +952,13 @@ def _rows(
     row_version: int,
 ) -> list[dict[str, Any]]:
     """The rows of `p` at `version`, each keeping who first wrote it, then a removed row
-    for each stored row they leave: a trust entry or extractor the profile no longer
-    holds, and any row another source of the name left (`_own`)."""
+    for each stored row they leave: a trust entry, extractor or facet rule the profile no
+    longer holds, and any row another source of the name left (`_own`). A facet rule of
+    a kind this build does not read stays as stored, moved only to keep its place among
+    the rules this build reads (`source_profile.encode`)."""
     now = utc_now()
     first = {str(r["rule_id"]): r for r in _of(stored, src.source_id)}
-    encoded = profiles.encode(p, version, extra=before.extra)
+    encoded = profiles.encode(p, version, extra=before.extra, stored=before)
     out = []
     for kind, rule_id, value in encoded:
         was = first.get(rule_id, {})
@@ -835,7 +973,8 @@ def _rows(
                 version=row_version,
             )
         )
-    written = {rule_id for _, rule_id, _ in encoded}
+    # a facet rule of a kind this build does not read is a later build's, never removed
+    written = {rule_id for _, rule_id, _ in encoded} | set(before.unread_facets)
     out += [
         source_rules.removed_from_read(src, r, actor=actor, version=row_version)
         for r in stored
@@ -854,8 +993,9 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     rewrite (a new authority, trust entry or attributes) and remove on up to
     PREVIEW_ITEMS stored items the caller may read, drawn in a stable order from twice as
     many (`sample_source_uris`), with each item's extractor matches, their spans and a
-    little context either side, and the keys a write under the change would give its
-    chunks, by the write path's matcher (`key_outputs.key_spans`). An item the caller may
+    little context either side, the keys a write under the change would give its chunks,
+    by the write path's matcher (`key_outputs.key_spans`), and the facet values it would
+    add, remove and keep, with the values its facet rules drop. An item the caller may
     not read is neither listed nor counted, nor read by a range check, and a stored row
     this build cannot read refuses the preview (`_stored`). Each listed item is noted at
     the revision read (`note_document`), for the receipts of the update op's dry run. A
@@ -868,9 +1008,15 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     with query_step_tag("knowledge.source.profile"):
         _, before = await _stored(src)
         candidate = profiles.merge(before.profile, sent)
-        await validate_all(src.org, src.namespace, candidate, sent.model_fields_set)
+        await validate_all(
+            src.org,
+            src.namespace,
+            candidate,
+            sent.model_fields_set,
+            unread=before.unread_facet_rules(),
+        )
         rules = profiles.rule_changes(before.profile, candidate)
-        stored = StoredProfile(candidate, before.version + 1)
+        stored = StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets)
         # Compiled in a worker thread, as the derive compiles them, while `link_edges` is
         # on or an extractor has a key output, which keys a write either way. A stored
         # extractor this build does not run, left as it is by the change, holds its links
@@ -884,7 +1030,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         extractors = loaded.compiled
         linking = candidate.link_edges and any(e.asserts for e in extractors)
         keying = any(e.emits_keys for e in extractors)
-        sample = _Sample(extracting=linking, keying=keying)
+        faceting = bool(candidate.facets or before.profile.facets)
+        sample = _Sample(extracting=linking, keying=keying, faceting=faceting)
         namespace = await item_links_write.home_of(src)
         checked = await _readable(src, namespace) if namespace else {}
         # A range check reads the highest number of the items the caller may read, never
@@ -896,7 +1043,13 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             if extractors
             else {}
         )
-        ext = item_links_write.Extracting(extractors, known, loaded.unloaded_ids, loaded.container)
+        ext = item_links_write.Extracting(
+            extractors,
+            known,
+            loaded.unloaded_ids,
+            loaded.container,
+            compiled_facets(stored, source=src.source_id),
+        )
         async with contextlib.aclosing(_texts(src, namespace, checked)) as chunks:
             async for rows in chunks:
                 p, keys = await item_links_write.preview_plan(
@@ -1025,11 +1178,15 @@ class _Sample:
     """A preview's sums and listed items, as the plans of its chunks come in; while
     `extracting`, each item's extractor matches and the sums of what they matched and
     dropped; with `keying`, each item's keys and the sums of the keys and of the key
-    matches that give none."""
+    matches that give none; with `faceting`, each item's facet values and drops and
+    their sums."""
 
-    def __init__(self, *, extracting: bool = False, keying: bool = False) -> None:
+    def __init__(
+        self, *, extracting: bool = False, keying: bool = False, faceting: bool = False
+    ) -> None:
         self.extracting = extracting
         self.keying = keying
+        self.faceting = faceting
         self.sampled = 0
         self.items: list[PreviewItem] = []
         self.totals: Counter[str] = Counter()
@@ -1079,15 +1236,19 @@ class _Sample:
             read_in_part=int(any(c.read_in_part for c in extracted)),
         )
         notes = o.entry.notes
+        facet_list, facet_drops, facets_dropped = _facets(o) if self.faceting else ([], {}, 0)
+        self.totals.update(f"facets_{f.change}" for f in facet_list)
+        self.totals["facets_dropped"] += facets_dropped
+        facet_changed = any(f.change != "unchanged" for f in facet_list)
         listed = added or changed or removed or o.counts.refused or invalid or dropped
-        if not (listed or notes or spans):
+        if not (listed or facet_changed or facet_drops or notes or spans):
             return False
         if len(self.items) == PREVIEW_LISTED:
             self.truncated = True
             return False
         if max(len(added), len(changed), len(removed)) > PREVIEW_LINKS:
             self.truncated = True
-        if len(spans) > PREVIEW_KEYS_PER_ITEM:
+        if len(spans) > PREVIEW_KEYS_PER_ITEM or len(facet_list) > PREVIEW_FACETS_PER_ITEM:
             self.truncated = True
         shown = sorted(spans, key=lambda s: (s.start, s.end))[:PREVIEW_KEYS_PER_ITEM]
         self.items.append(
@@ -1100,11 +1261,12 @@ class _Sample:
                 unchanged=unchanged,
                 refused=dict(o.counts.refused),
                 invalid=invalid,
-                dropped=dropped,
+                dropped=dropped | facet_drops,
                 matches=[_match(n) for n in notes] if self.extracting else None,
                 matches_total=found if self.extracting else None,
                 keys=[_key(s) for s in shown] if self.keying else None,
                 keys_total=len(spans) if self.keying else None,
+                facets=facet_list[:PREVIEW_FACETS_PER_ITEM] if self.faceting else None,
             )
         )
         return True
@@ -1129,6 +1291,8 @@ class _Sample:
         if self.keying:
             keyed = ("keys", KEY_HIDDEN, KEY_TOO_LONG, KEY_CAPPED, KEY_READ_IN_PART)
             totals |= {k: self.totals[k] for k in keyed}
+        if self.faceting:
+            totals |= {k: self.totals[k] for k in _FACET_TOTALS}
         return ProfilePreview(
             sampled=self.sampled,
             items=self.items,
@@ -1136,6 +1300,42 @@ class _Sample:
             rules=dict(rules),
             truncated=self.truncated,
         )
+
+
+# A preview's facet sums, with each value's change and the values its rules dropped.
+_FACET_TOTALS: Final = ("facets_added", "facets_removed", "facets_unchanged", "facets_dropped")
+
+
+def _facets(o: Owned) -> tuple[list[PreviewFacet], dict[str, int], int]:
+    """An item's facet values under the change, those it adds and removes first, then
+    those it keeps; its facet drops as `facet:<rule id>:<reason>`, a template rule no
+    generation of which matched counted `template_unmatched`; and the values its rules
+    dropped, as a sync counts them: a template that matched no generation drops none."""
+    res = o.entry.facets or facets.FacetResult()
+    added: list[PreviewFacet] = []
+    kept: list[PreviewFacet] = []
+    for v in res.values:
+        held = facets.FacetKey(v.field, v.value) in o.facets_held
+        (kept if held else added).append(
+            PreviewFacet(
+                field=v.field,
+                value=v.value,
+                type=v.type,
+                rule_id=v.rule_id,
+                change="unchanged" if held else "added",
+            )
+        )
+    removed = [
+        PreviewFacet(
+            field=t.field, value=t.value, type=t.value_type, rule_id=t.rule_id, change="removed"
+        )
+        for t in o.facets.tombstones
+    ]
+    drops = {f"{facets.COUNT_PREFIX}{k}": n for k, n in res.dropped.items()}
+    drops |= {
+        f"{facets.COUNT_PREFIX}{r}:{facets.TEMPLATE_UNMATCHED}": n for r, n in res.unmatched.items()
+    }
+    return [*added, *removed, *kept], drops, sum(res.dropped.values())
 
 
 def _key(s: KeySpan) -> PreviewKey:
