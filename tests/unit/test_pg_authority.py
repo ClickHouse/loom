@@ -2608,12 +2608,24 @@ async def test_a_call_without_a_key_never_commits_under_the_previous_calls_key()
     """An MCP batch runs its calls in one context: the claim one call bound is
     forgotten before the next is admitted."""
 
+    from pydantic import BaseModel
+
     from server.core import idempotency
+    from server.operations.base import Operation, Role
     from server.transport import gates
 
+    async def _handler(inp: BaseModel) -> BaseModel:
+        return inp
+
     idempotency._bound.set(("o", "the previous call's key", 1))
-    op = SimpleNamespace(  # all but the key
-        idempotent=True, read_only=False, replays=True, dry_run_replays=True
+    # A write whose answer replays: a key would be claimed.
+    op = Operation(
+        name="memory.test_idem_probe",
+        input_model=BaseModel,
+        output_model=BaseModel,
+        handler=_handler,
+        idempotent=True,
+        required_role=Role.WRITER,
     )
     replay = await gates.idempotency_check(op, None, None, "", object(), transport="mcp")
     assert replay.scope is None
