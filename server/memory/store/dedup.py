@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import final_reads, label_scope, pg
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -446,13 +446,12 @@ async def canonical_rows_by_ids(
     it is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by
     id scopes its row.
 
-    memory_id is not in the sort key, so a `FINAL` read by it merges, with all their
-    columns, the granules that may hold one of the ids and the rows they share keys with.
-    The PREWHERE narrows `FINAL` to the keys that hold one of the ids in some version, found
-    through the id's bloom-filter index, which include every key whose head holds one;
-    `FINAL` resolves each key the same whichever other keys it reads. The PREWHERE runs
-    before the merge, on sort-key columns alone, so the other columns are read only for
-    those keys, and the id, state and label tests stay in the WHERE."""
+    memory_id is outside the sort key, so `FINAL` by it alone merges every granule its
+    bloom filter keeps, all columns read. The PREWHERE narrows the merge to the keys that
+    hold one of the ids in any version (`final_reads.keys_holding`), which include every
+    key whose head does, and the other columns are read only in their granules. It holds
+    sort-key columns alone, as it runs before the merge: a test of memory_id, state or
+    label there would drop a key's newer version and serve an older one."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
@@ -464,6 +463,11 @@ async def canonical_rows_by_ids(
     params: dict[str, Any] = {"org": org, "ids": ids}
     in_label, in_names = await label_scope.terms(params, org=org, targets=nss)
     in_scope = scope_and(scope, params)
+    held = final_reads.keys_holding(
+        "loom.memory",
+        "namespace, agent, user_id, session_id, memory_key",
+        f"org = {{org:String}} AND {in_names} AND memory_id IN {{ids:Array(UUID)}}",
+    )
     rows = await query_all_sliced(
         ch,
         f"""
@@ -472,12 +476,7 @@ async def canonical_rows_by_ids(
                content_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
-        PREWHERE org = {{org:String}}
-          AND (namespace, agent, user_id, session_id, memory_key) IN (
-              SELECT namespace, agent, user_id, session_id, memory_key
-              FROM loom.memory
-              WHERE org = {{org:String}} AND {in_names} AND memory_id IN {{ids:Array(UUID)}}
-          )
+        PREWHERE org = {{org:String}} AND {held}
         WHERE {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL

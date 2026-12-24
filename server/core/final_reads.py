@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 
+def keys_holding(table: str, key_columns: str, filters: str) -> str:
+    """The keys of `table` that hold a version matching `filters`, read without FINAL.
+
+    In the PREWHERE of a FINAL read it narrows the merge to those keys, so `key_columns`
+    must be sort-key columns: a key's versions then pass or fail it together."""
+    return f"({key_columns}) IN (SELECT {key_columns} FROM {table} WHERE {filters})"
+
+
 def keyed_by_index(table: str, key_columns: str, filters: str) -> str:
     """The filter clause of a FINAL read of `table` by columns the sort key's prefix does
     not reach: `filters`, and the keys that match them.
@@ -11,5 +19,4 @@ def keyed_by_index(table: str, key_columns: str, filters: str) -> str:
     whose sort-key range overlaps them, most of the table. The keys of every version that
     matches come from the index alone, then FINAL reads only those keys and judges each
     by its newest version."""
-    keys = f"SELECT {key_columns} FROM {table} WHERE {filters}"
-    return f" AND {filters} AND ({key_columns}) IN ({keys})"
+    return f" AND {filters} AND {keys_holding(table, key_columns, filters)}"

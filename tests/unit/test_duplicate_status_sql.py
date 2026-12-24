@@ -1,7 +1,6 @@
-"""The served-duplicate reads, run on clickhouse-local against the real `loom.memory`: the
-status by row, for the rows a search pooled, and the canonicals behind hidden duplicates,
-which serve what a `FINAL` read of the whole namespace serves, the newest version of each
-key, where a read of each id's newest version alone would not."""
+"""The served-duplicate reads on clickhouse-local over the real `loom.memory`: the status
+of each pooled row, and the canonical behind each hidden duplicate, its key's newest
+version as a `FINAL` read finds it."""
 
 from __future__ import annotations
 
@@ -114,7 +113,7 @@ async def test_an_id_whose_key_another_id_now_heads_is_not_served() -> None:
 
 async def test_a_canonical_in_a_readable_shadow_is_served_and_one_of_another_set_is_not() -> None:
     """The keys are looked up under every name the request reads, the namespace's shadow
-    among them, and the label set is tested on the head."""
+    among them, and a shadow row of a label set the request may not read is not served."""
     shadow = naming.shadow_of("n")
     _install(LabelScope(targets=("n",), shadows={shadow: (7,)}))
     versions = (
