@@ -663,9 +663,12 @@ async def _narrowed(q: search.HybridSearchQuery, held: copy_freshness.Withheld) 
     `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
     whichever `search._filters` renders, the documents a read withholds (`held`): a
     source's copies, or a native source's documents past its deletion bound, or the rows
-    the label scope leaves out (`LabelScope.narrows`)."""
+    the label scope leaves out (`LabelScope.narrows`). `held.audience` is left out:
+    `_postings_reads` builds it empty, leaving the cut namespaces to `_cut_rows`; a `held`
+    whose audience the ranking reads (`search._held_where` with `audience_withheld`) would
+    need the key set."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
-    if filters or held:
+    if filters or dataclasses.replace(held, audience=frozenset()):
         return True
     return (await label_scope.scope(q.org, q.namespaces)).narrows
 
