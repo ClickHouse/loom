@@ -332,12 +332,20 @@ async def test_tasks_that_label_one_namespace_at_once_share_one_lookup(
     assert stub.calls["restricted_set"] == 2  # "team" once, "handbook" once
 
 
-async def test_two_callers_of_one_namespace_see_one_label(stub: _Reach) -> None:
+async def test_two_callers_of_one_namespace_see_one_label(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A writer of every namespace reading for itself and a person who reads one of them,
-    reading for a group: each request labels the namespaces alike, and neither caller's
-    reach is an input."""
+    reading for a group that reads both: each label is the namespace's, a label its grants
+    decide read as the group for the second (`refine`), and neither caller's reach is an
+    input."""
     stub.everyone = frozenset({"all-hands"})
     group = reach.Audience("group", "g", "group:g")
+
+    async def group_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({"all-hands", "team"})
+
+    monkeypatch.setattr(reach, "_namespaces", group_reads)
     callers = [
         (principal("writer", namespaces=("*",)), reach.Reach(ORG)),
         (
@@ -354,5 +362,8 @@ async def test_two_callers_of_one_namespace_see_one_label(stub: _Reach) -> None:
                 seen.append(await al.audience_labels(ORG, ["all-hands", "team"]))
     finally:
         context.set_current_auth(None)
-    assert seen == [{"all-hands": "internal", "team": "members"}] * 2
+    assert seen == [
+        {"all-hands": "internal", "team": "members"},
+        {"all-hands": "internal", "team": "group:g"},
+    ]
     assert stub.calls["restricted_set"] == 2

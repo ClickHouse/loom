@@ -18903,8 +18903,10 @@ in ClickHouse as before.
      replica runs migration 401: while N-1 serves, no source is designated, so no N-1
      replica serves a page of a designated source's turn, and no source declares org
      evidence, so no read of N-1 admits by less than N's. N-1 answers the two ops 404 and
-     names the new fields in `ignored_args`; a `group_evidence` sent to it changes
-     nothing. A rollback after a designation leaves the option on the row, which N-1
+     names `group_evidence` in `ignored_args`; a `group_evidence` sent to it changes
+     nothing. It reads a `put_identities` user or group row as before and drops its new
+     keys without naming them: `ignored_args` names top-level keys alone. A rollback
+     after a designation leaves the option on the row, which N-1
      ignores: the source's turns write under its own key again, the org's memberships age
      past their bound and admit nobody, and its directory aliases stay `verified` until an
      admin removes them. Only N-1's re-assign and pause of the assigned source rebuild its
