@@ -571,17 +571,19 @@ async def test_a_page_number_link_asked_at_its_own_size_is_sent_as_it_is(
         ("-1", "100"),
         ("", "100"),
         ("3", "\u00b2"),
+        ("3", "\u0663"),
         ("3", "9" * 10),
         ("3", "-1"),
     ],
     ids=[
-        "other",
-        "decimal",
+        "superscript",
+        "arabic-indic",
         "ten",
         "5000",
         "signed",
         "empty",
-        "size-other",
+        "size-superscript",
+        "size-arabic-indic",
         "size-ten",
         "size-signed",
     ],
@@ -590,23 +592,25 @@ async def test_a_page_number_link_whose_page_or_size_is_no_count_is_sent_as_it_i
     fake: FakeGitHub, page: str, per_page: str
 ) -> None:
     """Fails when a next link's `page` or `per_page` is converted at any length, from a
-    sign, or from digits outside ASCII, which `int` refuses or reads as a number the
-    link does not write: the client raises, or asks a page it computed from a number no
-    listing has. A link whose `page` is blank is a page-number link too, sent at its
-    own size."""
+    minus sign, or from digits outside ASCII, which `int` refuses or reads as a number
+    the link does not write: the client raises, or asks another page than the link
+    names. A link whose `page` is blank is a page-number link too, sent at its own
+    size."""
     # An answer of its own: the listing stand-in converts the page it is asked.
     fake.queue("/repositories/1000/issues", httpx.Response(200, json=_entries(1, 1)))
     url = f"https://api.github.com/repositories/1000/issues?per_page={per_page}&page={page}"
     await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=12)
     [request] = fake.requests
-    assert dict(request.url.params) == {"per_page": per_page, "page": page}
+    assert request.url.params.multi_items() == [("per_page", per_page), ("page", page)]
 
 
 def test_a_count_is_ascii_digits_of_at_most_nine() -> None:
-    """Fails when a `page` or `per_page` reads as a number from a sign, no text, digits
-    outside ASCII (one `int` refuses, one it reads) or more than nine digits, or when
-    nine digits read as none."""
-    refused = ("\u00b2", "\u0663", "9" * 10, "9" * 5000, "-1", "", None)
+    """Fails when a `page` or `per_page` reads as a number from a sign, a space or an
+    underscore, each of which `int` reads through, from no text, from digits outside
+    ASCII (one `int` refuses, one it reads) or from more than nine digits, or when nine
+    digits read as none."""
+    refused = ("\u00b2", "\u0663", "9" * 10, "9" * 5000, "-1", "+1", " 1", "1 ", "1_0", "", None)
+    assert [int(value) for value in ("+1", " 1", "1 ", "1_0")] == [1, 1, 1, 10]
     assert [github_issues._count(value) for value in refused] == [0] * len(refused)
     assert github_issues._count("999999999") == 999_999_999
 
