@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain import media
 from server.knowledge.domain import recording_scope as rs
 from server.knowledge.domain import sources as domain
 
@@ -100,6 +101,10 @@ def _scope(**config: Any) -> rs.RecordingScope:
         (
             {"provider": "zoom", "ids": ["123456789"], "summaries": "yes"},
             "config.summaries: true or false",
+        ),
+        (
+            {"provider": "zoom", "ids": ["123456789"], "transcribe": 1},
+            "config.transcribe: true or false",
         ),
         (
             {"provider": "zoom", "scope": "users", "users": USERS, "exclude_users": USERS},
@@ -237,6 +242,10 @@ def test_the_gate_is_the_highest_marker_of_the_keys_sent() -> None:
     assert rs.gate_of(users | {"audience": "participants"}) == rs.RECORDING_AUDIENCE_MIGRATION
     groups = {"audience": "participants", "audience_groups": ["team@example.com"]}
     assert rs.gate_of(users | groups) == rs.RECORDING_AUDIENCE_MIGRATION
+    # Transcription waits for the marker of the build that transcribes a source's media.
+    assert rs.gate_of(plain | {"transcribe": False}) == 0
+    assert rs.gate_of(plain | {"transcribe": True}) == media.SOURCE_MEDIA_MIGRATION
+    assert media.SOURCE_MEDIA_MIGRATION > rs.RECORDING_AUDIENCE_MIGRATION
 
 
 def test_the_content_options_are_kept_off_their_defaults_on_every_scope() -> None:
@@ -262,6 +271,11 @@ def test_the_content_options_are_kept_off_their_defaults_on_every_scope() -> Non
         "users": USERS,
         "summaries": True,
     }
+    transcribed = rs.parse({"provider": "zoom", "ids": ["123456789"], "transcribe": True})[0]
+    assert transcribed.transcribe
+    assert rs.stored(transcribed) == {"provider": "zoom", "ids": ["123456789"], "transcribe": True}
+    assert rs.stored_or_none(rs.stored(transcribed)) == transcribed
+    assert "transcribe" not in rs.stored(_scope(transcribe=False))
 
 
 def test_what_widens_the_notice() -> None:
@@ -278,6 +292,9 @@ def test_what_widens_the_notice() -> None:
     assert rs.widens(narrow, _scope(summaries=True))
     assert not rs.widens(_scope(summaries=True), narrow)
     assert not rs.widens(narrow, _scope(transcripts="cloud"))
+    # Transcribing a meeting's audio copies meetings the notice said were not copied.
+    assert rs.widens(narrow, _scope(transcribe=True))
+    assert not rs.widens(_scope(transcribe=True), narrow)
     # An account reads everyone but the excluded users.
     account = rs.parse(
         {"provider": "zoom", "scope": "account", "audience": "namespace", "exclude_users": USERS}
@@ -408,6 +425,9 @@ def test_the_audit_and_the_notice_name_no_person() -> None:
     assert "summary" not in notice
     summaries = rs.notice_text(_scope(summaries=True), namespace_title="Engineering")
     assert "The meeting store's AI-written summary of each meeting is copied too." in summaries
+    assert rs.TRANSCRIBE_NOTICE not in notice
+    transcribed = rs.notice_text(_scope(transcribe=True), namespace_title="Engineering")
+    assert rs.TRANSCRIBE_NOTICE in transcribed
     assert "Every reader of the namespace can read the copies." in notice
 
 

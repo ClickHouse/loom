@@ -1022,6 +1022,7 @@ class AuthSettings(BaseModel):
     cors_origins: str = ""
     # Global request-body cap, bytes, enforced by ASGI middleware before parsing
     # (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain.
+    # Keep it at 16 MiB or more when the MCP source worker runs the org identity source.
     max_request_bytes: int = 32 * 1024 * 1024
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
@@ -1355,6 +1356,10 @@ class ClickHouseSettings(BaseModel):
     # view stopped, for a refresh still running on any replica; past it the file
     # fails unrecorded and the view stays stopped until a retry.
     migrate_view_drain_timeout_s: int = 900
+    # Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads
+    # of the request ledger and the audit rows, and the labelled state's read of every row of
+    # each labelled table. Past it the line fails; raise it where a scan runs longer.
+    doctor_rollback_scan_timeout_s: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     # --- vector search ---
     # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose
