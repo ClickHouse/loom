@@ -20,7 +20,7 @@ from server.memory.domain.search_types import SearchQuery, _CHClient
 def _main_leg_threads_sql(settings_obj: Any) -> str:
     """The thread pin on the main fact statement is a setting, written in the statement's own
     SETTINGS clause so it holds whoever sends the statement. `max_threads = 4` measured
-    neutral on the plain FINAL scan; under the codes plan the same table serves (quantized
+    neutral on the exact scan; under the codes plan the same table serves (quantized
     shortlist, lazy join over many parts) the pin cost server time for identical rows. 0 = no
     pin (the threads follow the marks)."""
     pin = int(settings_obj.memory_search_scan_max_threads or 0)
@@ -64,11 +64,39 @@ def _neighbours_from_codes(q: SearchQuery, codes: bool, settings_obj: Any) -> bo
     )
 
 
+# A row's identity in `loom.memory_embeddings`: its sort key after `org`, of which the
+# table keeps the highest version.
+_ROW_IDENTITY = (
+    "e.namespace, e.agent, e.user_id, e.session_id, e.scope, e.embedding_model, e.memory_key"
+)
+
+
+def head_rows_sql(prewhere: list[str]) -> str:
+    """The test that keeps, of each row identity among the rows `prewhere` names, the
+    version FINAL would keep, the highest. `prewhere` tests identity columns alone, the same
+    for every version, so the set is that of the whole identity's history.
+
+    FINAL merges every part the PREWHERE leaves in sort-key order, and on a namespace whose
+    versions spread over many parts that merge costs more than the distances. The set holds
+    each identity's hash with the highest version of the rows of that hash, built before the
+    outer read: a version written after the set is built is not in it, so the read serves
+    each row as it was then. Grouped by the hash, two identities whose hashes are equal
+    count as one: only the newer of their heads is read, and no superseded version passes.
+    Rows that tie on the highest version all pass, and the hits of a row with one excerpt
+    collapse to one (`search._merge_leg_hits`)."""
+    return f"""(cityHash64({_ROW_IDENTITY}), e.version) IN (
+            SELECT cityHash64({_ROW_IDENTITY}) AS identity_hash, max(e.version)
+            FROM loom.memory_embeddings AS e
+            PREWHERE {" AND ".join(prewhere)}
+            GROUP BY identity_hash)"""
+
+
 def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
     """bm25_hybrid's neighbour test, asked of the nearest rows: the row is within 0.6 of
     the query and among the `internal_limit` rows of the scope nearest to it. `prewhere`
-    and `where` are the fact read's own, without the predicate; they fix the org, the
-    namespace, the scope and the model, so the four columns name one row.
+    and `where` are the fact read's own, without the predicate, its head test
+    (`head_rows_sql`) included; they fix the org, the namespace, the scope and the model,
+    so the four columns name one row.
 
     It keeps the rows the read returns. A row within 0.6 is among the read's LIMIT rows
     only when fewer than LIMIT rows that pass the predicate are nearer; every row nearer
@@ -87,7 +115,7 @@ def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
                     e.session_id AS session_id,
                     e.memory_key AS memory_key,
                     cosineDistance(e.embedding, query_vector) AS value_distance
-                FROM loom.memory_embeddings AS e FINAL
+                FROM loom.memory_embeddings AS e
                 {prewhere_sql}
                 {where_sql}
                 ORDER BY value_distance ASC
@@ -176,15 +204,16 @@ async def _fact_leg_sql(
 
     order_clause = fact_order(q)
 
-    # PREWHERE only the identity tuple (stable across versions). PREWHERE runs
-    # BEFORE ReplacingMergeTree FINAL collapses parts, so a state-of-the-row
-    # predicate (tombstoned_at, status, the label scope's removals) in PREWHERE would
-    # drop the tombstone row and let FINAL return the original as if undeleted. Those
-    # filters MUST stay in WHERE (post-merge); the PREWHERE takes the namespace names.
+    # PREWHERE only the identity columns (the same for every version) and the namespace
+    # names: the head test's set is read over them. A test of the row's state
+    # (tombstoned_at, status, the label scope's removals) goes in the WHERE, after the
+    # head test, so a tombstone that is the head drops its row and an older version of
+    # the row is not the head.
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
-    rest_clauses = [w for w in where if w not in prewhere_keys]
+    rest_clauses = [head_rows_sql(prewhere_clauses)]
+    rest_clauses += [w for w in where if w not in prewhere_keys]
 
     from server.settings import settings as _vs_settings
 
@@ -217,10 +246,7 @@ async def _fact_leg_sql(
             _nearest_within_sql(prewhere_clauses, scope_clauses)
         )
 
-    # This leg's identity PREWHERE prunes granules
-    # before FINAL merges them, so FINAL is the cheaper plan here (42 vs
-    # 103 ms on a 148-row namespace, same bytes, identical rows).
-    from_sql = "FROM loom.memory_embeddings AS e FINAL"
+    from_sql = "FROM loom.memory_embeddings AS e"
     prewhere_sql = " PREWHERE " + " AND ".join(prewhere_clauses) if prewhere_clauses else ""
     where_sql = " WHERE " + " AND ".join(rest_clauses) if rest_clauses else ""
 

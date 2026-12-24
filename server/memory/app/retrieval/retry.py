@@ -17,7 +17,7 @@ log = logging.getLogger("server.memory.app.retrieval")
 
 
 # Code 10 "Not found column org: in block memory_key … (size = 0)" from the
-# vector leg (memory_embeddings FINAL + identity PREWHERE + hasAnyTokens text
+# vector leg (memory_embeddings + identity PREWHERE + hasAnyTokens text
 # index). Its deterministic cause is the text index's direct-read shortcut,
 # which emits the empty block for some token sets on every run;
 # `query_plan_direct_read_from_text_index = 0` on every hasAnyTokens

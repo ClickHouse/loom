@@ -182,6 +182,8 @@ CODED_READS: tuple[Read, ...] = (
         function="_fact_leg_sql",
         table="loom.memory_embeddings",
         resolved="stated",
+        # The leg keeps each row's head by a set of highest versions (`head_rows_sql`), not
+        # FINAL; FINAL keeps the same rows.
         final=True,
         limit=60,
         multiplier=_FACT_MULTIPLIER,

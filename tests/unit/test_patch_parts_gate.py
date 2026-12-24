@@ -111,7 +111,7 @@ def test_quantized_true_still_needs_the_deployment_switch(settings_override) -> 
 
 
 def _fact_sql(ch: StubCH) -> str:
-    return next(s for s, _ in ch.query_all_calls if "FROM loom.memory_embeddings AS e FINAL" in s)
+    return next(s for s, _ in ch.query_all_calls if "{internal_limit:UInt32}" in s)
 
 
 def _settings_tail(sql: str) -> str:

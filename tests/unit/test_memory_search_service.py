@@ -1144,7 +1144,7 @@ async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_n
         "SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, "
         "e.memory_key AS memory_key, "
         "cosineDistance(e.embedding, query_vector) AS value_distance "
-        "FROM loom.memory_embeddings AS e FINAL "
+        "FROM loom.memory_embeddings AS e "
         "PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} "
         f"WHERE {scope} "
         "ORDER BY value_distance ASC LIMIT {internal_limit:UInt32} ) "

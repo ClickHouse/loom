@@ -383,6 +383,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.chunks:_unserved_parent_pred",
             "server.memory.app.retrieval.fact_sql:_fact_leg_sql",
             "server.memory.app.retrieval.fact_sql:_nearest_within_sql",
+            "server.memory.app.retrieval.fact_sql:head_rows_sql",
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",

@@ -954,6 +954,20 @@ placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 `test_the_fact_statement_names_the_query_vector_once` in
 `tests/unit/test_memory_search_service.py` guards the one placeholder.
 
+The fact leg reads each row's newest version without `FINAL`. `FINAL` merges the namespace's
+parts in sort-key order, and where a namespace's versions spread over many parts that merge
+costs more than the distances. The leg tests each row against a set of every identity's hash
+with the highest version of its rows, read over the identity columns alone and built before
+the outer read (`fact_sql.head_rows_sql`); the codes plan stays as it is, under a step that
+builds the set. A version written after the set is built is not in it, so the read serves
+each row as it was then. Two identities whose hashes are equal count as one, so only the
+newer of their heads is read, and no superseded version passes. Rows that tie on the newest
+version are all read, and their hits collapse to one. On 340k keys of 3,072-dim vectors, the
+read took 279 ms where `FINAL` took 860 ms with a fifth of the rows superseded in 360 parts,
+and 165 ms against 167 ms once each partition was merged; the rows were the same.
+`tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
+parts of their own.
+
 ### Vector classes
 
 Every vector column belongs to a vector class, and a vector search method is chosen per
@@ -1772,10 +1786,10 @@ in the vector similarity index cache, or a read loads it from disk. On this serv
 graphs had been loaded, all 30 reads of the single-part graph missed the cache
 (`VectorSimilarityIndexCacheMisses`), reloaded it and took 4.8 s instead of 9 ms.
 
-The codes-first read is what cuts a large namespace's scan instead: at 100k rows and
-more it reads 6-11x fewer bytes than the exact scan, inside the tenant's granules and
-under `FINAL`. An index becomes worth revisiting when ClickHouse searches it within the
-primary-key ranges a read selects and resolves versions under `FINAL`.
+The codes-first read is what cuts a large namespace's scan instead: at 100k rows and more it
+reads 6-11x fewer bytes than the exact scan, inside the tenant's granules. An index becomes
+worth revisiting when ClickHouse searches it within the primary-key ranges a read selects
+and serves only each row's newest version.
 
 ### The memory vector index
 

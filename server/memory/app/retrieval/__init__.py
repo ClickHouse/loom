@@ -1,7 +1,7 @@
 """memory.search vector-ranking service.
 
 Retrieves memories by semantic similarity: query embedding, vector +
-filter SQL against loom.memory_embeddings FINAL, and an additive
+filter SQL against each row's head in loom.memory_embeddings, and an additive
 (non-gating) entity-filter boost so entity-named queries surface tagged
 rows even when phrasing is weak.
 
