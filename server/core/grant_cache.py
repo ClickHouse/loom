@@ -240,8 +240,8 @@ def _read_ahead(
     after the request's tag, but a loader that sets a tag of its own (the label removals,
     the field classes) sends that one, and no request's work bag counts them. Under the
     Postgres authority nothing is read ahead: the grant and group reads are index lookups on
-    the requests' own pool, where an optional one would only compete with them, and the org
-    values read from ClickHouse there are read again once their entry ages out."""
+    the requests' own pool, where an optional one would only compete with them, and a
+    request past an org value's TTL waits for its read."""
     from server.core import pg, request_work
     from server.core.ch import pool_has_room, query_step_tag
 
