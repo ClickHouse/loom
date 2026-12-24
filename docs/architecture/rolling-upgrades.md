@@ -18580,11 +18580,11 @@ in ClickHouse as before.
 782. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
-     with a digest of the entry's prefixes and denylist settings, and keeps the entry of
-     the head it replaces. N's status, `commit_coverage`, coverage watches and crossref
-     read the entry for the head when the digest matches, never the live file rows. N's
-     compiler-tier workers run each tier it calls for, and also each tier the branch tip
-     in the mirror calls for while the parser is behind it. N-1 writes file rows before
+     with a digest of the entry's prefixes and the settings that can hide a build file,
+     and keeps the entry of the head it replaces. N's status, `commit_coverage`, coverage
+     watches and crossref read the entry for the head when the digest matches, never the
+     live file rows. N's compiler-tier workers run each tier it calls for, and also each
+     tier the branch tip in the mirror calls for while the parser is behind it. N-1 writes file rows before
      it marks a commit as landing and does not write this row. While N-1 ingests the
      next commit, N still answers from the row published with the head. A head N-1 moves
      has no entry in the row, which N reads as unknown: coverage waits on every tier the
