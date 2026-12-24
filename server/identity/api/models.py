@@ -177,8 +177,8 @@ class NamespaceRegisterInput(BaseModel):
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
     # with no explicit `kind` registers a new namespace that holds no rows as
-    # `kind = bench`, and leaves the kind of a registered namespace and of a
-    # name that holds rows.
+    # `kind = bench`, leaves the kind of a registered namespace, and leaves the
+    # kind of a name that holds rows to its name.
     traffic_class: TrafficClassStr | None = None
     active: bool | None = None  # fresh: True; True reactivates a soft-deleted row
     # None = preserve the current value (a privacy toggle must not be silently

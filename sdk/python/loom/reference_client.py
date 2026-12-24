@@ -496,8 +496,8 @@ class ReferenceClient:
 
         `kind` is sent when given, else `memory` for a class other than
         `bench`. The bench class sends none: the server registers a new name
-        that holds no rows as `bench`, and keeps the kind of a registered
-        namespace and of a name that holds rows.
+        that holds no rows as `bench`, keeps the kind of a registered
+        namespace, and leaves the kind of a name that holds rows to its name.
         Never sets `retention_days`: a per-namespace retention is a TTL
         clause on eight tables."""
         if traffic_class not in TRAFFIC_CLASSES:

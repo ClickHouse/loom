@@ -383,8 +383,7 @@ def test_a_name_that_holds_rows_takes_kind_bench_from_a_bench_prefix_only(
     `kind: bench` answers 422 `VALIDATION_FAILED` (`reason` `bench_on_in_use`) and
     registers nothing, and a `traffic_class` of `bench` sent with no kind registers a
     memory namespace in the bench class. Under a bench prefix a call that sends no kind
-    registers a bench namespace. A name that holds nothing takes `kind: bench` as sent:
-    the rows its own registration writes do not count."""
+    registers a bench namespace. A name that holds nothing takes `kind: bench` as sent."""
     org = unique_org("ns-held")
     mark = uuid.uuid4().hex[:6]
     held, bench_held, fresh = f"team-{mark}", f"bench-team-{mark}", f"api-{mark}"
