@@ -244,12 +244,12 @@ it or a document under another active hold names it. An original no erasure wait
 stays while a live head names it, and is otherwise the original-blob GC's once the
 namespace has no active hold.
 
-A source's pass that rewrites a thread or purges the versions below a head reads the holds
-by address beside each batch (`legal_holds.held_documents`), whatever set it read at its
-start: the governance pass before it rewrites a chunk of at most 50 chat threads and before
-each purge call of at most 1,000 addresses, the rolling sweep before each purge call of at
-most 1,000, and a rolling turn (a folder, mirror or crawl turn) before its purge of at
-most 200. The read is the namespace's active holds, at sequential consistency and as a
+Three passes of a source read the holds by address beside each batch they rewrite or purge
+(`legal_holds.held_documents`), whatever set each read at its start: the governance pass
+before it rewrites a chunk of at most 50 chat threads and before each purge call of at most
+1,000 addresses, the rolling sweep before each purge call of at most 1,000, and a rolling
+turn (a folder, mirror or crawl turn) before its purge of at most 200. The read is the
+namespace's active holds, at sequential consistency and as a
 [decision statement](clickhouse.md#decision-statements): one keyed statement, after one
 registry read in a mirror, which reads its namespace's source targets. Only where a hold
 names a source does it also read the head tags of the addresses asked and, under the
@@ -270,7 +270,7 @@ pass; the retired-version purge walks past them and reads them again at its next
 The privacy purge of documents raises before the delete of an original it could not
 check and before it reaches `loom.documents`, so it answers no address of the slice done
 and its caller runs the slice again.
-A source's pass that can't read them beside a batch rewrites and purges nothing of that
+Each of those passes that can't read them beside a batch rewrites and purges nothing of that
 batch: the thread leg's visit and the rolling sweep end as a failed one does, a governance
 purge call leaves its addresses owed, and a rolling turn keeps its queue.
 
