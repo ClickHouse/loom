@@ -21,6 +21,7 @@ on:
       - tests/integration/_fault_proxy.py
       - tests/integration/_lite_server.py
       - tests/integration/_replicated_database.py
+      - tests/integration/_stores.py
   workflow_dispatch:
     inputs:
       seed:

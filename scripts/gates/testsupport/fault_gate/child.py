@@ -14,22 +14,15 @@ plant     the self-check's defects planted in the stores
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
 authority). It writes nothing but `plant` and `meetings`, and reads the gate's orgs alone.
-
-`imports()` imports every module the gate's commands and steps import when they run; the
-hosted gate's image build calls it, so a module the image lacks fails the build, not a run.
 """
 
 from __future__ import annotations
 
-import ast
 import asyncio
-import contextlib
-import importlib
 import json
 import os
 import sys
-import uuid
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,8 +33,6 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 
-# When each planned meeting was recorded.
-_MEETING_AT = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
 # A row's time column, for a find written after an erasure completed.
 _TIME_COLUMNS = ("committed_at", "created_at", "updated_at", "written_at")
 # The identity tuple, a document's address, and the other columns that name a session or its
@@ -86,80 +77,24 @@ def facts(_: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def meetings(payload: Mapping[str, Any]) -> list[str]:
-    """Each planned meeting written as a recording source's sync pass writes a Zoom
-    transcript, a line every 12 seconds; their addresses in order."""
+    """Each planned meeting written as a recording source's sync pass writes it; their
+    addresses in order."""
     from server.code.app.index.repo_registry import read_registry_or_exit
-    from server.knowledge.app import discussion_writes
-    from server.knowledge.app.source_sync_recording import listing_meta
-    from server.knowledge.domain.discussion import DiscussionItem, Participant
-    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-    from server.knowledge.domain.transcripts import Entry, recording_turn_map
-    from server.memory.domain.provenance import pipeline_actor
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _speakers
+    from tests.integration._stores import stores
 
-    at = _MEETING_AT.isoformat().replace("+00:00", "Z")
     uris = []
-    async with _stores():
+    async with stores():
         await read_registry_or_exit("fault gate meetings")
         for m in payload["meetings"]:
-            source = KnowledgeSource(
-                org=m["org"],
-                namespace=m["namespace"],
-                name=m["source"],
-                kind="recording",
-                source_id=str(uuid.uuid4()),
-            )
+            src = _speakers.source(m["org"], m["namespace"], m["source"], "recording")
             people = [
                 Participant(name, email, f"zoom-{n}") for n, (name, email) in enumerate(m["people"])
             ]
-            meeting_id = uuid.uuid4().hex[:10]
-            listing = {
-                "id": f"rec-{meeting_id}",
-                "name": m["title"],
-                "modifiedTime": at,
-                "start": at,
-                "uri": f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings",
-                "meeting_id": meeting_id,
-            }
-            entries = [
-                Entry(12.0 * n, 12.0 * n + 10.0, who, words)
-                for n, (who, words) in enumerate(m["lines"])
-            ]
-            text, turns = recording_turn_map(
-                entries, recording_start=_MEETING_AT, item_time=_MEETING_AT, participants=people
-            )
-            item = DiscussionItem(listing_meta(listing), m["title"], text, turns, {})
-            with pipeline_actor(SYNC_WORKER_ACTOR):
-                written = await discussion_writes.write_item(
-                    source, listing, item, ingested_format="transcript"
-                )
-            if not written:
-                raise RuntimeError(f"meeting {m['title']} of {m['org']} was not written")
-            uris.append(listing["uri"])
+            lines = [(who, words) for who, words in m["lines"]]
+            uris.append(await _speakers.meeting(src, m["title"], lines, people))
     return uris
-
-
-@contextlib.asynccontextmanager
-async def _stores() -> AsyncIterator[Any]:
-    """This process's ClickHouse client, connected as a server's is. On leaving, the work
-    the calls left to run after them is drained, as a server's shutdown does, and the
-    Postgres pool they opened is closed."""
-    from server.core import pg
-    from server.core.ch import get_client
-    from server.memory.app import after_write, graph_write_marks, intent_marks
-
-    ch = get_client()
-    await ch.connect()
-    try:
-        yield ch
-    finally:
-        try:
-            await after_write.drain()
-            await intent_marks.drain()
-            await graph_write_marks.drain(timeout_s=5.0)
-            await ch.disconnect()
-        finally:
-            if pg.enabled():
-                await pg.close_pool()
 
 
 # -- the store scan -------------------------------------------------------------------------
@@ -791,8 +726,9 @@ def _plain(value: Any) -> Any:
 async def _residue(scan: Scan) -> None:
     """The census of each quiet scope, as a saga's verify counts it."""
     from server.erasure.store import census
+    from tests.integration._stores import stores
 
-    async with _stores() as ch:
+    async with stores() as ch:
         for e in scan.scopes:
             if e.get("contended") or e["scope_type"] == "speaker":
                 continue
@@ -996,25 +932,6 @@ async def plant(payload: Mapping[str, Any]) -> None:
 
 
 COMMANDS = {"facts": facts, "meetings": meetings, "snapshot": snapshot, "plant": plant}
-
-
-def imports() -> list[str]:
-    """Import every module the gate and this package import, at the top of a file or in a
-    function; the modules imported."""
-    here = Path(__file__).resolve().parent
-    done = []
-    for path in sorted([*here.glob("*.py"), here.parents[1] / "fault_gate.py"]):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Import):
-                done += [importlib.import_module(a.name).__name__ for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                module = importlib.import_module(node.module)
-                for a in node.names:
-                    # A name that is not the module's attribute is a submodule of it.
-                    if not hasattr(module, a.name):
-                        importlib.import_module(f"{node.module}.{a.name}")
-                done.append(node.module)
-    return sorted(set(done))
 
 
 def main(argv: list[str]) -> int:

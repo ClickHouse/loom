@@ -1185,7 +1185,7 @@ replicas. A group's env takes the code index's settings, the shard ones excepted
 {{- /* ClickHouse through the pod's own sidecar, in plain HTTP on its loopback port; the
 sidecar opens TLS to the service. */}}
 {{- $_ := set $over "LOOM_CH_HOST" "127.0.0.1" }}
-{{- $_ := set $over "LOOM_CH_PORT" (toString (include "loom.faultProxyValues" $ | fromYaml).clickhousePort) }}
+{{- $_ := set $over "LOOM_CH_PORT" (toString $.Values.faultProxy.clickhousePort) }}
 {{- $_ := set $over "LOOM_CH_SECURE" "false" }}
 {{- end }}
 {{- if $group.name }}
@@ -1374,20 +1374,12 @@ true
 {{- end -}}
 {{- end }}
 
-{{/* The faultProxy block over its defaults, as YAML: a release upgraded with
---reuse-values from a chart without the block holds only the values set then. */}}
-{{- define "loom.faultProxyValues" -}}
-{{- $resources := dict "requests" (dict "cpu" "50m" "memory" "64Mi") "limits" (dict "cpu" "500m" "memory" "128Mi") -}}
-{{- $defaults := dict "clickhousePort" 18123 "tokenSecret" (dict "key" "token") "resources" $resources -}}
-{{- mergeOverwrite $defaults (.Values.faultProxy | default dict | deepCopy) | toYaml -}}
-{{- end }}
-
 {{/* The fault proxy sidecars of a web or workers pod: native sidecars (restartPolicy
 Always) that start before Loom and leave a Job built from the pod template free to end.
 ClickHouse's always, Postgres's with postgres.host set. */}}
 {{- define "loom.faultProxySidecars" -}}
 {{- if include "loom.faultProxy" . }}
-{{- $f := include "loom.faultProxyValues" . | fromYaml }}
+{{- $f := .Values.faultProxy }}
 {{- $dev := .Values.devClickhouse.enabled }}
 {{- $pg := include "loom.postgres" . | fromYaml }}
 {{- $ch := printf "%s:%v" (include "loom.chHost" .) (ternary 8123 .Values.clickhouse.port $dev) }}
@@ -1462,7 +1454,7 @@ hostAliases:
 
 {{- define "loom.faultProxyVolume" -}}
 {{- if include "loom.faultProxy" . }}
-{{- $f := include "loom.faultProxyValues" . | fromYaml }}
+{{- $f := .Values.faultProxy }}
 - name: fault-proxy-token
   secret:
     secretName: {{ $f.tokenSecret.name | quote }}

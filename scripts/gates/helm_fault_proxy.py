@@ -7,24 +7,19 @@ values predate the block. On, the web and workers pods carry the sidecars as nat
 sidecars, Postgres's only with postgres.host, map postgres.host to the pod in hostAliases,
 and give Loom LOOM_CH_HOST, LOOM_CH_PORT and LOOM_CH_SECURE at the ClickHouse sidecar; the
 hook Jobs, the analytics export and the test pod keep the stores' own addresses; and the
-gate's account gets the Role hosted.py's calls need, no more. The same holds for a chart
-whose values hold no block, as `helm upgrade --reuse-values` renders a release installed
-before it. Each value the block needs is refused by name when missing.
+gate's account gets the Role hosted.py's calls need, no more. Each value the block needs is
+refused by name when missing.
 
 Needs Helm on PATH and PyYAML.
 """
 
 from __future__ import annotations
 
-import shutil
+import json
 import subprocess
-import tempfile
-from pathlib import Path
 from typing import Any
 
-import yaml
-
-from scripts.gates.helm_metadata_egress import CHART, EVERYTHING, loom_pods, required, sets
+from scripts.gates.helm_metadata_egress import CHART, EVERYTHING, loom_pods, render, required, sets
 
 POSTGRES = (
     "postgres.host=pg.example.com",
@@ -75,27 +70,14 @@ def check_off() -> None:
         ("postgres", sets(*EVERYTHING, *POSTGRES)),
         ("values without the block", sets(*EVERYTHING, "faultProxy=null")),
     ):
-        done = subprocess.run(
-            ["helm", "template", "loom", str(CHART), *required(*args), *args],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert done.returncode == 0, f"{what}: {done.stderr}"
-        named = [w for w in ("fault-proxy", "fault-gate", "hostAliases") if w in done.stdout]
+        text = json.dumps(render(*args))
+        named = [w for w in ("fault-proxy", "fault-gate", "hostAliases") if w in text]
         assert not named, f"{what}: the render names {named}"
     print("off: no fault proxy in the render")
 
 
-def _render(chart: Path, *args: str) -> list[dict[str, Any]]:
-    cmd = ["helm", "template", "loom", str(chart), *required(*args), *args]
-    done = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, f"helm template {' '.join(args)}: {done.stderr}"
-    return [d for d in yaml.safe_load_all(done.stdout) if d]
-
-
-def check_on(*, postgres: bool, chart: Path = CHART) -> None:
-    docs = _render(chart, *sets(*EVERYTHING, *ON, *(POSTGRES if postgres else ())))
+def check_on(*, postgres: bool) -> None:
+    docs = render(*sets(*EVERYTHING, *ON, *(POSTGRES if postgres else ())))
     pods = loom_pods(docs)
     assert SIDECARS <= pods.keys(), pods.keys()
     groups = {"fault-proxy-ch", "fault-proxy-pg"} if postgres else {"fault-proxy-ch"}
@@ -165,21 +147,8 @@ def check_on(*, postgres: bool, chart: Path = CHART) -> None:
     print(f"on{' with postgres.host' if postgres else ''}: sidecars on {sorted(SIDECARS)}")
 
 
-def check_on_without_defaults() -> None:
-    """The block on in a chart whose values hold none of it, as an upgrade with
-    --reuse-values of a release installed before the block renders: its defaults hold."""
-    with tempfile.TemporaryDirectory() as tmp:
-        chart = Path(tmp) / "loom"
-        shutil.copytree(CHART, chart)
-        values = yaml.safe_load((chart / "values.yaml").read_text())
-        del values["faultProxy"]
-        (chart / "values.yaml").write_text(yaml.safe_dump(values))
-        check_on(postgres=True, chart=chart)
-    print("on without the block's defaults: the same render")
-
-
 def check_dev_clickhouse() -> None:
-    docs = _render(CHART, *sets("devClickhouse.enabled=true", "workers.enabled=true", *ON))
+    docs = render(*sets("devClickhouse.enabled=true", "workers.enabled=true", *ON))
     for name in SIDECARS:
         ch = _env(_sidecars(loom_pods(docs)[name])["fault-proxy-ch"])
         assert ch["FAULT_PROXY_UPSTREAM"] == "loom-clickhouse:8123", ch
@@ -211,7 +180,6 @@ def main() -> None:
     check_off()
     check_on(postgres=True)
     check_on(postgres=False)
-    check_on_without_defaults()
     check_dev_clickhouse()
     check_refused()
     print("Helm fault proxy contract passed")

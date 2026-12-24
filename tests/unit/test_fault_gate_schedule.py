@@ -346,6 +346,14 @@ def test_a_rung_with_no_row_or_no_timed_budget_is_refused() -> None:
         rungs.rung("1e8", {"1e8": half})
 
 
+def test_hosted_f3_heals_after_the_delay_its_sender_was_given() -> None:
+    """release_sender waits `stopped_s` again after the pass, for a request held just
+    before it: the delay each request of the sender is held for."""
+    (f3,) = [p for p in schedule.hosted(7, 30.0, 30) if p.name == "F3"]
+    args = {s.name: s.args for s in f3.steps}
+    assert args["delay_sender"]["delay_s"] == args["release_sender"]["stopped_s"]
+
+
 def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -> None:
     phases = schedule.hosted(7, 30.0, 30)
     assert phases == schedule.hosted(7, 30.0, 30)

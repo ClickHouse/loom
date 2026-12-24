@@ -1,13 +1,14 @@
 """The hosted fault gate's wiring: it refuses to start without each endpoint and credential
 it needs, the workflow is dispatch only with a rung of rungs.py, and the gate's Job, its
-Service and the chart's faultProxy values the workflow sets name the same account, ports
-and labels. And its steps against a stand-in for the Kubernetes API and the sidecars'
-polls: a window opens at the last pod's acknowledgement, the HPA floors and the workloads'
-counts are put back, the reconcile Job is the workers pod template, F4 sends its erasures
-alone to the eraser pod, F3's sender is a running pod, F1 waits for another primary, and
-the stub embedder's processes serve one port and one mode. Every step of the hosted
-timeline is a method of the hosted runner that takes its args, and a bounded ledger keeps
-every read the oracle's read checks fault."""
+Service and the chart's faultProxy values the workflow sets name the same account, ports and
+labels, and the gate imports without pytest, as its image holds none. And its steps against
+a stand-in for the Kubernetes API and the sidecars' polls: a window opens at the last pod's
+acknowledgement, the HPA floors and the workloads' counts are put back, the reconcile Job is
+the workers pod template, F4 sends its erasures alone to the eraser pod, F3's sender is a
+running pod, F1 waits for another primary, each fault reports its backlog at the heal, and
+the stub embedder's processes serve one port and one mode. Every step of the hosted timeline
+is a method of the hosted runner that takes its args, and a bounded ledger keeps every read
+the oracle's read checks fault."""
 
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ import asyncio
 import copy
 import inspect
 import re
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -27,7 +30,7 @@ import yaml
 from scripts.gates.testsupport.fault_gate import hosted, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.deployment import GateError
 from scripts.gates.testsupport.fault_gate.embedder import DIM, StubEmbedder
-from scripts.gates.testsupport.fault_gate.oracle import Hit, Read, Write
+from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Read, Write
 from scripts.gates.testsupport.fault_gate.workload import Answer, Workload
 from server.core import paths
 
@@ -106,6 +109,25 @@ def test_the_gate_job_service_and_sidecars_agree() -> None:
     # Every org name is new on each attempt of a run.
     assert 'RUN_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in runs
     assert "--reset-then-reuse-values" in runs and "--reuse-values " not in runs
+
+
+def test_the_gate_imports_without_pytest() -> None:
+    """The gate image holds no pytest: every module the gate imports, at the top of a file
+    or in a function, loads with it blocked, as the image build checks."""
+    code = (
+        "import sys\n"
+        "sys.modules['pytest'] = None\n"
+        "from scripts.gates.testsupport.fault_gate import image\n"
+        "image.imports()\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=paths.REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
 
 
 def test_every_hosted_step_is_a_runner_method_taking_its_args() -> None:
@@ -401,6 +423,34 @@ async def test_f3s_sender_is_a_running_pod_holding_an_insert(
         await runner.wl.client.close()
 
 
+async def test_each_fault_reports_its_backlog_at_the_heal_also_when_the_writers_stop_first(
+    cell: hosted.HostedDeployment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner(cell, tmp_path)
+    owed = {"now": 40}
+    monkeypatch.setattr(cell, "owed", lambda orgs: owed["now"])
+    try:
+        runner.phase = "F7"
+        runner.opened_at["F7"] = (time.time(), 50)
+        await runner.healed("F7")  # owed no more than when it opened: drained
+        await asyncio.wait_for(runner.drains[("F7", "F7")][1], 5)
+        # F8 heals as the writers stop: its drain never ran.
+        runner.phase = "F8"
+        runner.opened_at["F8"] = (time.time(), 0)
+        owed["now"] = 5000
+        await runner.healed("F8")
+        await runner.settle_drains()
+        faults = runner.report["faults"]
+        assert faults["F7"]["F7_backlog"].keys() == {"at_heal", "drain_s"}
+        assert faults["F7"]["F7_backlog"]["at_heal"] == 40
+        assert faults["F8"]["F8_backlog"] == {
+            "at_heal": 5000,
+            "drain": "still draining when the writers stopped",
+        }
+    finally:
+        await runner.wl.client.close()
+
+
 async def test_a_failover_waits_until_another_primary_answers(
     cell: hosted.HostedDeployment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -453,11 +503,19 @@ def test_a_bounded_ledger_keeps_every_read_a_read_check_faults(tmp_path: Path) -
     wl = Workload(7, {"A": "http://a"}, tmp_path, orgs=("fg-a", "fg-b"), bounded=True)
     w = Write(1, "memory.set", "fg-a", "ns", "k", sent=time.time(), version=2)
     wl._record(w, Answer(200, {}))
+    # fg-b's namespace "gone" erased, its completion seen by the gate before the reads were
+    # sent.
+    x = Write(2, "memory.set", "fg-b", "gone", "e", "fg:fg-b:2", sent=time.time(), version=1)
+    wl._record(x, Answer(200, {}))
+    e = Erasure(1, "namespace", "fg-b", "gone", x.answered + 0.1, t_done=x.answered + 0.2)
+    wl.ledger.erasures.append(e)
     sent = time.time() + 1
 
-    def read(rid: int, op: str, *hits: Hit, found: bool = True, status: int = 200) -> Read:
+    def read(
+        rid: int, op: str, *hits: Hit, found: bool = True, status: int = 200, org: str = "fg-a"
+    ) -> Read:
         asked = w.ident() if op == "memory.get" else None
-        return Read(rid, op, "fg-a", sent, sent, status, hits=hits, asked=asked, found=found)
+        return Read(rid, op, org, sent, sent, status, hits=hits, asked=asked, found=found)
 
     newest, older = Hit("fg-a", "ns", "k", 2), Hit("fg-a", "ns", "k", 1)
     reads = [
@@ -468,9 +526,12 @@ def test_a_bounded_ledger_keeps_every_read_a_read_check_faults(tmp_path: Path) -
         read(5, "memory.search", older),
         read(6, "memory.search", Hit("fg-a", "ns", "j", 1, sentinels=("fg:fg-b:9",))),
         read(7, "memory.get", older, status=503),
+        # A search of fg-b serving the erased write's sentinel.
+        read(8, "memory.search", Hit("fg-b", "gone", "e", 1, (x.sentinel,)), org="fg-b"),
     ]
-    assert [r.id for r in reads if wl._judgeable(r)] == [2, 3, 5, 6]
+    assert [r.id for r in reads if wl._judgeable(r)] == [2, 3, 5, 6, 8]
     every, kept = oracle.Report(), oracle.Report()
-    oracle.during_reads(reads, [w], [], every)
-    oracle.during_reads([r for r in reads if wl._judgeable(r)], [w], [], kept)
-    assert every.violations and kept.violations == every.violations
+    oracle.during_reads(reads, [w, x], [e], every)
+    oracle.during_reads([r for r in reads if wl._judgeable(r)], [w, x], [e], kept)
+    assert "I2" in {v.invariant for v in every.violations}
+    assert kept.violations == every.violations

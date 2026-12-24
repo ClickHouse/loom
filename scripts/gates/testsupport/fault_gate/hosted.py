@@ -467,8 +467,9 @@ class HostedRunner(Runner):
         self.opened_at: dict[str, tuple[float, int]] = {}
         # The fault whose opening step has not yet set a sidecar mode.
         self.opening = ""
-        # (phase, fault) -> the drain of the backlog the fault left, settled at the quiesce.
-        self.drains: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = {}
+        # (phase, fault) -> what was owed at the heal, and the drain of that backlog, which
+        # is settled at the quiesce.
+        self.drains: dict[tuple[str, str], tuple[int | None, asyncio.Task[float | None]]] = {}
         self.eraser = ""
         self.switched = 0.0  # F1: when another primary answered
         self.delays = 0  # F2: the sidecars' delayed requests before the window
@@ -511,37 +512,43 @@ class HostedRunner(Runner):
         await self.blocking(self.d.unpin_hpa)
         start, before = self.opened_at.pop(fault, (time.time(), 0))
         self.fact(f"{fault}_waited_past_heal", self.wl.waiting(start))
-        self.drains[(self.phase, fault)] = asyncio.create_task(self._drain(before))
+        at_heal = await self._owed()
+        self.drains[(self.phase, fault)] = (at_heal, asyncio.create_task(self._drain(before)))
 
-    async def _drain(self, before: int) -> dict[str, Any]:
-        """The backlog at the heal and how long it takes to fall back to what was owed when
-        the fault opened; a read the failover refuses is tried again at the next turn."""
+    async def _owed(self) -> int | None:
+        """What is owed, or None while a failover refuses the read."""
+        try:
+            return await self.blocking(self.d.owed, self.wl.orgs)
+        except _PG_ERRORS:
+            return None
+
+    async def _drain(self, before: int) -> float | None:
+        """How long the backlog takes to fall back to what was owed when the fault opened,
+        or None past DRAIN_S. A read the failover refuses is tried again."""
         start = time.monotonic()
-        backlog: int | None = None
         while time.monotonic() - start < DRAIN_S:
-            try:
-                owed: int | None = await self.blocking(self.d.owed, self.wl.orgs)
-            except _PG_ERRORS:
-                owed = None
-            if backlog is None:
-                backlog = owed
+            owed = await self._owed()
             if owed is not None and owed <= before:
-                return {"at_heal": backlog, "drain_s": round(time.monotonic() - start, 1)}
+                return round(time.monotonic() - start, 1)
             await asyncio.sleep(10)
-        return {"at_heal": backlog, "drain_s": None, "not_drained_in_s": DRAIN_S}
+        return None
 
     async def settle_drains(self) -> None:
-        """Each drain's figures into its phase's report. One still running when the writers
-        stop ends there and says so; one that failed is named."""
-        for (phase, fault), task in self.drains.items():
+        """Each fault's backlog at its heal and its drain into its phase's report. A drain
+        still running when the writers stop ends there and says so; one that failed is
+        named."""
+        for (phase, fault), (at_heal, task) in self.drains.items():
             task.cancel()
             await asyncio.wait([task])
+            figures: dict[str, Any] = {"at_heal": at_heal}
             if task.cancelled():
-                figures: Any = "still draining when the writers stopped"
+                figures["drain"] = "still draining when the writers stopped"
             elif task.exception() is not None:
-                figures = f"failed: {task.exception()!r}"
+                figures["drain"] = f"failed: {task.exception()!r}"
+            elif task.result() is None:
+                figures["drain"] = f"not drained in {DRAIN_S:.0f} s"
             else:
-                figures = task.result()
+                figures["drain_s"] = task.result()
             self.report["faults"].setdefault(phase, {})[f"{fault}_backlog"] = figures
         self.drains = {}
 
@@ -774,9 +781,11 @@ class HostedRunner(Runner):
 
     async def release_sender(self, stopped_s: float) -> None:
         """The sender's requests pass again `stopped_s` after the delay began, past its lane
-        slot's TTL."""
+        slot's TTL. A request held just before the pass still waits out its delay, also
+        `stopped_s`, so F3 heals once that went upstream too, as F6 does."""
         await asyncio.sleep(max(0.0, self.stopped_at + stopped_s - time.monotonic()))
         await self.set_mode("pg", "pass")
+        await asyncio.sleep(stopped_s + 5)
 
     # -- F5: process loss -------------------------------------------------------------------
 
