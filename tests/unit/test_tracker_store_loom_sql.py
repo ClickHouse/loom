@@ -1,7 +1,8 @@
 """A tracker binding on Loom's store, read on clickhouse-local over the production tables:
 the readers' statements, projected from the documents, facets and strong links of the
 namespaces the binding reads, answer as the record contract does, under the caller's
-reach and label scope, and a read by item or by value reads only its items' granules.
+reach and label scope and less what a read of the namespaces withholds, and a read by item
+or by value reads only its items' granules.
 
 The store holds one code host's items in three read namespaces: `team`, which the caller
 reads, `vault`, which it reads and the directory classifies restricted, and `other`,
@@ -21,6 +22,7 @@ import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.item_links import AliasReason, Authority, Basis, ItemRef
 from server.knowledge.domain.item_links import LinkAssertion as Assertion
 from server.knowledge.store.item_links import alias_row, link_row
@@ -93,6 +95,7 @@ def _doc(
     hidden: str = "",
     superseded: bool = False,
     label_set: int = 0,
+    tags: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     meta = {
         k: v
@@ -116,6 +119,7 @@ def _doc(
         "ingested_at": "2026-12-01 00:00:00",
         "hidden_json": hidden,
         "label_set_id": label_set,
+        "tags": list(tags),
     }
 
 
@@ -137,6 +141,9 @@ DOCS = [
     _doc(TEAM, pull(10), "#10 Open change", host_id="PR_10"),
     _doc(TEAM, issue(40, "acme/tools"), "#40 Another repository", host_id="I_40"),
     _doc(TEAM, f"github://{REPO}/wiki/Home", "Home"),
+    # written by two native sources, which a withhold may leave out
+    _doc(TEAM, issue(60), "#60 Synced", host_id="I_60", tags=("source:gh",)),
+    _doc(TEAM, issue(61), "#61 Synced elsewhere", host_id="I_61", tags=("source:wiki",)),
     _doc(VAULT, issue(30), "#30 Private one", host_id="I_30"),
     _doc(OTHER, issue(20), "#20 Unreadable", host_id="I_20"),
     _doc(SHADOW, issue(50), "#50 Derived readable", host_id="I_50", label_set=3),
@@ -258,15 +265,22 @@ def _shadow_loader(readable: tuple[int, ...]) -> Any:
     return load
 
 
-def _reach(monkeypatch: pytest.MonkeyPatch, *, rules: tuple[str, ...] = ()) -> None:
+def _reach(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    rules: tuple[str, ...] = (),
+    held: copy_freshness.Withheld | None = None,
+) -> None:
     """The caller reads `team` and `vault` (restricted), and label set 3 of `team`'s
-    shadow; `rules` are the read namespaces' derived rules."""
+    shadow; `rules` are the read namespaces' derived rules, `held` what a read of them
+    withholds (nothing for None)."""
     tl.reach(
         monkeypatch,
         {TEAM: True, VAULT: True},
         restricted=(VAULT,),
         strong=[(TEAM, EXTRACTOR_STRONG)],
         rules=rules,
+        held=held,
     )
     monkeypatch.setattr(label_scope, "_loader", _shadow_loader((3,)))
 
@@ -452,6 +466,35 @@ async def test_a_bound_read_answers_as_the_whole_projection(binding, store, sql,
     whole = await _read(store, text)
     assert whole
     assert await _read(store, text, bound) == whole
+
+
+async def test_a_withheld_document_is_left_out_of_a_projected_statement(
+    monkeypatch: pytest.MonkeyPatch, binding, store
+) -> None:
+    """A statement rewritten under a scope that carries the copies' term and a native
+    withhold runs on the production tables: a document of a native source withheld in a
+    read namespace is left out, and where the withhold cards were not read so is every
+    document there with a `source:` tag. The copies' term, of a source nobody verified and
+    of a namespace whose stamps were not read, leaves out no item, whose address is no copy
+    address, and neither term reaches the derived shadow's rows."""
+    sql = f"SELECT source_id FROM {store_loom.LOOM_STORE_DB}.github_issues"
+
+    async def served(held: copy_freshness.Withheld) -> set[str]:
+        _reach(monkeypatch, held=held)
+        return {r["source_id"] for r in await _read(store, sql)}
+
+    every = await served(copy_freshness.Withheld())
+    synced = {f"{REPO}#60", f"{REPO}#61"}
+    assert synced | {f"{REPO}#5", f"{REPO}#50"} <= every
+    held = copy_freshness.Withheld(
+        pairs=frozenset({(TEAM, "5a1d1b0e-7d5c-4bb0-9f3c-0a1b2c3d4e5f")}),
+        unread=frozenset({TEAM}),
+        org=tl.ORG,
+        tagged=frozenset({(TEAM, "source:gh")}),
+    )
+    assert await served(held) == every - {f"{REPO}#60"}
+    cards = copy_freshness.Withheld(org=tl.ORG, unread_native=frozenset({TEAM}))
+    assert await served(cards) == every - synced
 
 
 # Readers whose statement names a column `columns.COLUMNS_READ` does not list: no
