@@ -769,6 +769,49 @@ async def test_a_restriction_heard_by_name_is_enforced_at_the_next_use(
     assert await namespace_classification.is_restricted("acme", "plans")
 
 
+async def test_a_name_heard_since_the_read_may_be_closed_until_its_row_is_read(
+    head: dict[str, Any],
+) -> None:
+    """Fails when the closed-rule check trusts the snapshot's closed rows for a name a
+    notice named since: the join may have been closed meanwhile, and the check, which
+    reads nothing, would let a refusal offer the join hint or a suggestion name it."""
+    head["rows"]["repo"] = ("standard", "open")
+    await namespace_classification.restricted_set("acme")
+    assert not namespace_classification.may_be_closed("acme", "repo")
+    head["rows"]["repo"] = ("standard", "closed")
+    grant_cache._namespace_changed("acme", "repo")
+    assert namespace_classification.may_be_closed("acme", "repo")
+    assert not namespace_classification.may_be_closed("acme", "secret")  # no notice named it
+    head["rows"]["repo"] = ("standard", "open")
+    await namespace_classification.restricted_set("acme")
+    assert not namespace_classification.may_be_closed("acme", "repo")
+
+
+async def test_a_dropped_head_snapshot_leaves_every_name_maybe_closed(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the closed-rule check trusts the closed rows kept from a snapshot that a
+    move naming no row dropped: a notice that skips a generation may hide any change, and
+    with the next read failing, an MCP refusal would still suggest a repository closed by
+    the change it missed."""
+    monkeypatch.setattr(grant_cache, "_seen", {})
+    head["rows"]["repo"] = ("standard", "open")
+    await namespace_classification.restricted_set("acme")
+    assert not namespace_classification.may_be_closed("acme", "repo")
+    head["rows"]["repo"] = ("standard", "closed")
+    grant_cache.generation_heard("acme", grant_cache.NAMESPACES, 2, "plans")  # skips 1
+    assert namespace_classification._head.kept("acme") is None
+    head["fail"] = True
+    with pytest.raises(ClassificationUnavailable):
+        await namespace_classification.restricted_set("acme")
+    assert namespace_classification.may_be_closed("acme", "repo")
+    assert namespace_classification.may_be_closed("acme", "secret")
+    head["fail"] = False
+    head["rows"]["repo"] = ("standard", "open")
+    await namespace_classification.restricted_set("acme")
+    assert not namespace_classification.may_be_closed("acme", "repo")
+
+
 async def test_a_failed_read_never_answers_for_a_name_it_heard_of(head: dict[str, Any]) -> None:
     await namespace_classification.restricted_set("acme")
     grant_cache._namespace_changed("acme", "plans")

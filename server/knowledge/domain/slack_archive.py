@@ -99,6 +99,9 @@ SkipReason = Literal[
     "root_not_in_archive",
     "source_full",
     "write_refused",
+    # The messages of a person with an active keep-out entry in the namespace, which the
+    # write stores as the placeholder; the key names no person.
+    "excluded: person",
 ]
 
 _DAY_MEMBER = re.compile(r"(?P<folder>[^/]+)/(?P<day>\d{4}-\d{2}-\d{2})\.json")
@@ -617,11 +620,21 @@ class ArchiveItem:
 class Judged:
     """What live sync's rules make of an item: `reason` keeps it out whole; otherwise the
     `kept` messages are written. `dropped` counts, per reason, the messages a rule left
-    out of it either way."""
+    out of it either way. `kept_out` counts the messages the namespace's keep-out entries
+    remove inside the write, which stores each as the placeholder: they stay in `kept`, so
+    the address is written and held, and are never counted written. The secret screen
+    runs after the entries, so an item it refuses keeps its `kept_out`."""
 
     reason: SkipReason | None
     kept: tuple[Mapping[str, Any], ...] = ()
     dropped: dict[SkipReason, int] = field(default_factory=dict)
+    kept_out: int = 0
+
+    @property
+    def written(self) -> int:
+        """The messages of `kept` the write stores as they are: none for an item kept out
+        whole, whose `kept_out` alone counts."""
+        return 0 if self.reason else len(self.kept) - self.kept_out
 
 
 class ArchivePaused(Exception):

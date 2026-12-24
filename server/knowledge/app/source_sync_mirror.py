@@ -258,11 +258,7 @@ async def write_listing(
     if held_back:
         if cycle is not None:
             cycle.keep(result)  # the lists read count for nothing: the cycle stays as it was
-        why = _HELD_BACK[held_back]
-        if result.error:  # the state shows the error alone: the note goes with it
-            result.error = f"{why}; {result.error}"
-        else:
-            note(result, why, first=True)
+        lead(result, _HELD_BACK[held_back])
         return
     if vouched is None:
         return  # the cycle goes on from its cursor in the next turn
@@ -345,6 +341,15 @@ def note(result: sync.TurnResult, text: str, *, first: bool = False) -> None:
     if text not in result.note:
         notes = [text, result.note] if first else [result.note, text]
         result.note = "; ".join(filter(None, notes))
+
+
+def lead(result: sync.TurnResult, text: str) -> None:
+    """Put `text` first in what the turn's state shows, once: ahead of its error, which
+    the state shows alone, else ahead of its notes."""
+    if not result.error:
+        note(result, text, first=True)
+    elif text not in result.error:
+        result.error = f"{text}; {result.error}"
 
 
 async def _refresh_lists(
@@ -543,6 +548,7 @@ __all__ = [
     "REWRITE_BATCH",
     "ListsCycle",
     "in_mirror",
+    "lead",
     "note",
     "own_state",
     "refresh_lists",

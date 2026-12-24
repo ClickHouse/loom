@@ -729,6 +729,7 @@ async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
         "status": "active",
         "pending_role": "writer",
         "pending_since": datetime(2026, 1, 2, 3, 4, 5),
+        "field_classes": [],
     }
     assert granted_at >= before and version > 1
     (row,), _ = await grants_repo.pending_to_decide(

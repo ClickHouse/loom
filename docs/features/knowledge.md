@@ -306,7 +306,11 @@ operation.
   dashboard, Library → a document, whose Turns list marks a bot's message;
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
-  the turns of a map written before author kinds were kept, answer an empty string. The
+  the turns of a map written before author kinds were kept, answer an empty string. A
+  discussion's participants carry their person address in `person`, the same across chat,
+  meetings, trackers and mail for one reader: the oldest person record that reader can
+  read among those holding the participant's verified identifiers
+  ([one person address per reader](../architecture/entity-identity.md#one-person-address-per-reader)). The
   links its namespace's rules derive come with `links.derived`
   (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
   the field), and in the dashboard, Library → a document → **Links** → **Include
@@ -4875,9 +4879,10 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   when the store's rate limit cuts the turn short. Only a turn after a change to the
   groups reads the stored lists, until one turn has written every list; the turns after
   it record the listing alone. A turn whose credential the store refuses, or whose
-  account is over the user bound, records none, and once the listing is older than
-  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` the copies are served to no one until a turn
-  records it again.
+  account is over the user bound, records none, and neither does one that leaves a list
+  unwritten or finds a write not yet published, which its error says. Once the listing is
+  older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` the copies are served to no one
+  until a turn records it again.
 - **What a participants audience takes.** Exclusion rules, document rules and legal holds
   apply to it. Retention, following the store's deletions and recording links do not,
   since its copies are not the namespace's: an add or update that asks for retention or

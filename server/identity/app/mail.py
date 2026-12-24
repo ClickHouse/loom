@@ -100,8 +100,7 @@ def _request(
     namespace: str,
     role: str,
     url: str,
-    restricted: bool,
-    admin_word: str,
+    restricted_admin: str | None,
 ) -> EmailMessage:
     lead = f"{requester} asks for access" if requester else "Someone asks for access"
     msg, where = _headers(to, lead=lead, namespace=namespace)
@@ -109,9 +108,9 @@ def _request(
     # (`authz._check_restricted`), which the sign-in of an admin who is no org admin is not.
     decide = (
         "The namespace is restricted, so the request is approved or declined only from a "
-        f"token whose own role there is {admin_word}: the sign-in of an org admin or platform "
-        f"admin, or a token an operator mints in your name. Open it in Loom:\n{url}\n"
-        if restricted
+        f"token whose own role there is {restricted_admin}: the sign-in of an org admin or "
+        f"platform admin, or a token an operator mints in your name. Open it in Loom:\n{url}\n"
+        if restricted_admin is not None
         else f"You can approve or decline it in Loom:\n{url}\n"
     )
     msg.set_content(f"{lead} to {where}, with the role {role}.\n\n{decide}")
@@ -251,13 +250,12 @@ async def send_request(
     namespace: str,
     role: str,
     url: str,
-    restricted: bool,
-    admin_word: str,
+    restricted_admin: str | None,
 ) -> bool:
     """Tell `to`, an admin of `namespace` checked by the caller as mailable, that
-    `requester` asks for `role` there, and, where the namespace is `restricted`, which
-    token decides it, naming the admin role as the namespace does (`admin_word`); True
-    when the mail server took it."""
+    `requester` asks for `role` there, and, on a restricted namespace, which token decides
+    it: `restricted_admin` is the admin role as that namespace names it, None on a
+    standard one. True when the mail server took it."""
     return await _deliver(
         lambda: _request(
             to,
@@ -265,8 +263,7 @@ async def send_request(
             namespace=namespace,
             role=role,
             url=url,
-            restricted=restricted,
-            admin_word=admin_word,
+            restricted_admin=restricted_admin,
         )
     )
 
