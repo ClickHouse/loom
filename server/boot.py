@@ -657,6 +657,18 @@ def _working_memory(ch: Any, unfinished: Unfinished) -> Step:
     return working_memory_boot.mode_step(ch, unfinished)
 
 
+def _label_sets(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import label_state_boot
+
+    return label_state_boot.sets_step(ch, unfinished)
+
+
+def _label_removals(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import label_state_boot
+
+    return label_state_boot.removals_step(ch, unfinished)
+
+
 def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
     from server.code.app import scip_boot
 
@@ -1052,6 +1064,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:audit_keys": _copy_audit_keys,
     # The live working-memory blocks; the ClickHouse table is kept.
     "heads_copied:working_memory": _working_memory,
+    # The label sets and removal entries labelled writes stored; the ClickHouse rows stay.
+    "heads_copied:label_sets": _label_sets,
+    "heads_copied:label_removals": _label_removals,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
     "queue_carried:code_scip_batches": _code_scip_batches,
     # The tokens and bots, revoked and disabled ones too.

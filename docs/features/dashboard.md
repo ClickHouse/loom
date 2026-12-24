@@ -2206,13 +2206,17 @@ page, with its query string. There a person can:
   value its range control cannot hold. A pick of a field the place does not declare, such
   as one kept from another place, is listed as not applied and is not sent, since the
   search would be refused for it. `?passage_facets=` holds the picks. A later page of the
-  hits asks no counts and keeps those of the first. A person field is counted only once
+  hits asks no counts and keeps those of the first. A field whose values are masked for
+  you ([field classes](../architecture/sharing.md#field-classes)) is counted only once its
+  count is turned on, lists its counts as text that filters by nothing, and has no filter
+  control; a pick of it, such as one carried in a link, is not sent and is listed under
+  **Filters on masked fields** with a remove button. A person field is counted only once
   its count is turned on, and a place that denies
   [person grouping](namespaces-and-sharing.md#person-grouping) offers no person count.
   When a search is refused because another namespace it reads denies it, the panel stops
   counting person fields, says which fields it stopped counting, and searches again.
-  Either way it names the namespaces where grouping is off and keeps each person field
-  as a filter.
+  Either way it names the namespaces where grouping is off and keeps each person field,
+  but a masked one, as a filter.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;
 **Ask AI** beside the page narrows it), a tree beside the documents lists where they can

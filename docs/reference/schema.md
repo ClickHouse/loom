@@ -253,7 +253,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `deployment_config` | `ReplacingMergeTree(version)` | `name` |  |  |  |
 | `deployment_moves` | `ReplacingMergeTree(updated_at)` | `(move_id, role)` |  |  |  |
 | `derived_facts` | `MergeTree` | `(org, namespace, subject, predicate, category)` | `toYYYYMM(created_at)` |  |  |
-| `discussion_turns` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, revision)` |  |  | 1 skip index (bloom_filter) |
+| `discussion_turns` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, revision)` |  |  | 2 skip index (bloom_filter) |
 | `document_anchors` | `ReplacingMergeTree(version)` | `(org, code_namespace, path, qualified_name, namespace, source_uri, anchor_key)` |  |  | 3 skip index (bloom_filter) |
 | `document_blobs` | `ReplacingMergeTree(created_at)` | `(org, namespace, sha256)` |  |  |  |
 | `document_drafts` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, draft_id)` |  |  | 1 skip index (bloom_filter) |

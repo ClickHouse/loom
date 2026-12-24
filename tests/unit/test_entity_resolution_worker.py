@@ -16,13 +16,15 @@ import dataclasses
 import json
 import re
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
+from server.core.governance_journal import GovernanceBypass
 from server.knowledge.app import entity_link_reads
 from server.knowledge.domain.addresses import key
 from server.memory.app import entity_suggest_pass as sp
@@ -587,6 +589,21 @@ async def test_a_dropped_pair_ages_out_whole_then_may_open_again(world: World) -
     world.marks.clear()
     assert (await _pass(world)).opened == 1
     assert world.suggestions()[row.ends].state == "open"
+
+
+async def test_the_age_out_deletes_inside_its_housekeeping_path(
+    census_guard: Callable[[Any], None],
+) -> None:
+    """Fails when the delete of the suggestions dropped past the keep window runs outside
+    `entity.suggestion_expiry`: the strict guard over the census raises on it."""
+    row = {"kind": "service", "left_address": "a", "right_address": "b", "version": 1}
+    ch = RecordingCH().on(pairs_store.EXPIRED_DROPPED, [row])
+    census_guard(ch)
+    assert await sp._age_out(ch, ORG, "eng") == 1  # type: ignore[arg-type]
+    [delete] = ch.statements("DELETE FROM", kind="execute")
+    assert delete.sql == pairs_store.DELETE_SUGGESTIONS
+    with pytest.raises(GovernanceBypass):
+        governance_journal.observe_statement(delete.sql)
 
 
 async def test_the_cap_drops_the_oldest_open_suggestions(

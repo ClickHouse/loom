@@ -366,6 +366,11 @@ operation.
   presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
   answers only the ticket that starts the proof, from the person's own sign-in session,
   and finishes nothing. Not served over MCP: only the person proves an alias.
+- `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
+  the worker package sends a source's users and groups with it in an identity turn;
+  `loom call knowledge.source.worker.put_identities` with the worker subject's token;
+  over MCP, through `loom_op`, as `knowledge.source.worker.put`. Not in the dashboard:
+  no person sends them ([identity turns](#identity-turns)).
 - `knowledge.source.worker.renew` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerrenew)):
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
@@ -779,14 +784,17 @@ parsing, Check and Add go to the pick. A passed check shows the destination with
 see it, the account and what was found, then the server's rule under "Of the people who
 can see" the destination. Changing the pick asks for a new check and clears each
 statement given for the earlier pick, which the person gives again for the new one: a
-tracker's for every reader of the namespace, a github source's for its private
-repositories, and a slack source's that the members were told. Add reads who can see
+tracker's for every reader of the namespace, a GitHub source's for its private
+repositories, and a Slack source's that the members were told. Add reads who can see
 the pick once more: with the same people the source is added there; with other people,
-or when that read fails or is refused, nothing is added and the dialog says which. A
-source added to another place than the one in view is reported with the place's title
-and an **Open** action. A repository's card keeps its fixed destination. The dialog
-decides no access: the server authorizes every call on the place it names, and a
-collection revoked between Check and Add answers as a missing one does.
+or when that read fails or is refused, nothing is added and the dialog says which. Each
+of those outcomes also clears the tracker's and the GitHub source's statements, which
+name the readers the check listed, and the person gives them again before Add; the Slack
+statement stays, as its notice names the destination's title. A source added to another
+place than the one in view is reported with the place's title and an **Open** action. A
+repository's card keeps its fixed destination. The dialog decides no access: the server
+authorizes every call on the place it names, and a collection revoked between Check and
+Add answers as a missing one does.
 
 A person's **My files** hold no source, so their header's **Add a source** opens the
 dialog with no destination picked. The page reads no source list there; the dialog reads
@@ -1476,16 +1484,18 @@ nothing was written." and exits 2.
   (`--permission-lag-bound-s`; by default `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, at
   least twice the sync interval and at most the cap
   `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, 6 hours unless it is raised):
-  `access_rule` answers `source_permission_checked`, and a group admits nobody
-  (`groups_not_expanded`). The preview answers the deployment's limits on the bound, and
-  a bound above the cap answers `BAD_CONFIG` (422) with reason `bound_above_cap`, naming
-  the setting and its value. Inspect answers the bound reads apply as
-  `access_rule.permission_lag_bound_s`, and `capped: true` while the source's own is
-  above the cap: reads apply the cap until it is raised. At runtime a platform admin
-  changes the cap, and the governance journal records each change. `changed_since` on a
-  mirrored source answers `BAD_CONFIG` (422): it lists every document each turn. Until every
-  process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
-  (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
+  `access_rule` answers `source_permission_checked`. A group admits nobody
+  (`groups_not_expanded`) unless the source's [identity stream](#identity-turns) is on,
+  which stores its groups' members. The preview answers the deployment's limits on the
+  bound, and a bound above the cap answers `BAD_CONFIG` (422) with reason
+  `bound_above_cap`, naming the setting and its value. Inspect answers the bound reads
+  apply as `access_rule.permission_lag_bound_s`, and `capped: true` while the source's
+  own is above the cap: reads apply the cap until it is raised. At runtime a platform
+  admin changes the cap, and the governance journal records each change. `changed_since`
+  on a mirrored source answers `BAD_CONFIG` (422): it lists every document each turn.
+  Until every process runs the build that stores lists, `access: mirrored` answers
+  `OVERLOADED` (503, `rollout_incomplete`)
+  ([access lists on worker uploads](../architecture/access-lists.md)).
   The source worker reads a list through its mapping's access paths and sends it only on
   a mirrored turn of a server that stores lists; a document that carries a list is not
   uploaded to any other server, and the turn counts it `withheld_n1`
@@ -1805,6 +1815,50 @@ or is paused. `sync.cut_reason` is `reader_bound` after a listing that stopped p
 `rate_limited` after a turn that failed on a rate limit, `absence_check` after a turn
 whose time ended inside the absence check of its complete listing, and empty otherwise
 ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).
+
+#### Identity turns
+
+A namespace administrator turns a source's identity stream on by assigning it with
+`identity_stream: true` (`loom knowledge source assign --identity-stream`);
+`identity_kind` (`--identity-kind`, default `person`) names the
+[entity kind](../architecture/access-lists.md#identity-stream) its users are recorded as,
+a kind the namespace's ontology defines. A call that leaves either out keeps the held
+source's value, and `knowledge.source.inspect` answers both. The worker then also claims
+identity turns for the source when its backend reads users and groups (the backends the
+worker package ships read none): its claim lists `identities` in `kinds` and sends
+`budget_want_rps`, the claim answers `turn_kind: identities`, and the worker reads the
+source's users and groups and sends them in pages with
+`knowledge.source.worker.put_identities` (experimental), at most 1,000 users and 500
+groups with 50,000 members in all a page, the last page with `done`.
+An identity turn draws on the source's upstream budget under its own method class,
+`identity`, and starts before a due document turn. One runs half the source's bound
+after the last whole one; a budget that grants nothing, or a turn that did not end
+whole, waits longer.
+
+- Each user becomes an entity record of the source's namespace, keyed by the upstream
+  id, with the user's address as its contact match value only when the upstream
+  verified it. `users_status` answers `kind_unknown` while the namespace defines no
+  such kind, and `records_pending` while records cannot be written; the next turn sends
+  them again.
+- On a mirrored source each group's members are stored with the turn's start as the
+  time they were read. An access list that names the group admits them while that time
+  is within the source's `permission_lag_bound_s`, and nobody after, or once the stream
+  is turned off. A group sent with `complete: false`, or with more than 20,000 members,
+  admits nobody; a group past the bound of 50,000 on one source's groups is not stored.
+  A page with a member longer than 320 characters is refused (`VALIDATION_FAILED`).
+- The last page of a turn counts the readers in more of the source's groups than
+  `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER`: a group entry of that source no
+  longer admits them, only an entry that names them. Until a source's first count, no
+  group entry of it admits anyone. The last page of a turn that sent every user and
+  group (`complete: true`) first retires the groups the turn did not send.
+
+`sync.identities` shows the identity clock of such a source: `read_at`, when the last
+whole turn started; `status` (`ok`, `partial`, `rate_limited`, `failed` or
+`no_identity_reader`); the users and groups the last turn sent; `users_status`, how it
+recorded its users; and `due_at`. A turn is `failed` from its claim until its last page
+lands, with the users and groups it sent so far: one whose last page never lands waits as
+a failed one before the next identity turn, and the source's document turns run
+meanwhile.
 
 #### The reader's report
 
@@ -2833,19 +2887,23 @@ check, the waves, the digest and the card lint's findings on the texts the card 
 and stores nothing. A field a column fills is checked only when the composite runs, where
 its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
 whether the caller reads a part's namespace. A request key the op's input has no field
-for is an error at `request.<key>`, since a call of the op would run without it: a stored
-request holds no key its op drops. That includes the keys a transport reads off a call
-itself, such as `consumer` and `traffic_class`: a part runs through no transport, so
-nothing would read them. When the keys cannot all be listed (an empty name, one that is not
-valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
-them. An error under a key inside a request field, such as an unknown key of `links`,
-judges that key alone: one that cannot be listed (an empty name, one that is not valid
-UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
-parent, `request.links`, and the message says a key's name is not shown. A sibling key
-that can be listed is still named, and each key that cannot gets an error of its own.
-The set's own 422 places its errors by the same rule, such as the error for a part's key
-other than `id`, `kind`, `request` and `bindings`
-([the error envelope](../reference/errors.md#the-error-envelope-over-http)). From the
+for is an error at its place, since a call of the op would run without it: at the top
+level `request.<key>`, and inside an object a field reads, such as a `query` part's group
+column, `request.group_by.0.column.<key>`. A stored request holds no key its op drops.
+That includes the keys a transport reads off a call itself, such as `consumer` and
+`traffic_class`: a part runs through no transport, so nothing would read them. When the
+keys cannot all be listed (an empty name, one that is not valid UTF-8, or names past
+2,048 bytes together), one error at `request` names none of them. An error the op's input
+gives under a key inside a request field is the op's own, such as an unknown key of
+`links`, which refuses one itself, or a `live` part's `params` key past 64 characters,
+and it judges that key alone: one that cannot be listed (an empty name, one that is not
+valid UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
+parent, such as `request.links` or `request.params`, and the message says a key's name is
+not shown. A sibling key that can be listed is still named, and each key that cannot gets
+an error of its own. The set's own 422 places its errors by the same rule, such as the
+error for a part's key other than `id`, `kind`, `request` and `bindings`
+([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
+checks the keys: a list or an approval reads a stored version as it was stored. From the
 command line, with the declaration in a file:
 
 ```bash
@@ -5149,7 +5207,8 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   on the Documents page, for the **Destination** picked, **My files** included, and in a
   repository card's Sources. The choice is not offered until the list of the place picked
   has answered, nor when that read fails. **Every reader of the namespace** comes with the
-  attestation to tick, given again after another **Destination** is picked. With the CLI:
+  attestation to tick, given again after another **Destination** is picked or after Add
+  could not confirm who can see it. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -8001,8 +8060,10 @@ filters count.
 [person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
 row, whether or not the field's class is hidden from you. A filter on one person still
-works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
-fields are counted.
+works there, unless the field's class is hidden from you (403 `field_class_not_granted`):
+`facets: {"assignee": "<address>"}` keeps that person's items, and the other fields are
+counted. A filter on a hidden field is refused before the person-grouping check, so its
+403 writes no person-grouping audit row.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` and `masked: true` when its class is one your
@@ -8080,10 +8141,12 @@ other than those above; `aggregate_type` for an aggregate over a field of a type
 not take, with `field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a
 search's facet filter; and `person_grouping_denied` for a `group_by` over a person field
 where the namespace turned [person grouping](namespaces-and-sharing.md#person-grouping)
-off, a hidden column too, while a `where` on one person and an aggregate over the field
-are served. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on a hidden column is a 403
-`AUTH_INSUFFICIENT` with reason `field_class_not_granted` and `field`, as for a search's
-facet filter.
+off, a hidden column too. A `where` on one person and an aggregate over the field are no
+grouping and are served there, unless the `where` compares a hidden column's values; an
+aggregate of a hidden column answers as above. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on
+a hidden column is a 403 `AUTH_INSUFFICIENT` with reason `field_class_not_granted` and
+`field`, as for a search's facet filter. That 403 comes before the person-grouping check
+and writes no person-grouping audit row.
 
 ```bash
 loom call knowledge.query \

@@ -82,6 +82,7 @@ from server.erasure.store import (
     hold_waits,
     removal_markers,
     speaker_code_rows,
+    speaker_items,
     steps_held,
     steps_living_documents,
     steps_memory,
@@ -156,6 +157,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import composites as composite_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
+from server.knowledge.store import group_members as identity_groups
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
@@ -196,6 +198,7 @@ from server.memory.store import (
     entity_records,
     history,
     label_heads_by_keys,
+    label_sets,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
@@ -246,6 +249,10 @@ class _Counts(dict[str, Any]):
         return 0
 
 
+# The start of the membership statement, which the recorder keeps of each statement.
+_MEMBERSHIPS = "deleted, arrayExists(m -> lowerUTF8(trimBoth(m))"
+
+
 class _SettingsRecorder:
     """A client that answers every read with no rows (a count row of zeros) and records
     the settings `CHClient` would send with each statement."""
@@ -288,6 +295,12 @@ class _SettingsRecorder:
                 yield chunk
 
         yield body()
+
+
+async def _label_sets_read() -> None:
+    """The loader's read of a shadow's label sets, past this process's copy."""
+    namespace_labels._shadow_sets.clear()
+    await namespace_labels.shadow_sets("acme", ["c~derived"])
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -350,7 +363,7 @@ async def _mirror_admission(client: _SettingsRecorder) -> None:
         patch.setattr(ReadPlan, "_refresh_scope", refresh_scope)
         assert await plan.admits([("acl-mirror", "s1", team)]) == frozenset()
     assert not plan.failed
-    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any(_MEMBERSHIPS in sql for sql, _ in client.sent)
 
 
 async def _fresh_access_check(client: _SettingsRecorder) -> None:
@@ -378,10 +391,10 @@ async def _fresh_access_check(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         admitted = await source_access.current_access_admits(
-            "acme", "acl-mirror", "s1", access, reader="ada"
+            "acme", "acl-mirror", "s1", access, reader="ada", bound_s=3600
         )
     assert not admitted
-    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any(_MEMBERSHIPS in sql for sql, _ in client.sent)
 
 
 async def _access_explanation(client: _SettingsRecorder) -> None:
@@ -429,7 +442,7 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", query_all)
         patch.setattr("server.core.org_admins.get_client", lambda: client)
         await access_explain.handle_knowledge_access_explain(body)
-    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any(_MEMBERSHIPS in sql for sql, _ in client.sent)
     assert any("loom.org_admins" in sql for sql, _ in client.sent)
 
 
@@ -626,6 +639,24 @@ async def _speaker_preview_held(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", _answering(client, answers, read))
         assert not await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, scope)
+    assert len(read) == 2, read
+
+
+async def _speaker_prepare_record(client: _SettingsRecorder) -> None:
+    """A confirmation's read of one namespace's preview record: its marker, young enough to
+    confirm, then the documents it listed, which the confirmation judges and erases."""
+    uri = "zoom://acme/meetings/planning"
+    marker = dumps({"at": naive_utc_now().isoformat()})
+    rows = {
+        PREVIEW_NAMESPACE: [{"namespace": sw.NS, "key": "", "value": marker}],
+        PREVIEW_DOC: [{"namespace": sw.NS, "key": uri, "value": dumps({"matched": []})}],
+    }
+    answers = {"FROM loom.speaker_erasure_items": lambda p: rows.get(p["kind"], [])}
+    read: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        record = await speaker_items.read_preview(sw.ORG, sw.PREVIEW_ID, sw.NS, ch=client)  # type: ignore[arg-type]
+    assert record == {uri: {"matched": []}}
     assert len(read) == 2, read
 
 
@@ -1424,6 +1455,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker gone judgement": _speaker_gone_judgement,
     "speaker preview copy": _speaker_preview_copy,
     "speaker preview held": _speaker_preview_held,
+    # The confirmation's reads of the preview record: a namespace's listed documents, and
+    # the hashes of the ids the preview found by the person's stored identity, which the
+    # stored scope and its keep-out entry take.
+    "speaker prepare record": _speaker_prepare_record,
+    "speaker prepare identified": lambda c: speaker_items.read_identified(
+        "acme",
+        "00000000-0000-0000-0000-000000000001",
+        ["docs"],
+        limit=21,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The person's code-host logins and the changes they authored, which decide the code
     # rows a person erasure strips and the decisions read back from them it purges.
     "speaker code logins": lambda c: speaker_code_rows.logins_of(
@@ -1654,6 +1696,28 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
+    "identity stream group retirement": lambda c: identity_groups.older_than(
+        "acme",
+        "acl-mirror",
+        "s1",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "identity stream over-cap presence": lambda c: identity_groups.holds_cap(
+        "acme",
+        "acl-mirror",
+        "s1",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "identity stream over-cap count": lambda c: identity_groups.over_cap_members(
+        "acme",
+        "acl-mirror",
+        "s1",
+        cap=2,
+        bound=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
     "withheld sources": _withheld_sources,
     # The tags that say whether an address a read holds is a withheld source's document.
@@ -2209,6 +2273,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         {"org": "acme"},
         mirrors=True,
         ch=c,  # type: ignore[arg-type]
+    ),
+    # A shadow's label sets decide which of its rows a read admits.
+    "label sets of a shadow": lambda c: _label_sets_read(),
+    # A labelled write stores its label set unless the shadow holds it live.
+    "label set of a labelled write": lambda c: label_sets.stored_set("acme", "c~derived", 1),
+    # A labelled write stores a removal entry again unless the summary holds it live.
+    "removal entries of a labelled write": lambda c: label_sets.removal_entries(
+        "acme", "c", [("e1", 0, "everyone")]
     ),
 }
 

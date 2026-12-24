@@ -362,6 +362,7 @@ async def _admitted(
         src.source_id,
         access,
         reader=reach.reader,
+        bound_s=source_access.membership_bound_s(src),
         bot=reach.bot,
         reads_as=src.reads_as,
     )

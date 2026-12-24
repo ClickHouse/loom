@@ -710,3 +710,41 @@ def test_a_hidden_person_field_is_refused_where_grouping_is_denied_and_masked_wh
     out = _query(fields=("assignee", "points"), group_by=[_col("assignee")])
     assert "['masked']" in reads.ran[-1][0] and out.rows == [["masked", 4]]
     assert world.counted == [("contact", "aggregate", 1)]
+
+
+def test_a_where_on_a_hidden_field_is_refused_before_a_denied_person_group_by(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a plan that compares a hidden field's values and groups by a person field
+    the namespace denies grouping on is judged for person grouping first: it would answer
+    the 422 and leave a `knowledge.person_grouping_refused` row for a plan refused for
+    another fault. The hidden field's 403 comes first, before the namespace's setting or
+    the count set is read."""
+    classed_world(
+        monkeypatch, [Declaration("eng", "component", "customer_id", "facet:tickets/component")]
+    )
+    asked: list[Any] = []
+
+    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
+        return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
+
+    async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
+        asked.append(namespaces)
+        return ("eng",)
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        rows.append((event_type, kw["namespace"]))
+        return ""
+
+    rows: list[tuple[str, str]] = []
+    monkeypatch.setattr(source_rules, "declared_facets", declared)
+    monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
+    monkeypatch.setattr(audit, "emit", emit)
+    with pytest.raises(AuthInsufficientError) as refused:
+        _query(
+            fields=("assignee", "component"),
+            group_by=[_col("assignee")],
+            where=[{**_col("component"), "op": "eq", "value": "ACME-7"}],
+        )
+    assert refused.value.extra == {"reason": "field_class_not_granted", "field": "component"}
+    assert (asked, rows, reads.queries, reads.ran) == ([], [], [], [])

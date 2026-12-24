@@ -1247,8 +1247,8 @@ way, under the resend's run and token, before it is served: the namespaces its f
 call's handler noted, which the stored answer keeps, each one that call was admitted on,
 and the one the call addressed, else those its items name. The record is one waited insert that every ClickHouse replica can read
 (`loom.run_reads`, or its Postgres twin under the Postgres authority). It is kept so a
-run's writes can be labelled with what the run read; no write is labelled from it yet
-(`ops.capabilities` answers `write_labels: "pending"`).
+run's writes are labelled with what the run read
+([labelling a write from its run](#labelling-a-write-from-its-run)).
 
 - **The run.** A request's reads go under the run its `X-Loom-Run-Id` header names, else
   under its MCP session's run, when that run belongs to the caller's run family: the
@@ -1354,16 +1354,18 @@ writer's run and what the write declares ([labels](../architecture/labels.md#com
   the writer's personal collection.
 
 What every reader of the target reaches anyway is dropped. A write whose label is then
-empty is stored and answers `label_checked: true`. No labelled write is stored yet: a
-write whose label names a namespace is refused 422 `label_too_wide` with `cause:
-unstored`, naming them. A bot's write that declares nothing after a run that read nothing
-is stored unchecked on `memory.set` (`label_checked: false`) and refused 422
-`derivation_required` on `memory.pin` and `knowledge.upsert`. A bot's write that declares
-`labels: []` after its run read another namespace is refused 422 `derivation_required` on
-every op. Until every live replica records runs' reads, and while an older release serves
-again, a bot's write that declares nothing after a run that read nothing is stored
-unchecked on every op. A record, grant or item that cannot be read refuses the write 503
-`derivation_pending`; retry after `Retry-After`.
+empty is stored and answers `label_checked: true`. A write whose label names a namespace
+is stored in the target's derived shadow, served only to a reader of every namespace it
+names, under the target's name; its answer lists them in `input_namespaces`
+([labels](../architecture/labels.md#storing-a-labelled-write)). A bot's write that
+declares nothing after a run that read nothing is stored unchecked on `memory.set`
+(`label_checked: false`) and refused 422 `derivation_required` on `memory.pin` and
+`knowledge.upsert`. A bot's write that declares `labels: []` after its run read another
+namespace is refused 422 `derivation_required` on every op. Until every live replica
+records runs' reads, and while an older release serves again, a bot's write that declares
+nothing after a run that read nothing is stored unchecked on every op. A record, grant or
+item that cannot be read refuses the write 503 `derivation_pending`; retry after
+`Retry-After`.
 
 ## What a run read
 

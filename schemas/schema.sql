@@ -2538,7 +2538,9 @@ CREATE TABLE IF NOT EXISTS loom.discussion_turns
         Float32,
         Int64)),
     `version` UInt64,
-    INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4
+    `person_keys` Array(String) DEFAULT [],
+    INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, revision)

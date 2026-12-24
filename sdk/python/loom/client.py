@@ -2691,6 +2691,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker.put", body, **options),
         )
 
+    async def source_worker_put_identities(
+        self, body: _ops.KnowledgeSourceWorkerPutIdentitiesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutIdentitiesOutput:
+        """`knowledge.source.worker.put_identities`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutIdentitiesOutput",
+            await self._agent.call("knowledge.source.worker.put_identities", body, **options),
+        )
+
     async def source_worker_renew(
         self, body: _ops.KnowledgeSourceWorkerRenewBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerRenewOutput:

@@ -227,19 +227,8 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     ),
     "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
     "idempotency": ("gap", "platform"),
-    "label_sets": (
-        "insert_once",
-        "no build writes a label yet (namespace_labels.capability answers pending), so no "
-        "writer inserts a set; an erasure only deletes. The verified clear will re-insert a "
-        "set's key to set `removed`: the change that writes labels reclassifies the table",
-    ),
-    "label_removals": (
-        "insert_once",
-        "no build writes a label yet (namespace_labels.capability answers pending), so no "
-        "writer inserts a removal; an erasure only deletes. The verified clear will re-insert "
-        "a removal's key with its count (`est_rows`) and `cleared`: the change that writes "
-        "labels reclassifies the table",
-    ),
+    "label_sets": ("builder", "test_record_write.py"),
+    "label_removals": ("builder", "test_record_write.py"),
     "learnings_queue": ("gap", "memory"),
     "llm_response_cache": ("gap", "platform"),
     "memory": ("builder", "test_rmt_write_is_typed.py"),

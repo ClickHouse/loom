@@ -18,7 +18,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "Agent.methods": {
     "call": [
@@ -126,7 +127,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -148,7 +150,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "clients": {
     "account": {
@@ -1628,6 +1631,10 @@
               "options"
             ],
             "source_worker_put": [
+              "body",
+              "options"
+            ],
+            "source_worker_put_identities": [
               "body",
               "options"
             ],

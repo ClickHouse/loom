@@ -160,7 +160,8 @@ async def get_by_key(
     Under the wildcard agent several agents may hold the key: a live served row
     (`active`, `conflicted`) answers before a retired, proposed, duplicate or deleted
     one, the newest first within each, so an op that names a key and no agent acts on
-    the row a read serves, not on a namesake a resolve retired after it.
+    the row a read serves, not on a namesake a resolve retired after it. The key is read
+    over the namespace and the shadow rows the request may read, picked in the same order.
 
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most
@@ -287,7 +288,10 @@ async def _get_by_key(
         identity_clause = (
             "AND agent = {agent:String} AND user_id = {uid:String} AND session_id = {sid:String}"
         )
-        order_clause = ""
+        # A key may hold a head under the namespace and one under a shadow it reads: one
+        # is picked as the wildcard read picks it, and as the Postgres authority does.
+        shadowed = label_scope.reads_shadows(label, [identity.namespace])
+        order_clause = f"ORDER BY {WILDCARD_KEY_ORDER}" if shadowed else ""
     identity_clause += scope_and(scope, params)
     # The sort key goes in PREWHERE, applied per
     # part before the FINAL merge, so only the granules that hold the key
@@ -1936,12 +1940,14 @@ def _keys_locate(
     if identity.session_id != "*" and not (wildcard_agent and identity.session_id == "-"):
         session_clause = "AND session_id = {sid:String}"
         params["sid"] = identity.session_id
-    # With any axis open, several identities may hold the same key: one row per
-    # key answers, picked as `get_by_key`'s wildcard read picks it
-    # (`WILDCARD_KEY_ORDER`), so memory.bulk_get answers each key as memory.get does.
+    # With any axis open, several identities may hold the same key, and a key may hold a
+    # head under the namespace and one under a shadow the request reads: one row per key
+    # answers, picked as `get_by_key` picks it (`WILDCARD_KEY_ORDER`), so memory.bulk_get
+    # answers each key as memory.get does.
     one_per_key = (
         f"ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
         if not (agent_clause and user_clause and session_clause)
+        or label_scope.reads_shadows(label, [identity.namespace])
         else ""
     )
     session_clause += scope_and(scope, params)

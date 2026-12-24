@@ -35,8 +35,8 @@ export {
 } from "./audience.js";
 export { auditReads, auditReadsPage } from "./audit-reads.js";
 export { canonicalJson } from "./canonical-json.js";
-export type { ProbeResult } from "./capabilities.js";
-export { Capabilities, capabilities, probe } from "./capabilities.js";
+export type { ProbeResult, WriteLabels } from "./capabilities.js";
+export { Capabilities, capabilities, probe, writeLabelsOf } from "./capabilities.js";
 export type {
   GroupClient,
   Groups,
