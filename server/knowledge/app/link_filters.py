@@ -32,7 +32,6 @@ from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import copy_freshness, item_links_read
-from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.item_links_read import Address, LinkScope, SeedRef
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_filter import SourceSelection
@@ -249,12 +248,8 @@ async def _not_linked(
     neither filter (`findings.resolve_records`)."""
     terms = item_links_read.authority_terms(scope, nl.authority)
     held = await copy_freshness.withheld(scope.org, candidates.namespaces)
-    # Only the copies of sources past the bound are left out. Stamps or withhold cards
-    # unread now may be read by a leg later, which then serves those documents: they stay
-    # candidates, as a native withhold's documents do, which only cost a link read more.
-    past_bound = Withheld(pairs=held.pairs)
     holding: set[Address] = set()
-    for rows in await _candidate_pages(scope.org, candidates, past_bound.sql):
+    for rows in await _candidate_pages(scope.org, candidates, held.past_bound_only().sql):
         holding |= await _holding(scope, rows, pairs, skip, terms, nl.direction)
         if len(holding) > limit:
             raise _past_nodes(

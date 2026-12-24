@@ -3,8 +3,8 @@
 A defect these fail on: a caller of `hides_address` without its document's tags, which
 serves a withheld native source's document; a caller that holds addresses alone and
 judges them itself rather than through `copy_freshness.kept`; and a module that builds its
-own answer from the fields, which misses a native withhold (`namespaces`, `sql` and
-`kept` are the questions a caller asks).
+own answer from the fields, which misses a native withhold (`namespaces`, `sql`, `kept`
+and `past_bound_only` are the questions a caller asks).
 """
 
 from __future__ import annotations
