@@ -1503,6 +1503,7 @@ export interface DecisionRow {
   check_flags?: CheckFlagOut[];
   memory_key: string;
   namespace?: string;
+  source_class?: string;
   memory_id?: string;
   content_sha256?: string;
   version?: number;
@@ -6567,6 +6568,7 @@ export interface QueueRow {
   memory_id: string;
   namespace: string;
   memory_key: string;
+  source_class?: string;
   sensitivity?: string;
   content_sha256: string;
   version: number;
@@ -7337,12 +7339,14 @@ export interface SpeakerQuotingDecision {
   frozen: boolean;
   frozen_by?: string;
   source_uri?: string;
+  source_class?: string;
 }
 
 export interface SpeakerNamingDecision {
   memory_id: string;
   namespace: string;
   outcome: string;
+  source_class?: string;
 }
 
 export interface SpeakerMatchedId {
@@ -14698,6 +14702,7 @@ export interface ProfilePreview {
 export interface PreviewItem {
   source_uri: string;
   title?: string;
+  source_class?: string;
   added?: PreviewLink[];
   changed?: PreviewLink[];
   removed?: PreviewLink[];
@@ -24670,6 +24675,7 @@ export interface QuestionAnswer {
   decision_key?: string;
   decision_namespace?: string;
   decision_record_id?: string;
+  source_class?: string;
 }
 
 export interface QuestionAnswerOutput {
@@ -24721,6 +24727,7 @@ export interface QuestionPrecedent {
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   namespace: string;
+  source_class?: string;
   scenario?: string;
   outcome?: string;
   similarity?: number;
@@ -26635,6 +26642,7 @@ export interface StewardshipAssignInput {
   agent?: string;
   steward?: string | null;
   review_every_days?: number | null;
+  dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -26669,6 +26677,7 @@ export interface StewardshipAssignOutput {
   audience?: string | null;
   changed: boolean;
   item?: StewardshipItem | null;
+  dry_run?: boolean;
 }
 
 export interface StewardshipGetInput {
@@ -29798,7 +29807,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "skill.usage", group: "skill", method: "usage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "audience": "audience"} },
   { name: "stewardship.get", group: "stewardship", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "stewardship.list", group: "stewardship", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "stewardship.review", group: "stewardship", method: "review", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

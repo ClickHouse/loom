@@ -1,19 +1,25 @@
 """stewardship.assign, with the list and get that read it back, over an in-memory
-table: who may be named a steward, what an assignment keeps and writes, and what it
-refuses. The statements themselves run on clickhouse-local at the end of the file and
-on a server in tests/integration/test_stewardship.py."""
+table: who may be named a steward, what an assignment keeps and writes, what it
+refuses, and what its dry run answers and leaves. The statements themselves run on
+clickhouse-local at the end of the file and on a server in
+tests/integration/test_stewardship.py."""
 
 from __future__ import annotations
 
+import functools
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
+import server.auth.bearer as bearer
+import server.transport._common as transport_common
 from server.core import pg
+from server.core.datetimes import as_aware_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -23,6 +29,7 @@ from server.memory.api.models_stewardship import (
     StewardshipListInput,
     StewardshipListOutput,
 )
+from server.memory.api.ops_stewardship import stewardship_assign
 from server.memory.app import stewardship as app
 from server.memory.domain import stewardship as rules
 from server.memory.store import pg_memory
@@ -31,11 +38,16 @@ from server.memory.store.reads import live_revisions
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.nesting_transports import wire
 from tests.unit.principals import acting_as, principal
 
 ORG, NS = "acme", "team"
 ANA, BO = "ana@example.com", "bo@example.com"
 SHA = "a" * 64
+# The time of the row: all that the item of a dry run and of the write after it differ in.
+STAMP = {"assigned_at"}
+# The store's insert, kept before a fixture puts the in-memory table in its place.
+INSERT_EVENT = store.insert_event
 
 
 class _World:
@@ -202,9 +214,9 @@ async def _assign(key: str = "glossary/sla", **fields: Any) -> StewardshipAssign
     )
 
 
-async def _get(key: str = "glossary/sla") -> StewardshipGetOutput:
+async def _get(key: str = "glossary/sla", target_kind: str = "memory") -> StewardshipGetOutput:
     return await app.handle_stewardship_get(
-        StewardshipGetInput(org=ORG, namespace=NS, target_kind="memory", target_key=key)
+        StewardshipGetInput(org=ORG, namespace=NS, target_kind=target_kind, target_key=key)
     )
 
 
@@ -232,6 +244,180 @@ async def test_assign_refusal_names_the_grant_to_make(world: _World) -> None:
         "nobody@example.com holds no writer or admin grant on team; "
         "grant one with grants.create, or name a group"
     )
+
+
+async def test_a_dry_run_answers_as_the_write_would_and_appends_no_row(world: _World) -> None:
+    """A dry run passes every check of the write, so a caller that previews an
+    assignment reads the write's own answer: the refusal a steward without a grant or a
+    missing memory gets, else `changed` and the item the row would leave. It appends
+    nothing either way."""
+    with pytest.raises(ValidationError) as refused:
+        await _assign(steward="nobody@example.com", review_every_days=90, dry_run=True)
+    assert refused.value.message == (
+        "nobody@example.com holds no writer or admin grant on team; "
+        "grant one with grants.create, or name a group"
+    )
+    with pytest.raises(NotFoundError):
+        await _assign("notes/absent", steward=ANA, review_every_days=90, dry_run=True)
+    judged = await _assign(steward=" Ana@Example.com ", review_every_days=90, dry_run=True)
+    assert world.rows == [] and not (await _get()).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+
+    written = await _assign(steward=ANA, review_every_days=90)
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    assert judged.item.model_dump(exclude=STAMP) == written.item.model_dump(exclude=STAMP)
+
+    # The stored assignment, sent again, would write nothing.
+    same = await _assign(steward=ANA, dry_run=True)
+    assert (same.changed, same.dry_run, same.item) == (False, True, written.item)
+    # A change is answered as it would read, and the stored row stays the newest.
+    ended = await _assign(review_every_days=0, dry_run=True)
+    assert ended.changed and ended.item is not None
+    assert (ended.item.review_every_days, ended.item.state) == (0, None)
+    assert world.assigns() == [("glossary/sla", ANA, 90)]
+    assert (await _get()).item == written.item
+
+
+async def test_a_dry_run_of_the_fallback_steward_answers_as_the_write_and_appends_no_row(
+    world: _World,
+) -> None:
+    """Fails when a dry run of the namespace's fallback steward appends a row, passes a
+    steward the write refuses, or answers another item than the write answers and the
+    get then reads back."""
+    with pytest.raises(ValidationError, match="the fallback steward is a person"):
+        await _assign("", target_kind="namespace", steward="group:platform", dry_run=True)
+    judged = await _assign("", target_kind="namespace", steward=f" {BO.title()} ", dry_run=True)
+    assert world.rows == [] and not (await _get("", "namespace")).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+    assert (judged.item.target_kind, judged.item.agent, judged.item.steward) == (
+        "namespace",
+        "-",
+        BO,
+    )
+
+    written = await _assign("", target_kind="namespace", steward=BO)
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    assert judged.item.model_dump(exclude=STAMP) == written.item.model_dump(exclude=STAMP)
+    assert (await _get("", "namespace")).item == written.item
+
+    # Another fallback is judged against the stored one, which stays the fallback.
+    other = await _assign("", target_kind="namespace", steward=ANA, dry_run=True)
+    assert other.changed and other.item is not None
+    assert (other.item.steward, other.item.responsible) == (ANA, ANA)
+    same = await _assign("", target_kind="namespace", steward=BO, dry_run=True)
+    assert (same.changed, same.dry_run, same.item) == (False, True, written.item)
+    assert (await _list()).fallback_steward == BO and len(world.rows) == 1
+
+
+async def test_a_dry_run_of_a_group_steward_answers_as_the_write_and_appends_no_row(
+    world: _World,
+) -> None:
+    """Fails when a dry run that names a group appends a row, passes a group the write
+    refuses, or answers another item than the write answers and the get then reads
+    back."""
+    world.groups["empty"] = []
+    for group in ("group:empty", "group:unknown"):
+        with pytest.raises(ValidationError, match="is not a live group with a member"):
+            await _assign(steward=group, review_every_days=90, dry_run=True)
+    judged = await _assign(steward="group:platform", review_every_days=90, dry_run=True)
+    assert world.rows == [] and not (await _get()).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+    assert (judged.item.steward, judged.item.problem) == ("group:platform", None)
+
+    written = await _assign(steward="group:platform", review_every_days=90)
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    assert judged.item.model_dump(exclude=STAMP) == written.item.model_dump(exclude=STAMP)
+    assert (await _get()).item == written.item
+
+    # A group that lost its members reads as a problem in the dry run of another field.
+    world.groups["platform"] = []
+    later = await _assign(review_every_days=60, dry_run=True)
+    assert later.changed and later.item is not None
+    assert (later.item.review_every_days, later.item.problem) == (60, "group_inactive")
+    assert world.assigns() == [("glossary/sla", "group:platform", 90)]
+
+
+def test_a_dry_run_over_http_is_audited_as_one_and_inserts_no_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run sent to `POST /v1/stewardship.assign` inserts into
+    `loom.stewardship_events`, or leaves an audit row that does not say `dry_run`: a
+    reader of the audit log would count an assignment that was never made. The write
+    after it inserts the one row its answer describes, and its audit row says so."""
+    table = RecordingCH()
+    audited: list[dict[str, Any]] = []
+
+    async def audit(**row: Any) -> None:
+        audited.append(row)
+
+    served = wire(monkeypatch, [stewardship_assign])
+    admin = principal("admin", org=ORG, namespaces=(NS,), subject=BO, service_account=False)
+    monkeypatch.setattr(bearer, "authenticate_token", AsyncMock(return_value=admin))
+    monkeypatch.setattr(transport_common, "emit_op_audit", audit)
+    monkeypatch.setattr(store, "insert_event", functools.partial(INSERT_EVENT, ch=table))
+    target = {"org": ORG, "namespace": NS, "target_kind": "memory", "target_key": "glossary/sla"}
+    assignment = {**target, "steward": ANA, "review_every_days": 90}
+
+    judged = served.post(stewardship_assign, {**assignment, "dry_run": True})
+    assert judged.status_code == 200, judged.text
+    assert (judged.json()["changed"], judged.json()["dry_run"]) == (True, True)
+    assert table.inserted(store.TABLE) == [] and table.calls == []
+    (row,) = audited
+    assert (row["op_name"], row["org"], row["namespace"], row["actor"]) == (
+        "stewardship.assign",
+        ORG,
+        NS,
+        BO,
+    )
+    subject = row["subject"]
+    assert subject["dry_run"] is True
+    # The target and the interval as sent; the steward by its length, as any text is.
+    assert (subject["target_kind"], subject["target_key"]) == ("memory", "glossary/sla")
+    assert (subject["review_every_days"], subject["steward"]["chars"]) == (90, len(ANA))
+
+    written = served.post(stewardship_assign, assignment)
+    assert written.status_code == 200, written.text
+    item = StewardshipAssignOutput.model_validate(written.json()).item
+    assert item is not None and written.json()["dry_run"] is False
+    (stored,) = table.inserted(store.TABLE)
+    assert stored == {
+        "org": ORG,
+        "namespace": NS,
+        "target_kind": "memory",
+        "target_key": "glossary/sla",
+        "agent": item.agent,
+        "at": stored["at"],
+        "event": "assign",
+        "steward": ANA,
+        "review_every_days": 90,
+        "actor": f"human:{BO}",
+    }
+    assert (item.steward, item.review_every_days, item.assigned_by) == (ANA, 90, f"human:{BO}")
+    assert item.assigned_at == as_aware_utc(stored["at"])
+    assert [r["subject"]["dry_run"] for r in audited] == [True, False]
+
+
+async def test_an_assign_whose_item_cannot_be_read_appends_no_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the write appends its row before it reads the item it answers: a read
+    that fails then leaves an assignment stored by a call that answered an error, and
+    no audit row says who made it."""
+
+    async def unread(*_: Any, **__: Any) -> StewardshipGetOutput:
+        raise OverloadedError("the item could not be read")
+
+    monkeypatch.setattr(app, "_read_target", unread)
+    with pytest.raises(OverloadedError, match="the item could not be read"):
+        await _assign(steward=ANA, review_every_days=90)
+    assert world.rows == []
+
+
+async def test_a_dry_run_is_refused_while_a_replica_predates_the_table(world: _World) -> None:
+    """The write answers a retryable 503 during the rollout, so its dry run does too."""
+    world.fleet = app.STEWARDSHIP_MIGRATION - 1
+    with pytest.raises(OverloadedError, match="not every replica records stewardship"):
+        await _assign(steward=ANA, review_every_days=90, dry_run=True)
 
 
 @pytest.mark.parametrize("subject", ["user:u1", "sa:ci-bot", "agent:planner", "everyone", "*"])

@@ -372,6 +372,7 @@ describe("the Schema checks tab", () => {
       ),
     ).toBeVisible();
     expect(screen.queryByRole("group", { name: "State" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open Documents" })).toBeNull();
     cleanup();
 
     // Checks exist and none is in the chosen state: the counts stay, with the way back.

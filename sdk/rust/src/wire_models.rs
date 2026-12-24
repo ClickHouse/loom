@@ -3570,6 +3570,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("dry_run", "dry_run"), ("audience", "audience")],
     ),
     (
+        "stewardship.assign",
+        &[("dry_run", "dry_run"), ("audience", "audience")],
+    ),
+    (
         "task.counts",
         &[("question_namespaces", ""), ("reply_offset", "")],
     ),
@@ -4202,7 +4206,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("skill.save", &[("audience", "audience")]),
     ("skill.usage", &[("reply_offset", "")]),
-    ("stewardship.assign", &[("audience", "audience")]),
     (
         "stewardship.get",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -20775,6 +20778,8 @@ pub struct DecisionRow {
     pub memory_key: String,
     #[serde(default = "default_decision_row_namespace")]
     pub namespace: String,
+    #[serde(default = "default_decision_row_source_class")]
+    pub source_class: String,
     #[serde(default = "default_decision_row_memory_id")]
     pub memory_id: String,
     #[serde(default = "default_decision_row_content_sha256")]
@@ -46206,6 +46211,8 @@ pub struct QueueRow {
     pub memory_id: String,
     pub namespace: String,
     pub memory_key: String,
+    #[serde(default = "default_queue_row_source_class")]
+    pub source_class: String,
     #[serde(default = "default_queue_row_sensitivity")]
     pub sensitivity: String,
     pub content_sha256: String,
@@ -48903,6 +48910,8 @@ pub struct SpeakerQuotingDecision {
     pub frozen_by: String,
     #[serde(default = "default_speaker_quoting_decision_source_uri")]
     pub source_uri: String,
+    #[serde(default = "default_speaker_quoting_decision_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48911,6 +48920,8 @@ pub struct SpeakerNamingDecision {
     pub memory_id: String,
     pub namespace: String,
     pub outcome: String,
+    #[serde(default = "default_speaker_naming_decision_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76764,6 +76775,8 @@ pub struct PreviewItem {
     pub source_uri: String,
     #[serde(default = "default_preview_item_title")]
     pub title: String,
+    #[serde(default = "default_preview_item_source_class")]
+    pub source_class: String,
     #[serde(default = "default_preview_item_added")]
     pub added: Vec<PreviewLink>,
     #[serde(default = "default_preview_item_changed")]
@@ -130621,6 +130634,8 @@ pub struct QuestionAnswer {
     pub decision_namespace: String,
     #[serde(default = "default_question_answer_decision_record_id")]
     pub decision_record_id: String,
+    #[serde(default = "default_question_answer_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130783,6 +130798,8 @@ pub struct QuestionPrecedent {
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
     pub namespace: String,
+    #[serde(default = "default_question_precedent_source_class")]
+    pub source_class: String,
     #[serde(default = "default_question_precedent_scenario")]
     pub scenario: String,
     #[serde(default = "default_question_precedent_outcome")]
@@ -141394,6 +141411,8 @@ pub struct StewardshipAssignOutput {
     pub changed: bool,
     #[serde(default = "default_stewardship_assign_output_item")]
     pub item: Option<StewardshipItem>,
+    #[serde(default = "default_stewardship_assign_output_dry_run")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141456,6 +141475,12 @@ pub struct StewardshipAssignInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -141471,6 +141496,7 @@ impl StewardshipAssignInput {
             agent: None,
             steward: None,
             review_every_days: None,
+            dry_run: None,
             include_per_item: None,
         }
     }
@@ -141512,6 +141538,10 @@ impl StewardshipAssignInput {
     }
     pub fn review_every_days_null(mut self) -> Self {
         self.review_every_days = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -153655,6 +153685,9 @@ fn default_decision_row_check_flags() -> Vec<CheckFlagOut> {
 fn default_decision_row_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_decision_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_row_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -157661,6 +157694,9 @@ fn default_queue_row_confirmation() -> Confirmation {
 fn default_queue_row_check_flags() -> Vec<CheckFlagOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_queue_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_queue_row_sensitivity() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -158227,6 +158263,12 @@ fn default_speaker_quoting_decision_frozen_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_speaker_quoting_decision_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_quoting_decision_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_naming_decision_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_speaker_preview_namespace_decisions_outside_scope() -> Integer {
@@ -163199,6 +163241,9 @@ fn default_knowledge_source_update_output_profile() -> Option<ProfileAnswer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_preview_item_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_item_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_preview_link_authority_rule() -> String {
@@ -169849,6 +169894,9 @@ fn default_question_answer_decision_namespace() -> String {
 fn default_question_answer_decision_record_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_question_answer_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_question_answer_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -169872,6 +169920,9 @@ fn default_question_precedent_confirmation() -> Option<Confirmation> {
 }
 fn default_question_precedent_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_question_precedent_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_question_precedent_scenario() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -171491,6 +171542,9 @@ fn default_stewardship_review_target_revision() -> Option<Integer> {
 }
 fn default_stewardship_assign_output_item() -> Option<StewardshipItem> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_assign_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_stewardship_get_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

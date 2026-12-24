@@ -8,7 +8,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
 import { REVIEWS_UNREAD_LINE } from "./DecisionTrust";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, SelectedMemory } from "./MemoryInspector";
 
 // The drawer's lifecycle actions write through the row's own identity, and each is
 // offered only to a role the server lets call it.
@@ -157,6 +157,23 @@ describe("MemoryInspector lifecycle actions", () => {
       });
     },
   );
+
+  it.each(["m-live", "m-reused"])("checks the selected memory ID when the same writer returns %s", async (memoryId) => {
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, memory_id: memoryId });
+    useStore.getState().inspect("coffee_pref", {
+      namespace: row.namespace,
+      agent: row.agent,
+      userId: row.user_id,
+      sessionId: row.session_id,
+      memoryId: "m-live",
+      exact: true,
+    });
+    const { unmount } = render(<SelectedMemory identity={identity} memoryKey="coffee_pref" />);
+    expect(await screen.findByText(memoryId === "m-live" ? "oat milk, no sugar" : /Memory not found/)).toBeVisible();
+    expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", expect.anything());
+    unmount();
+    useStore.getState().inspect(null);
+  });
 
   it("shows the selected row when the lookup returns its writer", async () => {
     vi.mocked(api.getMemory).mockResolvedValue(LIVE);

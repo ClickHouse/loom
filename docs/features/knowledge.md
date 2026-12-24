@@ -3064,10 +3064,11 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. Over MCP a copied document's facet
-values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
-answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
-pass ([facets](../guides/source-profiles.md#facets)).
+served text for a value read from the revision served, and the block and its author for
+a value read from a machine block. Over MCP a copied document's facet values, excerpts and
+block authors are fenced as its text is. A dry run lists each sampled item's facet changes
+and drops; `knowledge.source.list` answers each source's `facets_written`, `facets_dropped`
+and per-rule counts of its last pass ([facets](../guides/source-profiles.md#facets)).
 
 A profile's `blocks` read machine blocks, such as a bot's verdict in a fenced block or
 an HTML comment, as typed keys: the last valid block by an author the rule lists sets
@@ -6955,7 +6956,9 @@ read, so a derived link never names or goes through one you cannot. `links.relat
 names the rules to walk; unset walks the first 16 by name. A paged read carries the
 derived links on its first page, whole: a graph the reply budget cuts leaves out stored
 links instead. With `as_of`, the rules walk the links as they stood then, and a
-projected facet's values are the item's now. Nothing is stored: each read computes the
+projected facet's values are the item's now. Over MCP the projected values are fenced
+as data whatever the item's class, as an edge's attributes are, since the edge keeps no
+class of the item that holds them. Nothing is stored: each read computes the
 links again, so a changed or deleted link or item changes the next answer. A search's
 [link filters](#link-filters) read stored links alone, so one that names a rule matches
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
