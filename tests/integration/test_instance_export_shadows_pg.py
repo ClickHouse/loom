@@ -87,7 +87,8 @@ async def test_a_live_head_or_a_refusal_in_a_derived_shadow_refuses_the_export(
         r"namespace or a person are stored, hold rows a bundle of this release does not "
         r"carry: acme/notes \(memory\), "
         r"acme/old \(deletion refusal\), acme/team \(document, deletion refusal\), "
-        r"acme/user \(deletion refusal\)\. Export on a later release\.$"
+        r"acme/user \(deletion refusal\)\. Export the other namespaces, each named with "
+        r"--namespace, and leave these on the source\.$"
     )
     with pytest.raises(TransferRefused, match=match):
         await instance_export.refuse_labelled_shadows(

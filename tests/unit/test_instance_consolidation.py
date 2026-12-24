@@ -2010,7 +2010,8 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
         r"^the derived shadows of these namespaces, where writes whose label names a "
         r"namespace or a person are stored, hold rows a bundle of this release does not "
         r"carry: acme/notes \(memory\), "
-        r"acme/team \(document, deletion refusal\)\. Export on a later release\.$"
+        r"acme/team \(document, deletion refusal\)\. Export the other namespaces, each "
+        r"named with --namespace, and leave these on the source\.$"
     )
     with pytest.raises(TransferRefused, match=held):
         await export(client, orgs=["acme"], namespaces=None, out=out)
@@ -2024,7 +2025,10 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
     assert len(probes) == 6, sent
     assert all(sql.endswith(" LIMIT 1") for sql, _ in probes), probes
     assert all(s == {"use_query_condition_cache": 0} for _, s in probes), probes
-    alone = r": acme/notes \(memory\)\. Export on a later release\.$"
+    alone = (
+        r": acme/notes \(memory\)\. Export the other namespaces, each named with "
+        r"--namespace, and leave these on the source\.$"
+    )
     with pytest.raises(TransferRefused, match=alone):
         await export(client, orgs=["acme"], namespaces=["notes"], out=out)
     assert not out.exists()
@@ -2043,7 +2047,10 @@ async def test_a_shadow_an_erasure_emptied_refuses_while_it_holds_the_erasures_r
     rows = [_memory("notes", "plain"), _refusal("notes~derived", scope_kind)]
     client, _ = _shadow_export(monkeypatch, rows)
     out = tmp_path / "bundle"
-    held = r": acme/notes \(deletion refusal\)\. Export on a later release\.$"
+    held = (
+        r": acme/notes \(deletion refusal\)\. Export the other namespaces, each named "
+        r"with --namespace, and leave these on the source\.$"
+    )
     with pytest.raises(TransferRefused, match=held):
         await export(client, orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()

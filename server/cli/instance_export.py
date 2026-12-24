@@ -631,14 +631,11 @@ _SHADOW_PROBES = (
 
 
 async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]]) -> None:
-    """A namespace whose derived shadow holds a live memory or document, or a deletion
-    refusal, refuses the export, naming each such namespace and what its shadow holds. A
-    write whose label holds an entry, a namespace or a person, is stored in the shadow
-    (`labels.store_namespace`), which no registry row names, so the export, which reads each
-    namespace by name, would leave it behind, and the bundle carries no label to bring it
-    with. One row of each table is read per namespace,
-    from the memory authority: under Postgres its own tables, since ClickHouse may lag a
-    committed write."""
+    """Refuse when the derived shadow of a namespace in `content` holds a live memory or
+    document, or a deletion refusal, naming each such namespace and what its shadow holds.
+    A write whose label holds an entry is stored there (`labels.store_namespace`), which no
+    registry row names and no bundle carries. One row per table and namespace is read from
+    the memory authority: under Postgres its own tables, since ClickHouse may lag a commit."""
     held = []
     for org, names in content.items():
         for ns in names:
@@ -650,7 +647,8 @@ async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]])
         raise TransferRefused(
             "the derived shadows of these namespaces, where writes whose label names a "
             "namespace or a person are stored, hold rows a bundle of this release does not "
-            f"carry: {', '.join(held)}. Export on a later release."
+            f"carry: {', '.join(held)}. Export the other namespaces, each named with "
+            "--namespace, and leave these on the source."
         )
 
 
