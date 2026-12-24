@@ -142,8 +142,8 @@ def test_package_object_members() -> None:
 
 def test_root_script_scope_is_dotted() -> None:
     pf = parse_scala("report.sc", b"def run() = 1\n")
-    assert [s.qualified_name for s in pf.symbols] == ["root.report::run"]
-    assert qualified_name_class("root.report::run") == SCRIPT
+    assert [s.qualified_name for s in pf.symbols] == ["/.report::run"]
+    assert qualified_name_class("/.report::run") == SCRIPT
 
 
 def test_same_file_new_binds_the_class_at_1() -> None:

@@ -4146,6 +4146,13 @@
           "type": "integer",
           "description": "Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting."
         },
+        "knowledge_change_alias_commits_max": {
+          "default": 50,
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`."
+        },
         "knowledge_chunk_terms_behind_interval_seconds": {
           "default": 10,
           "maximum": 60,
@@ -4945,6 +4952,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
+        },
+        "knowledge_source_linear_comment_reconcile_days": {
+          "default": 7,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days between whole comment listings of a tracker team: a comment deleted upstream with no other change to its issue leaves the issue's copy within this many days."
         },
         "knowledge_source_max_documents": {
           "default": 500000,
@@ -8314,7 +8328,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for each lock it takes (its namespace's, its org's rows) before it leaves the head to a later read."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
         },
         "pg_content_key_retire_interval_s": {
           "default": 86400,

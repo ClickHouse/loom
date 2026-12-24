@@ -196,13 +196,16 @@ class MemorySchemaClient:
         description: str = "",
         status: str = "active",
         created_by: str = "",
+        link: Mapping[str, Any] | None = None,
         namespace: str | None = None,
     ) -> dict[str, Any]:
         """Register (or re-register) schema `name`. Each field is
         `{"name", "type": string|number|integer|boolean, "required",
         "identity", "enum_values", "pattern", "min_length", "max_length",
         "min_value", "max_value", "description"}`; identity fields derive a
-        record's key when the writer names none. Returns `schema_id`,
+        record's key when the writer names none. `link`
+        (`{"relation", "address_field", "title_field"}`) makes each record a
+        lead link from the item its address field names. Returns `schema_id`,
         `name`, `field_count`, `status`."""
         body: dict[str, Any] = self._scope(namespace)
         body.update(
@@ -214,6 +217,8 @@ class MemorySchemaClient:
                 "status": status,
             }
         )
+        if link is not None:
+            body["link"] = dict(link)
         return await self._agent.transport.post("/v1/memory_schema.register", body)
 
     async def list(

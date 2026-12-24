@@ -2615,6 +2615,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `fold` | `dict[str, Any]` | Supersession is a field-level fold, not a whole-record replace: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]} against the record this write superseded; empty when there was none. |
 | `superseded_record_id` | `str` | The key's previously active record, now `superseded`; empty when there was none. |
 | `conflicts` | `int` | Field disagreements with the superseded record written to the conflicts table. |
+| `finding` | `FindingLink \| None` | The lead link the record asserts when its schema declares `link`; left out otherwise, and when a later write of the key stored its record first, which links the key. |
 
 ## `memory.redact`
 

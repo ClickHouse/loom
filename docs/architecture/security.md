@@ -1197,7 +1197,9 @@ the second path above: it reads the consent, admits its person, an org admin who
 reaches a namespace the consent names, or an admin of one of those namespaces
 (`authz.row_reach`), and answers anyone else as for an unknown id. None of the three notes
 a row's namespace, so a call of one is filed under no namespace and judged by no
-namespace's history rules.
+namespace's history rules. None of the three keeps a stored answer, so a repeat of a
+keyed call is decided again: `delegation.list` is read-only, and `credentials.list` and
+`delegation.revoke` declare `replays=False`.
 
 The first-write registration of a namespace follows the transport's namespace check: the
 transport registers the namespace it authorized, so an op that skips the check registers
@@ -3297,11 +3299,14 @@ The reasons, and what bounds the read:
   the job. A program started there has no network, the listed directory read-only, and
   the job's writable directory: none for `ls-remote`, the clone's target, or the
   mirror for a fetch. The sandbox protects nothing past that directory. The server's
-  git reads a mirror outside any job, as a plain process, so a program that ran once
-  inside a clone or a fetch could leave configuration or a hook in the mirror that
-  runs outside it. That holds for every mirror, a network remote's included. What
-  keeps a checkout's config from running a program inside the job is git: the host's
-  git must be a release whose `upload-pack` fetches no object the repository lacks
+  git reads a mirror outside any job, as a plain process. For both a job and a
+  mirror read, Loom sets the hooks directory to the null device, turns off the file
+  system monitor and signature display, and overrides the signature programs,
+  alternate refs command and SSH command. The sandbox supplies its own SSH relay.
+  Local `upload-pack` receives the same settings on its command line. History and
+  diff reads use Git's own diff and the stored bytes, even where attributes select
+  a diff driver. Other local settings still apply. The host's git must be a release
+  whose `upload-pack` fetches no object the repository lacks
   from a promisor remote. Each such job also carries `GIT_NO_LAZY_FETCH=1`, which asks
   the same of a git that knows the variable. Loom checks the host's git for neither.
   So list only directories whose checkouts the account that runs the server would run

@@ -6,15 +6,17 @@ and `server.knowledge.domain.kinds` gathers them.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Literal
 
-from server.core.datetimes import parse_iso_aware
+from server.core.datetimes import parse_iso_aware, utc_now
+from server.core.hashing import sha256_text
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
+from server.knowledge.domain.item_links import Contribution, DeriveInput
 from server.knowledge.domain.source_contract import WORDS, Terms, Word
 from server.knowledge.domain.source_profile import SourceProfile
 
@@ -66,6 +68,8 @@ class OptionSpec:
     gate: int = 0
     # The stored value as a source's entry answers it.
     answer: Callable[[Any], Any] = _same
+    # Whether a source of these items takes it; None for a source of any items.
+    for_items: Callable[[Sequence[Mapping[str, Any]]], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +115,17 @@ class KindSpec:
     # The profile rules the kind ships, which a derive applies under each source's own
     # (`source_profile.with_defaults`); None for a kind that ships none.
     default_profile: SourceProfile | None = None
+    # What a derive asserts of one of the kind's items past its profile's rules: the links
+    # and aliases that take code rather than data, the derive built for a source's profile
+    # with the kind's defaults applied. It is built on the event loop before a wave's
+    # contributors run, since they read only their input: what the derive reads past it,
+    # a setting or a compiled pattern, is read when it is built. None for a kind with none.
+    derive_extra: Callable[[SourceProfile], Callable[[DeriveInput], Contribution]] | None = None
+    # The migration every live replica runs before a derive applies the field rules,
+    # trust entries, extractors and container rule of `default_profile` and runs
+    # `derive_extra` (`machines.fleet_at`): two builds that derive one item under other
+    # rules would each undo the other's links. 0 for none.
+    links_gate: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,8 +149,9 @@ class NativeDocument:
     turn_map: TurnMap | None
     access: AccessList | None  # None: shown to the whole namespace
     counts: Mapping[str, int]  # what the composition left out, by reason
-    # The upstream's own facts of the item its write stores, each under a `source_` key.
-    metadata: Mapping[str, str] = field(default_factory=dict)
+    # The upstream's own facts of the item its write stores, each under a `source_` key: a
+    # text, a count, or a list of texts stored as a JSON array.
+    metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
 def capabilities(**held: Support) -> Mapping[Word, Support]:
@@ -168,11 +184,39 @@ def answer_attested(stored: Any) -> bool | None:
     return True if isinstance(stored, Mapping) and stored.get("at") else None
 
 
+def attestation_parser(statement: str) -> Callable[[Any], dict[str, str]]:
+    """The parse of a person's attestation of `statement`: true is stored as when it was
+    given and the statement's SHA-256, so a later change of the words is told apart;
+    ValueError for any other value."""
+
+    def parse(value: Any) -> dict[str, str]:
+        if value is not True:
+            raise ValueError
+        return {"at": utc_now().isoformat(), "sha256": sha256_text(statement)}
+
+    return parse
+
+
 def parse_bool(value: Any) -> bool:
     """An option's boolean as sent; ValueError for any other value."""
     if type(value) is not bool:
         raise ValueError
     return value
+
+
+# Who reads the copies of a source's private containers (a chat source's channels, a
+# tracker source's teams): each container's current members, or every reader of the
+# namespace.
+PRIVATE_ACCESS = ("members", "namespace")
+
+
+def parse_private_access(value: Any) -> dict[str, str]:
+    """`{"access": "members" | "namespace"}` as sent; ValueError for any other value."""
+    if not isinstance(value, Mapping) or set(value) != {"access"}:
+        raise ValueError
+    if value["access"] not in PRIVATE_ACCESS:
+        raise ValueError
+    return {"access": str(value["access"])}
 
 
 # Whether a source's documents are tagged `author:<name>`: every native kind takes it,
@@ -188,12 +232,15 @@ __all__ = [
     "KindSpec",
     "NativeDocument",
     "OptionSpec",
+    "PRIVATE_ACCESS",
     "Stage",
     "Status",
     "Support",
     "answer_attested",
+    "attestation_parser",
     "by_item_id",
     "capabilities",
     "last_complete",
     "parse_bool",
+    "parse_private_access",
 ]

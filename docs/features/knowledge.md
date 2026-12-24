@@ -309,7 +309,8 @@ operation.
   the turns of a map written before author kinds were kept, answer an empty string. The
   links its namespace's rules derive come with `links.derived`
   (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
-  the field), not in the dashboard yet ([derived links](#derived-links)).
+  the field), and in the dashboard, Library → a document → **Links** → **Include
+  derived** ([derived links](#derived-links)).
 - `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
   in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
   `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through
@@ -375,7 +376,12 @@ operation.
   are chosen in the dashboard's **Private channels** section, shown where the deployment
   allows them and the namespace is restricted, or with
   `loom knowledge source add --private-channels members|namespace [--audience-attested]`
-  ([private channels](../guides/slack-channels.md#private-channels)).
+  ([private channels](../guides/slack-channels.md#private-channels)). A tracker source's
+  private teams are chosen in the dashboard's **Private teams** choice, whose members
+  option is shown where the deployment offers it, or with the `private_teams` kind
+  option, and the attestation that namespace access needs with
+  `loom knowledge source add --private-teams-attested`
+  ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
   **Held values…** in a mirrored source's row menu) lists each held value masked and
@@ -473,7 +479,16 @@ operation.
   the items or the installation, and a pull request once an ignore list leaves it out,
   its item no longer sets `pulls` or its repository leaves; an issue or pull request a
   failing or rate-limited read left out stays
-  ([a GitHub source](../architecture/document-sources.md#a-github-source)).
+  ([a GitHub source](../architecture/document-sources.md#a-github-source)). Its items
+  link without a profile: a pull request, open or merged, to the issues it closes and
+  an issue to those pull requests, under one strong `fixes` link, an issue closed as a
+  duplicate to the item kept (`duplicate_of`), and an item to each commit it names by
+  its full hash, which reaches the pull request holding that commit, since each pull
+  request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
+  of it. Backport rules in its profile link a pull request to the original it carries
+  (`backport_of`): Library → Sources → the source's details → **Content** → **Link
+  profile** → **Backport rules**. An issue's links follow its facts at its next change
+  ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
   with `--credential-file <file>`, or `--item workspace` for every team the key sees;
@@ -2158,16 +2173,16 @@ the admin's tags, descriptions and tags of single items, an authority grade, and
 questions the source answers, which Loom runs to check the card still holds
 ([card examples](#card-examples-and-field-checks)).
 
-| Field               | Bound                                                     | Clearing                 |
-| ------------------- | --------------------------------------------------------- | ------------------------ |
-| `description`       | 500 characters                                            | `''` clears it           |
-| `tags`              | 8 tags, each `<prefix>:<value>`                           | `[]` clears them         |
-| `item_descriptions` | 300 characters each, by item key such as `channel:<id>`   | `''` removes one item's  |
-| `item_tags`         | 8 tags each, by item key; only `channel:` items take tags | `[]` removes one item's  |
-| `authority`         | `primary`, `authoritative`, `corroborating` or `unrated`  | `unrated` is the default |
-| `examples`          | 5 examples, each a question with its tags and fields      | `[]` clears them         |
-| `archived_on`       | a date ([archived sources](#archived-sources))            | `''` clears it           |
-| `preferred_sources` | 8 sources, each `name` or `namespace/name`                | `[]` clears them         |
+| Field               | Bound                                                                 | Clearing                 |
+| ------------------- | --------------------------------------------------------------------- | ------------------------ |
+| `description`       | 500 characters                                                        | `''` clears it           |
+| `tags`              | 8 tags, each `<prefix>:<value>`                                       | `[]` clears them         |
+| `item_descriptions` | 300 characters each, by item key such as `channel:<id>`               | `''` removes one item's  |
+| `item_tags`         | 8 tags each, by item key; only `channel:` and `team:` items take tags | `[]` removes one item's  |
+| `authority`         | `primary`, `authoritative`, `corroborating` or `unrated`              | `unrated` is the default |
+| `examples`          | 5 examples, each a question with its tags and fields                  | `[]` clears them         |
+| `archived_on`       | a date ([archived sources](#archived-sources))                        | `''` clears it           |
+| `preferred_sources` | 8 sources, each `name` or `namespace/name`                            | `[]` clears them         |
 
 A card holds at most 2,100 item descriptions and 2,100 tagged items. An item key is
 `<type>:<id>`: the type 1-31 of `a-z`, `0-9`, `_` and `-`, starting with a letter, and an
@@ -2383,8 +2398,11 @@ show. An agent reads that call on the card as data, and the probe checks it:
   value, and nothing is stored. So does a `knowledge.get` of the address of a card the
   probe's reader is shown, or an item of the card's namespace at one, beside a field a
   card refuses ([catalogue hits](#catalogue-hits)): the update looks that card up as the
-  probe's reader, under the namespace's sources lease. Every string of the arguments, at
-  most 300 characters, takes the lint's refusing rules, as the question does.
+  probe's reader, under the namespace's sources lease. A look-up that cannot tell whether
+  that reader is shown the card, as when the reach of a composite card's namespace cannot
+  be verified, answers 503 `BACKEND_UNAVAILABLE` with `reason` `card_shown_unverified`,
+  and nothing is stored: resend the update. Every string of the arguments, at most 300
+  characters, takes the lint's refusing rules, as the question does.
 - `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;
   `from_source` (default true), to count only hits from this source; and `contains`, at
   most 200 characters that one counted hit must hold, in any case. The hits of a
@@ -2798,8 +2816,16 @@ placeholders, against the input of the op it runs. With `dry_run` it answers eac
 check, the waves, the digest and the card lint's findings on the texts the card shows,
 and stores nothing. A field a column fills is checked only when the composite runs, where
 its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
-whether the caller reads a part's namespace. From the command line, with the declaration
-in a file:
+whether the caller reads a part's namespace. A request key the op's input has no field
+for is an error at `request.<key>`, since a call of the op would run without it: a stored
+request holds no key its op drops. That includes the keys a transport reads off a call
+itself, such as `consumer` and `traffic_class`: a part runs through no transport, so
+nothing would read them. When the keys cannot all be listed (an empty name, one that is not
+valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
+them. An error under a key inside a request field, such as an unknown key of `links`,
+follows the same rule: a key that cannot be listed ends the error's place at its parent,
+`request.links`, and the message says a key's name is not shown. From the command line,
+with the declaration in a file:
 
 ```bash
 loom call knowledge.composite.set --data @composite.json dry_run=true
@@ -2993,9 +3019,10 @@ or entities (`links`, field rules), whether the absolute URLs in their prose are
 `references` links (`link_edges`, on by default), whether a field rule may name people
 (`person_edges`, off by default), which reference rules read each item's title and body
 for references and mentions (`extractors`, Loom's shipped rules by id or rules of your
-own, with `container` reading an item's own container from its address), and which
+own, with `container` reading an item's own container from its address), which
 origins make a link strong (`trust`; a field rule's link of a relation whose authority
-class is `strong` is strong too, and any other link is a lead). Each item's links are
+class is `strong` is strong too, and any other link is a lead), and, for a `github`
+source, which pull requests carry another to an older line (`backports`). Each item's links are
 derived from its stored copy, and `knowledge.get` and a search's `expand.links` read
 them. An extractor's `key` output writes no link: the sync's write of an item gives the
 chunks that hold each match the exact key `<kind>:<value>`
@@ -3039,10 +3066,11 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. Over MCP a copied document's facet
-values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
-answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
-pass ([facets](../guides/source-profiles.md#facets)).
+served text for a value read from the revision served, and the block and its author for
+a value read from a machine block. Over MCP a copied document's facet values, excerpts and
+block authors are fenced as its text is. A dry run lists each sampled item's facet changes
+and drops; `knowledge.source.list` answers each source's `facets_written`, `facets_dropped`
+and per-rule counts of its last pass ([facets](../guides/source-profiles.md#facets)).
 
 A profile's `blocks` read machine blocks, such as a bot's verdict in a fenced block or
 an HTML comment, as typed keys: the last valid block by an author the rule lists sets
@@ -5078,18 +5106,49 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   its turns, with `team:`, `project:`, `state:`, `label:` and `priority:` tags. A person
   is keyed by the tracker's user id, so speaker erasure finds their comments. An issue
   moved between the source's teams keeps its copy; one moved into a private team the
-  key's account sees is removed by the next sync, and one moved into a team the key
-  cannot open, or deleted, by the next full sync, which finds it no longer there; a
-  trashed one, or one moved to a public team the source does not read, is retired at the
-  next full listing; an archived one stays.
-- **Private teams.** A team that is not public is withheld: its issues are not read, and
-  what was read through it while it was public is removed, a held copy once the hold is
-  released: its issues, and the projects, updates, documents and customer requests no
-  public team of the source reaches. A team that drops out of what the key's account
-  sees, and none of whose issues the key can open any more, is taken as private too:
-  that is how a team made private to accounts the key's is not among looks.
-  The source's details list each team with its status; a private team is shown to a
-  platform admin, and by its name and withheld count to a namespace admin.
+  source does not read is removed by the next sync when the key's account sees that
+  team, and by the next full sync when the key cannot open it or the issue was deleted;
+  one moved to a public team the source does not read is retired at the next full
+  listing. A trashed or archived issue follows **Archived and trashed issues** below.
+- **Private teams.** By default a team that is not public is withheld: its issues are
+  not read, and what was read through it while it was public is removed, a held copy
+  once the hold is released: its issues, and the projects, updates, documents and
+  customer requests no public team of the source reaches. A team that drops out of what
+  the key's account sees, and none of whose issues the key can open any more, is taken
+  as private too: that is how a team made private to accounts the key's is not among
+  looks. To read private teams, choose at add who reads their issues: in the dashboard,
+  Add a source's **Private teams** choice (**Members of each private team**, shown where
+  the deployment runs sign-in and mirrored sources, or **Every reader of the namespace**,
+  with the attestation to tick), or with the CLI:
+
+  ```bash
+  # Each private team's issues for that team's members (needs sign-in and mirrored sources).
+  loom knowledge source add --namespace eng --name tracker --kind linear \
+    --item team:ENG --item team:SEC --kind-option 'private_teams:={"access": "members"}' \
+    --credential-file key.txt
+  # Every reader of the namespace; the person adding it attests that they may.
+  loom knowledge source add --namespace eng --name tracker --kind linear --item team:SEC \
+    --kind-option 'private_teams:={"access": "namespace"}' --private-teams-attested \
+    --credential-file key.txt
+  ```
+
+  With members access, each private team's issues admit the members the last sync read,
+  and a team with more members than `knowledge_source_acl_max_entries`, or whose members
+  could not be read, admits nobody (`acl_state`). The choice is fixed: to withdraw an
+  attestation or change who reads private teams, remove the source and add a new one.
+  Edit items shows the choice without a control to change it. The source's details list
+  each team with its status, a private team with a lock: in full, with how its members
+  were read, to its members and to a platform admin, by its name and state to a
+  namespace admin.
+
+- **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
+  back if it is restored. An archived issue stays by default; `"archived": "retire"`
+  removes archived issues too, and can be set on update: in the dashboard, the
+  **Archived issues** choice of Add a source and Edit items, or
+  `loom knowledge source update --namespace eng --name tracker --kind-option archived=retire`.
+- **Deleted comments.** A deleted comment leaves its issue's copy at the next comment
+  reconcile, every `knowledge_source_linear_comment_reconcile_days` (7) per team; a team
+  too large for one sync resumes its reconcile where the last sync stopped.
 - **Syncs.** Each turn reads what changed, newest first, and a cut turn resumes where it
   stopped; a full sync lists every id and retires what is gone. During a rolling upgrade,
   an `add` or `update` with team or workspace items answers 503 `OVERLOADED`
@@ -6781,14 +6840,15 @@ or `lead` for records it ties between), `outcome` (`exact`, `verified`, `tied`,
 `suggested` or `unresolved`) and the `rule` that picked one record when one did
 ([entity suggestions](entity-graph.md#entity-suggestions)). Each node names its
 `address` (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind
-of source that wrote it, `document`, or an entity's kind), `namespace`, `source_class`
-(where its text came from, as a document read names it; left out for an entity) and
-`state`: `live`; `revised` when a link that found it names an older revision of it;
-`gone` when it is deleted; or `unresolved` for an entity that resolves to no record, or
-only to leads. A node whose item moved names the address the link holds in
-`moved_from`. An address is one node: when the links to one address find items in
-different namespaces, all of them name the first live item a link finds in key order
-(below), else the first deleted one.
+of source that wrote it, `document`, an entity's kind, or `record` for an agent's finding,
+read with `memory.record.query`: [findings as links](memory/writing.md#findings-as-links)),
+`namespace`, `source_class` (where its text came from, as a document read names it; left
+out for an entity) and `state`: `live`; `revised` when a link that found it names an
+older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
+resolves to no record, or only to leads. A node whose item moved names the address the
+link holds in `moved_from`. An address is one node: when the links to one address find
+items in different namespaces, all of them name the first live item a link finds in key
+order (below), else the first deleted one.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -6904,13 +6964,17 @@ read, so a derived link never names or goes through one you cannot. `links.relat
 names the rules to walk; unset walks the first 16 by name. A paged read carries the
 derived links on its first page, whole: a graph the reply budget cuts leaves out stored
 links instead. With `as_of`, the rules walk the links as they stood then, and a
-projected facet's values are the item's now. Nothing is stored: each read computes the
+projected facet's values are the item's now. Over MCP the projected values are fenced
+as data whatever the item's class, as an edge's attributes are, since the edge keeps no
+class of the item that holds them. Nothing is stored: each read computes the
 links again, so a changed or deleted link or item changes the next answer. A search's
 [link filters](#link-filters) read stored links alone, so one that names a rule matches
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
 none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or
 `hub` (a bound stopped it), `rules_capped`, `rule_unreadable` or `rule_too_long` (its
-path is longer than the limit allows now). How rules are checked and walked:
+path is longer than the limit allows now). The dashboard's document view lists the
+derived links and these warnings under **Include derived** in its **Links** section
+([the Documents page](dashboard.md#documents)). How rules are checked and walked:
 [derived rules](../architecture/links.md#derived-rules).
 
 ### Expanding hits with links
@@ -8215,8 +8279,9 @@ identifier read and a text read, and four under the
 [Postgres authority](../architecture/storage-authority.md), where each read also reads
 the namespace's document heads. The text read is the one `knowledge.get` uses: under the
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
-confirms that with one more read and removes the head, as it does for every caller.
-Beyond that, a call leaves only its ledger row and the audit rows above. It leaves no
+confirms that with one more read and leaves the document out of its answer, as it does
+for every caller; it writes nothing to Postgres. A call leaves only its ledger row and
+the audit rows above. It leaves no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
 part of the document.
 
@@ -9884,8 +9949,9 @@ closed, and links to the report. It takes the writer role on the namespace that 
 item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
 A search on the dashboard's Recall page that abstained or found nothing offers **Report
-missing knowledge…**, which files a report with no target that names the search, and an
-answered search of the Documents page's **Find a passage** offers it too.
+missing knowledge…**, unless your private notes are its only rows. The button files a report
+with no target that names the search. An answered search of the Documents page's **Find a
+passage** offers it too.
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter

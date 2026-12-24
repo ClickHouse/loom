@@ -5,6 +5,7 @@ import {
   catalogPages,
   codeReposFixture,
   COMPOSITE_FILE,
+  DERIVED_LINKS,
   HEALTH_WARNING,
   installApi,
   installComposites,
@@ -831,6 +832,21 @@ test.describe("open overlays", () => {
       expect(sent.at(-1)).toEqual({ depth: 2, authority: "all" });
       expect(await violations(page)).toEqual([]);
     });
+
+    test(`the document view's Links section with derived links at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      const sent = await routeDocumentLinks(page, { derivedLinks: DERIVED_LINKS });
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await expect(dialog.getByRole("region", { name: "Directly linked" })).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "Include derived" }).click();
+      await expect(dialog.getByRole("region", { name: "Derived", exact: true }).getByRole("listitem")).toHaveCount(2);
+      expect(sent.at(-1)).toEqual({ derived: true });
+      expect(await violations(page)).toEqual([]);
+    });
   }
 
   test("the Library's collections, a collection's menu, Share and the New collection dialog", async ({ page }) => {
@@ -1210,7 +1226,7 @@ for (const width of [1400, 375]) {
       await page.getByRole("button", { name: "design-docs", exact: true }).click();
       await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
       const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
-      await expect(card.getByLabel("Description")).toHaveValue("Design notes.");
+      await expect(card.getByLabel("Description", { exact: true })).toHaveValue("Design notes.");
       expect(await violations(page)).toEqual([]);
     });
 

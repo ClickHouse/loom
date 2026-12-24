@@ -216,9 +216,16 @@ async def writer_heads(
     scope or is one the request's label scope leaves out (`label_scope.admits`) is
     absent, so it reads as headless: that row is never served, since its id would tell
     of it."""
-    found = await held_writer_heads(org, namespace, recs)
+    return await admitted_heads(org, namespace, await held_writer_heads(org, namespace, recs))
+
+
+async def admitted_heads(
+    org: str, namespace: str, found: Mapping[str, MemoryRow]
+) -> dict[str, MemoryRow]:
+    """The rows of `found` (`held_writer_heads`, `in_read_scope`) the request's label scope
+    admits (`label_scope.admits`)."""
     if not found:
-        return found
+        return dict(found)
     label = await label_scope.scope(org, [namespace])
     return {key: row for key, row in found.items() if label_scope.admits(row, label)}
 
@@ -229,12 +236,26 @@ async def held_writer_heads(
     """`writer_heads` for a record write, which decides on the writer's row whatever the
     caller may see: a row the label scope leaves out still answers, so a write never
     retypes or rewrites it blind. A row outside the read scope is absent."""
-    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
     scope = request_scope()
-    found = await memory_rows_by_identity_keys(
-        [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
-    )
+    in_scope = {k: r for k, r in recs.items() if row_in_read_scope(scope, *r["_identity"][1:])}
+    return await writer_rows(org, namespace, in_scope)
+
+
+async def writer_rows(
+    org: str, namespace: str, recs: Mapping[str, Mapping[str, Any]]
+) -> dict[str, MemoryRow]:
+    """The live row of each record's writer (`rec["_identity"]`), by memory key, in one
+    read, whatever the caller may see: what a read of the records takes their class from
+    (`_decision_rows`), never a row it serves (`in_read_scope`)."""
+    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
+    found = await memory_rows_by_identity_keys(list(idents.values()))
     return {key: found[i] for key, i in idents.items() if i in found}
+
+
+def in_read_scope(found: Mapping[str, MemoryRow]) -> dict[str, MemoryRow]:
+    """The rows of `found` the request's read scope holds (`row_in_read_scope`)."""
+    scope = request_scope()
+    return {k: r for k, r in found.items() if row_in_read_scope(scope, r.user_id, r.session_id)}
 
 
 async def checked_text(

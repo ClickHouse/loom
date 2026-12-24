@@ -118,6 +118,18 @@ class ValidationError(LoomServerError):
     written. `delegation.revoke` answers it with `reason` `use_admin_consent_revoke` to an
     org admin who names a group consent that does not hold them:
     `delegation.admin_consent.revoke` ends it.
+    `memory_schema.register` and `.propose` answer it with `reason` `invalid_link` and the
+    `field` at fault for a `link` whose address field is no string identity field, whose
+    title field is no other string field, or that a built-in record kind's schema
+    declares, or with the relation's refusal (`relation_unknown`, `relation_retired`,
+    `endpoint_type`, `derived_relation`, `attribute_missing` for a relation that requires
+    an attribute) at `link.relation`; nothing was written.
+    `memory.record.write` answers it with `reason` `invalid_address` for a record of a
+    schema that declares a `link` whose address field holds no item address or whose key
+    makes an address over 2,048 characters, or with the relation's refusal, and nothing
+    was written. `knowledge.links.confirm` answers it with `reason` `not_a_finding` for a
+    record whose schema declares no link or that names no item, or with the relation's
+    refusal; nothing was confirmed.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description or a text of an example
     that instructs agents, names an operation or a `loom_` word, links to another origin
@@ -150,10 +162,13 @@ class ValidationError(LoomServerError):
     has, `profile_key_kind` for a key output's kind longer than 32 characters and
     `profile_key_kind_reserved` for one that names a source kind, `pattern_invalid`,
     `pattern_too_large` or `template_field` for a rule that does not compile,
-    `container_invalid` for a container rule that names no container field, and
-    `extractor_version_reused` for an extractor id and version given to another rule; an
-    update answers `profile_alone` for `profile` sent beside another change than its
-    `dry_run`; nothing was written.
+    `container_invalid` for a container rule that names no container field,
+    `extractor_version_reused` for an extractor id and version given to another rule, and
+    for its backport rules `backports_kind` on a source of another kind than `github` and
+    `backport_rule_invalid` for a rule a derive would not run as written, its `field`
+    naming the rule and its part, such as `profile.backports[2].title`; an update
+    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
+    nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -412,11 +427,13 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeUnknownError(ValidationError):
-    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the
-    call names no session to keep it for (the `X-Loom-Lineage` header, `session_id` or the
-    `X-Loom-Conversation-Id` header) nor, for `branch`, a branch and its repository; or it
-    has the tag `scope:branch` and the call names no branch. Nothing was written. Send
-    `session_id`, or leave `only_for` out for a memory that applies everywhere."""
+    """422 — a save with `only_for` names no session, nor, for `branch`, a branch and its
+    repository: add the tags `branch:<name>` and `repo:<id>`, or pass `session_id`. The save
+    is a `memory.set`, a `memory.pin` or an entry of a `memory.bulk_set`. The `X-Loom-Branch`
+    and `X-Loom-Repo` headers name the first two, `X-Loom-Lineage` or
+    `X-Loom-Conversation-Id` the session. An entry with the tag `scope:branch` needs its
+    branch and repository whatever session is named. Nothing was written. Leave `only_for`
+    out only for a memory that applies everywhere."""
 
     code = "SCOPE_UNKNOWN"
     status_code = 422
@@ -1230,6 +1247,9 @@ class PreconditionFailedError(LoomServerError):
     current one. It answers a `label` with `reason: "audit_sample_stale"` when the sample's
     item changed since the sample was drawn: draw samples again, which cuts it again from
     the item's text while the match is still there. Nothing was written.
+    `knowledge.links.confirm` answers it with `reason: "finding_changed"` and
+    `current_address` when the finding's record names another item than the
+    `from_address` sent: nothing was confirmed; read the links again.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2001,7 +2021,7 @@ class OverloadedError(LoomServerError):
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on or
     changes the attribution opt-out list (its dry run too), a
     `namespace.register_ontology` that sends a relation field, a derived rule or an entity
-    kind's spec,
+    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
@@ -2040,7 +2060,14 @@ class OverloadedError(LoomServerError):
     text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
     `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
     private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
-    `retry_after_s` 5; no memory was stored).
+    `retry_after_s` 5; no memory was stored); a `memory.record.write` of a record whose
+    schema declares a `link`, after its record is stored, while another write of its
+    finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when
+    the link store failed or refused its link (`reason: "finding_unlinked"`),
+    `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
+    to read the refusal; and a `knowledge.links.confirm` while another write of the
+    finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
+    confirmed).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -2216,6 +2243,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
     when the namespace's team vocabulary could not be read, never an empty block: resend
     the call.
+    `knowledge.source.update` with card fields answers it with `reason:
+    "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
+    `knowledge.get` names a card whose look-up could not tell whether the probe's reader
+    is shown it: nothing was written, so resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

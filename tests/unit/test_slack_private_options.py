@@ -373,7 +373,9 @@ def test_the_wire_takes_the_options_and_refuses_another_access() -> None:
         _add(kind_options={"private_channels": {"access": "all"}})
     keys = {o.key for o in kinds.SPECS["slack"].options}
     assert {"private_channels", "audience_attested"} <= keys
-    assert kinds.PERSON_ONLY == frozenset({"audience_attested", "private_repositories_attested"})
+    assert kinds.PERSON_ONLY == frozenset(
+        {"audience_attested", "private_repositories_attested", "private_teams_attested"}
+    )
 
 
 def test_mcp_names_the_dashboard_and_the_cli_instead_of_taking_the_attestation() -> None:
@@ -381,6 +383,9 @@ def test_mcp_names_the_dashboard_and_the_cli_instead_of_taking_the_attestation()
     assert "--namespace <ns> --name <source>" in instead
     assert "--private-channels namespace --audience-attested" in instead
     assert "dashboard" in instead
+    teams = mcp_op._PERSON_FIELD_INSTEAD["private_teams_attested"]
+    assert "the dashboard (Add a source, Private teams)" in teams
+    assert "--private-teams-attested" in teams
 
 
 # ---- confirming a waiting private channel ------------------------------------------------

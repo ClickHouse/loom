@@ -50,6 +50,7 @@ parity! {
     "credentials.list" => credentials_list(CredentialsListInput),
     "delegation.admin_consent.list" => delegation_admin_consent_list(AdminConsentListInput),
     "delegation.list" => delegation_list(DelegationListInput),
+    "entity.history" => entity_history(EntityHistoryInput),
     "entity.suggestions" => entity_suggestions(EntitySuggestionsInput),
     "erasure.list" => erasure_list(ErasureListInput),
     "erasure.status" => erasure_status(ErasureStatusInput),

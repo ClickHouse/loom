@@ -1,11 +1,12 @@
-"""The plugin's lists of source extensions against the server's parsers.
+"""The plugin's and `loom lookup`'s lists of source extensions against the server's parsers.
 
 After a list of callers the plugin's `loom-code-note` hook names the changed source
 files the list does not hold (`SOURCE_EXTENSIONS`, lib/code-note.mjs), and with the
 person's consent sends them. A file the server only searches as text holds no call the
 index could have listed, so each extension names a language the server parses. A changed
 file whose calls the index lists and the plugin does not know is passed over in silence,
-so each extension of such a language is in the list. The secret check of a file to send
+so each extension of such a language is in the list. `loom lookup callers` names the
+changed files of the same list. The secret check of a file to send
 takes a bare word as a value in the shells and the Go templates (`BARE_WORDS_RE`,
 lib/loom-client.mjs), so it knows the extensions of both.
 """
@@ -14,6 +15,8 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+
+from loom import cli_lookup
 
 from server.code.app.index.ingest_parse import detect_lang, fast_tier_langs, parse_for_ingest
 from server.code.domain.extract.lang_detect import LANG_BY_EXTENSION, SHELL_EXTENSIONS
@@ -50,6 +53,10 @@ def test_each_extension_whose_calls_the_index_lists_is_a_source_extension() -> N
     # `.component.html` is a rule of `detect_by_extension`, in none of the tables
     known = LANG_BY_EXTENSION.keys() | SHELL_EXTENSIONS | _CPP_EXTS | {".component.html"}
     assert sorted(filter(calls_listed, known - _source_extensions())) == []
+
+
+def test_loom_lookup_names_changed_files_of_the_same_extensions() -> None:
+    assert set(cli_lookup.SOURCE_EXTENSIONS) == _source_extensions()
 
 
 def test_the_secret_check_takes_a_bare_word_in_every_shell_and_go_template() -> None:

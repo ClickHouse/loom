@@ -559,6 +559,7 @@ _NO_SESSION = {
     "cli_live._run_query": _SUBJECT,
     "cli_live._verb": _SUBJECT,
     "cli_live.run": _SUBJECT,
+    "cli_memory_prune.<module>": _SUBJECT,
     "cli_namespace.<module>": _SENTENCE,
     "cli_namespace._set": _SUBJECT,
     "cli_namespace._set_previewed": _SUBJECT,
