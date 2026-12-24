@@ -1514,8 +1514,11 @@ async def _rewrite_retrying(
     run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], d: LoadedDoc, p: Plan
 ) -> Rewritten:
     """The rewrite, and once more over a fresh head when the head moved since the load.
-    Once it has loaded the fresh head, the second try reads the holds and that head's
-    source tags again, and lists and leaves a head a hold covers as `_rewrite_page` does.
+    When the fresh head still has something to change, the second try reads the holds and
+    that head's source tags again before any record or write, and lists and leaves a head a
+    hold covers as `_rewrite_page` does. No hold is read for a fresh head with nothing to
+    change: nothing is written for it, and `speaker.purge_versions` reads the holds before
+    it purges below it.
     When the fresh head has nothing to change, the planned head is recorded again with no
     turn removed: a turn of it the fresh head still holds is kept by its own match (a name
     alone, say), not one the saga removed that came back. The record keeps the planned

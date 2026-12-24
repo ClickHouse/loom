@@ -573,9 +573,9 @@ The renderer (`speaker_text.remove_turns`) replaces each removed turn with a pla
 paragraph, drops the person from the participants and the turn map, and gives a title
 that names them `Meeting · <start> UTC`. A Slack channel's name is never rewritten: Slack
 owns it. A held document is listed and left: its wait row has the hold's release erase it
-([legal holds and release](#legal-holds-and-release)). The rewrite's second try reads the
-holds and the head's source tags again once it has loaded the head written since, and
-lists and leaves a head a hold covers the same way.
+([legal holds and release](#legal-holds-and-release)). When the head written since still
+has something to change, the rewrite's second try reads the holds and that head's source
+tags again, and lists and leaves a head a hold covers the same way.
 
 ### One run at a time
 
