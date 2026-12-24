@@ -625,6 +625,13 @@ class ArchivePaused(Exception):
         self.reason = reason
 
 
+# What an import's write of one planned document did: written (or found written by the
+# same job), else why nothing was written.
+WriteOutcome = Literal[
+    "written", "exists_live", "already_imported", "secret_refused", "write_refused", "source_full"
+]
+
+
 def _root(m: Mapping[str, Any]) -> bool:
     return bool(m.get("thread_ts")) and m.get("thread_ts") == m.get("ts")
 

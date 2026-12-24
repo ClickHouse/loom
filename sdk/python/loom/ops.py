@@ -19761,6 +19761,9 @@ class ErasureListRow(TypedDict, total=False):
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
+    derived_erased: NotRequired[Optional[dict[str, int]]]
+    derived_scrubbed: NotRequired[Optional[dict[str, int]]]
+    derived_outside_scope: NotRequired[Optional[int]]
 
 
 class WaitingOnHold(TypedDict, total=False):
@@ -19891,6 +19894,7 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     unchecked_namespaces: NotRequired[list[str]]
     search_forms: NotRequired[list[str]]
+    derived_line: NotRequired[str]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -19911,6 +19915,9 @@ class SpeakerPreviewNamespace(TypedDict, total=False):
     code_rows: NotRequired[list["SpeakerCodeRow"]]
     code_rows_more: NotRequired[int]
     mirrors: NotRequired[list["SpeakerMirrorLine"]]
+    derived_rows: NotRequired[list["SpeakerDerivedRow"]]
+    derived_more: NotRequired[int]
+    derived_outside_scope: NotRequired[int]
 
 
 class SpeakerPreviewDocument(TypedDict, total=False):
@@ -20029,6 +20036,18 @@ class SpeakerMirrorLine(TypedDict, total=False):
     count: NotRequired[Optional[int]]
 
 
+class SpeakerDerivedRow(TypedDict, total=False):
+    "A document, memory or shadow row built from the person's items, found through the"
+
+    kind: Required[Literal["document", "memory", "shadow"]]
+    namespace: Required[str]
+    key: Required[str]
+    memory_id: NotRequired[str]
+    basis: Required[Literal["quotes", "names"]]
+    path: Required[str]
+    summary: Required[str]
+
+
 class ErasureStatusInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20092,6 +20111,12 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_outside: NotRequired[Optional[list[str]]]
     unattributed: NotRequired[Optional[str]]
     scope_sentence: NotRequired[Optional[str]]
+    derived_erased: NotRequired[Optional[dict[str, int]]]
+    derived_scrubbed: NotRequired[Optional[dict[str, int]]]
+    derived_outside_scope: NotRequired[Optional[int]]
+    held_derived: NotRequired[Optional[list["HeldDerived"]]]
+    held_sentence: NotRequired[Optional[str]]
+    derived_line: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -20114,6 +20139,11 @@ class SpeakerReceiptMirror(TypedDict, total=False):
     code: Required[str]
     choice: Required[Literal["include", "leave"]]
     count: NotRequired[Optional[int]]
+
+
+class HeldDerived(TypedDict, total=False):
+    namespace: Required[str]
+    source_uri: Required[str]
 
 
 class ErasureSuppressionsListInput(TypedDict, total=False):
@@ -27782,7 +27812,7 @@ class HeldItemOut(TypedDict, total=False):
 
 
 class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
-    "Preview or cancel a chat source's import of its platform's workspace export: one"
+    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
 
     org: Required[str]
     namespace: Required[str]
@@ -27792,11 +27822,13 @@ class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
-    "Preview or cancel a chat source's import of its platform's workspace export: one"
+    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -27806,6 +27838,8 @@ class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
 
 
@@ -27824,14 +27858,17 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     error_reason: NotRequired[str]
     paused_reason: NotRequired[str]
     requested_by: NotRequired[str]
+    confirmed_by: NotRequired[str]
     cancelled_by: NotRequired[str]
     created_at: NotRequired[str]
+    confirmed_at: NotRequired[str]
     started_at: NotRequired[str]
     ended_at: NotRequired[str]
     preview: NotRequired[Optional["ArchiveCountsOut"]]
     preview_sha256: NotRequired[str]
     preview_expires_at: NotRequired[str]
     counts: NotRequired["ArchiveCountsOut"]
+    changed_channels: NotRequired[list[str]]
 
 
 class ArchiveCountsOut(TypedDict, total=False):

@@ -760,7 +760,7 @@ Raised in `server/knowledge/app/dedup.py`.
 
 #### `CONFIRM_REQUIRED`
 
-Raised in `server/code/app/repo_admin.py`, `server/erasure/app/suppressions.py`, `server/knowledge/app/held_items.py`, `server/knowledge/app/legal_holds.py`, `server/knowledge/app/slack_sources.py`, `server/knowledge/app/source_controls.py`, `server/knowledge/app/source_set_rules.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`. What to do: [common errors](#common-errors-and-what-to-do).
+Raised in `server/code/app/repo_admin.py`, `server/erasure/app/suppressions.py`, `server/knowledge/app/archive_import.py`, `server/knowledge/app/held_items.py`, `server/knowledge/app/legal_holds.py`, `server/knowledge/app/slack_sources.py`, `server/knowledge/app/source_controls.py`, `server/knowledge/app/source_set_rules.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `CONFIRM_SUBJECT_MISMATCH`
 

@@ -57,6 +57,7 @@ class _NoCH:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     from server.core.vectors.index import state as index_state
+    from server.knowledge.app import screening
     from server.knowledge.store import blobs
     from server.knowledge.store import chunks as chunks_repo
 
@@ -66,6 +67,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     async def _no_stored(*args: object, **kwargs: object) -> dict[str, list[float]]:
         return {}
 
+    async def _behind(*args: object) -> bool:
+        return False
+
     s = _Store()
     s.ch = _NoCH()  # type: ignore[attr-defined]
     monkeypatch.setattr(blobs, "put", s.put)
@@ -74,6 +78,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(index_state, "indexed_namespaces", _no_index)
     # A write reads the stored vectors it can reuse: none here.
     monkeypatch.setattr(chunks_repo, "vectors_by_input", _no_stored)
+    # Neither rollout gate is open, with no heartbeat read: both modules bound the real
+    # client at import, which the get_client patch below does not reach.
+    monkeypatch.setattr(screening, "screen_open", _behind)
+    monkeypatch.setattr(kh, "fleet_at_cached", _behind)
     monkeypatch.setattr("server.core.ch.get_client", lambda: s.ch)
     yield s
     assert s.ch.calls == []  # type: ignore[attr-defined]

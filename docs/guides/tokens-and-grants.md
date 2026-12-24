@@ -973,21 +973,29 @@ waits for an admin, as on `approval`. That admin decides it from a token the
 [restricted gate](#restricted-namespaces-classificationrestricted) admits at `admin`: one
 whose own role is `admin` or above and whose subject holds an admin grant there, which is
 the sign-in of an org or platform admin who administers it, or a token an operator mints
-in that admin's name (`loom mint-token --subject <admin> --namespace-role <ns>=admin`).
+in that admin's name
+(`loom mint-token --subject <admin> --org <org> --namespace-role <ns>=admin`).
 A `writer` sign-in cannot, and a token from `loom token create`, the dashboard or
 `admin/token.mint` holds at most `writer` there, so an admin of a restricted namespace who
-is no org admin asks an org admin or an operator to decide its requests. To a caller with
-no grant or request there the namespace answers as for an absent name, except a repository
-(a `code` directory row) whose rule resolves to `approval`, which takes their request.
+is no org admin asks an org admin who also administers it, or an operator, to decide its
+requests. The join's answer still names the namespace's admins by grant
+(`pending_admins`) and, when the server sends mail, emails them, saying that only a token
+whose own role there is admin decides the request. A bot an operator registered at `admin`
+there decides it too, reading as such an admin under a
+[group consent](#group-consent-by-an-org-admin), which records the bot's roles, while a
+person's own consent records at most `writer` on a namespace restricted when they approve
+it. To a caller with no grant or request there the namespace answers as for an absent
+name, except a repository (a `code` directory row) whose rule resolves to `approval`, which
+takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
-them on a token `grants.approve` admits there (not on a token whose role map leaves the
-namespace out, on a service account's token whose creator is not an admin there, or, on a
-restricted namespace, on a token whose own role is below admin, such as a `writer`
-sign-in), the dashboard's pending-approvals bell shows it, and, when the server sends
-mail, the first four are emailed. From a terminal, `loom namespace requests` lists the requests you
-may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
-role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
+them on a token `grants.approve` admits there (not on a token whose role map does not name
+the namespace at admin, on a service account's token whose creator is not an admin there,
+or, on a restricted namespace, on a token whose own role is below admin, such as a
+`writer` sign-in), the dashboard's pending-approvals bell shows it, and, when the server
+sends mail, the first four are emailed. From a terminal, `loom namespace requests` lists
+the requests you may decide, `loom namespace approve <ns> <subject>` approves one
+(`--role` gives another role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
 many wait. A namespace can have no admin: one registered by its first write (a
 harness or bot writing to a new name), or one whose last admin's grants were revoked when
 their account was erased. A request there waits on the org's admins instead, who can adopt the
@@ -1833,6 +1841,16 @@ setting off and for a disabled bot, so an admin can always end one, and answers 
 false` when none was live. The listing pages by `limit` (100 by default, at most 500) and
 `next_cursor`, cuts each consent's namespaces to the admin's own view, and leaves out one
 the view reaches none of.
+
+A group consent's token reads as the member with the bot's role on each namespace, and on a
+[restricted namespace](#restricted-namespaces-classificationrestricted) that role is the
+token's own role, the one the restricted gate needs at `admin` beside the member's direct
+admin grant. So where the bot is registered at `admin` on a restricted namespace, it
+administers that namespace as any member of the group who holds an admin grant there,
+approving requests and granting roles, though the member's own `writer` sign-in cannot. A
+bot's roles are set only by an operator (`loom bot create`, `/v1/admin/bots.create`). A
+person's own consent records at most the role their sign-in reaches without an admin's
+office, which is `writer` at most on a namespace restricted when they approve it.
 
 The bot asks for a token with a person assertion in place of a refresh grant: a JWT signed
 by one of its registered keys, with header `typ: loom-person+jwt` and claims `iss` the bot's

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import json
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -140,6 +141,25 @@ async def _stored(world: _World, **changes: Any) -> str:
     return out.digest
 
 
+def _http(name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
+    """A client of the op `name`'s HTTP route, with auth off and no ledger or audit row,
+    and its path."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.observability import audit
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setattr(audit, "emit_unawaited", AsyncMock(return_value=None))
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    op = next(op for op in OPERATIONS if op.name == name)
+    app = FastAPI()
+    app.add_api_route(op.http_path, http_mod._make_endpoint(op), methods=["POST"])
+    return TestClient(app), op.http_path
+
+
 def _audited(op_name: str, asked: Any, out: Any) -> dict[str, Any]:
     """The audit subject `op_name` builds of `asked` and its answer `out`, which the
     transport hands the builder dumped, never as the model."""
@@ -269,16 +289,17 @@ _EXTRA = "Extra inputs are not permitted"
 _NOT_UTF8 = "Input should be a valid string, unable to parse raw data as a unicode string"
 
 
-@pytest.mark.parametrize(
-    ("key", "msg"),
-    [
-        ("", f"{_EXTRA} (at a key whose name is not shown)"),
-        ("k" * 3000, f"{_EXTRA} (at a key whose name is not shown)"),
-        # A lone surrogate: the model refuses the field's keys before it reads any.
-        ("\ud800", _NOT_UTF8),
-    ],
-    ids=["empty", "past_the_bound", "lone_surrogate"],
-)
+# A key of a fetch part's closed `links` no answer can repeat, and the error the part's
+# check gives at `request.links`.
+_UNSHOWN_LINKS_KEYS = [
+    pytest.param("", f"{_EXTRA} (at a key whose name is not shown)", id="empty"),
+    pytest.param("k" * 3000, f"{_EXTRA} (at a key whose name is not shown)", id="past_the_bound"),
+    # A lone surrogate: the model refuses the field's keys before it reads any.
+    pytest.param("\ud800", _NOT_UTF8, id="lone_surrogate"),
+]
+
+
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
 async def test_a_nested_key_no_answer_can_show_is_not_named(
     world: _World, key: str, msg: str
 ) -> None:
@@ -299,6 +320,41 @@ async def test_a_nested_key_no_answer_can_show_is_not_named(
     )
     [part] = refused.value.extra["parts"]
     assert [(e["loc"], e["msg"]) for e in part["errors"]] == [("request.links", msg)]
+    assert world.written == []
+
+
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
+def test_a_nested_key_no_answer_can_show_is_not_named_over_http(
+    world: _World, monkeypatch: pytest.MonkeyPatch, key: str, msg: str
+) -> None:
+    """Fails when a set over HTTP, its body's JSON holding such a key in a fetch part's
+    `links` (a lone surrogate as a `\\ud800` escape), answers the key in a part's error,
+    the refusal's `field` or its `parts`, or answers bytes that are not UTF-8: a dry run
+    and a set place the error at `request.links`, as the handler does."""
+    http, path = _http("knowledge.composite.set", monkeypatch)
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+
+    def post(dry_run: bool) -> Any:
+        body = json.dumps({**raw, "org": ORG, "dry_run": dry_run}).encode()
+        return http.post(path, content=body, headers={"Content-Type": "application/json"})
+
+    checked = post(dry_run=True)
+    assert checked.status_code == 200
+    errors = [(p["id"], p["errors"]) for p in checked.json()["parts"] if p["errors"]]
+    assert errors == [("fixes", [{"loc": "request.links", "msg": msg}])]
+    refused = post(dry_run=False)
+    assert refused.status_code == 422
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["part"], detail["field"]) == (
+        "invalid_part",
+        "fixes",
+        "request.links",
+    )
+    assert [p["errors"] for p in detail["parts"]] == [[{"loc": "request.links", "msg": msg}]]
+    for answer in (checked, refused):
+        text = answer.content.decode("utf-8")  # strict: an unpaired surrogate fails it
+        assert "\\ud800" not in text and (not key or key not in text)
     assert world.written == []
 
 
@@ -494,20 +550,10 @@ def test_a_misspelled_digest_is_refused_before_a_remove_retires_the_name(
     digest, which would retire the name and its approved version."""
     import asyncio
 
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from server.transport import http as http_mod
-
     digest = asyncio.run(_stored(world))
-    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
-    monkeypatch.setattr(settings, "auth_required", False)
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    op = next(op for op in OPERATIONS if op.name == "knowledge.composite.remove")
-    app = FastAPI()
-    app.add_api_route(op.http_path, http_mod._make_endpoint(op), methods=["POST"])
+    http, path = _http("knowledge.composite.remove", monkeypatch)
     body = {"org": ORG, "namespace": NS, "name": "blocker_fixes", "digets": digest}
-    answer = TestClient(app).post(op.http_path, json=body)
+    answer = http.post(path, json=body)
     assert answer.status_code == 422
     detail = answer.json()["detail"]
     assert (detail["code"], detail["did_you_mean"]) == ("UNKNOWN_ARGUMENT", {"digets": "digest"})
