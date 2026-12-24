@@ -543,6 +543,8 @@ module ClickHouse
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full include_per_item].freeze, %w[org namespace agent].freeze),
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id project mine_only from_session limit key_prefixes state repo branch saved_within_days include_per_item].freeze, %w[org namespace agent].freeze),
         "session.brief_save" => OpSpec.new("session.brief_save", "session", "brief_save", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id brief_key project repo branch head_sha checkout trigger events sections event_cursor if_revision use_llm include_per_item].freeze, %w[org namespace agent].freeze),
+        "session.list" => OpSpec.new("session.list", "session", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace repo branch limit cursor].freeze, %w[org].freeze),
+        "session.receipt" => OpSpec.new("session.receipt", "session", "receipt", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org session_id run_id since_hours include limit cursor include_per_item].freeze, %w[org].freeze),
         "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[audience reply_chars org namespace files from_memories name description include_per_item].freeze, %w[org namespace files].freeze),
         "skill.decide" => OpSpec.new("skill.decide", "skill", "decide", true, false, "admin", "experimental", %w[audience org namespace name decision revision approved_sha256 note dry_run include_per_item].freeze, %w[org namespace name decision].freeze),
         "skill.delete" => OpSpec.new("skill.delete", "skill", "delete", true, false, "admin", "experimental", %w[org namespace name revision].freeze, %w[org namespace name].freeze),
@@ -949,6 +951,8 @@ module ClickHouse
         "run.revision_runs" => { "reply_offset" => "" }.freeze,
         "session.brief_get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "session.brief_save" => { "audience" => "audience" }.freeze,
+        "session.list" => { "reply_offset" => "" }.freeze,
+        "session.receipt" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "skill.check" => { "audience" => "audience" }.freeze,
         "skill.fork" => { "audience" => "audience" }.freeze,
         "skill.get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -4700,6 +4704,20 @@ module ClickHouse
         # Required: org, namespace, agent.
         def brief_save(body = nil, request_options: nil, **fields)
           call_op("session.brief_save", body, fields, request_options)
+        end
+
+        # `session.list` (viewer, read-only, experimental).
+        # The coding sessions you may see, latest activity first: your own, or with a namespace
+        # Required: org.
+        def list(body = nil, request_options: nil, **fields)
+          call_op("session.list", body, fields, request_options)
+        end
+
+        # `session.receipt` (viewer, read-only, experimental).
+        # What one coding session cost and what memory it was served: every session in a
+        # Required: org.
+        def receipt(body = nil, request_options: nil, **fields)
+          call_op("session.receipt", body, fields, request_options)
         end
       end
 

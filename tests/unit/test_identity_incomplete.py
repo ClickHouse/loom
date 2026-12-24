@@ -114,6 +114,8 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
     # group, or every repository): their handlers read only the repositories the caller
     # reads, and on a group only when the caller reads every member. A session's timeline
     # names none: its handler reads the session's rows on the repositories the caller reads.
+    # A session's receipt and the session list span every namespace a session worked in:
+    # their handlers read those the caller reads.
     # A copy names two namespaces, and the registration and membership ops one the caller
     # may not hold yet: each handler acts for a scoped token only where its role map
     # reaches (tests/unit/test_scoped_token_cross_namespace_ops.py).
@@ -164,6 +166,8 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
         "namespace.restore",
         "ops.capabilities",
         "ops.incidents",
+        "session.list",
+        "session.receipt",
         "tracker.contract",
         "tracker.source.check",
         "tracker.source.list",

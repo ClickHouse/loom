@@ -7,11 +7,14 @@ token, namespace, address and time. Phase 2 (retrieval) runs each query with
 to documents and compares Loom's first k with the baseline's. Each cell counts, by reason,
 the gaps the answers' coverage blocks named (a retention window, history not yet
 retained), so a document Loom lacks reads apart from one the server said it may have left
-out. Every request carries the consumer `parity-replay` and a request id derived from the
-inputs, so a second run of the same inputs sends the same requests; each request of the
-default replay also carries `known_as_of`. At most `IN_FLIGHT` requests of a run are in
-flight. No clock is read and every result is gathered under a deterministic key, so the
-report's bytes depend only on the inputs and the answers.
+out. Then each recorded check sends its read (`loom.parity.signals`) and compares one
+figure of the answer with the baseline's. Every phase 1 and 2 request of the default
+replay carries `known_as_of`, and a check's where its op takes it (`ops.capabilities`),
+unless the check asks for what the op answers only for the present; every request
+carries the consumer `parity-replay` and a request id derived from the inputs, so a
+second run of the same inputs sends the same requests. At most `IN_FLIGHT` requests of a
+run are in flight. No clock is read and every result is gathered under a deterministic
+key, so the report's bytes depend only on the inputs and the answers.
 
 With `op` `search.query`, phase 2 asks `search.query` for its knowledge section in place
 of `knowledge.search`, ranked by that op's own defaults, and neither phase sends
@@ -48,6 +51,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, TypeVar, get_args
 
 from loom._not_applied import not_applied
+from loom.capabilities import Capabilities, read_every_op
 from loom.errors import (
     AuthInsufficient,
     AuthInvalid,
@@ -59,7 +63,7 @@ from loom.errors import (
     ValidationError,
 )
 from loom.ops import PAST_TIME_OPS
-from loom.parity import report
+from loom.parity import report, signals
 from loom.parity.identifiers import IdentifierCase, identifier_case
 from loom.parity.measures import mean, overlap_at_k, rbo, recall_at_k
 from loom.parity.readonly import RefusedToken, require_read_only
@@ -74,9 +78,11 @@ from loom.parity.recording import (
     Recording,
     RecordingError,
     aware_time,
+    label_of,
     read_id_map,
     read_recording,
 )
+from loom.parity.signals import RecordedCheck, SignalRow
 from loom.parity.thresholds import CLASSES, IDENTIFIER_CLASSES
 from loom.transport import Transport, checked_base_url
 
@@ -205,6 +211,8 @@ class ReplayResult:
     complete: bool = True
     phase: int = 2
     finished: int = 0
+    # One comparison row per check that finished, sorted by (signal, check id).
+    signals: tuple[SignalRow, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,11 +262,6 @@ class _Doc:
     address: str
     link: str
     chunks: list[str] = field(default_factory=list)
-
-
-def label_of(q: RecordedQuery) -> str:
-    """The token label a query replays under: its principal, or `default`."""
-    return q.principal or DEFAULT_LABEL
 
 
 def select(queries: Sequence[RecordedQuery], options: ReplayOptions) -> list[RecordedQuery]:
@@ -415,6 +418,9 @@ class _Run:
         self.reads: dict[tuple[str, str, str, str], asyncio.Future[_Read]] = {}
         self.coverage: dict[int, _Coverage] = {}
         self.retrieval: dict[int, _Retrieval] = {}
+        # The ops `ops.capabilities` lists, read before the first check.
+        self.served: dict[str, dict[str, Any]] = {}
+        self.signals: dict[int, SignalRow] = {}
 
     def as_of(self, q: RecordedQuery) -> str:
         """The time `q`'s requests read at, sent as `known_as_of`; "" for the present, at
@@ -645,33 +651,96 @@ class _Run:
             frozenset(gaps),
         )
 
+    async def _served(self, checks: Sequence[RecordedCheck]) -> dict[str, dict[str, Any]]:
+        """The ops `ops.capabilities` lists, with their request fields, read under the
+        first check label's token to the catalogue's end, as `Agent.capabilities` reads
+        it (`read_every_op`): whether a check's op takes `known_as_of` is the server's to
+        say."""
+        label = self.readers[min(label_of(c) for c in checks)]
+
+        async def read(body: dict[str, Any]) -> dict[str, Any]:
+            rid = request_id(self.digest, "capabilities", label, body.get("cursor", ""))
+            result = await self.transports[label].post_with_meta(
+                "/v1/ops.capabilities", body, request_id=rid
+            )
+            return result.data
+
+        try:
+            raw = await read_every_op(read)
+        except LoomError as e:
+            raise ReplayStopped(
+                f"ops.capabilities was not answered ({e.code}); the checks need it"
+            ) from e
+        assert raw is not None  # `read` answers a dict or raises
+        return Capabilities.from_response(raw, None).ops
+
+    async def check(self, i: int, c: RecordedCheck) -> None:
+        """One recorded check under its principal's token: a refused read is an error row;
+        a field the server did not apply, an answer reranked though the check sent
+        `rerank: "none"`, or a token the server does not accept stops the run."""
+        label = label_of(c)
+
+        async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
+            rid = request_id(self.digest, "check", label, f"{c.check_id}|{page}")
+            try:
+                result = await self.transports[label].post_with_meta(
+                    f"/v1/{op}", body, request_id=rid
+                )
+            except (NotAppliedError, PastTimeNotAnswered) as e:
+                raise ReplayStopped(_not_applied_line(e.fields)) from e
+            except AuthInvalid as e:
+                raise ReplayStopped(
+                    f"check {c.check_id}: {op} refused the request ({e.code}); check the token"
+                ) from e
+            except LoomError as e:
+                reason = e.detail.get("reason")
+                raise signals.CheckRefused(e.status, e.code, reason, e.request_id or rid) from e
+            if ignored := not_applied(result.data, body):
+                raise ReplayStopped(_not_applied_line(ignored))
+            if body.get("rerank") == "none" and result.data.get("reranked_by"):
+                raise ReplayStopped(
+                    f"check {c.check_id}: the server reranked though the replay sent rerank none"
+                )
+            return result.data, result.request_id or rid
+
+        when = _iso(self.options.as_of or c.recorded_at)
+        self.signals[i] = await signals.run_check(
+            call, self.served, c, when, detail=self.options.show_queries
+        )
+
     def _counted(
-        self, phase: int, total: int, work: Callable[[int, RecordedQuery], Awaitable[None]]
-    ) -> Callable[[int, RecordedQuery], Awaitable[None]]:
-        """`work`, with progress on standard error every PROGRESS_EVERY queries and at the
-        phase's end: counts only, so standard output stays the report."""
+        self, step: str, unit: str, total: int, work: Callable[[int, T], Awaitable[None]]
+    ) -> Callable[[int, T], Awaitable[None]]:
+        """`work`, with progress on standard error every PROGRESS_EVERY items and at the
+        step's end: counts only, so standard output stays the report."""
         done = 0
 
-        async def counted(i: int, q: RecordedQuery) -> None:
+        async def counted(i: int, item: T) -> None:
             nonlocal done
-            await work(i, q)
+            await work(i, item)
             done += 1
             if done % PROGRESS_EVERY == 0 or done == total:
-                print(f"parity: phase {phase}: {done} of {total} queries", file=sys.stderr)
+                print(f"parity: {step}: {done} of {total} {unit}", file=sys.stderr)
 
         return counted
 
-    async def phases(self, selected: Sequence[RecordedQuery], *, partial: bool) -> tuple[bool, int]:
-        """Both phases; (complete, the phase reached). With `partial`, an interrupt or a
-        cancellation stops the requests in flight and keeps what finished; without it,
-        either propagates, an interrupt as `KeyboardInterrupt`."""
+    async def phases(
+        self, selected: Sequence[RecordedQuery], checks: Sequence[RecordedCheck], *, partial: bool
+    ) -> tuple[bool, int]:
+        """Both phases, then the checks; (complete, the phase reached). With `partial`, an
+        interrupt or a cancellation stops the requests in flight and keeps what finished;
+        without it, either propagates, an interrupt as `KeyboardInterrupt`."""
         phase = 1
         try:
-            await _each(selected, self._counted(1, len(selected), self.cover))
+            await _each(selected, self._counted("phase 1", "queries", len(selected), self.cover))
             logger.info("phase 1: %d queries, %d reads", len(selected), len(self.reads))
             phase = 2
-            await _each(selected, self._counted(2, len(selected), self.retrieve))
+            await _each(selected, self._counted("phase 2", "queries", len(selected), self.retrieve))
             logger.info("phase 2: %d queries", len(selected))
+            if checks:
+                self.served = await self._served(checks)
+                await _each(checks, self._counted("checks", "checks", len(checks), self.check))
+                logger.info("checks: %d", len(checks))
         except _Interrupted as e:
             if not partial:
                 raise KeyboardInterrupt from e
@@ -731,6 +800,7 @@ class _Run:
                 "map_sha256": self.id_map.sha256,
                 "queries": len(recording.queries),
                 "selected": len(selected),
+                "checks": len(recording.checks),
                 "k": options.k,
                 "classes": [c for c in CLASSES if c in chosen],
                 "as_of": _iso(options.as_of) if options.as_of else None,
@@ -752,6 +822,7 @@ class _Run:
             complete=complete,
             phase=phase,
             finished=len(self.coverage if phase == 1 else self.retrieval),
+            signals=tuple(sorted(self.signals.values(), key=lambda r: (r.signal, r.check_id))),
         )
 
 
@@ -806,12 +877,13 @@ async def replay(
     options: ReplayOptions,
     partial: bool = False,
 ) -> ReplayResult:
-    """Replay the selected queries. Every token is checked read-only before any query: each
-    mapped label's in sorted order, then the default token when a label replays under it.
-    `tokens` maps a principal label (or `reference`) to its token; a label it does not map
-    replays under `default_token`. Raises `InputError`, `RefusedToken` or `ReplayStopped`.
-    A cancellation or an interrupt propagates, unless `partial` asks for what finished in
-    its place, marked incomplete (`run` does)."""
+    """Replay the selected queries, then every check (`recording.checks`, which
+    `--classes` and `--sample` leave whole). Every token is checked read-only before any
+    query: each mapped label's in sorted order, then the default token when a label
+    replays under it. `tokens` maps a principal label (or `reference`) to its token; a
+    label it does not map replays under `default_token`. Raises `InputError`,
+    `RefusedToken` or `ReplayStopped`. A cancellation or an interrupt propagates, unless
+    `partial` asks for what finished in its place, marked incomplete (`run` does)."""
     if options.op == "search.query" and options.as_of is not None:
         raise InputError("--as-of: a search.query replay reads at the present time")
     selected = select(recording.queries, options)
@@ -821,12 +893,14 @@ async def replay(
         server = checked_base_url(base_url)
     except LoomError as e:
         raise InputError(f"the server: {e}") from e
-    labels = sorted({label_of(q) for q in selected} | ({REFERENCE_LABEL} & set(tokens)))
+    checks = recording.checks
+    asked = {label_of(q) for q in selected} | {label_of(c) for c in checks}
+    labels = sorted(asked | ({REFERENCE_LABEL} & set(tokens)))
     token_of = {label: _token(label, tokens, default_token) for label in labels}
-    checks = [(label, tokens[label]) for label in labels if label in tokens]
-    if default_token and len(checks) < len(labels):
-        checks.append((DEFAULT_LABEL, default_token))
-    for label, token in checks:
+    vetted = [(label, tokens[label]) for label in labels if label in tokens]
+    if default_token and len(vetted) < len(labels):
+        vetted.append((DEFAULT_LABEL, default_token))
+    for label, token in vetted:
         await require_read_only(server, label, token)
     async with contextlib.AsyncExitStack() as stack:
         made: dict[str, Transport] = {}
@@ -834,7 +908,7 @@ async def replay(
             made[token] = Transport(server, token, consumer=CONSUMER)
             stack.push_async_callback(made[token].close)
         run = _Run(recording, id_map, options, {label: made[t] for label, t in token_of.items()})
-        complete, phase = await run.phases(selected, partial=partial)
+        complete, phase = await run.phases(selected, checks, partial=partial)
     principals = [
         {"label": label, "token": "mapped" if label in tokens else DEFAULT_LABEL}
         for label in labels
@@ -912,7 +986,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--identifier-gate", action="store_true", help="fail the run on an identifier decoy"
     )
     parser.add_argument(
-        "--show-queries", action="store_true", help="write query text into the report"
+        "--show-queries",
+        action="store_true",
+        help="write query text, and each check's links by relation, facet values and the "
+        "named-read rows one side alone holds, into the report",
     )
     parser.add_argument("--server", default=None, help="the Loom server (default: LOOM_BASE_URL)")
     parser.add_argument(
@@ -970,6 +1047,16 @@ def _writable(out: Path) -> Path:
     return out
 
 
+def _finished(result: ReplayResult) -> str:
+    """What an interrupted run finished: the queries of the phase it reached and, once
+    every query is done, the checks."""
+    selected, checks = result.inputs["selected"], result.inputs["checks"]
+    done = f"{result.finished} of {selected} queries"
+    if result.phase == 2 and result.finished == selected and checks:
+        done += f"; {len(result.signals)} of {checks} checks"
+    return done
+
+
 async def run(args: argparse.Namespace, *, base_url: str, default_token: str | None) -> int:
     """Read the inputs, replay, write the report and print its summary (or, with `--json`,
     the report); the exit code. `--out` is checked before the first request. A refusal or
@@ -1013,12 +1100,13 @@ async def run(args: argparse.Namespace, *, base_url: str, default_token: str | N
         for g in report.gates(result):
             if g.verdict == "fail":
                 print(f"  {g.gate} {g.cell} {g.value} {g.threshold}")
+        for name, counts in signals.summary(result.signals).items():
+            print(f"  signal {name}: {counts['compared']} of {counts['checks']} checks compared")
         print("\n".join(f"  {p}" for p in paths))
     if not result.complete:
         print(
-            f"parity: interrupted after {result.finished} of {result.inputs['selected']} "
-            f"queries; "
-            f"the report so far is in {out}, marked incomplete",
+            f"parity: interrupted after {_finished(result)}; the report so far is in {out}, "
+            "marked incomplete",
             file=sys.stderr,
         )
         return 130

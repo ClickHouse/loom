@@ -4392,6 +4392,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CostAgentSummaryOutput>, crate::CallFailure> {
         self.call("cost.agent_summary", &request, options)
     }
+    /// Call `session.receipt`.
+    pub fn session_receipt(
+        &self,
+        request: crate::SessionReceiptInput,
+    ) -> Result<crate::SessionReceiptOutput, crate::Error> {
+        self.session_receipt_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.receipt` with per-request options and metadata.
+    pub fn session_receipt_with_options(
+        &self,
+        request: crate::SessionReceiptInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionReceiptOutput>, crate::CallFailure> {
+        self.call("session.receipt", &request, options)
+    }
+    /// Call `session.list`.
+    pub fn session_list(
+        &self,
+        request: crate::SessionListInput,
+    ) -> Result<crate::SessionListOutput, crate::Error> {
+        self.session_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.list` with per-request options and metadata.
+    pub fn session_list_with_options(
+        &self,
+        request: crate::SessionListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionListOutput>, crate::CallFailure> {
+        self.call("session.list", &request, options)
+    }
     /// Call `usage.month`.
     pub fn usage_month(
         &self,

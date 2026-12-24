@@ -609,6 +609,79 @@ GROUP BY trigger
 ORDER BY calls DESC
 ```
 
+## One session's receipt
+
+`session.receipt` answers, for one coding session, what it cost and which memories it was
+served, with what became of each. `session.list` finds the session: by default the caller's
+own, latest activity first, narrowed by `repo` and `branch`.
+
+```bash
+loom call session.list repo=acme/app branch=feat/oauth
+loom call session.receipt session_id=<session>
+loom call session.receipt run_id=<run>          # the session that run began in
+```
+
+A receipt reads the last `since_hours` (720 by default, at most 4,320), and from an hour
+before the session's first run when that is earlier. `limit` and `cursor` page the reads;
+the cost and `totals` cover every page. `include` takes `cost` or `reads` for one half. When
+one half cannot be read, it is null, `degraded` says so and the other half answers; when that
+one shows nothing of yours, the call fails instead of answering that no such session exists.
+
+**The cost** has three lines and, when the client reported its turns, their sum:
+
+| Line              | What it holds                                                                                |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `agent_model`     | the client's own model turns, as `cost.record_turns` stored them; null when it reported none |
+| `loom_requests`   | what Loom spent on the session's calls                                                       |
+| `loom_background` | what Loom spent afterwards on what the session saved: its embeddings and extraction          |
+
+On either Loom line `estimated` says that some of it is estimated: a row's share of a batch,
+split by tokens, or a call whose provider reported no usage.
+
+`partial` lists why the numbers may leave something out:
+
+| Reason                  | Meaning                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `no_agent_turns`        | the client reported no turns, so there is no total                                                        |
+| `starts_before`         | the session began before what was read                                                                    |
+| `session_open`          | the client has not closed the session yet                                                                 |
+| `subagents_not_counted` | the session started subagents, or its client cannot tell; their turns are not reported                    |
+| `shared_connection`     | background work names an MCP connection that several sessions used and no session, so it is in no receipt |
+| `unpriced_model`        | a model has no known price; `unpriced_calls` counts its calls, in dollars as 0                            |
+
+Consolidation and repository indexing are shared work and in no session's receipt.
+
+**The reads** are one entry an answer that served a memory, in time order: what began it
+(`trigger`, and for a failed command or a file its `cause`), the operation and the memories.
+Each memory has the version served and what happened to it since: `current`, `changed`,
+`deleted`, or `''` when that cannot be told, for a receipt that holds no hash of the text.
+It also has what the session reported: `used`, `likely_used`, `misled` or nothing. The four
+counts of `totals` add up to `memories`. A later mark in the dashboard changes no past
+session. `silent` counts the recalls the client considered and did not make; the client
+sends the count when it closes the session.
+
+**Who sees what.** The administrator of a namespace sees every session's rows in it. Anyone
+else sees the rows of their own calls, those of their personal tokens included. Turns, runs
+and background work name no person, so they count only where the caller sees a call or a
+read of the session. Another person's own namespace adds nothing for an administrator
+either, and when its owner shares it, only the owner sees sessions there. A session the
+caller sees nothing of answers `empty_reason: no_such_session`, the same as one that does
+not exist.
+
+What a receipt leaves out:
+
+- The calls of a client that declares no session, such as Codex.
+- Answers that read a [protected mirror](../../architecture/read-receipts.md#the-private-store):
+  their receipts go to the private store, which this op does not read.
+- Memories served while read receipts were off, or longer ago than they are kept
+  (`coverage.receipts_on`, `coverage.kept_since`).
+- Reads past the first 5,000 memories; `coverage.truncated` says so.
+
+`session.list` lists a session for 30 days after its last run, and only one whose client
+began a run; `session.receipt` answers any session by its id. Its `memories_served` counts
+the calls that named the session, not those that named only a run. With `namespace` it lists
+everyone's sessions there for the namespace's administrator.
+
 ## Which agents are talking to Loom
 
 `agents.connected` rolls `agent_events` up per agent over `window_hours` (24, up to 720):
@@ -793,6 +866,14 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
   after spending upstream, by operation; their cost and error code are still on the
   ledger row (`loom.agent_events` rows with `success = 0` and `upstream_cost_usd > 0`).
+
+## Where to use it
+
+- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)):
+  `loom call session.receipt`, and the SDKs. Not served over MCP: a person reads what a
+  session cost outside the chat.
+- `session.list` ([reference](../../reference/operations/session.md#sessionlist)):
+  `loom call session.list`, and the SDKs. Not served over MCP, as the receipt.
 
 ## Related
 

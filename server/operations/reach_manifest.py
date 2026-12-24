@@ -1916,6 +1916,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "plugin_hook",
     ),
+    "session.list": ("sdk_method",),
+    "session.receipt": ("sdk_method",),
     "skill.check": (
         "sdk_method",
         "dashboard",

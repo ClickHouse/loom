@@ -781,11 +781,16 @@ def test_a_caught_example_is_left_out_and_named_to_an_admin() -> None:
 async def test_arguments_an_op_refuses_are_refused_by_field_and_write_nothing(
     world: CardWorld, probes: list[str]
 ) -> None:
-    """Fails when an expected call the probe could never run is stored, when the refusal
-    does not name the example's field, or when its message quotes what was sent."""
+    """Fails when an expected call the probe could never run is stored, one its op's
+    model takes and its handler refuses before any read too, when the refusal does not
+    name the example's field, or when its message quotes what was sent."""
     secret = "zz-not-in-the-message"
     for arguments, problem in [
-        ({}, "source_uri Field required"),
+        ({}, "source_uri or items is required"),
+        (
+            {"source_uri": secret, "items": [{"source_uri": "docs/a.md"}]},
+            "send source_uri on a single-document call",
+        ),
         ({"top_k": secret}, "does not take the key 'top_k'"),
     ]:
         call = {"op": "knowledge.get", "arguments": arguments}

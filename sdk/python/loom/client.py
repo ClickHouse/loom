@@ -4991,6 +4991,22 @@ class SessionOps:
             await self._agent.call("session.brief_save", body, **options),
         )
 
+    async def list(
+        self, body: _ops.SessionListBody | None = None, /, **options: Any
+    ) -> _ops.SessionListOutput:
+        """`session.list`."""
+        return cast(
+            "_ops.SessionListOutput", await self._agent.call("session.list", body, **options)
+        )
+
+    async def receipt(
+        self, body: _ops.SessionReceiptBody | None = None, /, **options: Any
+    ) -> _ops.SessionReceiptOutput:
+        """`session.receipt`."""
+        return cast(
+            "_ops.SessionReceiptOutput", await self._agent.call("session.receipt", body, **options)
+        )
+
 
 class SkillOps:
     """The `skill.*` operations."""

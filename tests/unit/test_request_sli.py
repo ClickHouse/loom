@@ -1313,6 +1313,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/live/app/reach.py", "_read", never),
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
+        # (the trunk a cached answer came from, which files its read receipts when the caller
+        # reads it; an unread grant files them in the namespace the caller read)
+        ("server/code/app/answers_cache.py", "cited_namespace", never),
         # ...whose grant, when it cannot be read, is named in `degraded` instead
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
@@ -1543,6 +1546,13 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A review's write and admin grants, which mark only where an unread one alone
         # refused the action (`_note_unread_grant`).
         ("server/memory/app/decision_review.py", "_review_reads", never),
+        # A namespace's vector search status is answered either way; this picks whether it
+        # carries the org's memory budget use and each scope's refusals, which only an
+        # admin is told.
+        ("server/knowledge/app/vector_search_option.py", "_admin", never),
+        # A namespace's change requests are listed either way; this picks whether each card
+        # says the caller may decide it, which only a person who writes the namespace may.
+        ("server/memory/app/change_requests.py", "list_cards", never),
     }
 
 

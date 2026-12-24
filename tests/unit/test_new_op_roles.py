@@ -115,6 +115,8 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "person.alias_add",
             "person.alias_confirm",
             "person.alias_remove",
+            "session.list",
+            "session.receipt",
             "tracker.source.set_audience",
         ),
         "new",

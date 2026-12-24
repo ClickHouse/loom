@@ -99,7 +99,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(runtime, "_applied_version", "")
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
-    monkeypatch.setattr(runtime, "_refused", "")
+    monkeypatch.setattr(runtime, "_refused", None)
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
     monkeypatch.setattr(runtime, "environment_embedding", lambda: _ENV)
     monkeypatch.setattr(reset, "environment_embedding", lambda: _ENV)
@@ -139,7 +139,8 @@ async def test_a_configuration_off_the_gateway_applies_nothing_and_holds_model_w
     await runtime.load_active_configuration()
     assert s.model_dump(include={"embedding_provider", "embedding_base_url", "llm_model"}) == before
     assert store["gate"].closed and runtime._maintenance_config_id == config_id
-    assert store["gate"].refusal == runtime.refused_configuration()  # answered, not retried
+    # answered, not retried
+    assert store["gate"].refusal == runtime.refused_configuration(hosts=True)
     if refused.embedding.provider == "compatible":
         assert "the saved embedding base URL" in runtime.refused_configuration()
     else:

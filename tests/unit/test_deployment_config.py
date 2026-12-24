@@ -91,6 +91,26 @@ def test_compare_names_a_different_secret_and_a_different_embedding_space() -> N
 
 
 @pytest.mark.usefixtures("deployment")
+def test_drift_names_the_embedding_endpoint_only_with_hosts() -> None:
+    """The endpoint's URL names a host: `drift()`, which the readiness reason and the
+    workers lease show without a token, names the setting alone, as many lines as
+    `drift(hosts=True)`. The other MUST_MATCH values name no host and stay."""
+    url = "https://embed.example/v1"
+    theirs = {**dc.snapshot(settings), "embedding_base_url": url, "embedding_dim": 7}
+    asyncio.run(dc.check(_Ch(theirs)))
+    named, hostless = dc.drift(hosts=True), dc.drift()
+    assert len(named) == len(hostless) == 2
+    assert any(repr(url) in line for line in named)
+    assert "embed.example" not in "; ".join(hostless)
+    assert any(
+        line.startswith("LOOM_EMBEDDING_BASE_URL differs from the deployment's:")
+        for line in hostless
+    )
+    assert any(line.startswith("LOOM_EMBEDDING_DIM=") and "7" in line for line in hostless)
+    assert dc.readiness_check().reason == "; ".join(hostless)
+
+
+@pytest.mark.usefixtures("deployment")
 def test_a_row_without_the_root_fingerprint_is_drift_and_the_leader_keeps_it() -> None:
     """It proves nothing about the root secret: no process is ready against it,
     and only `loom deployment publish` replaces it."""
@@ -133,7 +153,7 @@ def test_not_ready_until_the_first_read_of_the_snapshot_succeeds() -> None:
 
 def test_a_process_outside_the_deployment_has_no_drift(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "deployment", False)
-    monkeypatch.setitem(dc.STATE, "drift", ["stale"])
+    monkeypatch.setitem(dc.STATE, "drift", [dc.Drift(finding="stale")])
     asyncio.run(dc.check(_Ch(dc.snapshot(_settings(jwt_secret="x" * 40)))))
     assert dc.drift() == []
 
