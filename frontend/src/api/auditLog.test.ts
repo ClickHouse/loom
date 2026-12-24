@@ -23,6 +23,19 @@ afterEach(() => {
 });
 
 describe("listAuditLog", () => {
+  it("binds the same judged memories on every resolver page", async () => {
+    const opts = { event_type: "memory.conflict_resolver", resolver_memory_ids: ["a", "b"] };
+    expect(
+      await sent(async () => {
+        await listAuditLog(SCOPE, opts);
+        await listAuditLog(SCOPE, { ...opts, cursor: "next" });
+      }),
+    ).toEqual([
+      { ...SCOPE, limit: 100, ...opts },
+      { ...SCOPE, limit: 100, ...opts, cursor: "next" },
+    ]);
+  });
+
   // Fails when the wrapper drops the actor list, renames it, or sends an empty one, which
   // the op refuses.
   it("sends actor when given and leaves it out when unset or empty", async () => {

@@ -10,47 +10,72 @@ from fastapi import HTTPException
 
 from server.core.hashing import sha256_value
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store.dedup import CanonicalRef, DuplicateCluster
+from server.memory.store import pg_memory
+from server.memory.store.dedup import DuplicateCluster
 from server.memory.store.rows import MemoryRow
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "projection", "eligible"),
+    [
+        ("k" * 256, None, True),
+        ("k" * 257, None, False),
+        ("ok", pg_memory.Barrier({}), True),
+        ("rewrite", pg_memory.Barrier({"finance": 2}), False),
+        ("parked", pg_memory.Barrier({}, parked=True), False),
+        ("unconfirmed", pg_memory.Barrier({}, marked=7), False),
+    ],
+)
 async def test_memory_dedup_list_enriches_with_canonical(
     monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    projection: pg_memory.Barrier | None,
+    eligible: bool,
 ) -> None:
+    from server.core import ch as ch_module
+    from server.core import pg
     from server.memory import store as memory_repo
     from server.memory.api.models_graph import MemoryDedupListInput
     from server.memory.app.dedup import handle_memory_dedup_list
 
-    async def fake_clusters(*a, **kw):
+    async def barrier(org, namespaces, owed, *, parked, marked):
+        assert namespaces == ["finance"] and owed == pg_memory.MEMORY_ROW
+        assert parked == "history" and marked
+        return projection
+
+    monkeypatch.setattr(pg, "enabled", lambda: projection is not None)
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
+
+    async def fake_clusters(*args, **kwargs):
         return [
-            DuplicateCluster.from_row(x)
-            for x in [
-                {
-                    "canonical_id": "canon-uuid-1",
-                    "dup_count": 2,
-                    "dups": [
-                        ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18)),
-                        ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18)),
-                    ],
-                },
-            ]
+            DuplicateCluster(
+                canonical_id="canon-uuid-1",
+                dup_count=2,
+                dups=(
+                    ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18), 1),
+                    ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18), 1),
+                ),
+            ),
+            DuplicateCluster(canonical_id="gone", dup_count=1, dups=()),
         ]
 
-    async def fake_canonical(org, namespace, mid, *, ch=None):
-        return CanonicalRef.from_row(
+    ch = RecordingCH().on(
+        "FROM loom.memory",
+        [
             {
-                "memory_id": "canon-uuid-1",
-                "memory_key": "canonical_key",
+                "mid": "canon-uuid-1",
+                "memory_key": key,
                 "agent": "canonical-agent",
-                "value": "value",
+                "version": 1,
                 "created_at": datetime(2026, 5, 17),
             }
-        )
-
+        ],
+    )
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", fake_clusters)
-    monkeypatch.setattr(memory_repo, "get_canonical_row", fake_canonical)
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
 
     out = await handle_memory_dedup_list(
         MemoryDedupListInput(
@@ -58,10 +83,17 @@ async def test_memory_dedup_list_enriches_with_canonical(
             namespace="finance",
         )
     )
-    assert len(out.clusters) == 1
+    assert len(out.clusters) == 2
+    assert out.clusters[1].canonical_key == ""
+    assert not out.clusters[1].bulk_revision
+    assert bool(out.clusters[0].bulk_revision) is eligible
+    (read,) = ch.calls
+    assert set(read.params["ids"]) == {"canon-uuid-1", "gone"}
+    assert "value" not in read.sql
+    assert out.clusters[0].canonical_created_at == datetime(2026, 5, 17)
     c = out.clusters[0]
     assert c.canonical_id == "canon-uuid-1"
-    assert c.canonical_key == "canonical_key"
+    assert c.canonical_key == key
     assert c.canonical_agent == "canonical-agent"
     assert c.dup_count == 2
     assert [d.memory_key for d in c.duplicates] == ["key_A", "key_B"]

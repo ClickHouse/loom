@@ -993,7 +993,10 @@ registration is not confirmed sends no write, because the server registers a nam
 its first write with its own defaults and not the settings the run registers. Each of its
 questions is a broken run of both arms: the question's lines in `pi_llm.jsonl` carry
 `"error": {"status": 0, "code": "namespace_not_registered"}`, each arm's gate counts it
-under that code, and the namespace is still erased when the run ends.
+under that code, and the namespace is still erased when the run ends. An episode whose
+writes were each answered with an empty `written` list is asked nothing either: its
+questions' lines carry `"error": {"status": 0, "code": "zero_evidence"}`, with the
+answered writes under `writes`.
 
 `pi_llm.py` sends its requests under the
 [HTTP policy](./methodology.md#http-policy) of `bench/_http.py`:
@@ -1040,8 +1043,9 @@ questions of a pair share one sentence and differ only in the subject:
 An answer is scored by token match, and an item keeps the majority of its repeats'
 labels, so an abstention is wrong. In each arm the gate pairs each one-fact question with
 the two-fact question of the same episode, depth and time and resamples whole episodes
-([the verdict](./methodology.md#the-verdict)). A question whose requests failed, or whose
-episode's namespace was not registered, is a broken run of its side and leaves the pair.
+([the verdict](./methodology.md#the-verdict)). A question whose requests failed, whose
+episode's namespace was not registered, or whose episode's writes wrote no row is a broken
+run of its side and leaves the pair.
 A gate reads `withheld`, with no accuracy or delta, when a planned question has no row
 or a side's share of broken runs is above `--gate-failure-limit`. Otherwise it reads
 `pass` when the lower bound of two-fact minus one-fact accuracy is above -4 points, `fail`

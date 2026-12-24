@@ -5035,12 +5035,13 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   what it did with the page), `data_sources` (each data source's holder and the
   generation that last queried it), `queue` (the pages, databases, data sources and
   windows left, at most 5,000 pages; a page found past that waits in its mark) and
-  `checkpoint_at`. A turn goes on with the generation until the pass's budget is spent,
-  and one the budget stops is marked cut, so it records no complete turn. It handles each
-  page once a generation and writes its mark after the outcome, so a page a turn stops at
-  is handled again and no unchanged page's blocks are read twice. Each page is looked up
-  once a generation (a query's row arrives whole); one whose stored copy has its revision
-  has no block read, unless the page turn reads that copy again
+  `checkpoint_at`. After the edits since the stamp (below), a turn goes on with the id
+  pass when one is due (below), then with the generation until the pass's budget is
+  spent, and one the budget stops is marked cut, so it records no complete turn. It
+  handles each page once a generation and writes its mark after the outcome, so a page a
+  turn stops at is handled again and no unchanged page's blocks are read twice. Each page
+  is looked up once a generation (a query's row arrives whole); one whose stored copy has
+  its revision has no block read, unless the page turn reads that copy again
   (`source_sync_notion.refetch_unchanged`), and what it held when last read joins the
   queue instead. A page whose read or write fails on what may pass is marked to be handled
   again by the next turn, in any phase: until its wait gives up when its blocks or write
@@ -5086,6 +5087,24 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   a generation completes and was not incomplete, so an incomplete one leaves the next
   generation due as soon as the last complete one makes it; a workspace turn is never a
   full turn.
+- **The id pass.** Every source that holds its own token, with a workspace item or with
+  page and database items, also runs an id pass (`source_sync_notion_unshare`), due half
+  its unshare bound after the last one started. A workspace turn runs it after the edits
+  are read and before the generation; a page turn, after its listing and before a full
+  listing's retirement. It keeps its state under the sync state's `unshare` key (step,
+  search cursor, the pages left to look up, those whose lookup failed with the time the
+  bound counts from for each, counts and times) and, while its listing spans
+  turns, the stored pages the search listed in the `unshare_seen` map. It lists the
+  search's page ids, then looks up each stored page the search did not return: only a
+  lookup that answers not found, in the trash or archived retires, recorded as decided by
+  `lookup`. Absence from the search retires nothing, a page stored at more than one
+  address is decided once each of its copies is, and a page whose retirement waits on a
+  legal hold is not looked up again. A page whose lookup failed is asked again after the
+  pages not yet asked. A page it retires from a workspace source
+  leaves `child_pages`, so the next generation does not read it. A rate limit or
+  the end of the pass's time stops the pass alone, and the turn keeps what its own
+  reading completed
+  ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
 - **The fleet gate.** Workspace and exclusion items need migration 378 on every live
   process (`NOTION_WORKSPACE_MIGRATION`, [rolling upgrades](rolling-upgrades.md), rule
   744).

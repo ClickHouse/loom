@@ -146,12 +146,15 @@ async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Res
             "alias stays waiting until then.",
             403,
         )
+    # Nothing of the address: the alias's id is an unkeyed hash of the org, the person (the
+    # row's actor) and the address, and the keyed value the alias's add and removal hold
+    # would tie the person named here to the keyed person of those rows.
     await audit.emit(
         "auth.alias_verified",
         org=org,
         namespace="-",
         actor=person,
-        subject={"alias_id": row.alias_id, "origin": row.origin},
+        subject={"origin": row.origin},
     )
     return _page(
         "Alias confirmed",
