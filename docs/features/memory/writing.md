@@ -1930,8 +1930,8 @@ loom call memory.record.query --namespace eng schema_name=finding filters.item=i
 
 The finding is the row whose `memory_key` is the address's last segment percent-decoded:
 `record:eng/finding/finding%3A3f9a` names the key `finding:3f9a`. A record is shown only
-to a reader of its own namespace whose token is not bounded to one user, and only while it
-is active.
+to a reader of its own namespace whose token is not bounded to one user and whose label
+scope leaves out no row of the namespace, and only while it is active.
 
 A person who administers the namespace confirms the link they read:
 
@@ -1945,8 +1945,8 @@ the relation's authority class is `lead`), every `asserters` entry (the agent an
 person) and `written: false` when the person had confirmed it already. Only a person
 confirms: an agent's token is refused 403 `person_only` over HTTP, the op is not served
 over MCP, and a token bounded to one user is refused 403 before the op runs. A finding
-outside the namespace, or whose schema or record is not active, answers 404 as a missing
-one.
+outside the namespace, in a namespace whose rows the person's label scope may leave out,
+or whose schema or record is not active, answers 404 as a missing one.
 
 Writing the record again with another address moves the link and retracts every
 confirmation of the old one. Both rows carry the identity tuple of the record they were

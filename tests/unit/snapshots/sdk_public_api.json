@@ -1406,6 +1406,10 @@
               "body",
               "options"
             ],
+            "links_confirm": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"

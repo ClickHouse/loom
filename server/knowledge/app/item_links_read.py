@@ -642,8 +642,11 @@ async def resolve[K: Hashable](
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
     owners = set(owners)
+    # A record's own label columns are not read: a namespace whose rows the reader's label
+    # scope may leave out shows none of its records.
+    record_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
     records = await findings.resolve_records(
-        org, scope.namespaces, [*(e.address for e in ends.values()), *(u for _, u in owners)]
+        org, record_namespaces, [*(e.address for e in ends.values()), *(u for _, u in owners)]
     )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:

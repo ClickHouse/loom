@@ -1394,9 +1394,10 @@ keyed head read of the records for every finding address of the batch and one sc
 per distinct schema, gathered, and neither when the batch holds no finding address. The
 record is a live node of kind `record` in its own namespace, titled with its title
 field's text (at most 200 characters) or `<schema>/<key>`. It resolves only in a
-namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no record),
-only for a token not bounded to one user, since records are keyed with no user, and only
-while the record is active. Otherwise, and when either read fails, the finding's links
+namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no record)
+whose rows the reader's label scope leaves none out of (`LabelScope.leaves_out`: the
+record's own label columns are not read), only for a token not bounded to one user, since
+records are keyed with no user, and only while the record is active. Otherwise, and when either read fails, the finding's links
 are dropped and the read still answers. A row a finding owns is kept when its record
 resolves in the row's namespace, which then counts as the namespace of an item asserting
 the link the reader may read.

@@ -1123,12 +1123,12 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,906 | 10.9 | 2,726 |
 | `core+context`, `compact` | 11 | 21,715 | 21.7 | 5,428 |
 | `coding+context`, `compact` | 26 | 39,634 | 39.6 | 9,908 |
-| `all`, `full` | 80 | 519,675 | 519.7 | 129,918 |
+| `all`, `full` | 80 | 520,238 | 520.2 | 130,059 |
 | `coding+tracker`, `standard` | 34 | 53,685 | 53.7 | 13,421 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 145,735 | 145.7 | 36,433 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,079 | 146.1 | 36,519 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,418 | 81.4 | 20,354 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,272 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 146,770 | 146.8 | 36,692 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 147,114 | 147.1 | 36,778 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,754 | 26.8 | 6,688 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,072 | 16.1 | 4,018 |
 

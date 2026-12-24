@@ -9,6 +9,7 @@ namespace are refused."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS, honours_read_scope
 from server.identity.domain.relations import AttributeDef, RelationDef
@@ -121,13 +123,24 @@ def test_the_reads_under_the_lease_are_sequential_decisions(world: World) -> Non
     assert all(r.sequential and r.decision for r in world.reads)
 
 
+async def _narrowed(org: str, targets: Iterable[str] | None) -> LabelScope:
+    """A label scope that may leave out rows of each target."""
+    named = tuple(sorted(targets or ()))
+    return LabelScope(targets=named, unheld={ns: ("team#1",) for ns in named})
+
+
 @pytest.mark.parametrize(
-    "case", ["other namespace", "unparsable", "inactive schema", "no schema", "no record"]
+    "case",
+    ["other namespace", "label scope", "unparsable", "inactive schema", "no schema", "no record"],
 )
-def test_every_missing_finding_answers_one_404(world: World, case: str) -> None:
+def test_every_missing_finding_answers_one_404(
+    world: World, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     owner = stored(world)
     finding = owner
-    if case == "other namespace":
+    if case == "label scope":
+        monkeypatch.setattr(findings.label_scope, "scope", _narrowed)
+    elif case == "other namespace":
         finding = owner.replace(f"record:{NS}/", "record:ops/")
     elif case == "unparsable":
         finding = owner + "/extra"

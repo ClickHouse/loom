@@ -278,6 +278,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_link_check_instruments(meter)
+        _init_finding_instruments(meter)
         _init_document_instruments(meter)
         _init_entity_instruments(meter)
         _init_ontology_instruments(meter)
@@ -429,7 +430,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _link_read_cuts
-    global _extractor_matches, _memory_protected, _links_derived_evaluations, _findings
+    global _extractor_matches, _memory_protected, _links_derived_evaluations
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -504,15 +505,6 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_derived_evaluations = meter.create_counter(
         name="loom.links.derived_evaluations",
         description="Derived rule walks of a links read, by outcome",
-        unit="1",
-    )
-    # Agent findings, records of a schema that declares a link, by `event`, a closed set:
-    # `written` (a record write asserted its link), `confirmed` (a person's confirmation)
-    # and `refused` (a confirmation refused on the finding itself); and by `relation`
-    # (capped per process, `label_cap`).
-    _findings = meter.create_counter(
-        name="loom.findings",
-        description="Agent findings written, confirmed or refused, by event and relation",
         unit="1",
     )
     # Links reads cut short, once a read by `reason`: limit (a node's `limit`, or past an
@@ -649,6 +641,19 @@ def _init_link_check_instruments(meter: Any) -> None:
         name="loom.links.unresolved_ratio",
         description="Share of a check pass's first link checks of one relation whose target "
         "did not resolve",
+        unit="1",
+    )
+
+
+def _init_finding_instruments(meter: Any) -> None:
+    """The instruments of agent findings, records of a schema that declares a link."""
+    global _findings
+    # By `event`, a closed set: `written` (a record write asserted its link), `confirmed` (a
+    # person's confirmation) and `refused` (a confirmation refused on the finding itself);
+    # and by `relation` (capped per process, `label_cap`).
+    _findings = meter.create_counter(
+        name="loom.findings",
+        description="Agent findings written, confirmed or refused, by event and relation",
         unit="1",
     )
 

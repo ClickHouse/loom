@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import leases
+from server.core import label_scope, leases
 from server.core.ch import decision_reads, get_client, own_write_reads, query_tag
 from server.core.errors import (
     NotFoundError,
@@ -389,16 +389,20 @@ async def handle_knowledge_links_confirm(
     """`knowledge.links.confirm`: a person who administers the namespace adds their
     decided assertion of a finding's link, carrying the record's identity tuple, so the
     erasure of the record's user removes it too, and a write of the key by another user
-    retracts it (`record_written`). A finding outside the namespace, or with no active
-    schema or record, answers 404 as a missing one; the record is read under the
-    finding's lease, so a rewrite that moved the link answers 409 `finding_changed`; a
-    link the link store refuses (a relation retired meanwhile) answers 422 with its
-    reason."""
+    retracts it (`record_written`). A finding outside the namespace, of a namespace whose
+    rows the caller's label scope may leave out, or with no active schema or record,
+    answers 404 as a missing one; the record is read under the finding's lease, so a
+    rewrite that moved the link answers 409 `finding_changed`; a link the link store
+    refuses (a relation retired meanwhile) answers 422 with its reason."""
     with query_tag("knowledge.links.confirm"):
         document_rules.require_person("link_confirm")
         org, ns = input.org, input.namespace
         ref = parse_finding_address(input.finding)
         if ref is None or ref.namespace != ns:
+            raise _missing()
+        # A record's own label columns are not read: a namespace whose rows the caller's
+        # label scope may leave out shows none of its findings, as the links read.
+        if (await label_scope.scope(org, [ns])).leaves_out(ns):
             raise _missing()
         schema = await memory_records.schema_row(org, ns, ref.schema)
         if schema is None or str(schema.get("status")) != "active":

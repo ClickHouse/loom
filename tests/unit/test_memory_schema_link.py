@@ -184,7 +184,9 @@ def test_a_proposal_is_checked_the_same_way(
         asyncio.run(
             h.handle_memory_schema_propose(schema(relation="suspected_cause", address_field="x"))
         )
-    assert ch.calls == []
+    # The name is read first, so a proposal over an active schema is refused before its
+    # fields and link are checked.
+    assert [c.kind for c in ch.calls] == ["query_one"] and not ch.inserted("loom.memory_schemas")
 
     asyncio.run(
         h.handle_memory_schema_propose(schema(relation="suspected_cause", address_field="item"))

@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.knowledge.app import findings, item_links_read
 from server.knowledge.app.findings import RecordNode
-from server.knowledge.app.item_links_read import EndRef, LinkScope
+from server.knowledge.app.item_links_read import EndRef, LinkScope, StrongOnly
+from server.knowledge.domain.addresses import key
 from server.knowledge.domain.findings import finding_address
 from server.memory.app import records
 from server.memory.app.records import RecordHead
@@ -197,6 +200,23 @@ async def test_a_link_whose_record_the_reader_cannot_see_is_dropped(
     assert graph["edges"] == [] and [n["address"] for n in graph["nodes"]] == [ISSUE]
 
 
+async def test_a_namespace_the_label_scope_may_narrow_shows_no_record(
+    world: LinkWorld, stored: Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = stored.put(NS, "k1", {"item": ISSUE, "summary": SUMMARY})
+    lead(world, owner)
+
+    async def narrowed(org: str, targets: Iterable[str] | None) -> LabelScope:
+        named = tuple(sorted(targets or ()))
+        return LabelScope(targets=named, unheld={ns: ("team#1",) for ns in named})
+
+    monkeypatch.setattr(item_links_read.label_scope, "scope", narrowed)
+
+    graph = await world.get(ISSUE, authority="all")
+
+    assert graph["edges"] == [] and stored.head_reads == []
+
+
 async def test_a_retired_record_drops_its_link(world: LinkWorld, stored: Records) -> None:
     owner = finding_address(NS, "finding", "k1")
     lead(world, owner)
@@ -211,16 +231,16 @@ async def test_a_deleted_item_still_reads_gone_beside_a_record_end(
 ) -> None:
     owner = stored.put(NS, "k1", {"item": ISSUE, "summary": SUMMARY})
     world.doc(ISSUE, title="Issue 2", deleted=True)
-    scope = LinkScope(ORG, (NS,), 0, await world.prepare(ORG, [NS]), (), _labels())
-    ends = {1: EndRef(ISSUE, NS, NS, owner), 2: EndRef(owner, NS, NS, owner)}
+    plan = await world.prepare(ORG, [NS])
+    scope = LinkScope(ORG, (NS,), 0, plan, (), _labels(), StrongOnly(frozenset()))
+    ends = {a: EndRef(key(ORG, a), a, ((NS, owner),), NS) for a in (ISSUE, owner)}
 
-    resolved, readable = await item_links_read._resolve(scope, ends, [(NS, owner)])
+    resolved, readable = await item_links_read.resolve(scope, ends, [(NS, owner)])
 
-    assert (resolved[1].state, resolved[2].state, resolved[2].kind) == ("gone", "live", "record")
-    assert readable == {(NS, owner)}
+    issue, record = resolved[ISSUE], resolved[owner]
+    assert (issue.state, record.state, record.kind) == ("gone", "live", "record")
+    assert readable == {(NS, owner): None}
 
 
-def _labels() -> Any:
-    from server.core.label_scope import LabelScope
-
+def _labels() -> LabelScope:
     return LabelScope(targets=(NS,))
