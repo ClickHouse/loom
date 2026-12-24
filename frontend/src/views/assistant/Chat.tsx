@@ -53,9 +53,9 @@ function completionLine(c: Completion): string {
 
 /** "What it read (n)"'s list: the labels of the answer's steps, a disclosure under it once
  *  it ends, opened by the answer's cost and time. A step that failed is muted, not an
- *  error: the answer may still stand. A SQL query's step shows the statement it ran under
- *  its label, as written, in a box of capped height that scrolls, with its copy button
- *  outside the box; nothing here runs it again. */
+ *  error: the answer may still stand. An `insights.query` or `knowledge.query` step shows
+ *  the statement it ran under its label, as written, in a box of capped height that
+ *  scrolls, with its copy button outside the box; nothing here runs it again. */
 function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }) {
   const steps = readSteps(turn);
   return (
