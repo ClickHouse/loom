@@ -225,6 +225,21 @@ def test_the_local_name_drops_only_what_the_path_makes() -> None:
     assert local_name("src.Sample::Sample.fetch_rows", "src/Sample.java") == "Sample.fetch_rows"
 
 
+def test_a_link_to_a_top_level_file_follows_its_definition_under_another_top_level_name():
+    """Fails when the local name of a top-level file's definition holds the top level's name:
+    a link last read as `root.app::run` in `app.rb` then reads `missing` once `app.rb`
+    changes, though `run` is there under the scope `/.app`, and a missing link is never
+    handed to a definition again. A definition of `root/app.rb` has the same local name."""
+    for qualified_name in ("/.app::Session#open", "root.app::Session#open"):
+        assert local_name(qualified_name, "app.rb") == "Session#open"
+    assert local_name("root.app::Session#open", "root/app.rb") == "Session#open"
+    assert local_name("/.Rakefile::build", "Rakefile") == "build"
+    assert local_name("/.app::run", "lib/app.rb") == "/.app.run"
+    link = Link(path="app.rb", qualified_name="root.app::run", body_hash="h1")
+    after = recheck(link, path_now="app.rb", here=[_d("app.rb", "/.app::run", "h1")], head="c2")
+    assert (after.state, after.path, after.qualified_name) == ("moved", "app.rb", "/.app::run")
+
+
 def test_recheck_marks_removed_code_missing_and_finds_it_again() -> None:
     link = Link(path="src/a.py", qualified_name="src.a.fetch", body_hash="h1")
     gone = recheck(link, path_now="", head="c2")

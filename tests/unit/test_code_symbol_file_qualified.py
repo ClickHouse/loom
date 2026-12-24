@@ -113,6 +113,7 @@ def test_file_symbol_parser_preserves_namespaces_and_leaves_locations_alone() ->
     assert _parse_file_symbol("src/x.py:Type.method") == ("src/x.py", "Type.method")
     route = "web/pages/api/[orgId]/index.ts"
     assert _parse_file_symbol(f"{route}:handler") == (route, "handler")
+    assert _parse_file_symbol("app.rb:/.app::run") == ("app.rb", "/.app::run")
     for name in (
         "src/x.py:12",
         "module.name::Type::method",

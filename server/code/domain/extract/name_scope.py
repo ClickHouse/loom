@@ -41,16 +41,25 @@ import re
 NATIVE = "native"
 SCRIPT = "script"
 
+# The name a scope gives the repository's top level. A directory's scope is its path with
+# `/` read as `.`, so no directory's scope holds it: a top-level file of a lane that scopes
+# by file is `/.<stem>` (`lane_units.dotted_scope`: `/.app` for `app.rb`), never the
+# `root.app` of `root/app.rb`.
+TOP_LEVEL_SCOPE = "/"
+
 # Characters a script module scope never contains, and native scopes do whenever their
 # qualified name carries a `.` (paths, template arguments). Brackets, parens, `$`, `@`
 # and `+` are NOT native marks — a framework route segment carries them inside a dotted
 # module scope (`src.pages.posts.[...slug].index`, `docs.src.routes.(app).docs`, Remix's
 # `$id`, Next.js's `@modal`, SvelteKit's `+page`), and the C++ shapes that carry them
-# (`foo(int)::Local`, a lambda's `$`) have no `.` in the scope.
+# (`foo(int)::Local`, a lambda's `$`) have no `.` in the scope. A scope's leading
+# `TOP_LEVEL_SCOPE` before a `.` names the top level and is no mark.
 _NATIVE_MARKS: frozenset[str] = frozenset("/<>{}*&~ ,")
 # The same marks as one search: `qualified_name_class` runs once per candidate per call
 # site, too often for a character-by-character generator over the scope.
 _NATIVE_MARKS_RE = re.compile("[" + re.escape("".join(sorted(_NATIVE_MARKS))) + "]")
+# How the scope of a file at the top level starts (`/.app`)
+_TOP_LEVEL_FILE = f"{TOP_LEVEL_SCOPE}."
 
 _CLASS_BY_LANG: dict[str, str] = {
     "cpp": NATIVE,
@@ -309,7 +318,10 @@ def qualified_name_class(qualified_name: str) -> str:
     # (`DB::ArraySinkCreator<Type, Types...>::create`). A
     # module scope (`lang_python.module_scope`) is letters, digits, `_`, `-`
     # and `.` only — never a path separator, a `$`, a bracket or a space —
-    # so any of those marks says native before the `.` is even consulted.
+    # so any of those marks says native before the `.` is even consulted. A
+    # top-level file's scope (`/.app`) is read without the top level's name.
+    if scope.startswith(_TOP_LEVEL_FILE):
+        scope = scope[len(TOP_LEVEL_SCOPE) :]
     if _NATIVE_MARKS_RE.search(scope):
         return NATIVE
     return SCRIPT if "." in scope else NATIVE
@@ -412,6 +424,7 @@ __all__ = [
     "SCRIPT",
     "SHELL_COMMANDS",
     "SQL_OBJECT_KINDS",
+    "TOP_LEVEL_SCOPE",
     "defined_in_language",
     "drop_test_local_shell_defs",
     "go_package_dirs",

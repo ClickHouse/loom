@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.code.app.index.ingest_reconcile import write_symbol_diff
+from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.lane_units import (
     LANE_UNIT_LANGS,
     SiteRule,
@@ -18,7 +20,10 @@ from server.code.domain.extract.lane_units import (
     lane_module,
     span_chunks,
 )
+from server.code.domain.extract.lang_detect import detect_by_extension
+from server.code.domain.extract.name_scope import SCRIPT, gate_name_table, qualified_name_class
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, file_symbol_id
+from tests.unit.code_paths_kit import MemoryStore
 
 _RULES = {"call": SiteRule("calls", frozenset({"function"}))}
 
@@ -41,10 +46,80 @@ def _pf(source: str, *symbols: Symbol) -> ParsedFile:
 
 
 def test_dotted_scope() -> None:
-    assert dotted_scope("Program.cs") == "root.Program"
+    assert dotted_scope("Program.cs") == "/.Program"
     assert dotted_scope("src/A/B.cs") == "src.A.B"
-    assert dotted_scope("Rakefile") == "root.Rakefile"
+    assert dotted_scope("Rakefile") == "/.Rakefile"
     assert dotted_scope("lib/a/b.rb") == "lib.a.b"
+    assert dotted_scope("root/Program.cs") == "root.Program"
+
+
+# A definition each lane that scopes by file reads in a file of the given name
+_TOP_LEVEL_FILES = [
+    ("app.rb", b"def run\n  1\nend\n", "/.app::run"),
+    ("App.cs", b"class App { void Run() {} }\n", "/.App::App::Run"),
+    ("App.kt", b"fun run() {}\n", "/.App::run"),
+    ("App.swift", b"func run() {}\n", "/.App::run"),
+    ("app.php", b"<?php\nfunction run() {}\n", "/.app::run"),
+    ("App.scala", b"object App { def run(): Unit = () }\n", "/.App::App.run"),
+]
+
+
+def _lane_parse(path: str, source: bytes) -> list[Symbol]:
+    lang = detect_by_extension(path)
+    return getattr(lane_module(lang), f"parse_{lang}")(path, source).symbols
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "name"), _TOP_LEVEL_FILES, ids=[f[0] for f in _TOP_LEVEL_FILES]
+)
+def test_a_top_level_file_shares_no_id_with_its_namesake_in_a_root_directory(
+    path: str, source: bytes, name: str
+) -> None:
+    """Fails when a top-level file's scope is one a directory can have: `app.rb` and
+    `root/app.rb` then both scope their names `root.app`, so a definition both declare with
+    one signature has one symbol id, whose row in `loom.code_symbols` names the file read
+    last. The top-level scope still reads as a script definition's, so the name gate keeps
+    it for a caller in another file."""
+    top, nested = _lane_parse(path, source), _lane_parse(f"root/{path}", source)
+    assert not {s.id for s in top} & {s.id for s in nested}
+    (own,) = [s for s in top if s.qualified_name == name]
+    assert name.replace("/.", "root.", 1) in {s.qualified_name for s in nested}
+    assert qualified_name_class(own.qualified_name) == SCRIPT
+    table = {own.name: [(own.id, own.qualified_name, own.kind)]}
+    assert gate_name_table(table, detect_by_extension(path)) == table
+
+
+async def test_a_top_level_read_drops_the_row_a_root_directory_shared_until_root_is_read() -> None:
+    """Under the previous scope `app.rb` and `root/app.rb` gave `run` one key,
+    `root.app::run`, and the key one row, naming the file read last. A read of `app.rb` that
+    names it `/.app::run` tombstones that row, since the file no longer holds the key, and
+    the definition of `root/app.rb` has no live row until that file is read again."""
+    source = b"def run\n  1\nend\n"
+    nested = _lane_parse("root/app.rb", source)
+    store = MemoryStore()
+
+    async def read(path: str, symbols: list[Symbol], commit: str) -> None:
+        stats = FileIngestStats(path=path)
+        await write_symbol_diff(store, "o", "code-ns", path, symbols, commit, stats)
+
+    def live() -> list[tuple[str, str]]:
+        rows = store.live("code_symbols", "o", "code-ns")
+        return sorted((r["qualified_name"], r["path"]) for r in rows)
+
+    await read("root/app.rb", nested, "a" * 40)
+    (before,) = store.live("code_symbols", "o", "code-ns")
+    await read("app.rb", nested, "a" * 40)  # the previous scope's parse of `app.rb`
+    assert live() == [("root.app::run", "app.rb")]
+    await read("app.rb", _lane_parse("app.rb", source), "b" * 40)
+    assert live() == [("/.app::run", "app.rb")]
+    await read("root/app.rb", nested, "b" * 40)
+    assert live() == [("/.app::run", "app.rb"), ("root.app::run", "root/app.rb")]
+    (after,) = store.live("code_symbols", "o", "code-ns", path="root/app.rb")
+    stamps = ("version", "created_at", "indexed_commit")
+    assert {k: v for k, v in after.items() if k not in stamps} == {
+        k: v for k, v in before.items() if k not in stamps
+    }
+    assert after["indexed_commit"] == "b" * 40
 
 
 def test_lane_file_unit_is_the_file_pseudo_symbol() -> None:

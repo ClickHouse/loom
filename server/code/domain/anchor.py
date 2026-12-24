@@ -397,11 +397,25 @@ def local_name(qualified_name: str, path: str) -> str:
     q = qualified_name.replace("::", ".")
     stem = path[: path.rfind(".")] if "." in file else path
     directory = path.rsplit("/", 1)[0] if "/" in path else ""
+    if not directory and (own := _top_level_local(qualified_name, stem)):
+        return own
     for prefix in (stem, directory):
         p = prefix.replace("/", ".")
         if p and q.startswith(p + "."):
             return q[len(p) + 1 :]
     return q
+
+
+def _top_level_local(qualified_name: str, stem: str) -> str:
+    """The local name of a top-level file's definition in a lane that scopes by file, whose
+    module holds one undotted segment, the top level's name, before the file's stem
+    (`/.app::run` of `app.rb` is `run`, `lane_units.dotted_scope`); '' for another shape.
+    The segment is not compared: a link keeps the name it was last read under, which a build
+    with another name for the top level may have written (`root.app::run`), and finds its
+    definition again by the local name both give."""
+    scope, sep, rest = qualified_name.partition("::")
+    top, dot, own = scope.partition(".")
+    return rest.replace("::", ".") if sep and dot and top and own == stem else ""
 
 
 def cited_names(found: Sequence[Mention]) -> list[str]:

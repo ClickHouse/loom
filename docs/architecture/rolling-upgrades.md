@@ -17838,6 +17838,47 @@ in ClickHouse as before.
      `tests/unit/test_alias_proof.py` and `tests/unit/test_ledger_keyed_args.py` check N's
      side; the mixed-version gate does not check this rule.
 
+760. **A top-level file of a lane that scopes by file is named after the top level `/`** (no
+     migration; the lanes are outside the extractor stamp). N names the definitions of a
+     Ruby, C#, Kotlin, Swift, PHP or Scala file at the top of a repository whose name holds
+     no other `.` under the scope `/.<stem>` (`/.app::run` of `app.rb`), and N-1 under
+     `root.<stem>`, the scope the file of that name directly in a `root/` directory has on
+     both builds, so such a definition has another symbol id, and its chunks other ids, on
+     each build. Neither build re-reads a file because the other indexed it: a top-level
+     file keeps the symbol and chunk rows of the build that indexed it last, and its edges
+     are those of the build that derived them last, which a dependents pass does without
+     indexing the file again. While the two differ, the file's edges name ids its symbol
+     rows do not hold, and `code.callers` and `code.callees` of its definitions can answer
+     empty. N's name gate reads both scopes as a script definition's, and N-1's reads N's as
+     native, so a call in another file that N-1 derives while N's rows stand binds to none
+     of them. A call, base or Markdown reference in another file names the id the name
+     table held when its file was read, so once N re-reads the top-level file, `code.callers`
+     of the definition leaves out the files read before. On N-1, a top-level file and the
+     file of its name directly in `root/` that hold one definition share its symbol row,
+     since the key of `loom.code_symbols` holds no path, and the row names the file indexed
+     last. When N reads the top-level file while the row names it, by a commit or the
+     re-read, the file no longer holds the key and N tombstones the row: the definition in
+     `root/` then has no live symbol row until its file is read again, and
+     `loom code reconcile --heal` does not re-read that file, whose chunks are current. A
+     memory link keeps the name it was last read under. N's local name of a top-level
+     file's definition drops the one segment before the file's stem, whichever it is
+     (`anchor.local_name`), so a link N-1 wrote as `root.app::run` follows `/.app::run` at
+     its file's next change and reads `moved`; N-1 reads a link N wrote as `/.app::run`
+     `missing` at its file's next change, until N serves and finds its name again. The JVM
+     tier's converter of each build names a top-level Kotlin or Scala file as that build's
+     lane does, and the file keeps the compiler rows of the pass that converted it last, so
+     the two tiers' rows of its definitions do not fold until a pass of N converts it. As
+     soon as N serves alone, re-read the top-level files of these languages with
+     `loom code backfill --paths-file` and `--embed`, then, once that run has finished,
+     every file of these languages and every Java and Markdown file the same way
+     ([after upgrading](../features/code-index/overview.md#language-support)). Rollback:
+     the same two runs on N-1 restore its names. `tests/unit/test_code_lane_units.py`
+     checks N's names, that the name gate keeps them, and that the `root/` re-read restores
+     the row a top-level read tombstones, `tests/unit/test_code_anchor.py` the link that
+     follows a definition across the two names, and `tests/unit/test_code_jvm_imports.py`
+     and `tests/unit/test_scip_jvm.py` the JVM scopes; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

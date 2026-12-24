@@ -221,6 +221,13 @@ constant has one. A memory about code whose read of a constant has no edge does 
 that the constant changed, as it does for a function the code calls ([called code that
 changed](../../architecture/memory-architecture.md#called-code-that-changed)).
 
+Ruby, C#, Kotlin, Swift, PHP and Scala definitions are named after their file: its path
+with `.` between its parts and the extension dropped, `::`, then the name inside the file
+(`lib/billing/invoice.rb`'s `Invoice` is `lib.billing.invoice::Invoice`). A file at the top
+of the repository whose name holds no other `.` is named after the top level, `/`, and its
+name: `run` of `app.rb` is `/.app::run`, and that of `root/app.rb` is `root.app::run`. A
+request names the definition of one file as `app.rb:run` or `app.rb:/.app::run`.
+
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that
 declares it, and each holds only the members its own file declares. A Swift extension is
@@ -507,6 +514,30 @@ ran that build. In a repository that also holds `.java`, `.kt` or `.kts` files, 
 those files with the `--paths-file` step above after `--languages scala`, which re-reads the
 Scala files only: their calls and bases that name Scala definitions bind only then. After a
 build that resolves Scala imports, run `--languages scala` again.
+
+After upgrading to a build that names the files at the top of a repository after the top
+level `/` (`/.app::run` of `app.rb`), re-read the Ruby, C#, Kotlin, Swift, PHP and Scala files
+at the top of the repository once per namespace with `loom code backfill --paths-file` and
+`--embed` at the indexed commit, listed as in
+[repairs](../../operations/code-index-operations.md#repairs) with
+`grep -iE '^([^/.]+\.(rb|rake|gemspec|cs|kt|kts|swift|php|scala|sc)|gemfile|rakefile)$'`, as
+soon as every replica runs the build. Once that run has finished, re-read the same way every
+file of these languages and every Java and Markdown file, listed with
+`grep -iE '\.(rb|rake|gemspec|cs|kt|kts|swift|php|scala|sc|java|md)$|(^|/)(gemfile|rakefile)$'`.
+A namespace that lists no file for the first run needs neither. Until the first run, a
+top-level file keeps its `root.` definitions, but a pass that derives its edges again gives
+them `/.` ids, so `code.callers` and `code.callees` of its definitions can answer empty.
+Until the second, a call, base or Markdown reference in another file names a top-level
+definition by the id it had before, so `code.callers` of the definition leaves it out. On an
+earlier build, a top-level file and the file of its name directly in a `root/` directory that
+hold one definition, such as `root.app::run`, share its row, which names the file indexed
+last. When the new build reads the top-level file while that row names it, by a commit or the
+first run, it tombstones the row, and the definition in `root/` has none until the second run:
+`code.symbol` does not find it, and `loom code reconcile --heal` does not re-read the file,
+whose chunks are current. The JVM tier's rows of a top-level Kotlin or Scala file keep the
+name its last pass gave them until a pass converts the file again. A memory linked to a
+top-level definition follows it to its new name the next time its file changes, and its
+link reads `moved`.
 
 ## How an agent uses it
 

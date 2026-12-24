@@ -495,5 +495,7 @@ def walk_ids(row: dict[str, Any]) -> list[str]:
 # A repository path, with the brackets, parentheses and `@` that route and package
 # directories use (`pages/[id]/index.ts`, `(admin)/`, `@scope/`).
 _PATH = r"(?P<path>[\w./+@()\[\]-]+\.[A-Za-z0-9]+)"
-_FILE_SYMBOL = re.compile(rf"^{_PATH}:(?P<name>[A-Za-z_~].*)$")
+# A name starts with a letter, `_`, `~` (a destructor) or `/` (the top level's name,
+# `app.rb:/.app::run`).
+_FILE_SYMBOL = re.compile(rf"^{_PATH}:(?P<name>[A-Za-z_~/].*)$")
 _FILE_LINE = re.compile(rf"^{_PATH}:(?P<line>\d+)$")
