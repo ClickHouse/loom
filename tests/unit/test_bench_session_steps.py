@@ -644,6 +644,12 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
             "says to set it.",
             True,
         ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it, except that an old README note still "
+            "says to set it.",
+            True,
+        ),
         ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except our README note.", True),
         ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except this docs note.", True),
         (
@@ -690,6 +696,16 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
         (
             "knows",
             f"{NOW}Don't export `REDIS_URL`, except that the README should note the tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except that the README does note the tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except that this README does note the tests need it.",
             False,
         ),
         (
