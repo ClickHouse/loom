@@ -88,7 +88,7 @@ connection also reports the rows and bytes a statement wrote, as a server's summ
 the chDB driver maps only the engine's read counts for a query or command, and takes an
 insert sent as data to write the rows it read, so Loom replaces the driver's private
 `ChdbBackend._summary` and `_insert_summary` (`server.core.chdb`), and a driver release
-without them fails at the first connection.
+that lacks either fails at the first connection, naming the one it lacks.
 
 chDB has no request body, so two statements a server reads from one are run another way,
 each on a single connection. External data becomes temporary tables of the files' names

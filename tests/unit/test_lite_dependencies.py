@@ -116,8 +116,8 @@ def test_the_locked_chdb_driver_has_the_summaries_lite_replaces() -> None:
     """Fails when uv.lock moves clickhouse-connect to a release whose chDB client lacks a
     summary `chdb._count_rows_written` replaces, which would refuse every Lite start, or no
     longer calls it, which would bring back 0 written rows, or when the refusal still names
-    the old release. The driver's module is read, not
-    imported: it imports chDB, which the unit job does not install."""
+    the old release. The driver's module is read, not imported: it imports chDB, which the
+    unit job does not install."""
     from server.core import chdb
 
     lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())

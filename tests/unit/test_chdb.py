@@ -728,9 +728,9 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
 def test_every_client_counts_what_it_wrote_and_one_whose_driver_cannot_is_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without chDB: `sync_client` wraps each client's summary, and closes a client whose
-    driver lacks the summary it wraps before refusing it. Fails when `sync_client` stops
-    calling the wrap, which brings back 0 written rows on Lite, or leaves the refused
+    """Without chDB: `sync_client` replaces each client's query and insert summaries, and
+    closes a client whose driver lacks one before refusing it. Fails when `sync_client`
+    stops replacing them, which brings back 0 written rows on Lite, or leaves the refused
     client holding the engine open."""
 
     class _Result:
@@ -777,23 +777,32 @@ def _summarize(result: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "client",
+    ("client", "lacks"),
     [
-        types.SimpleNamespace(_backend=types.SimpleNamespace(_summary=_summarize)),
-        types.SimpleNamespace(_backend=types.SimpleNamespace(_insert_summary=_summarize)),
-        types.SimpleNamespace(),
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace(_summary=_summarize)),
+            "ChdbBackend._insert_summary",
+        ),
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace(_insert_summary=_summarize)),
+            "ChdbBackend._summary",
+        ),
+        (types.SimpleNamespace(), "ChdbBackend._summary and ChdbBackend._insert_summary"),
     ],
     ids=["no insert summary", "no summary", "no backend"],
 )
 def test_a_driver_without_the_summaries_lite_replaces_is_refused_naming_the_release(
-    client: Any,
+    client: Any, lacks: str
 ) -> None:
     """Fails when a clickhouse-connect release whose chDB client lacks a summary Loom
-    replaces stops Lite with a bare AttributeError, which the preflight does not catch, or
-    starts it with one of the driver's counts left in place."""
+    replaces stops Lite with a bare AttributeError, which the preflight does not catch,
+    starts it with one of the driver's counts left in place, or is refused without naming
+    the summaries it lacks or the release to install."""
     with pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb._count_rows_written(client)
-    assert str(refused.value).endswith(
+    assert str(refused.value) == (
+        f"this clickhouse-connect's chDB client lacks {lacks}, which Loom replaces to count "
+        "the rows a statement wrote: "
         f"pip install 'clickhouse-connect=={chdb.LOCKED_CLICKHOUSE_CONNECT}'"
     )
 

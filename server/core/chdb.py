@@ -179,10 +179,12 @@ def _count_rows_written(client: Any) -> None:
     release without them is refused here, at the first connection, naming the release to
     install."""
     backend: Any = getattr(client, "_backend", None)
-    if not all(callable(getattr(backend, name, None)) for name in _DRIVER_SUMMARIES):
+    missing = [name for name in _DRIVER_SUMMARIES if not callable(getattr(backend, name, None))]
+    if missing:
+        lacks = " and ".join(f"ChdbBackend.{name}" for name in missing)
         raise ChdbUnavailable(
-            "this clickhouse-connect's chDB client has no ChdbBackend._summary or "
-            "_insert_summary, which Loom replaces to count the rows a statement wrote: "
+            f"this clickhouse-connect's chDB client lacks {lacks}, which Loom replaces to "
+            "count the rows a statement wrote: "
             f"pip install 'clickhouse-connect=={LOCKED_CLICKHOUSE_CONNECT}'"
         )
     summary = backend._summary
