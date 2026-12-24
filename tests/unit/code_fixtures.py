@@ -31,6 +31,24 @@ def entries_from_state(repo: Any) -> Any:
     return repo
 
 
+def serve_rows(repo: Any, rows: Collection[str]) -> None:
+    """Answer an `AsyncMock` repo's reads of the paths with compiler rows
+    (`scip_rowed_paths`, `live_scip_rowed_paths`) with those of `rows`, as `rows` holds
+    them when read, on a replica behind their writes: a read with sequential consistency
+    sees them, and any other none. A pass that decided from such a read which files to
+    mark or retire would leave a live row unmarked under its move."""
+    from server.core.ch import sequential_reads_active
+
+    async def rowed(org: str, ns: str, paths: Collection[str]) -> set[str]:
+        return {p for p in paths if p in rows} if sequential_reads_active() else set()
+
+    async def live(org: str, ns: str) -> set[str]:
+        return set(rows) if sequential_reads_active() else set()
+
+    repo.scip_rowed_paths.side_effect = rowed
+    repo.live_scip_rowed_paths.side_effect = live
+
+
 def free_leases(monkeypatch: Any) -> None:
     """Every `leases.cluster_lease` held at once, with no lease store: for a command that
     takes the entry's refresh lease, such as `loom code backfill`, on stubbed stores."""
