@@ -461,6 +461,7 @@ async def _head_revision(src: KnowledgeSource, ref: MediaSourceRef) -> str | Non
     address, where the source's copies live: a mirrored source's suffixed address in its
     mirror, so it is always the source's own. None with no live copy there; '' when the
     copy's metadata names none, which each adapter reads as its kind's copies need."""
+    # not served: only the copy's metadata revision is read, to decide whether to transcribe
     with sequential_reads():
         head = await documents.get_one(src.org, home(src)[0], ref.address)
     if head is None:
