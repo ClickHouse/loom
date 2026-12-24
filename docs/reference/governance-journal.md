@@ -178,7 +178,7 @@ burst raised with the rate cut records both.
 | `loom.machine_identities` | `reads_as` | `set_diff` (an added item widens) | org | `/v1/admin/bots.create` | 321 |
 | `loom.machine_identities` | `redirect_uris` | `set_diff` (an added item widens) | org | `/v1/admin/bots.create` | 321 |
 | `loom.machine_identities` | `require_audience` | `flag_on_restrictive` | org | `/v1/admin/bots.create` | 321 |
-| `loom.namespace_grants` | `field_classes` | `set_diff` (an added item widens) | namespace | `grants.create` | 384 |
+| `loom.namespace_grants` | `field_classes` | `set_diff` (an added item widens) | namespace | `grants.create` | 389 |
 | `loom.namespace_grants` | `revoked_at` | `presence` (set restricts) | namespace | `grants.create` | 279 |
 | `loom.namespace_grants` | `role` | `rank` (viewer < writer < admin; while `status` = `active`, `revoked_at` empty) | namespace | `grants.create` | 279 |
 | `loom.namespace_grants` | `status` | `per_value` (active widening, pending nothing, revoked restrictive; another value unclassified) | namespace | `grants.create` | 279 |
