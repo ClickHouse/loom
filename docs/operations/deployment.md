@@ -605,16 +605,13 @@ then drop the copy by hand. To keep the change only the copy holds, run
 `--rollback --yes`.
 
 1. Check that Loom's ClickHouse user gets the settings above before starting the rebuild.
-2. Rebuild each coded table with `scripts/ops/vector_codec_rebuild.py`, where the
-   deployment's `LOOM_*` environment is, so `LOOM_CH_*` and `LOOM_EMBEDDING_DIM` match the
-   running Loom: in the serving container, which carries the tool
-   (`docker compose exec -T loom`, or `kubectl -n loom exec deploy/loom --`, then
-   `python -P -m scripts.ops.vector_codec_rebuild`), or from a clone of the repository at
-   the deployed version, after `uv sync --locked`, with its `.env`. A run keeps the record
-   a later run reads in `LOOM_REBUILD_DIR` (default the working directory), so run every
-   pass in the same container or directory; a `run --rm` container drops it. Run the block
-   in bash; in the container, `rebuild` runs `python -P -m` there in place of
-   `uv run python -P -m`.
+2. Rebuild each coded table with `scripts/ops/vector_codec_rebuild.py`, run from a clone
+   of the repository at the deployed version, after `uv sync --locked`, with the
+   deployment's `LOOM_*` environment (its `.env`), so `LOOM_CH_*` and `LOOM_EMBEDDING_DIM`
+   match the running Loom. The image carries the tool too, but no Loom container serves
+   during the window, and a run keeps the record a later run reads in `LOOM_REBUILD_DIR`
+   (default the directory you run from), which a one-off container drops. Run the block in
+   bash.
    `mode` holds the action: run the block with `mode=--dry-run` to see each plan, then
    again with `mode=--yes` to rebuild. Set `cluster` to your cluster's name, or to `''` to
    check this server only:

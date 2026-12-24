@@ -5,6 +5,7 @@ the image ships it."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import functools
 import json
@@ -3390,6 +3391,49 @@ def _in_image(path: PurePosixPath) -> list[PurePosixPath]:
     return landed
 
 
+def _scripts_imported(source: str) -> list[PurePosixPath]:
+    """The repository files of the `scripts` modules and packages `source` imports. For
+    `from X import Y` that is `X/Y.py` when Y is a module, and X's own file either way: a
+    name that is no module is an attribute of X."""
+    files: list[PurePosixPath] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            modules = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
+        else:
+            continue
+        for module in modules:
+            if module.split(".")[0] != "scripts":
+                continue
+            path = PurePosixPath(*module.split("."))
+            files += [
+                f
+                for f in (path.with_suffix(".py"), path / "__init__.py")
+                if (REPO_ROOT / f).is_file()
+            ]
+    return files
+
+
+def test_a_scripts_import_names_the_files_it_loads() -> None:
+    """Fails when the image test maps a module imported by name to a file of its parent's
+    name, or follows an attribute as a module."""
+    assert _scripts_imported(
+        "from scripts.ops import vector_codes_recall\n"
+        "from scripts.ops.vector_codes_recall import meets_bar\n"
+        "import scripts.ops.table_rebuild\n"
+        "from scripts import ops\n"
+        "import json\n"
+    ) == [
+        PurePosixPath("scripts/ops/__init__.py"),
+        PurePosixPath("scripts/ops/vector_codes_recall.py"),
+        PurePosixPath("scripts/ops/vector_codes_recall.py"),
+        PurePosixPath("scripts/ops/table_rebuild.py"),
+        PurePosixPath("scripts/__init__.py"),
+        PurePosixPath("scripts/ops/__init__.py"),
+    ]
+
+
 def test_the_image_ships_every_operator_tool_the_server_names() -> None:
     """Each `scripts/ops` tool the server's code names, in a message or a fix it reports, is
     in the image with the `scripts` modules it imports and their packages. Fails when a
@@ -3408,9 +3452,7 @@ def test_the_image_ships_every_operator_tool_the_server_names() -> None:
             continue
         shipped.add(path)
         assert path in _in_image(path), path
-        source = (REPO_ROOT / path).read_text()
-        imports = re.findall(r"^\s*(?:from|import) (scripts(?:\.\w+)+)", source, re.M)
-        todo += [PurePosixPath(*module.split(".")).with_suffix(".py") for module in imports]
+        todo += _scripts_imported((REPO_ROOT / path).read_text())
     for package in {parent / "__init__.py" for path in shipped for parent in path.parents[:-1]}:
         assert package in _in_image(package), package
 
