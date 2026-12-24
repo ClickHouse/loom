@@ -3,16 +3,26 @@
 The person `ana`, an org admin, makes each case's collection P and its child C, each
 with a document of a word of its own. A dry run counts what the grant opens and grants
 nothing; the confirm with the dry run's hash grants, answering the dry run's counts and
-those taken again; a new grant on P or another admin's dry run refuses the confirm. The
-grant opens P alone to a read for the audience `public`, and a collection moved under P
-stays closed to it. An admin of a collection who is not an org admin is refused, and an
-org admin with no grant on P is answered as for a missing collection. What a move
-journals is in `test_governance_routes.py`, which reads the journal in its own process.
+those taken again; a new grant on P, a removal that starts to lapse or another admin's dry
+run refuses the confirm, and so does a restriction of P. The grant opens P alone to a read
+for the audience `public`, and to a child token of an org member, never C until C is
+granted itself, and a collection moved under P stays closed to it. A collection detached
+from P withholds the rows its parent's `everyone` lent their removals. An admin of a
+collection who is not an org admin is refused, an org admin with no grant on P is answered
+as for a missing collection, and a dry run reads alike whatever a place its caller cannot
+read holds. The command line's pair answers as the HTTP calls do. What a move or the
+confirm journals is in `test_governance_routes.py`, which reads the journal in its own
+process.
+
+The delegated child token's case skips on a server with delegation off, and the strict
+one where the server does not trust `gateway`; the cases that seed a ClickHouse table
+skip under the Postgres authority, which keeps those rows in Postgres.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from collections.abc import Callable
@@ -22,11 +32,16 @@ from typing import Any
 import httpx
 import pytest
 
+from server.auth.jwt import mint_token
 from tests.integration._audience_world import without_request_id
-from tests.integration._eventually import ACL_OPS, acl_change_adopted
+from tests.integration._eventually import ACL_OPS, acl_change_adopted, wait_until
 from tests.integration._resources import auth_on_sync, past_rate_limit_sync, unique_org
+from tests.integration.test_label_lapse_reads import _skip_under_postgres
 
 PHRASE = "quarterly renewal plan"
+TEXT = "The quarterly plan names three goals for the team."
+# A grant change binds every process at its next watermark poll, and a read.
+_POLL_S = float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 5.0
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -44,12 +59,12 @@ class Org:
     org: str
     mint: Callable[..., str]
 
-    def token(self, subject: str, *roles: str) -> str:
+    def token(self, subject: str, *roles: str, namespaces: tuple[str, ...] = ("*",)) -> str:
         """A dashboard session of the person `subject`, pinned to no user: a first-party
         one, so an org admin's own authority (`authz.org_wide_admin`) holds on it."""
         return self.mint(
             org=self.org,
-            namespaces=["*"],
+            namespaces=list(namespaces),
             roles=list(roles),
             subject=subject,
             is_service_account=False,
@@ -58,8 +73,12 @@ class Org:
             ttl_seconds=1800,
         )
 
-    def post(self, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    def post(
+        self, token: str, op: str, body: dict[str, Any], *, acting_for: str = ""
+    ) -> httpx.Response:
         headers = {"Authorization": f"Bearer {token}"}
+        if acting_for:
+            headers["X-Loom-On-Behalf-Of"] = acting_for
         sent = {"org": self.org, **body}
         return past_rate_limit_sync(
             lambda: httpx.post(f"{self.base}/v1/{op}", json=sent, headers=headers, timeout=60)
@@ -107,19 +126,38 @@ def _case(org: Org, ana: str) -> Case:
     return case
 
 
-def _public(case: Case, **fields: Any) -> dict[str, Any]:
-    return {"namespace": case.p, "subject": "public", "role": "viewer", **fields}
+def _public(namespace: str, **fields: Any) -> dict[str, Any]:
+    return {"namespace": namespace, "subject": "public", "role": "viewer", **fields}
 
 
-def _dry_run(org: Org, token: str, case: Case) -> dict[str, Any]:
-    out = org.ok(token, "grants.create", _public(case, dry_run=True))
+def _dry_run(org: Org, token: str, namespace: str) -> dict[str, Any]:
+    out = org.ok(token, "grants.create", _public(namespace, dry_run=True))
     assert out["granted"] is False and out["granted_at"] is None, out
     return dict(out["preview"])
+
+
+def _granted(org: Org, token: str, namespace: str) -> dict[str, Any]:
+    """`namespace` granted to `public` by its dry run and the confirm of its hash."""
+    preview = _dry_run(org, token, namespace)
+    out = org.ok(
+        token, "grants.create", _public(namespace, preview_sha256=preview["preview_sha256"])
+    )
+    assert out["granted"] is True and out["granted_at"], out
+    return out
+
+
+def _refused(answer: httpx.Response, status: int, reason: str) -> None:
+    assert answer.status_code == status, answer.text[:400]
+    assert answer.json()["detail"]["reason"] == reason, answer.text[:400]
 
 
 def _subjects(org: Org, token: str, case: Case) -> set[str]:
     listed = org.ok(token, "grants.list", {"namespace": case.p})
     return {str(g["subject"]) for g in listed["rows"]}
+
+
+def _searched(namespace: str) -> dict[str, Any]:
+    return {"namespace": namespace, "namespace_scope": "this", "query": PHRASE, "top_k": 10}
 
 
 def _served_to_public(org: Org, token: str, case: Case) -> set[str]:
@@ -154,13 +192,38 @@ def _audited(ch_client: Any, org: Org, case: Case) -> list[dict[str, Any]]:
         time.sleep(1)
 
 
+def _derived(org: Org, ana: str, target: str, source: str, tag: str) -> None:
+    """A memory of the collection `source`, which everyone in the org reads, and a bot's
+    memory in `target` written from it: the write stores the removal of `source` for
+    `everyone` in place of its label entry."""
+    org.ok(
+        ana,
+        "memory.set",
+        {"namespace": source, "agent": "bot", "memory_key": "src", "value": TEXT, "labels": []},
+    )
+    writer = org.mint(
+        org=org.org, namespaces=[target, source], roles=["writer"], subject=f"bot-{tag}"
+    )
+    org.ok(
+        writer,
+        "memory.set",
+        {
+            "namespace": target,
+            "agent": "bot",
+            "memory_key": "plan_goals",
+            "value": TEXT,
+            "derived_from": [f"memory:{source}/src"],
+        },
+    )
+
+
 def test_a_dry_run_counts_and_grants_nothing(org: Org, ana: str) -> None:
     """Fails when a dry run, or a grant to public sent without the hash, writes a grant,
     or when two dry runs of an unchanged collection answer different counts or hashes."""
     case = _case(org, ana)
-    first = _dry_run(org, ana, case)
+    first = _dry_run(org, ana, case.p)
     assert first["items_readable"] >= 1 and len(first["preview_sha256"]) == 64
-    unhashed = org.ok(ana, "grants.create", _public(case))
+    unhashed = org.ok(ana, "grants.create", _public(case.p))
     assert unhashed["granted"] is False
     assert unhashed["preview"] == first
     assert "public" not in _subjects(org, ana, case)
@@ -171,15 +234,16 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
 ) -> None:
     """Fails when a document added between the dry run and its confirm refuses the
     confirm, when the answer or the op's audit row lacks the dry run's counts or those
-    taken again, or when the grant opens the collection's child to the public."""
+    taken again, when the grant opens the collection's child to the public, or when the
+    child's own confirmed grant does not."""
     case = _case(org, ana)
-    preview = _dry_run(org, ana, case)
+    preview = _dry_run(org, ana, case.p)
     org.ok(
         ana,
         "knowledge.upsert",
         {"namespace": case.p, "source_uri": "doc/added", "content": f"added {PHRASE}"},
     )
-    out = org.ok(ana, "grants.create", _public(case, preview_sha256=preview["preview_sha256"]))
+    out = org.ok(ana, "grants.create", _public(case.p, preview_sha256=preview["preview_sha256"]))
     assert out["granted"] is True and out["granted_at"]
     n0 = preview["items_readable"]
     assert (out["previewed"]["items_readable"], out["applied"]["items_readable"]) == (n0, n0 + 1)
@@ -189,6 +253,8 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     assert audited["preview_sha256"] == preview["preview_sha256"]
     assert audited["previewed"]["items_readable"] == n0
     assert audited["applied"]["items_readable"] == n0 + 1
+    _granted(org, ana, case.c)
+    assert _served_to_public(org, ana, case) == {case.p, case.c}
 
 
 def test_a_changed_collection_or_another_admins_dry_run_refuses_the_confirm(
@@ -197,16 +263,44 @@ def test_a_changed_collection_or_another_admins_dry_run_refuses_the_confirm(
     """Fails when a confirm grants after a new grant on the collection, or with the hash
     of another admin's dry run."""
     case = _case(org, ana)
-    stale = _dry_run(org, ana, case)["preview_sha256"]
+    stale = _dry_run(org, ana, case.p)["preview_sha256"]
     org.ok(ana, "grants.create", {"namespace": case.p, "subject": "cy", "role": "admin"})
-    refused = org.post(ana, "grants.create", _public(case, preview_sha256=stale))
-    assert refused.status_code == 409, refused.text[:400]
-    assert refused.json()["detail"]["reason"] == "preview_changed"
+    _refused(
+        org.post(ana, "grants.create", _public(case.p, preview_sha256=stale)),
+        409,
+        "preview_changed",
+    )
     cy = org.token("cy", "org_admin", "admin", "writer")
-    theirs = _dry_run(org, cy, case)["preview_sha256"]
-    refused = org.post(ana, "grants.create", _public(case, preview_sha256=theirs))
-    assert refused.status_code == 409, refused.text[:400]
-    assert refused.json()["detail"]["reason"] == "preview_required"
+    theirs = _dry_run(org, cy, case.p)["preview_sha256"]
+    _refused(
+        org.post(ana, "grants.create", _public(case.p, preview_sha256=theirs)),
+        409,
+        "preview_required",
+    )
+    assert "public" not in _subjects(org, ana, case)
+
+
+def test_a_removal_that_starts_to_lapse_refuses_the_confirm(org: Org, ana: str) -> None:
+    """A bot writes into P, after the dry run, from a memory of a collection everyone in
+    the org reads: the write stores a removal the grant would lapse. Fails when the
+    confirm of the earlier hash grants, or when a dry run made after the write does not
+    list P with the removal's rule."""
+    case = _case(org, ana)
+    tag = uuid.uuid4().hex[:6]
+    source = f"col-n-{tag}"
+    org.ok(ana, "collection.create", {"namespace": source})
+    org.ok(ana, "grants.create", {"namespace": source, "subject": "everyone", "role": "viewer"})
+    org.ok(ana, "grants.create", {"namespace": case.p, "subject": "everyone", "role": "writer"})
+    stale = _dry_run(org, ana, case.p)["preview_sha256"]
+    _derived(org, ana, case.p, source, tag)
+    _refused(
+        org.post(ana, "grants.create", _public(case.p, preview_sha256=stale)),
+        409,
+        "preview_changed",
+    )
+    lapsing = _dry_run(org, ana, case.p)["lapsed_withheld"]
+    assert [t["namespace"] for t in lapsing] == [case.p], lapsing
+    assert "everyone" in lapsing[0]["by_rule"], lapsing
     assert "public" not in _subjects(org, ana, case)
 
 
@@ -216,17 +310,37 @@ def test_only_an_org_admin_grants_public_and_only_as_viewer(org: Org, ana: str) 
     bob = org.token("bob", "writer")
     own = f"col-bob-{uuid.uuid4().hex[:6]}"
     org.ok(bob, "collection.create", {"namespace": own})
-    refused = org.post(
-        bob,
-        "grants.create",
-        {"namespace": own, "subject": "public", "role": "viewer", "dry_run": True},
-    )
-    assert refused.status_code == 403, refused.text[:400]
-    assert refused.json()["detail"]["reason"] == "public_grant_admin"
+    _refused(org.post(bob, "grants.create", _public(own, dry_run=True)), 403, "public_grant_admin")
     case = _case(org, ana)
-    refused = org.post(ana, "grants.create", {**_public(case), "role": "writer"})
-    assert refused.status_code == 422, refused.text[:400]
-    assert refused.json()["detail"]["reason"] == "public_grant_role"
+    _refused(
+        org.post(ana, "grants.create", {**_public(case.p), "role": "writer"}),
+        422,
+        "public_grant_role",
+    )
+
+
+def test_a_restricted_collection_is_never_granted_to_the_public(
+    org: Org, ana: str, ch_client: Any
+) -> None:
+    """R is restricted after its dry run, by an operator's change to its directory row.
+    Fails when the confirm grants it, or answers anything but 422
+    `public_grant_restricted`, whether the process it lands on read the restriction yet
+    or not. The token names R, as the restricted gate asks of a reader."""
+    _skip_under_postgres(org.base)
+    restricted = f"col-r-{uuid.uuid4().hex[:6]}"
+    org.ok(ana, "collection.create", {"namespace": restricted})
+    named = org.token("ana", "org_admin", "admin", "writer", namespaces=(restricted,))
+    preview = _dry_run(org, named, restricted)
+    ch_client.command(
+        "INSERT INTO loom.namespaces SELECT * REPLACE ('restricted' AS classification,"
+        " updated_at + 1 AS updated_at) FROM loom.namespaces FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org.org, "ns": restricted},
+    )
+    confirm = _public(restricted, preview_sha256=preview["preview_sha256"])
+    _refused(org.post(named, "grants.create", confirm), 422, "public_grant_restricted")
+    listed = org.ok(named, "grants.list", {"namespace": restricted})
+    assert "public" not in {str(g["subject"]) for g in listed["rows"]}
 
 
 def test_an_org_admin_with_no_grant_is_answered_as_for_a_missing_collection(
@@ -237,12 +351,141 @@ def test_an_org_admin_with_no_grant_is_answered_as_for_a_missing_collection(
     case = _case(org, ana)
     dee = org.token("dee", "org_admin", "admin", "writer")
     absent = f"col-p-{uuid.uuid4().hex[:6]}"
-    held = org.post(dee, "grants.create", _public(case, dry_run=True))
-    missing = org.post(dee, "grants.create", {**_public(case, dry_run=True), "namespace": absent})
+    held = org.post(dee, "grants.create", _public(case.p, dry_run=True))
+    missing = org.post(dee, "grants.create", _public(absent, dry_run=True))
     assert held.status_code == missing.status_code != 200, held.text[:400]
     shown = json.dumps(without_request_id(held)).replace(case.p, "<ns>")
     unknown = json.dumps(without_request_id(missing)).replace(absent, "<ns>")
     assert shown == unknown
+
+
+def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
+    org: Org, ch_client: Any
+) -> None:
+    """W, a collection only `cy` reads, is a working namespace whose default label is P,
+    and holds the removal of a collection everyone reads: a grant of P to the public
+    lapses it. Fails when `ana`'s dry run names W, or answers other bytes when W's
+    removal holds 40 rows than when it holds none; `cy`, who reads W, is shown it."""
+    _skip_under_postgres(org.base)
+    world = Org(base=org.base, org=unique_org("public-grant-unread"), mint=org.mint)
+    tag = uuid.uuid4().hex[:6]
+    p, w, source = f"col-p-{tag}", f"col-w-{tag}", f"col-n-{tag}"
+    # Stored before any call in the org, so every process reads it with its first read of
+    # the org's label state.
+    ch_client.insert(
+        "loom.namespace_label_settings",
+        [[world.org, w, [p], [f"sa:helper-{tag}"], "it-suite"]],
+        column_names=["org", "namespace", "default_label", "working_for", "set_by"],
+    )
+    owner = world.token("ana", "org_admin", "admin", "writer")
+    cy = world.token("cy", "org_admin", "admin", "writer")
+    for namespace in (p, source):
+        world.ok(owner, "collection.create", {"namespace": namespace})
+    world.ok(owner, "grants.create", {"namespace": source, "subject": "everyone", "role": "viewer"})
+    world.ok(owner, "grants.create", {"namespace": p, "subject": "cy", "role": "admin"})
+    world.ok(cy, "collection.create", {"namespace": w})
+    replies: list[bytes] = []
+    for rows in (0, 40):
+        ch_client.insert(
+            "loom.label_removals",
+            [[world.org, w, source, 0, "everyone", rows]],
+            column_names=[
+                "org",
+                "namespace",
+                "removed_namespace",
+                "incarnation",
+                "rule",
+                "est_rows",
+            ],
+        )
+        r = world.post(owner, "grants.create", _public(p, dry_run=True))
+        assert r.status_code == 200, r.text[:400]
+        assert w not in r.text, r.text[:400]
+        replies.append(r.content)
+    assert replies[0] == replies[1]
+    shown = _dry_run(world, cy, p)["lapsed_withheld"]
+    assert [(t["namespace"], t["rows"], t["by_rule"]) for t in shown] == [(w, 40, {"everyone": 40})]
+
+
+def _child_token(org: Org, kind: str, person: str, ceiling: dict[str, str]) -> str:
+    """A token that reads for `person` within `ceiling`: `delegated`, a consented bot's
+    delegation token as the token exchange mints it (the person its subject and creator,
+    the bot its `act`, the consent its parent); `strict`, a strict bot's own token, sent
+    acting for the person."""
+    if kind == "strict":
+        return mint_token(
+            "gateway",
+            org.org,
+            list(ceiling),
+            [],
+            ns_roles=ceiling,
+            ttl_seconds=600,
+            bot_flags={"acting_for": "strict"},
+        )
+    bot = f"pub{uuid.uuid4().hex[:6]}x"
+    operator = org.mint(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    registered = {
+        "name": bot,
+        "org": org.org,
+        "namespace_roles": [f"{ns}={role}" for ns, role in ceiling.items()],
+        "generate_key": True,
+        "delegation": "consented",
+        "redirect_uris": ["https://helper.example.com/back"],
+    }
+    created = org.post(operator, "admin/bots.create", registered)
+    assert created.status_code == 200, created.text[:400]
+    consent, now = uuid.uuid4().hex, int(time.time())
+    return mint_token(
+        person,
+        org.org,
+        list(ceiling),
+        [],
+        ns_roles=ceiling,
+        ttl_seconds=600,
+        is_service_account=False,
+        issued_at=now,
+        parents=[consent],
+        parent_subjects=[f"sa:{bot}"],
+        parent_iats=[now],
+        creator=person,
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act=f"sa:{bot}",
+        delegation_id=consent,
+    )
+
+
+@pytest.mark.parametrize("kind", ["delegated", "strict"])
+def test_a_child_token_reads_the_collection_as_its_person_and_never_its_child(
+    org: Org, ana: str, kind: str
+) -> None:
+    """An org member with no grant of their own reads P through its public grant. Fails
+    when a consented bot's delegation token for the member, or a strict bot acting for the
+    member, both naming P and C, is not served P's document, or is served C's."""
+    case = _case(org, ana)
+    _granted(org, ana, case.p)
+    person = f"mia-{uuid.uuid4().hex[:6]}@example.com"
+    token = _child_token(org, kind, person, {case.p: "viewer", case.c: "viewer"})
+    acting_for = person if kind == "strict" else ""
+    headers = {"Authorization": f"Bearer {token}"}
+    if acting_for:
+        headers["X-Loom-On-Behalf-Of"] = acting_for
+    who = httpx.get(f"{org.base}/v1/whoami", headers=headers, timeout=30).json()
+    if kind == "delegated" and not who.get("act"):
+        pytest.skip("the server under test has delegation off")
+    if kind == "strict" and who.get("effective_subject") != person:
+        pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    read = org.post(token, "knowledge.search", _searched(case.p), acting_for=acting_for)
+    assert read.status_code == 200 and case.words[case.p] in read.text, read.text[:400]
+    child = org.post(token, "knowledge.search", _searched(case.c), acting_for=acting_for)
+    assert child.status_code == 403, child.text[:400]
+    assert case.words[case.c] not in child.text
 
 
 def test_a_collection_moved_under_a_public_one_stays_closed_to_the_public(
@@ -252,8 +495,7 @@ def test_a_collection_moved_under_a_public_one_stays_closed_to_the_public(
     to a read for the audience `public`, which reads only the collection it was granted,
     or not to an org member, who reads it through `everyone` on its new parent."""
     case = _case(org, ana)
-    preview = _dry_run(org, ana, case)
-    org.ok(ana, "grants.create", _public(case, preview_sha256=preview["preview_sha256"]))
+    _granted(org, ana, case.p)
     org.ok(ana, "grants.create", {"namespace": case.p, "subject": "everyone", "role": "viewer"})
     moved = f"col-d-{uuid.uuid4().hex[:6]}"
     word = f"zqpub{uuid.uuid4().hex[:10]}"
@@ -267,6 +509,68 @@ def test_a_collection_moved_under_a_public_one_stays_closed_to_the_public(
     org.ok(ana, "collection.move", {"namespace": moved, "parent": case.p})
     assert _served_to_public(org, ana, case) == {case.p}
     eve = org.token("eve", "writer")
-    body = {"namespace": moved, "namespace_scope": "this", "query": PHRASE, "top_k": 10}
-    read = org.post(eve, "knowledge.search", body)
+    read = org.post(eve, "knowledge.search", _searched(moved))
     assert read.status_code == 200 and word in read.text, read.text[:400]
+
+
+@pytest.mark.slow
+def test_a_collection_detached_from_a_public_parent_withholds_what_it_lent_everyone(
+    org: Org, ana: str
+) -> None:
+    """C reads `everyone` only through P, granted to the public and to everyone, and a
+    bot's memory in the namespace T, written from a memory of C, carries C's removal for
+    `everyone`. Fails when a reader of T who cannot read C is still served the memory a
+    grant poll after C is detached from P."""
+    case = _case(org, ana)
+    _granted(org, ana, case.p)
+    org.ok(ana, "grants.create", {"namespace": case.p, "subject": "everyone", "role": "viewer"})
+    tag = uuid.uuid4().hex[:6]
+    target = f"t-{tag}"
+    _derived(org, ana, target, case.c, tag)
+    reader = org.mint(org=org.org, namespaces=[target], roles=["viewer"], subject=f"reader-{tag}")
+
+    def listed() -> bool:
+        r = org.post(reader, "memory.list", {"namespace": target, "agent": "bot"})
+        assert r.status_code == 200, r.text[:400]
+        return any(e.get("memory_key") == "plan_goals" for e in r.json().get("entries", []))
+
+    assert listed()
+    assert org.ok(ana, "collection.move", {"namespace": case.c})["moved"] is True
+    wait_until(lambda: not listed(), max_wait=_POLL_S, description="the memory withheld")
+
+
+def test_the_cli_pair_grants_as_the_http_calls_do(
+    org: Org, ana: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom call grants.create … dry_run:=true` answers other counts or another
+    hash than the same dry run over HTTP, when a hash made before a new grant is not
+    refused `preview_changed` through the command line, or when the hash of a fresh dry
+    run does not grant there."""
+    from loom import cli
+
+    case = _case(org, ana)
+    over_http = _dry_run(org, ana, case.p)
+    monkeypatch.setenv("LOOM_API_KEY", ana)
+    fields = [f"org={org.org}", f"namespace={case.p}", "subject=public", "role=viewer"]
+    server = ["--org", org.org, "--server", org.base]
+
+    def loom(*extra: str) -> tuple[int, str, str]:
+        capsys.readouterr()
+        code = cli.main(["call", "grants.create", *fields, *extra, *server])
+        printed = capsys.readouterr()
+        return code, printed.out, printed.err
+
+    code, out, err = loom("dry_run:=true")
+    assert code == 0, err
+    assert json.loads(out)["preview"] == over_http
+    org.ok(ana, "grants.create", {"namespace": case.p, "subject": "cy", "role": "viewer"})
+    code, _, err = loom(f"preview_sha256={over_http['preview_sha256']}")
+    assert code != 0 and "reason: preview_changed" in err, err
+    code, out, err = loom("dry_run:=true")
+    assert code == 0, err
+    fresh = json.loads(out)["preview"]["preview_sha256"]
+    code, out, err = loom(f"preview_sha256={fresh}")
+    assert code == 0, err
+    assert json.loads(out)["granted"] is True
+    acl_change_adopted()
+    assert "public" in _subjects(org, ana, case)

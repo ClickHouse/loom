@@ -8,13 +8,16 @@ records those counts in an audit row of its own that it waits for, so the confir
 back what the person saw: a confirm by another caller, or a day later, finds no record
 and is refused. The hash covers the collection's grants, its label settings and the
 removal entries the grant lapses, never a count: a document synced between the two calls
-changes nothing, a new grant or a newly lapsing entry refuses the confirm. The hash, its
-check and the grant run under the collection's account claim, so two confirms never pass
-the same check; the counts are taken before it.
+changes nothing, a new grant or a newly lapsing entry refuses the confirm. A dry run
+hashes before it counts, so a change that lands while it counts refuses its confirm. A
+confirm counts first, then checks the classification as stored, the hash and the record
+and grants under the collection's account claim, so two confirms never pass the same
+check and a restriction that lands first refuses the grant.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Final
 
 from pydantic import ValidationError as ModelInvalid
@@ -23,7 +26,7 @@ from server.auth import authz, machines, namespace_labels, reach
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change
 from server.core import label_scope, naming
-from server.core.ch import get_client
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.logging_config import request_id_var
@@ -39,6 +42,7 @@ from server.identity.app import namespace_classification
 from server.identity.app.grants import enforce_principal_target, store_grant, withheld_target
 from server.identity.domain import widening
 from server.identity.store import grants as grants_repo
+from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import public_previews
 from server.knowledge.app.document_reads import shared_document_count
 from server.knowledge.app.sources import source_syncs
@@ -61,9 +65,7 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     org, ns = input.org, input.namespace
     enforce_principal_target(ns, PUBLIC, public_grant=True)
     if await namespace_classification.is_restricted(org, ns):
-        raise ValidationError(
-            "a restricted collection is never granted to public", reason="public_grant_restricted"
-        )
+        raise _restricted()
     auth = current_auth()
     if auth is not None and not authz.org_wide_admin(auth, org):
         raise AuthInsufficientError(
@@ -76,28 +78,33 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     # never the children an older build would serve under it.
     await machines.require_fleet(get_client(), reach.AUDIENCE_MIGRATION)
     actor = writer_actor()
+    if input.dry_run or not input.preview_sha256:
+        # Hashed before counting: a change that lands while the counts run makes the
+        # confirm's hash differ, so counts never stand under a hash taken before them.
+        preview_sha256 = await decision_hash(org, ns)
+        counted = await counts(org, ns)
+        await record_preview(org, ns, counted, preview_sha256, actor)
+        return GrantsCreateOutput(
+            org=org,
+            namespace=ns,
+            subject=PUBLIC,
+            role="viewer",
+            granted=False,
+            preview=PublicGrantPreview(**dict(counted), preview_sha256=preview_sha256),
+        )
     # Counted before the claim: the confirm checks no count, and counting a large
     # collection could outlast the claim's bound.
     counted = await counts(org, ns)
     async with account_change(org, ns):
-        preview_sha256 = await decision_hash(org, ns)
-        if input.dry_run or not input.preview_sha256:
-            await record_preview(org, ns, counted, preview_sha256, actor)
-            return GrantsCreateOutput(
-                org=org,
-                namespace=ns,
-                subject=PUBLIC,
-                role="viewer",
-                granted=False,
-                preview=PublicGrantPreview(**dict(counted), preview_sha256=preview_sha256),
-            )
-        if input.preview_sha256 != preview_sha256:
+        if await stored_restricted(org, ns):
+            raise _restricted()
+        if input.preview_sha256 != await decision_hash(org, ns):
             raise PreconditionFailedError(
                 "the collection's grants, label settings or lapsing removals changed since "
                 "the dry run: run it again and confirm its preview_sha256",
                 reason="preview_changed",
             )
-        previewed = await find_preview(org, ns, preview_sha256, actor)
+        previewed = await find_preview(org, ns, input.preview_sha256, actor)
         if previewed is None:
             raise PreconditionFailedError(
                 "no dry run of yours on this collection with this preview_sha256 in the last "
@@ -118,24 +125,57 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     )
 
 
+def _restricted() -> ValidationError:
+    return ValidationError(
+        "a restricted collection is never granted to public", reason="public_grant_restricted"
+    )
+
+
+async def stored_restricted(org: str, namespace: str) -> bool:
+    """Whether the collection's directory row says restricted as stored now, read past
+    this process's classification snapshot. A change of the row holds the account claim
+    the confirm reads this under, so a restriction committed on any replica first refuses
+    the grant."""
+    with sequential_reads(), decision_reads():
+        stored = await namespaces_repo.classifications(org, [namespace])
+    return stored.get(namespace) == namespace_classification.RESTRICTED
+
+
 async def counts(org: str, namespace: str) -> PublicGrantCounts:
     """What a grant of `namespace` to `public` opens and leaves withheld, counted over what
     the request reads."""
     change = label_scope.GrantChange("grant", namespace, subject=PUBLIC)
-    withheld, cut = await namespace_labels.lapse_preview(org, change)
-    sources, sources_cut = await feeding_sources(org, namespace)
+    (withheld, cut), (sources, sources_cut), (items, rows, shadow) = await asyncio.gather(
+        namespace_labels.lapse_preview(org, change),
+        feeding_sources(org, namespace),
+        _published_counts(org, namespace),
+    )
+    return PublicGrantCounts(
+        items_readable=items,
+        rows_readable=rows,
+        feeding_sources=sources,
+        feeding_sources_truncated=sources_cut,
+        lapsed_withheld=[withheld_target(w) for w in withheld],
+        lapsed_withheld_truncated=cut,
+        shadow_rows_withheld=shadow,
+    )
+
+
+async def _published_counts(org: str, namespace: str) -> tuple[int, int, int]:
+    """The collection's readable documents, its readable rows and its shadow rows withheld
+    from the public: ClickHouse counts, taken once it holds every revision committed in
+    the collection and its shadow."""
     async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
-        memories, _ = await memory_tally(org, namespace)
-        records, _ = await record_tally(org, namespace)
-        return PublicGrantCounts(
-            items_readable=await shared_document_count(org, namespace),
-            rows_readable=memories + records,
-            feeding_sources=sources,
-            feeding_sources_truncated=sources_cut,
-            lapsed_withheld=[withheld_target(w) for w in withheld],
-            lapsed_withheld_truncated=cut,
-            shadow_rows_withheld=await shadow_rows_withheld(org, namespace),
+        # The label scope the counts share, built before they are gathered: their tasks
+        # share the request's memo once it holds one.
+        await label_scope.scope(org, [namespace])
+        (memories, _), (records, _), items, shadow = await asyncio.gather(
+            memory_tally(org, namespace),
+            record_tally(org, namespace),
+            shared_document_count(org, namespace),
+            shadow_rows_withheld(org, namespace),
         )
+    return items, memories + records, shadow
 
 
 async def decision_hash(org: str, namespace: str) -> str:

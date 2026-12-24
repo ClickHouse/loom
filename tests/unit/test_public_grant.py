@@ -28,6 +28,7 @@ from server.identity.api.models_grants import GrantsCreateInput, PublicGrantCoun
 from server.identity.api.ops_grants import _public_person_fields
 from server.identity.app import grants, namespace_classification, public_grant
 from server.identity.store import grants as grants_repo
+from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import public_previews
 from server.knowledge.api.models_sources import KnowledgeSourceSync
 from server.memory.app import labels
@@ -49,6 +50,8 @@ class World:
         self.actor = ANA
         self.org_admin = True
         self.restricted = False
+        # The collection's classification as its directory row stores it.
+        self.classification = "standard"
         self.fleet = True
         self.items, self.memories, self.records, self.shadow = 3, 2, 1, 0
         self.grants: list[dict[str, Any]] = [{"subject": "group:eng", "role": "writer"}]
@@ -58,6 +61,9 @@ class World:
         self.audit: list[dict[str, Any]] = []
         self.stored: list[tuple[GrantsCreateInput, bool]] = []
         self.claims: list[tuple[str, str]] = []
+        self.in_claim = False
+        # Each read of the stored classification: (inside the claim, read sequentially).
+        self.classified: list[tuple[bool, bool]] = []
 
 
 @pytest.fixture
@@ -73,7 +79,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     @asynccontextmanager
     async def account_change(org: str, namespace: str) -> AsyncIterator[None]:
         w.claims.append((org, namespace))
-        yield
+        w.in_claim = True
+        try:
+            yield
+        finally:
+            w.in_claim = False
+
+    async def classifications(org: str, namespaces: list[str], *, ch: Any = None) -> dict[str, str]:
+        w.classified.append((w.in_claim, sequential_reads_active()))
+        return dict.fromkeys(namespaces, w.classification)
 
     async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], bool]:
         assert change == GrantChange("grant", COL, subject="public")
@@ -139,6 +153,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(public_grant, "get_client", lambda: None)
     monkeypatch.setattr(public_grant, "writer_actor", lambda: w.actor)
     monkeypatch.setattr(public_grant, "account_change", account_change)
+    monkeypatch.setattr(namespaces_repo, "classifications", classifications)
     monkeypatch.setattr(namespace_labels, "lapse_preview", lapse_preview)
     monkeypatch.setattr(namespace_labels, "lapse_entries", lapse_entries)
     monkeypatch.setattr(namespace_labels, "stored_settings", stored_settings)
@@ -171,7 +186,7 @@ def _reason(e: pytest.ExceptionInfo[LoomServerError]) -> Any:
 
 async def test_a_dry_run_grants_nothing_and_writes_one_record(world: World) -> None:
     """Fails when a dry run stores a grant, or writes other than one record of its own
-    with the counts it answers, under its caller and its collection's account claim."""
+    with the counts it answers, under its caller; it holds no claim."""
     world.lapsing = [("t1:col-launch#0", "public")]
     out = await grants.handle_grants_create(_ask(" Public ", dry_run=True))
     assert (out.granted, out.granted_at, out.subject, out.role) == (False, None, "public", "viewer")
@@ -180,7 +195,7 @@ async def test_a_dry_run_grants_nothing_and_writes_one_record(world: World) -> N
     assert [(t.namespace, t.by_rule) for t in out.preview.lapsed_withheld] == [
         ("t1", {"public": 4})
     ]
-    assert world.stored == [] and world.claims == [(ORG, COL)]
+    assert (world.stored, world.claims) == ([], [])
     (row,) = world.audit
     assert (row["event_type"], row["org"], row["namespace"], row["actor"]) == (
         "grants.public_preview",
@@ -221,7 +236,8 @@ async def test_the_hash_ignores_counts_and_follows_grants_labels_and_lapsing_ent
 
 async def test_a_confirm_grants_with_both_counts(world: World) -> None:
     """Fails when the confirm stores the grant other than as a public grant of viewer, or
-    answers other than the counts its caller's dry run saw and those taken again."""
+    answers other than the counts its caller's dry run saw and those taken again, or
+    reads the stored classification outside its collection's account claim."""
     h = await _dry_run()
     world.items = 1003
     out = await grants.handle_grants_create(_ask(preview_sha256=h))
@@ -231,6 +247,41 @@ async def test_a_confirm_grants_with_both_counts(world: World) -> None:
     ((stored, flag),) = world.stored
     assert (stored.subject, stored.role, flag) == ("public", "viewer", True)
     assert len(world.audit) == 1  # the confirm writes no record of its own
+    assert (world.claims, world.classified) == ([(ORG, COL)], [(True, True)])
+
+
+async def test_a_change_while_the_dry_run_counts_refuses_its_confirm(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run hashes after it counts: a grant that lands while the counts
+    run would then stand under the hash recorded beside counts taken before it, and the
+    confirm would grant on them."""
+    landed = False
+
+    async def memory_tally(org: str, namespace: str) -> tuple[int, None]:
+        nonlocal landed
+        if not landed:
+            landed = True
+            world.grants.append({"subject": "everyone", "role": "viewer"})
+        return world.memories, None
+
+    monkeypatch.setattr(public_grant, "memory_tally", memory_tally)
+    h = await _dry_run()
+    with pytest.raises(PreconditionFailedError) as e:
+        await grants.handle_grants_create(_ask(preview_sha256=h))
+    assert (e.value.status_code, _reason(e)) == (409, "preview_changed")
+    assert world.stored == []
+
+
+async def test_a_restriction_stored_before_the_confirm_refuses_it(world: World) -> None:
+    """Fails when a confirm grants a collection whose directory row says restricted while
+    this process's classification snapshot does not yet."""
+    h = await _dry_run()
+    world.classification = "restricted"
+    with pytest.raises(ValidationError) as e:
+        await grants.handle_grants_create(_ask(preview_sha256=h))
+    assert (e.value.status_code, _reason(e)) == (422, "public_grant_restricted")
+    assert world.stored == [] and world.classified == [(True, True)]
 
 
 async def test_a_changed_collection_refuses_the_confirm(world: World) -> None:
@@ -542,3 +593,36 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
     monkeypatch.setattr(labels, "shadow_rows", shadow_rows)
     assert await labels.shadow_rows_withheld(ORG, COL) == 5
     assert asked == [[3]]
+
+
+async def test_shadow_rows_withheld_binds_a_bounded_list_per_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when one count binds more label set ids than a label scope's term does, or
+    when the counts of a shadow read in several statements are not summed."""
+    from server.core import label_scope, naming
+
+    shadow = naming.shadow_of(COL)
+    ids = range(1, 2 * label_scope.SHADOW_IDS_BOUND_MAX + 2)
+    bound: list[int] = []
+
+    async def scope(org: str, names: Sequence[str]) -> Any:
+        return label_scope.LabelScope(targets=(COL,), shadows={shadow: tuple(ids)})
+
+    async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, Any]:
+        return {shadow: tuple((i, ("team#0",)) for i in ids)}
+
+    async def primitives(org: str, names: Any) -> label_scope.Primitives:
+        return label_scope.Primitives()
+
+    async def shadow_rows(org: str, at: str, chunk: Sequence[int]) -> int:
+        bound.append(len(chunk))
+        return len(chunk)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(labels, "shadow_rows", shadow_rows)
+    assert await labels.shadow_rows_withheld(ORG, COL) == len(ids)
+    most = label_scope.SHADOW_IDS_BOUND_MAX
+    assert bound == [most, most, 1]

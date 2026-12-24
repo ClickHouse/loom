@@ -38,6 +38,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator,
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
@@ -625,7 +626,8 @@ async def shadow_rows_withheld(org: str, namespace: str) -> int:
     """The rows of `namespace`'s derived shadow that stay withheld from the public once
     `namespace` is granted to it: those whose label set names a person, or a namespace the
     public does not reach then. Only the label sets the request's label scope admits are
-    counted, so no row the caller cannot read is."""
+    counted, so no row the caller cannot read is; past the label sets one read loads
+    (`namespace_labels.SETS_READ_MAX`), the rest are not, and the count is a lower bound."""
     shadow = naming.shadow_of(namespace)
     admitted = set((await label_scope.scope(org, [namespace])).shadows.get(shadow, ()))
     if not admitted:
@@ -642,7 +644,12 @@ async def shadow_rows_withheld(org: str, namespace: str) -> int:
             label_scope.GrantChange("grant", namespace, subject=PUBLIC),
         )
     )
-    return await shadow_rows(org, shadow, [i for i, names in sets if not names <= public])
+    withheld = [i for i, names in sets if not names <= public]
+    # One statement binds at most `SHADOW_IDS_BOUND_MAX` ids, as a label scope's term does.
+    total = 0
+    for ids in batched(withheld, label_scope.SHADOW_IDS_BOUND_MAX):
+        total += await shadow_rows(org, shadow, ids)
+    return total
 
 
 async def label_for_copy(

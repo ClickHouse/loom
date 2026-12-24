@@ -34,7 +34,7 @@ from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification
+from server.identity.app import direct_roles, namespace_classification, public_grant
 from server.identity.store import instance_transfers, public_previews
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.app import access_explain, source_access, source_search
@@ -585,7 +585,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A run's record labels its writes: its begin row, its levels and its markers.
     "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
-    # A grant of a collection to the public confirms only its caller's own dry run.
+    # A grant of a collection to the public confirms only its caller's own dry run, and
+    # never a collection whose directory row says restricted.
     "public grant dry run": lambda c: public_previews.recorded(
         "acme",
         "col-launch",
@@ -593,6 +594,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "human:ana",
         ch=c,  # type: ignore[arg-type]
     ),
+    "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
 }
 
 

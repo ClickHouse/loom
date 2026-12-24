@@ -322,9 +322,12 @@ it, and a read for the audience `public` serves it
 grant opens that collection alone, never a collection under it, and only to read.
 
 An admin of the collection who is also an org admin grants it, on a shared collection that
-is not restricted, as `viewer`; anyone else is refused (403 `reason: "public_grant_admin"`,
-or 422 `public_grant_restricted` or `public_grant_role`). Until every live replica reads
-public grants, the call answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`.
+is not restricted, as `viewer`. An admin of the collection who is not an org admin is
+refused with 403 `reason: "public_grant_admin"`, and anyone who does not administer the
+collection is answered as for a collection that does not exist. A restricted collection is
+refused with 422 `reason: "public_grant_restricted"`, and any role but `viewer` with 422
+`reason: "public_grant_role"`. Until every live replica reads public grants, the call
+answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`.
 
 The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
 grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
@@ -338,7 +341,7 @@ no dry run: sent with `dry_run` or `preview_sha256`, it is refused with 422
 | `rows_readable`        | Its live memory rows and active records                                                                                                                                                                                                                                                                                                                   |
 | `feeding_sources`      | The sources that write into it, each with how its last sync pass ended and when, as `knowledge.source.list` shows them to a reader; at most 200, `feeding_sources_truncated` past them                                                                                                                                                                    |
 | `lapsed_withheld`      | Each place the caller reads, the collection or a working namespace labelled with it, holding rows written from a namespace everyone in the org reads: once the public reaches the place, only readers of that namespace are served them. With their estimated rows by removal rule (`by_rule`); at most 200 places, `lapsed_withheld_truncated` past them |
-| `shadow_rows_withheld` | Rows of the collection's derived shadow the caller reads that stay withheld from `public`, each written from a namespace the public does not reach                                                                                                                                                                                                        |
+| `shadow_rows_withheld` | Rows of the collection's derived shadow the caller reads that stay withheld from `public`, each written from a namespace the public does not reach; a lower bound for a shadow of more than 50,000 label sets                                                                                                                                             |
 | `preview_sha256`       | The hash the confirm sends back                                                                                                                                                                                                                                                                                                                           |
 
 The second call sends that `preview_sha256` and grants. The hash covers the collection's

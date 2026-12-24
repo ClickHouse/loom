@@ -43,9 +43,9 @@ class GrantsCreateInput(BaseModel):
     # other subject refuses it, 422 `nothing_to_preview`.
     dry_run: bool = False
     # For the subject `public`: the `preview.preview_sha256` of the caller's own dry run
-    # within the last 24 hours, which grants once the collection's grants and lapsing
-    # removals are still what that dry run saw. Any other subject refuses it, 422
-    # `nothing_to_preview`.
+    # within the last 24 hours, which grants once the collection's grants, label settings
+    # and lapsing removals are still what that dry run saw. Any other subject refuses it,
+    # 422 `nothing_to_preview`.
     preview_sha256: str = Field(default="", max_length=64)
 
 
@@ -97,7 +97,8 @@ class PublicGrantCounts(BaseModel):
     # True when `lapsed_withheld` was cut at its first 200 places.
     lapsed_withheld_truncated: bool = False
     # Rows of the collection's derived shadow the caller reads that stay withheld from
-    # `public`: each was written from a namespace the public does not reach.
+    # `public`: each was written from a namespace the public does not reach. A lower bound
+    # for a shadow of more than 50,000 label sets, past which the rest are not counted.
     shadow_rows_withheld: int = Field(ge=0)
 
 

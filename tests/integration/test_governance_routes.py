@@ -123,6 +123,28 @@ async def test_an_everyone_viewer_grant_widens(journal: Any) -> None:
     assert widening["effect"] == "widening" and '"viewer"' in widening["body"]
 
 
+async def test_a_confirmed_public_grant_widens(journal: Any) -> None:
+    """The write a confirmed grant of a collection to `public` makes (`store_grant` with
+    `public_grant`, as `grants.create` calls it once the hash and the dry run's record
+    match) stores one active viewer row and records one widening of it."""
+    from server.identity.api.models_grants import GrantsCreateInput
+    from server.identity.app.grants import store_grant
+
+    org = unique_org("gov-public")
+    rid = _request()
+    asked = GrantsCreateInput(org=org, namespace="col-open", subject="public", role="viewer")
+    await store_grant(asked, public_grant=True)
+    (widening,) = await _records(journal, rid)
+    assert (widening["kind"], widening["effect"], widening["namespace"]) == (
+        "namespace_grants",
+        "widening",
+        "col-open",
+    )
+    assert '"viewer"' in widening["body"]
+    stored = await grants_repo.find_active_grant(org, "col-open", "public")
+    assert stored is not None and stored.role == "viewer"
+
+
 async def test_a_large_group_change_is_paged_into_records_the_outbox_takes(journal: Any) -> None:
     """600 members out and 600 in: every record lands, and the pages name every member."""
     from server.identity.app import scim_groups

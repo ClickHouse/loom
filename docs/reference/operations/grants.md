@@ -79,7 +79,7 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `granted_by` | `str` | `'admin'` | Ignored under auth: the server stamps the authenticated caller. |
 | `replace` | `bool` | `False` | The table replaces on (org, namespace, subject), so a create below the subject's current active role would lower it silently. |
 | `dry_run` | `bool` | `False` | For the subject `public`: answer what the grant would open (`preview`) and grant nothing. |
-| `preview_sha256` | `str` | `''` | For the subject `public`: the `preview.preview_sha256` of the caller's own dry run within the last 24 hours, which grants once the collection's grants and lapsing removals are still what that dry run saw. |
+| `preview_sha256` | `str` | `''` | For the subject `public`: the `preview.preview_sha256` of the caller's own dry run within the last 24 hours, which grants once the collection's grants, label settings and lapsing removals are still what that dry run saw. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -232,11 +232,15 @@ withheld, over what the caller reads, and writes those counts in an audit row of
 covers the collection's live grants, its label settings and the removal entries the grant
 would lapse (`namespace_labels.lapse_entries`), never a count: the hash computed again
 must match (else 409 `preview_changed`), and the caller's own record with that hash must
-exist from the last day (else 409 `preview_required`). The hash, its check and the write
-run under the collection's account claim, so two confirms never pass the same check; the
-counts are taken before it, since a count of a large collection could outlast the claim's
-bound. The confirm writes the row as any grant (`store_grant` with `public_grant`), whose
-governance journal record widens.
+exist from the last day (else 409 `preview_required`). A dry run hashes before it counts,
+so a change that lands while it counts makes the confirm's hash differ and the person never
+confirms counts the hash does not stand for. A confirm counts first, since a count of a
+large collection could outlast the claim's bound, then under the collection's account claim
+reads the directory row's classification as stored, past the process's snapshot (else 422
+`public_grant_restricted`), computes the hash again, checks the record and writes: a
+change of the directory row holds the same claim, so a restriction that lands first
+refuses the grant, and two confirms never pass the same check. The confirm writes the row
+as any grant (`store_grant` with `public_grant`), whose governance journal record widens.
 Over MCP the subject `public` is a field only a person gives (`Operation.person_fields`),
 so an agent's call is refused with `OP_NOT_ON_MCP`.
 
