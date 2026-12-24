@@ -1595,6 +1595,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",
         "upstream_changed_keys": "the keys of `memory_keys` whose upstream changed",
+        "recheck_due_keys": "the keys of `memory_keys` past their recheck time",
         "cited_sessions": "the sessions " + _OF_THE_HITS,
         "facets": "the facets that widened the synthesis window",
         "decomposed": "the sub-questions the read retrieved apart",
