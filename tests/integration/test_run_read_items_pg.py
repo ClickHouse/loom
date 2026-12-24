@@ -1,27 +1,35 @@
 """A run's item reads under the Postgres authority (`server.memory.store.run_reads_pg`):
 two items of one mirror are two rows, a repeated read moves an entry's time forward, two
-delegators' reads stay apart, a repeated marker keeps its latest time, a writer identity's
-old marker refuses nothing, and the sweep, the erasure steps and a document's purge leave
-none of their rows. Runs in a database of its own; needs only LOOM_PG_DSN."""
+delegators' reads stay apart, an MCP read in its session's run that serves one item twice
+records it once per key for a write there, a repeated marker keeps its latest time, a
+writer identity's old marker refuses nothing, and the sweep, the erasure steps and a
+document's purge leave none of their rows. Runs in a database of its own; needs only
+LOOM_PG_DSN."""
 
 from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.auth.jwt import AuthInfo
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet
 from server.core import pg
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.label_scope import ItemRef
+from server.core.request_work import Served
 from server.erasure.store import steps_pg
 from server.knowledge.store import pg_documents
-from server.memory.app import run_reads
+from server.memory.app import labels, run_reads
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.store import run_reads_pg
+from server.observability import run_context
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -122,6 +130,51 @@ async def test_two_delegators_reads_stay_apart_and_a_context_keeps_its_own(
             context=("z@example.com", ""),
         )
         assert [e.delegator for e in kept.entries] == ["z@example.com"]
+
+
+async def test_an_mcp_read_in_its_session_run_records_an_item_a_write_there_carries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read whose request run is its MCP session's run serves `P` as a document and in a
+    shadow row's item set: its one transaction stores one entry per key, and a write in
+    that run carries `P`."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: True)
+    monkeypatch.setattr(run_reads, "returns_content", lambda op: True)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def shadow_sets(org: str, wanted: Any) -> dict[str, tuple[ShadowSet, ...]]:
+        return {"team~derived": (ShadowSet(7, ("team#0",), 42, 1),)}
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {42: (P,)}
+
+    monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
+    monkeypatch.setattr(run_reads.namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(run_reads.namespace_labels, "item_sets", item_sets)
+    for cache in (run_reads._families, run_reads._seen, run_reads._items_seen):
+        cache.clear()
+    auth = AuthInfo("x@example.com", ORG, ("team",), (), token_id="jti-x")
+    served = Served({MIRROR, "team"}, label_sets={("team~derived", 7)}, items={P})
+    async with _authority(monkeypatch) as admin:
+        await run_reads.record_reply(
+            OPERATIONS_BY_NAME["memory.get"], auth, ORG, MIRROR, served, SimpleNamespace(org=ORG)
+        )
+        rows = await admin.fetch("SELECT run_key, item FROM loom.run_read_items ORDER BY 1")
+        assert [tuple(r) for r in rows] == [("run:s-1", P.source_uri), (WID_X, P.source_uri)]
+        p = run_reads.principal(auth)
+        assert p is not None
+        ctx = labels.WriteContext(ORG, "team", OPERATIONS_BY_NAME["memory.set"], auth, p, "")
+        run, own = await labels._run_reads(ctx, p, person_reads=True)
+        assert own
+        evidence = await labels.item_evidence(ctx, run)
+        assert {e.item for e in evidence.entries} == {P} and not evidence.incomplete
+    for cache in (run_reads._families, run_reads._seen, run_reads._items_seen):
+        cache.clear()
 
 
 async def test_a_repeated_marker_keeps_one_row_at_its_latest_time(

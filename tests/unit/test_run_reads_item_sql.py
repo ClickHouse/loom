@@ -1,7 +1,8 @@
 """The chain read statements of `server.memory.store.run_reads`, run on clickhouse-local
 against the real `loom.run_reads`: two items of one mirror stay two entries, each read at
-its newest time; a writer identity key's rows and markers older than the window are
-neither returned nor counted toward the limit, while a run's count at any age."""
+its newest time; item entries and the other rows are bounded apart; a writer identity
+key's rows and markers older than the window are neither returned nor counted toward the
+limit, while a run's count at any age."""
 
 from __future__ import annotations
 
@@ -61,6 +62,17 @@ def test_the_people_of_a_read_keep_its_entries_apart() -> None:
         keys=("wid:bot:sa:helper",),
     )
     assert sorted(str(r["reader_person"]) for r in got) == ["ana@example.com", "bo@example.com"]
+
+
+def test_item_entries_and_the_other_rows_are_bounded_apart() -> None:
+    at = NOW - timedelta(minutes=5)
+    got = _level(
+        *(_row("run:r1", "item", f"doc-{i}", at) for i in range(3)),
+        _row("run:r1", "read", "", at),
+        keys=("run:r1",),
+        limit=2,
+    )
+    assert sorted(str(r["kind"]) for r in got) == ["item", "item", "read"]
 
 
 def test_an_identity_row_older_than_the_window_is_neither_returned_nor_counted() -> None:

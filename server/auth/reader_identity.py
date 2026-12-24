@@ -33,10 +33,11 @@ def reader_subject(auth: AuthInfo | None) -> str:
 
 def writer_identity(auth: AuthInfo | None, *, bot_family: str) -> str:
     """Whom a request's per-item reads and writes are attributed to across its runs:
-    `ses:<sid>` on a sign-in session (a dashboard or CLI login), else `bot:<bot_family>`
-    for a request that follows the bot rules (a bot's own, delegated and acting-for
-    tokens share it), else `tok:<jti>` for the token alone; '' with auth off. A caller
-    passes the run family of a bot-rule request as `bot_family`, '' for any other."""
+    `ses:<sid>` on a sign-in session (a dashboard, CLI or OAuth client login), else
+    `bot:<bot_family>` for a request that follows the bot rules (a bot's own, delegated
+    and acting-for tokens share it), else `tok:<jti>` for the token alone; '' with auth
+    off. A caller passes the run family of a bot-rule request as `bot_family`, '' for any
+    other."""
     if auth is None or not settings.auth_actually_required():
         return ""
     if auth.session_id:

@@ -999,41 +999,60 @@ Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `
 source URI, written in the statement that records the reply's namespaces, under each key
 that holds it:
 
-- the request's run and the MCP session's run, each when its begin row names the caller's
-  family (a bot's token run key holds no item);
+- the request's run, when its reads go under it, and the MCP session's run, when its begin
+  row names the caller's family or cannot be read (a bot's token run key holds no item).
+  The session run is looked up only for a reply that may have served an item;
 - the reader's writer identity key, `wid:<identity>`, built only by `run_reads.writer_key`:
-  `ses:<sid>` for a sign-in session (a dashboard or CLI login), `bot:<bot>` for a request
-  that follows the bot rules (a bot's own, delegated and acting-for tokens share it), and
-  `tok:<jti>` for any other token.
+  `ses:<sid>` for a sign-in session (a dashboard, CLI or OAuth client login), `bot:<bot>`
+  for a request that follows the bot rules (a bot's own, delegated and acting-for tokens
+  share it), and `tok:<jti>` for any other token.
 
 A row names the person the read was made as (`reader_person`: the caller's own person,
 the person a delegated or strict acting-for read reads as, `''` for a bot reading under its
 own roles), the person a delegated or acting-for read was made for (`delegator`), and the
 audience; `subjects` holds both people, so a user erasure finds the row. A process writes
-an item row under a key again once an eighth of `labels_token_run_window_s` has passed, so
-the newest read a key holds is never older than that. ClickHouse keeps every row, and a
+an item row under a key again once an eighth of `labels_token_run_window_s`, as the
+setting stands at the read, has passed, so the newest read a key holds is never older than
+that. ClickHouse keeps every row, and a
 read takes an entry's newest `first_read_at`. Under the Postgres memory authority the item
 rows go to `run_read_items`, whose primary key holds the item, the person and the
 delegator, in the transaction of the namespace rows, and a repeated read moves the row's
 read time and expiry forward.
 
 Item reads are recorded once every live process runs `label_scope.PER_ITEM_MIGRATION`,
-whose erasure steps and document purge take them. A record whose insert fails, or whose
-label state cannot be read for a reply that served an item or a shadow row, leaves an
-`item_incomplete` marker under each of those keys: a plain insert in ClickHouse, the same
+whose erasure steps and document purge take them. A reply recorded under no run key reads
+only its shadow rows' item sets, not the namespaces' removals. A record whose insert
+fails, or whose label state cannot be read for a reply that served an item or a shadow
+row, leaves an `item_incomplete` marker under each of those keys: a plain insert in ClickHouse, the same
 upsert in Postgres, so a later failure moves the marker's time forward. When the marker
 fails too, the read is refused 503 `run_label_unavailable`, cause `items`, for a person as
 for a bot: a later write could carry what it read.
 
-A write's run record (`run_reads.reads_of`) reads the MCP session's run and the writer
-identity key in its first statement, beside the request's run, so item reads add no
-statement to a write. A row or marker under a writer identity key counts only when it was
-written within `labels_token_run_window_s`, which both statements bind: an older one is
-not returned, not counted toward the 20,000 rows one level reads, and cannot mark the
-record incomplete. A run's rows count at any age while they are kept.
-`labels.item_evidence` gathers what attributes a write: each item entry, whether an
-`item_incomplete` marker was read, and each mirror a namespace row names that no item
-entry covers, a read a build that records no items served.
+A write reads its writer's item reads in the statements that already read its run
+records, so item reads add no statement to a write:
+
+- the request run's chain read (`run_reads.reads_of`) reads the MCP session's run in its
+  first statement, beside the run. The session run's namespace rows join the run's
+  entries, which only narrows a label; its `incomplete` marker does not mark the run
+  incomplete, so a new run still writes, while its `item_incomplete` marker counts;
+- a bot's token run read takes its writer identity key, so a bot's write finds what the
+  bot read whether or not it names a run;
+- for any other writer, the run's chain read takes the writer identity key. A person's
+  write that reads no run record of its own (made in no run of the person's, or into a
+  target that does not label people's writes) reads none of its writer identity's item
+  reads either.
+
+A row or marker under a writer identity key counts only when it was written within
+`labels_token_run_window_s`, which both statements bind: an older one is not returned,
+not counted toward the rows one level reads, and cannot mark the record incomplete. A
+run's rows count at any age while they are kept. One level reads at most 20,000 item
+entries and, apart from them, 20,000 other rows: item entries past their bound mark the
+items truncated (`items_truncated`) and never the namespaces, so a bot whose writer
+identity read many documents across its users is not refused `label_too_wide` for them.
+`labels.item_evidence` gathers what attributes a write from its run's and its token run's
+records: each item entry, whether an `item_incomplete` marker was read, whether item
+entries were truncated, and each mirror a namespace row of the run's record names that no
+item entry covers, a read a build that records no items served.
 
 A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
 field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer

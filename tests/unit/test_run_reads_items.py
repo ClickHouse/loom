@@ -7,6 +7,7 @@ when the marker fails as well."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,11 +17,13 @@ from server.auth import machines
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, ttl_cache
+from server.core.datetimes import as_aware_utc
 from server.core.errors import OverloadedError, RunLabelUnavailableError
 from server.core.label_scope import ItemRef
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.app import run_reads
+from server.memory.store import run_reads_pg
 from server.observability import run_context
 from server.settings import settings
 from tests.unit.test_run_reads_record import (
@@ -292,3 +295,86 @@ async def test_a_bot_that_keeps_contexts_apart_waits_for_every_replica(
         await account_admin.create_bot(bot, by="test", replace=False)
     assert refused.value.extra["reason"] == "rollout_incomplete"
     assert asked == [label_scope.PER_ITEM_MIGRATION] and saved == []
+
+
+def _begin_reads(store: _CH) -> int:
+    return sum("kind = 'begin'" in sql for sql, _ in store.reads)
+
+
+async def test_the_session_run_is_looked_up_only_for_a_reply_that_may_serve_an_item(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read under a header run serving no item reads no begin row of the MCP session's
+    run; one serving an item reads it once, to tell whether that run holds the item."""
+    _session_run(monkeypatch, store, "ana@example.com", "s-1")
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r-2")
+    await _record(_person(), Served({"team"}))
+    assert _begin_reads(store) == 1  # the header run's own
+    store.reads.clear()
+    run_reads._families.clear()
+    await _record(_person(), _served(DOC))
+    assert _begin_reads(store) == 2
+
+
+async def test_a_session_run_whose_begin_row_cannot_be_read_holds_the_item(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lookup only decides where the item goes: its failure refuses nothing, and the
+    session run, which the transport derived from the caller's own subject, holds it."""
+    _session_run(monkeypatch, store, "ana@example.com", "s-1")
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r-2")
+    began = run_reads.BeginRow("ana@example.com", run_reads.naive_utc_now())
+    run_reads._families.put((ORG, "run:r-2"), began)
+    store.fail_reads = True
+    await _record(_person(), _served(DOC))
+    keys = [r["run_key"] for r in _item_rows(store)]
+    assert keys == ["run:r-2", "run:s-1", "wid:tok:jti-2"]
+
+
+async def test_a_lowered_window_records_an_item_again_at_its_own_eighth(
+    store: _CH, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _record(_person(), _served(DOC))
+    monkeypatch.setattr(settings, "labels_token_run_window_s", 600)
+    clock.now += 600 // 8 + 1
+    await _record(_person(), _served(DOC))
+    assert len(_item_rows(store)) == 2
+
+
+async def test_without_a_run_only_the_item_sets_are_read(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reply recorded under no run key reads its shadow rows' item sets and no removal
+    summary, so a summary it could not read marks no item read lost."""
+    SETS["team~derived"] = ((7, ("team#0",), 42, 2),)
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {42: (DOC,)}
+
+    async def removal_holders(org: str, targets: Any) -> set[tuple[str, int]]:
+        raise run_reads.namespace_labels.LabelStateUnavailable()
+
+    monkeypatch.setattr(run_reads.namespace_labels, "item_sets", item_sets)
+    monkeypatch.setattr(run_reads.namespace_labels, "removal_holders", removal_holders)
+    served = Served({"team"}, label_sets={("team~derived", 7)}, fallback_targets={"team"})
+    await _record(_person(), served)
+    assert [(r["run_key"], r["kind"]) for r in store.rows()] == [("wid:tok:jti-2", "item")]
+
+
+def test_postgres_item_rows_that_repeat_a_key_go_as_one_at_the_latest_times() -> None:
+    """The recorder sends each key once; a direct caller's repeat is merged, since one
+    statement may not update a row twice."""
+    p = run_reads.principal(_person())
+    assert p is not None
+    first = run_reads._row(ORG, "run:r1", "item", MIRROR, 0, "", p, run_reads.Ident())
+    first["item"] = DOC.source_uri
+    later = {
+        **first,
+        "first_read_at": first["first_read_at"] + timedelta(minutes=5),
+        "expires_at": first["expires_at"] - timedelta(minutes=5),
+    }
+    merged = run_reads_pg._item_columns([first, later])
+    columns = dict(zip(run_reads_pg.ITEM_COLUMNS, merged, strict=True))
+    assert columns["item"] == [DOC.source_uri]
+    assert columns["first_read_at"] == [as_aware_utc(later["first_read_at"])]
+    assert columns["expires_at"] == [as_aware_utc(first["expires_at"])]

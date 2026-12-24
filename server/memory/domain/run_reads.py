@@ -56,13 +56,14 @@ class BeginRow:
 
 @dataclass(frozen=True, slots=True)
 class RunReads:
-    """What a run's chain recorded. `begin` is None for a token run and an unknown run;
-    `entries` the `entry_text` of every read row; `audiences` the audience of each ('' for
-    none); `chain` the run keys read, the run first; `recorded` whether any read row was
-    found; `incomplete` whether a run of the chain is marked incomplete; `truncated`
-    whether a level held more than `READS_MAX` rows; `items` the item entries of the chain
-    and of the keys read beside it; `items_incomplete` whether one of those keys lost item
-    reads."""
+    """What a run's chain, and the keys read beside it, recorded. `begin` is None for a
+    token run and an unknown run; `entries` the `entry_text` of every read row;
+    `audiences` the audience of each ('' for none); `chain` the run and the runs it
+    continues, the run first; `recorded` whether any read row was found; `incomplete`
+    whether a run of the chain is marked incomplete (a key read beside it marks only its
+    items); `truncated` whether a level held more than `READS_MAX` rows besides its item
+    entries; `items` the item entries; `items_incomplete` whether a key lost item reads;
+    `items_truncated` whether a level held more than `READS_MAX` item entries."""
 
     run_key: str
     begin: BeginRow | None
@@ -74,6 +75,7 @@ class RunReads:
     truncated: bool
     items: tuple[ItemEntry, ...] = ()
     items_incomplete: bool = False
+    items_truncated: bool = False
 
 
 def entry_text(e: ServedEntry) -> str:

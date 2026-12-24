@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
+from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -23,7 +24,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.label_scope import GrantFacts
+from server.core.label_scope import GrantFacts, ItemRef
 from server.knowledge.app import document_reads
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
@@ -31,6 +32,8 @@ from server.memory.app import labels, run_reads, write
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.domain.run_reads import BeginRow, RunReads, ServedEntry
 from server.observability import run_context
+from server.operations.base import Role
+from server.settings import settings
 
 ORG = "acme"
 BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
@@ -688,3 +691,108 @@ async def test_a_bulk_entry_waiting_for_every_build_refuses_the_whole_call(world
     with pytest.raises(OverloadedError) as e:
         await labels.entry_label(_ctx(), labels.Declared(labels=("r1",)))
     assert e.value.extra["reason"] == "rollout_incomplete"
+
+
+# The chain read the World fixture replaces, kept to run it over a counting store.
+_READS_OF = run_reads.reads_of
+_PLAN = "https://docs.example.com/plan"
+
+
+class _Record:
+    """A run record store that keeps each statement's keys and answers each key's rows."""
+
+    def __init__(self, begins: dict[str, BeginRow]) -> None:
+        self.begins = begins
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        self.statements: list[tuple[str, ...]] = []
+
+    async def begin_of(self, org: str, key: str) -> BeginRow | None:
+        self.statements.append((key,))
+        return self.begins.get(key)
+
+    async def read_level(
+        self, org: str, keys: Sequence[str], limit: int, since: Any
+    ) -> list[dict[str, Any]]:
+        self.statements.append(tuple(keys))
+        return [r for k in keys for r in self.rows.get(k, [])]
+
+    async def incomplete_of(
+        self, org: str, keys: Sequence[str], limit: int, since: Any
+    ) -> set[tuple[str, str]]:
+        self.statements.append(tuple(keys))
+        return set()
+
+    def read_item(self, key: str) -> None:
+        self.rows[key] = [
+            {
+                "run_key": key,
+                "kind": "item",
+                "namespace": MIRROR,
+                "incarnation": 0,
+                "audience": "",
+                "item": _PLAN,
+                "reader_person": "",
+                "delegator": "",
+                "last_at": naive_utc_now(),
+            }
+        ]
+
+
+@pytest.mark.parametrize(
+    ("p", "run", "item_keys", "statements"),
+    [
+        # The run's begin row once, then a chain read of the run and one of the token run.
+        pytest.param(BOT, "r1", ("run:s1", "wid:bot:sa:x"), 7, id="bot in its run"),
+        pytest.param(BOT, "", ("wid:bot:sa:x",), 3, id="bot in no run"),
+        pytest.param(PERSON, "r1", ("run:s1", "wid:tok:jti-p"), 4, id="person in its run"),
+        pytest.param(PERSON, "", (), 0, id="person in no run"),
+    ],
+)
+async def test_a_writes_item_reads_ride_the_statements_of_its_run_records(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    p: Any,
+    run: str,
+    item_keys: tuple[str, ...],
+    statements: int,
+) -> None:
+    """The MCP session's run joins the run's chain read, and the writer identity key the
+    token run's (a bot's) or the run's (a person's): a write sends as many statements
+    after an item read as before one, and the records it loads hold the item for
+    `item_evidence`. A person's write in no run of its own reads no record at all."""
+    monkeypatch.setattr(run_reads, "reads_of", _READS_OF)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: run)
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s1" if run else "")
+    world.person_writes.add("c")
+    store = _Record({"run:r1": BeginRow(p.family, naive_utc_now())})
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    loaded: list[RunReads] = []
+
+    async def reads_of(org: str, key: str, **kw: Any) -> RunReads:
+        loaded.append(await _READS_OF(org, key, **kw))
+        return loaded[-1]
+
+    monkeypatch.setattr(run_reads, "reads_of", reads_of)
+    auth = AuthInfo(
+        p.subject, ORG, ("c",), (Role.WRITER,), token_id=p.token_id, is_service_account=p is BOT
+    )
+    ctx = labels.WriteContext(ORG, "c", STABLE, auth, p, "")
+    declared = labels.Declared(labels=())
+    await labels.label_for_write(ctx, declared)
+    before = list(store.statements)
+    for key in item_keys:
+        store.read_item(key)
+    store.statements.clear()
+    run_reads._families.clear()
+    loaded.clear()
+    await labels.label_for_write(ctx, declared)
+    assert len(store.statements) == len(before) == statements
+    read = {k for keys in store.statements for k in keys}
+    assert set(item_keys) <= read
+    by_key = {r.run_key: r for r in loaded}
+    evidence = await labels.item_evidence(
+        ctx, by_key.get("run:r1", labels._NO_READS), by_key.get("tok:jti-x::", labels._NO_READS)
+    )
+    assert sorted(e.key for e in evidence.entries) == sorted(item_keys)
+    assert all(e.item == ItemRef(MIRROR, _PLAN) for e in evidence.entries)

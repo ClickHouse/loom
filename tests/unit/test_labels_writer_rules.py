@@ -204,7 +204,7 @@ async def _label(p: Any = BOT, *, audience: str = "", auth: Any = None, **declar
 
 
 def _bot_token(**flags: Any) -> Any:
-    return SimpleNamespace(bot_flags=BotFlags(**flags), act="")
+    return SimpleNamespace(bot_flags=BotFlags(**flags), act="", session_id="", token_id="")
 
 
 async def test_a_bot_registered_to_declare_labels_its_write_from_its_declarations(

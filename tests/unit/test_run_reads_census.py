@@ -4,11 +4,12 @@ receipted (its receipts note each item's namespace), when the gate addresses it 
 namespace, when its answer's items carry their `namespace` (read from the answer), or when
 `run_reads_census.json` names the file whose handler notes them (`note_served`) or says
 why its answer holds no item of a namespace. A listed op that no longer exists fails. The
-census also names the file that notes each served mirrored document as an item read
-(`note_served_item`), which every path serving a mirrored document's content passes."""
+census also names the file whose document note records a served mirrored document as an
+item read (`note_served_item`)."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import typing
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from server.core import request_work
+from server.core.label_scope import ItemRef
 from server.operations.base import Operation
 from server.operations.content import returns_content
 from server.operations.registry import ALL_OPERATIONS
@@ -97,6 +100,13 @@ def test_the_receipt_wrapper_marks_its_handlers() -> None:
     assert "memory.search" in receipted and "memory.get" in receipted
 
 
-def test_the_item_note_is_where_the_census_says() -> None:
-    source = (ROOT / CENSUS["item_note"]).read_text("utf-8")
-    assert "request_work.note_served_item(" in source
+def test_the_census_document_note_records_a_served_mirrored_document_as_an_item() -> None:
+    """A document the receipted handlers note is an item read when its namespace is a
+    mirror, and none in any other namespace."""
+    module = importlib.import_module(CENSUS["item_note"].removesuffix(".py").replace("/", "."))
+    mirror, uri = "acl-" + "ab" * 12, "https://docs.example.com/plan"
+    with request_work.collect_served() as served:
+        module.note_document(mirror, uri, revision=1)
+        module.note_document("team", "https://docs.example.com/notes", revision=1)
+    assert served.items == {ItemRef(mirror, uri)}
+    assert served.namespaces == {mirror, "team"}

@@ -20,6 +20,7 @@ from server.core.errors import OverloadedError, RunLabelUnavailableError
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.app import read_receipts, run_reads
+from server.memory.domain.run_reads import READS_MAX
 from server.observability import run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -522,7 +523,8 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
     store: _CH,
 ) -> None:
     """The keys beside the run join its first level's statement: the chain read sends as
-    many statements with them as without, and answers their item entries and markers."""
+    many statements with them as without, and answers their item entries and item markers,
+    while their incomplete markers leave the run complete."""
     store.begin = [{"family": "ana@example.com", "first_read_at": datetime(2026, 1, 1)}]
     store.levels["run:r1"] = [
         {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 0, "audience": ""}
@@ -545,10 +547,13 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
             "last_at": read_at,
         }
     ]
-    store.marked = [{"run_key": "wid:tok:jti-2", "kind": "item_incomplete"}]
+    store.marked = [
+        {"run_key": "wid:tok:jti-2", "kind": "item_incomplete"},
+        {"run_key": "run:s-1", "kind": "incomplete"},
+    ]
     got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1", "wid:tok:jti-2", ""))
     assert len(store.reads) == alone == 3
-    assert got.chain == ("run:r1", "run:s-1", "wid:tok:jti-2")
+    assert got.chain == ("run:r1",)
     (item,) = got.items
     assert (item.item.source_uri, item.key, item.read_at) == (
         "https://docs.example.com/plan",
@@ -559,3 +564,35 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
     # Both reads bind the start of the writer identity window.
     level, marker = (p for sql, p in store.params if "DISTINCT" in sql or "GROUP BY" in sql)
     assert level["since"] == marker["since"]
+    store.marked.append({"run_key": "run:r1", "kind": "incomplete"})
+    assert (await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))).incomplete
+
+
+def _level_rows(kind: str, n: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "run_key": "run:r1",
+            "kind": kind,
+            "namespace": f"ns{i}",
+            "incarnation": 0,
+            "audience": "",
+            "item": f"https://docs.example.com/{i}" if kind == "item" else "",
+            "reader_person": "",
+            "delegator": "",
+            "last_at": datetime(2026, 1, 2),
+        }
+        for i in range(n)
+    ]
+
+
+async def test_item_entries_and_namespace_rows_are_bounded_apart(store: _CH) -> None:
+    """Item entries past the bound mark the items truncated and leave the namespaces whole,
+    so a write's label is not refused for item reads; namespace rows past it mark the
+    record truncated."""
+    store.levels["run:r1"] = _level_rows("item", READS_MAX + 1) + _level_rows("read", 1)
+    got = await run_reads.reads_of(ORG, "run:r1")
+    assert got.items_truncated and not got.truncated
+    assert len(got.items) == READS_MAX and got.entries == frozenset({"ns0#0"})
+    store.levels["run:r1"] = _level_rows("read", READS_MAX + 1) + _level_rows("item", 1)
+    got = await run_reads.reads_of(ORG, "run:r1")
+    assert got.truncated and not got.items_truncated and len(got.items) == 1

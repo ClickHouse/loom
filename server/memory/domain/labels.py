@@ -251,13 +251,15 @@ class ItemEntry:
 @dataclass(frozen=True, slots=True)
 class ItemEvidence:
     """The per-item reads that attribute a write (`entries`), whether a key they were
-    gathered under lost item reads (`incomplete`), and each mirror a namespace entry of the
-    same reads names with no item entry of it (`mirror_without_items`): a read a build that
-    records no items served."""
+    gathered under lost item reads (`incomplete`), each mirror a namespace entry of the
+    same reads names with no item entry of it (`mirror_without_items`: a read a build that
+    records no items served), and whether a level held more item entries than were read
+    (`truncated`)."""
 
     entries: tuple[ItemEntry, ...] = ()
     incomplete: bool = False
     mirror_without_items: tuple[str, ...] = ()
+    truncated: bool = False
 
 
 def item_evidence(
@@ -267,11 +269,13 @@ def item_evidence(
     incomplete: bool,
     writer_key: str,
     context: tuple[str, str] | None,
+    truncated: bool = False,
 ) -> ItemEvidence:
     """The item evidence of a run record's item entries and namespace `entries`. An entry
     under the writer identity key `writer_key` attributes only when its (delegator,
     audience) is `context`, the write's own, for a writer that keeps contexts apart (None
-    for any other); an entry under a hold key attributes whatever its context."""
+    for any other); an entry under a hold key attributes whatever its context. `truncated`:
+    whether a level of those reads held more item entries than it returned."""
     items = tuple(items)
     kept = tuple(
         e
@@ -280,7 +284,7 @@ def item_evidence(
     )
     named = {ns for e in entries if naming.is_mirror_name(ns := ns_of(e))}
     held = {e.item.mirror for e in items}
-    return ItemEvidence(kept, incomplete, tuple(sorted(named - held)))
+    return ItemEvidence(kept, incomplete, tuple(sorted(named - held)), truncated)
 
 
 @dataclass(frozen=True, slots=True)

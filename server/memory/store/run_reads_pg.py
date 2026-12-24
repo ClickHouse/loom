@@ -20,6 +20,7 @@ from server.core.datetimes import as_aware_utc
 from server.memory.domain.run_reads import (
     BEGIN,
     INCOMPLETE,
+    ITEM,
     ITEM_INCOMPLETE,
     WRITER_KEY_PREFIX,
     BeginRow,
@@ -116,21 +117,26 @@ LIMIT 1
 """
 # A writer identity's rows count within the window that starts at $4.
 _IN_WINDOW: Final = f"(NOT starts_with(run_key, '{WRITER_KEY_PREFIX}') OR first_read_at >= $4)"
-# An item entry is one row: its read time is the newest read.
+# An item entry is one row: its read time is the newest read. The item entries and the
+# other rows are bounded apart, as in ClickHouse; the item markers are read by `_INCOMPLETE`.
 _LEVEL: Final = f"""
-SELECT run_key, kind, namespace, incarnation, audience, '' AS item, '' AS reader_person,
-       '' AS delegator, min(first_read_at) AS first_at, max(first_read_at) AS last_at
-FROM loom.run_reads
-WHERE org = $1 AND run_key = ANY($2::text[]) AND kind <> '{BEGIN}' AND expires_at > now()
-  AND {_IN_WINDOW}
-GROUP BY run_key, kind, namespace, incarnation, audience
+(SELECT run_key, kind, namespace, incarnation, audience, '' AS item, '' AS reader_person,
+        '' AS delegator, min(first_read_at) AS first_at, max(first_read_at) AS last_at
+ FROM loom.run_reads
+ WHERE org = $1 AND run_key = ANY($2::text[]) AND kind <> '{BEGIN}' AND expires_at > now()
+   AND {_IN_WINDOW}
+ GROUP BY run_key, kind, namespace, incarnation, audience
+ ORDER BY first_at
+ LIMIT $3)
 UNION ALL
-SELECT run_key, kind, namespace, incarnation, audience, item, reader_person, delegator,
-       first_read_at AS first_at, first_read_at AS last_at
-FROM loom.run_read_items
-WHERE org = $1 AND run_key = ANY($2::text[]) AND expires_at > now() AND {_IN_WINDOW}
+(SELECT run_key, kind, namespace, incarnation, audience, item, reader_person, delegator,
+        first_read_at AS first_at, first_read_at AS last_at
+ FROM loom.run_read_items
+ WHERE org = $1 AND run_key = ANY($2::text[]) AND kind = '{ITEM}' AND expires_at > now()
+   AND {_IN_WINDOW}
+ ORDER BY first_at
+ LIMIT $3)
 ORDER BY first_at
-LIMIT $3
 """
 _INCOMPLETE: Final = f"""
 SELECT DISTINCT run_key, kind FROM loom.run_reads
@@ -154,8 +160,9 @@ async def insert(rows: Sequence[dict[str, Any]]) -> None:
 async def insert_items(rows: Sequence[dict[str, Any]]) -> None:
     """Write item entries or their markers in one statement: a row already held takes the
     later of the two read times and expiries. Rows that repeat a key go as one, with the
-    latest times, since one statement may not update a row twice. Refused (422) before
-    any statement for text Postgres cannot store."""
+    latest times, since one statement may not update a row twice: the recorder sends
+    each key once, a direct caller may not. Refused (422) before any statement for text
+    Postgres cannot store."""
     if rows:
         await pg.execute(_INSERT_ITEMS, *_item_columns(rows))
 
@@ -220,8 +227,8 @@ async def begin_of(org: str, key: str) -> BeginRow | None:
 async def read_level(
     org: str, keys: Sequence[str], limit: int, since: datetime
 ) -> list[dict[str, Any]]:
-    """The rows of one level of a chain, every kind but begin, grouped, with its item
-    entries, at most `limit`; a writer identity's only from `since`."""
+    """The rows of one level of a chain, every kind but begin, grouped, and its item
+    entries: at most `limit` of each; a writer identity's only from `since`."""
     held = pg.storable(keys)
     if pg.unstorable(org) or not held:
         return []
