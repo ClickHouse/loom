@@ -16013,11 +16013,9 @@ def test_delegated_reach_through_a_group_ends_when_its_creator_leaves_the_group(
             "namespaces": [{"namespace": k, "role": "viewer"}],
             "ttl_days": 1,
         }
-        headers = {"Authorization": f"Bearer {signed_in[person]}"}
-        with httpx.Client(base_url=control_plane_url, timeout=30.0) as client:
-            return past_rate_limit_sync(
-                lambda: client.post("/v1/me/service_accounts.create", json=body, headers=headers)
-            )
+        return past_rate_limit_sync(
+            lambda: _post(control_plane_url, signed_in[person], "me/service_accounts.create", body)
+        )
 
     def get(token: str, namespace: str) -> httpx.Response:
         body = {"org": org, "namespace": namespace, "source_uri": uri}

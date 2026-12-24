@@ -22,9 +22,10 @@ census reads ci.yml and the two files and fails when:
 - an isolation file excuses an op from a walk (`_UNBUILDABLE`), or runs an event loop
   of its own (`asyncio.run`) instead of `tests/integration/_in_process.py`, which
   closes the Postgres pool a store call opens;
-- an isolation file defines a top-level function or class name twice: the later one
-  replaces the earlier for every caller, and ruff's F811 says nothing once the name is
-  used between the two.
+- an isolation file binds a top-level name twice, by `def`, `class` or `import`: the
+  later binding replaces the earlier for every caller, and ruff's F811 says nothing once
+  the name is used between the two (a plain `import a.b` after `import a` binds the same
+  module again and passes).
 """
 
 from __future__ import annotations
@@ -206,17 +207,24 @@ def violations(source: str) -> list[str]:
             if func.attr == "run" and isinstance(owner, ast.Name) and owner.id == "asyncio":
                 found.append(f"{node.lineno}: asyncio.run")
     defined: set[str] = set()
+    modules: set[str] = set()  # the roots plain `import a.b` lines bind to their module
     for node in tree.body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            names = [node.name]
+            bound = [(node.name, False)]
         elif isinstance(node, ast.Import | ast.ImportFrom):
-            names = [(alias.asname or alias.name).split(".")[0] for alias in node.names]
+            plain = isinstance(node, ast.Import)
+            bound = [
+                (alias.asname or alias.name.split(".")[0], plain and not alias.asname)
+                for alias in node.names
+            ]
         else:
             continue
-        for name in names:
-            if name in defined:
+        for name, module in bound:
+            if name in defined and not (module and name in modules):
                 found.append(f"{node.lineno}: {name} defined again")
             defined.add(name)
+            if module:
+                modules.add(name)
     return sorted(set(found))
 
 
@@ -247,7 +255,10 @@ async def _rows(): return []
     ]
     rebound = "from server.core.ch import get_client\ndef get_client(): return None\n"
     assert violations(rebound) == ["2: get_client defined again"]
+    assert violations("def os(): return None\nimport os.path\n") == ["2: os defined again"]
     allowed = """
+import os
+import os.path
 ch.query("SELECT 1")
 _in_process.run(read)
 ch_client.insert("loom.read_receipts", rows, column_names=names)
