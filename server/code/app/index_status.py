@@ -307,7 +307,7 @@ async def _publish_status_snapshot(cfg: Any, st: CodeIndexStatusOutput, began: f
             STATUS_SNAPSHOT_KEY,
             slim_status_snapshot_json(st),
             detail="status snapshot shared across processes",
-            at=naive_utc_now() - timedelta(seconds=time.monotonic() - began),
+            updated_at=naive_utc_now() - timedelta(seconds=time.monotonic() - began),
         )
     except Exception as e:  # noqa: BLE001 — the snapshot is a cache
         logger.debug(
