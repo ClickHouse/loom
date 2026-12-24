@@ -30,15 +30,16 @@ The rungs:
   authorities, on a stack of its own (`--local`). `--chunks` lowers the chunk rows of a host
   whose free disk does not hold them: the disk guard says what it needs.
 - `H1`: 10^5 and 10^6 documents with 8×10^5 and 8×10^6 chunk rows, both authorities.
-- `H2`: 10^7 and 10^8 documents with as many chunk rows, the Postgres authority.
+- `H2`: 10^6, 10^7 and 10^8 documents with as many chunk rows, the Postgres authority.
 - `H3`: 10^9 documents with as many chunk rows, the Postgres authority.
 
-Only `L` has the three points a fit needs. `H2` and `H3` take the earlier rungs' outputs
-(`--predictions`, once each): their exponent bars are judged on fits that pool the earlier
-rungs' points, and their points are tested against the earlier rungs' fits, each figure
-over the rungs its pool admits (`bench/documents_scale_fit.py`): a size over every rung,
-the erasure and deletion work in vCPU-seconds over the hosted rungs, and any other time
-over the hosted rungs of one service size alone.
+`L` and `H2` have the three points a fit needs. `H2` and `H3` take the earlier rungs'
+outputs (`--predictions`, once each): their exponent bars are judged on fits that pool the
+earlier rungs' points, and their points are tested against the earlier rungs' fits, each
+figure over the rungs its pool admits (`bench/documents_scale_fit.py`): a size over every
+rung, and a time over the hosted rungs of one service size alone. So `H2` judges the
+erasure's exponent on its own three points, and the org deletion, measured once a rung,
+records its exponent.
 
 The local rungs record latencies, since the host is shared; the hosted rungs judge them.
 The hosted rungs spend money: they run only with `--spend-approved`, against servers and
@@ -51,7 +52,9 @@ of the shell over it, and names the server's settings the harness needs where th
 not the defaults: its JWT issuer and audience, its revocation staleness and its org
 deletion interval. Start a hosted server's workers as the local stack starts its own
 (`documents_scale_ladder_local.server_env`): an org deletion waits out the longest pass
-deadline of the workers on, which the code index's workers set at 14 hours.
+deadline of the workers on, which the code index's workers set at 14 hours, and the
+harness refuses a server whose deletion would wait more than an hour (`check_stop_wait`).
+A hosted service runs under a CPU quota, which ClickHouse publishes (`service_size`).
 
 The legs, in order, at each point: `postgres-bytes` at rest, `method-ivf` (whose build
 completes the namespace's coded copy, which the other methods then read), `method-exact`,
@@ -60,12 +63,12 @@ index built and serving first, then one search a second and ten a second for `--
 each), `ingest` (`knowledge.bulk_add` of `--ingest-docs` new documents), `postgres-bytes`
 again, then `namespace-erasure`, which `postgres-bytes` needs: each point is measured alone
 in the stores. Once every point ran, the largest is loaded again and `org-deletion` deletes
-the org, measured by the time the org_delete job's passes spent on it, apart from the
-waits between them; where the deployment has no org directory (the Postgres authority with
-no router), the leg is recorded as not run and nothing is loaded again. The
-permission-filtered leg over a mirror is `documents_scale --leg permissioned`, which
-measures the ClickHouse authority: it loads the mirror's documents into ClickHouse alone,
-and the Postgres authority serves a document from its head.
+the org, measured by the time the org_delete job worked on it (`deletion_work`); where the
+deployment has no org directory (the Postgres authority with no router), the leg is
+recorded as not run and nothing is loaded again. The permission-filtered leg over a mirror
+is `documents_scale --leg permissioned`, which measures the ClickHouse authority: it loads
+the mirror's documents into ClickHouse alone, and the Postgres authority serves a document
+from its head.
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale_ladder --rung smoke --local
 
@@ -201,7 +204,13 @@ RUNGS = {
         False,
     ),
     "H1": Rung("H1", (Point(10**5, 8 * 10**5), Point(10**6, 8 * 10**6)), BOTH, 10**5, True),
-    "H2": Rung("H2", (Point(10**7, 10**7), Point(10**8, 10**8)), ("postgres",), 10**5, True),
+    "H2": Rung(
+        "H2",
+        (Point(10**6, 10**6), Point(10**7, 10**7), Point(10**8, 10**8)),
+        ("postgres",),
+        10**5,
+        True,
+    ),
     "H3": Rung("H3", (Point(10**9, 10**9),), ("postgres",), 10**5, True),
 }
 
@@ -856,15 +865,15 @@ def service_size(ch: Any) -> dict[str, Any]:
     return {"replicas": n, "cpus": round(float(cpus), 1), "memory_gb": round(memory / GB, 1)}
 
 
-def query_log(ch: Any) -> str:
-    """The query log the server's statements land in, flushed: every replica's of the
-    cluster `default` where it has more than one (a hosted service's statements land on any
-    of them), else this server's."""
+def system_log(ch: Any, log: str) -> str:
+    """The system log `log` (`query_log`, `part_log`), flushed: every replica's of the
+    cluster `default` where it has more than one (a hosted service's statements and merges
+    land on any of them), else this server's."""
     if replicas(ch) > 1:
-        flush_logs(ch, log="query_log", cluster=CLUSTER)
-        return f"clusterAllReplicas('{CLUSTER}', system.query_log)"
-    flush_logs(ch, log="query_log")
-    return "system.query_log"
+        flush_logs(ch, log=log, cluster=CLUSTER)
+        return f"clusterAllReplicas('{CLUSTER}', system.{log})"
+    flush_logs(ch, log=log)
+    return f"system.{log}"
 
 
 def statement_costs(ch: Any, prefix: str) -> dict[str, Any]:
@@ -877,7 +886,8 @@ def statement_costs(ch: Any, prefix: str) -> dict[str, Any]:
         "sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']), "
         "sum(read_rows), sum(read_bytes), max(peak_threads_usage), count(), "
         "countIf(position(query, 'vector_search_use_quantized_codes = 1') > 0) "
-        f"FROM {query_log(ch)} WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+        f"FROM {system_log(ch, 'query_log')} WHERE type = 'QueryFinish' "
+        "AND event_date >= yesterday() "
         "AND startsWith(log_comment, {p:String}) GROUP BY rid",
         parameters={"p": f"{SEARCH} {prefix}-"},
     ).result_rows
@@ -1442,39 +1452,71 @@ def deletion_record(stores: Stores) -> dict[str, Any] | None:
     return got
 
 
-def deletion_passes(stores: Stores, record: dict[str, Any]) -> tuple[float, int]:
-    """The seconds the org_delete job's passes took while the deletion was open, from the
-    pass that started its record to the one that completed it, and how many there were:
-    the deletion's work, without the waits between passes. A pass's status row is written
-    within 15 s of its end (`status_store.FLUSH_INTERVAL_S`): the read waits for the
-    completing pass's."""
-    sql = (
-        "SELECT sum(toUnixTimestamp64Milli(pass_finished) - "
-        "toUnixTimestamp64Milli(pass_started)) / 1000, count(), "
-        "max(toUnixTimestamp64Milli(pass_finished)) >= {done:Int64} "
+def covered_s(spans: Sequence[tuple[int, int]]) -> float:
+    """The seconds the millisecond spans `(start, end)` cover, each moment once."""
+    total, reached = 0, None
+    for start, end in sorted(spans):
+        if reached is None or start > reached:
+            total, reached = total + end - start, end
+        elif end > reached:
+            total, reached = total + end - reached, end
+    return round(total / 1000, 1)
+
+
+def deletion_work(stores: Stores, record: dict[str, Any]) -> dict[str, Any] | None:
+    """The time the org_delete job worked on the deletion, from the pass that started its
+    record to the one that completed it: while one of those passes ran (`worker_status`),
+    or a part of a table the job deleted from was being mutated (`part_log`), each moment
+    once. A delete that outlasts a pass's wait keeps running between passes, and counts
+    there too; the time between passes with neither is left out. The harness's org is the
+    only one in its stores, so the parts mutated in that time are its deletion's. With the
+    passes and the seconds outside them. None when the completing pass's status row is
+    never written: `status_store.flush` drops a row it fails to write."""
+    from server.workers.status_store import FLUSH_INTERVAL_S
+
+    window = {"stop": record["stop_ms"], "done": record["done_ms"], "db": stores.loom_db}
+    passes_sql = (
+        "SELECT toUnixTimestamp64Milli(pass_started), toUnixTimestamp64Milli(pass_finished) "
         f"FROM {stores.loom_db}.worker_status FINAL WHERE worker = 'org_delete' "
         "AND toUnixTimestamp64Milli(pass_finished) >= {stop:Int64} "
         "AND toUnixTimestamp64Milli(pass_started) <= {done:Int64}"
     )
-    params = {"stop": record["stop_ms"], "done": record["done_ms"]}
-    seconds, passes, closed = 0.0, 0, False
-    for _ in range(12):
-        seconds, passes, closed = stores.ch.query(sql, parameters=params).result_rows[0]
-        if closed:
+    # The row is written at the first flush after the pass ends, or never.
+    ends = time.monotonic() + 2 * FLUSH_INTERVAL_S
+    while True:
+        got = stores.ch.query(passes_sql, parameters=window).result_rows
+        passes = [(int(a), int(b)) for a, b in got]
+        if any(end >= record["done_ms"] for _, end in passes):
             break
+        if time.monotonic() > ends:
+            return None
         time.sleep(POLL_S)
-    return round(float(seconds or 0), 1), int(passes)
+    mutated = stores.ch.query(
+        "SELECT toUnixTimestamp64Milli(event_time_microseconds) - duration_ms, "
+        "toUnixTimestamp64Milli(event_time_microseconds) "
+        f"FROM {system_log(stores.ch, 'part_log')} WHERE event_type = 'MutatePart' "
+        "AND database = {db:String} "
+        "AND event_date >= toDate(fromUnixTimestamp64Milli({stop:Int64})) "
+        "AND toUnixTimestamp64Milli(event_time_microseconds) BETWEEN {stop:Int64} AND {done:Int64} "
+        "AND table IN (SELECT table FROM system.mutations WHERE database = {db:String} "
+        "AND position(command, 'loom.org_delete') > 0)",
+        parameters=window,
+    ).result_rows
+    seconds = covered_s([*passes, *((int(a), int(b)) for a, b in mutated)])
+    return {
+        "seconds": seconds,
+        "passes": len(passes),
+        "outside_passes_s": round(seconds - covered_s(passes), 1),
+    }
 
 
 def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     """The deletion of the org, which holds the point's namespace loaded again: suspended,
     deleted at once, and read until the org_delete job's record of it completes or the job
-    gives up on it. The job starts the record at its next pass, erases nothing before the
-    stop wait from the record's start (the server's `jwt_revocation_max_stale_seconds`
-    and the record's `d_s`), and its steps then take a pass or two: the leg waits for
-    those, and `DELETION_WORK_S` more. `seconds` is the time the job's passes took on it
-    (`deletion_passes`); `wall_s`, from `org.delete` to the end of the read, holds the
-    waits too. And the org's rows left in both stores."""
+    gives up on it, within the job's own bounds (`server/erasure/app/org_delete.py`) and
+    `DELETION_WORK_S` more. The row holds `seconds`, the time the job worked on it
+    (`deletion_work`); `wall_s`, from `org.delete` to the end of the read; `stop_wait_s`,
+    the stop wait its record names; and the org's rows left in both stores."""
     from server.erasure.store.org_deletions import DONE, STUCK
 
     stores = lad.stores
@@ -1519,7 +1561,9 @@ def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     done = record["step"] == DONE
     work: dict[str, Any] = {}
     if done:
-        work["seconds"], work["passes"] = deletion_passes(stores, record)
+        work = deletion_work(stores, record) or {
+            "error": "the status row of the org_delete pass that completed it was not written"
+        }
     return lad.row(
         "org-deletion",
         point,
@@ -1601,16 +1645,13 @@ def earlier_pools(
     rows: Sequence[dict[str, Any]], before: Sequence[dict[str, Any]]
 ) -> dict[fits.Pool, list[dict[str, Any]]]:
     """The earlier rungs' rows each pool of figures (`documents_scale_fit.Pool`) takes
-    beside `rows`: every rung's for a size, which no hardware moves; the hosted rungs' for
-    a work figure, counted in vCPU-seconds; and for a time figure only a hosted rung's on
-    the service size of `rows`, since a shared host's times and another service's lie on no
-    one line with them."""
-    hosted = [r for r in before if RUNGS[r["rung"]].hosted]
+    beside `rows`: every rung's for a size, which no hardware moves, and for a time only a
+    hosted rung's on the service size of `rows`, since a shared host's times and another
+    service's lie on no one line with them."""
     services = [r.get("service") for r in rows]
     return {
         "size": list(before),
-        "work": hosted,
-        "time": [r for r in hosted if r.get("service") in services],
+        "time": [r for r in before if RUNGS[r["rung"]].hosted and r.get("service") in services],
     }
 
 
@@ -1624,14 +1665,14 @@ def conclude(
     rows = measured_rows(result["rows"])
     before = measured_rows(earlier)
     authorities = sorted({r["authority"] for r in rows})
-    own = {a: fits.figures(rows, a) for a in authorities}
+    own = {a: fits.figures(dict.fromkeys(fits.POOLS, rows), a) for a in authorities}
     pools = {
         a: earlier_pools([r for r in rows if r["authority"] == a], before) for a in authorities
     }
     judged = own
     if before:
         judged = {
-            a: fits.pooled({p: [*taken, *rows] for p, taken in pools[a].items()}, a)
+            a: fits.figures({p: [*taken, *rows] for p, taken in pools[a].items()}, a)
             for a in authorities
         }
     checks = fits.verdicts(
@@ -1640,7 +1681,7 @@ def conclude(
     result["fits"] = {a: fits.as_json(f) for a, f in own.items()}
     if before:
         for a in authorities:
-            checks += fits.predictions(fits.pooled(pools[a], a), own[a])
+            checks += fits.predictions(fits.figures(pools[a], a), own[a])
         result["pooled_fits"] = {a: fits.as_json(f) for a, f in judged.items()}
     result["verdicts"] = [vars(c) for c in checks]
     for a, fs in judged.items():
@@ -1688,6 +1729,39 @@ def server_settings(stores: Stores) -> dict[str, Any]:
             f"{stores.authority}: give each authority its own --env"
         )
     return settings
+
+
+# The longest wait a rung accepts before its org deletion erases anything: the service is
+# paid for all of it.
+STOP_WAIT_LIMIT_S = 3600
+
+
+def check_stop_wait(stores: Stores) -> None:
+    """Refuse a server whose org deletion would wait more than STOP_WAIT_LIMIT_S before it
+    erases anything: its revocation staleness and D, which the org_delete job reads as the
+    longest pass deadline of the enabled workers (`stop_bound_s`). The deadlines are those
+    the workers' last passes recorded (`max_pass_seconds` in `/v1/admin/workers.status`): a
+    worker yet to finish a pass is not seen."""
+    r = httpx.get(
+        f"{stores.base_url}/v1/admin/workers.status", headers=stores.tokens.admin, timeout=60
+    )
+    r.raise_for_status()
+    deadlines = {
+        name: float(w.get("max_pass_seconds") or 0)
+        for name, w in r.json()["workers"].items()
+        if w.get("enabled")
+    }
+    stale_s = float(server_setting(stores.env, "jwt_revocation_max_stale_seconds"))
+    d_s = max(deadlines.values(), default=0.0)
+    if stale_s + d_s > STOP_WAIT_LIMIT_S:
+        longest = ", ".join(sorted(n for n, d in deadlines.items() if d == d_s))
+        raise SystemExit(
+            f"{stores.base_url}: an org deletion would wait {stale_s + d_s:,.0f} s before it "
+            f"erases anything, past {STOP_WAIT_LIMIT_S:,} s: the revocation staleness "
+            f"({stale_s:,.0f} s) and the longest pass deadline of the workers on "
+            f"({d_s:,.0f} s, {longest}); start the workers as "
+            "documents_scale_ladder_local.server_env does"
+        )
 
 
 def run_on(
@@ -1774,7 +1848,16 @@ def main(argv: list[str] | None = None) -> int:
         envs = env_paths(args.env)
         remote = {a: remote_stores(env_for(envs, a), a) for a in authorities}
         for stores in remote.values():
-            server_settings(stores)  # every server is the run's before any spend
+            # every server is the run's before any spend
+            server_settings(stores)
+            if rung.hosted and not service_size(stores.ch)["cpus"]:
+                raise SystemExit(
+                    f"the ClickHouse of {stores.base_url} publishes no CGroupMaxCPU, so its "
+                    "rows could not tell its size from another service's: run it under a CPU "
+                    "quota"
+                )
+            if "org-deletion" in legs:
+                check_stop_wait(stores)
     if not rung.hosted:
         if not Path(args.disk_path).exists():
             args.disk_path = "/"

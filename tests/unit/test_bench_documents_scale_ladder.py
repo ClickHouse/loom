@@ -292,15 +292,10 @@ SERVICES = {
 }
 
 
-def _vcpus(rung: ladder.Rung) -> float:
-    return SERVICES[rung.name]["replicas"] * SERVICES[rung.name]["cpus"]
-
-
 def _good_rows(rung: ladder.Rung) -> list[dict[str, Any]]:
-    """Rows of every leg of `rung` answering well, each figure a power law of its axis
-    (the erasure and deletion work in vCPU-seconds): what a rung with nothing wrong
-    records. The rungs whose fits predict later ones spread their points by 1%, and the
-    later rungs' points lie on the law."""
+    """Rows of every leg of `rung` answering well, each figure a power law of its axis:
+    what a rung with nothing wrong records. The rungs whose fits predict later ones spread
+    their points by 1%, and the later rungs' points lie on the law."""
     out: list[dict[str, Any]] = []
     done = {"status": "completed", "residue": {"documents": 0}}
     for authority in rung.authorities:
@@ -325,7 +320,7 @@ def _good_rows(rung: ladder.Rung) -> list[dict[str, Any]]:
                     graph = p.chunks * 700 * spread
                     figures.update(build_s=p.chunks / 1000 * spread, graph_bytes=graph)
                 legs.append((fits.leg_of(method), figures))
-            work_s = p.docs / 1000 / _vcpus(rung)
+            work_s = p.docs / 1000
             legs += [
                 ("ingest", {"docs_per_s": 100 * spread, "wal_bytes_per_doc": 3000}),
                 ("namespace-erasure", {"seconds": work_s * spread, **done}),
@@ -350,14 +345,16 @@ def test_a_rung_whose_every_leg_answers_well_passes(name: str) -> None:
     failed = ladder.conclude(result, rung, list(ladder.LEGS), earlier)
     assert failed == 0, [c for c in result["verdicts"] if c["verdict"] == "fail"]
     verdicts = {c["criterion"]: c for c in result["verdicts"]}
-    # a fit needs three points: only L's own make one
-    assert ("postgres fits produced" in verdicts) == (name == "L")
+    # a fit needs three points: only L's and H2's own make one
+    assert ("postgres fits produced" in verdicts) == (name in ("L", "H2"))
+    if name in ("H2", "H3"):
+        # one org deletion a rung, each on its own service size: recorded, never judged
+        assert verdicts["postgres org-deletion seconds exponent"]["verdict"] == "recorded"
     if name == "H2":
-        # one org deletion a rung: two rungs' points are recorded, not judged
-        assert verdicts["postgres org-deletion vCPU-seconds exponent"]["verdict"] == "recorded"
-        assert verdicts["postgres namespace-erasure vCPU-seconds exponent"]["verdict"] == "pass"
+        assert verdicts["postgres namespace-erasure seconds exponent"]["verdict"] == "pass"
     if name == "H3":
-        assert verdicts["postgres org-deletion vCPU-seconds exponent"]["verdict"] == "pass"
+        # one point on H3's service size
+        assert verdicts["postgres namespace-erasure seconds exponent"]["verdict"] == "recorded"
         assert verdicts["postgres ingest at the largest base"]["verdict"] == "recorded"
         assert any(c.endswith(" at 1,000,000,000") for c in verdicts)
     if name == "smoke":
@@ -388,27 +385,48 @@ def _rows_with(
     return out
 
 
-def test_a_superlinear_erasure_on_bigger_services_still_fails_its_bar() -> None:
-    # 1.3 on fixed hardware, the wall time cut by each larger service: seconds alone pooled
-    # over L, H1 and H2 fit near 1 and would pass.
-    def erasure(r: dict[str, Any], rung: ladder.Rung) -> None:
+def test_an_erasure_exponent_is_judged_on_one_service_size() -> None:
+    # Linear on any service, and no bigger service shortens it: seconds scaled by each
+    # service's vCPUs and pooled over H1 and H2 would fit near 1.12 and fail.
+    def linear(r: dict[str, Any], rung: ladder.Rung) -> None:
         if r["leg"] == "namespace-erasure":
-            r["seconds"] = 1e-6 * r["point"]["docs"] ** 1.3 / _vcpus(rung)
+            r["seconds"] = r["point"]["docs"] / 1000
 
-    earlier = [*_rows_with("L", erasure), *_rows_with("H1", erasure)]
-    result: dict[str, Any] = {"rows": _rows_with("H2", erasure)}
+    earlier = [*_rows_with("L", linear), *_rows_with("H1", linear)]
+    result: dict[str, Any] = {"rows": _rows_with("H2", linear)}
+    assert ladder.conclude(result, ladder.RUNGS["H2"], list(ladder.LEGS), earlier) == 0
+    bar = {c["criterion"]: c for c in result["verdicts"]}[
+        "postgres namespace-erasure seconds exponent"
+    ]
+    assert bar["verdict"] == "pass" and "b 1.0 " in bar["detail"]
+    pooled = {f["figure"]: f for f in result["pooled_fits"]["postgres"]}
+    # H2's own points alone: L's shared host and H1's service are not in the line
+    assert [n for n, _ in pooled["namespace-erasure seconds"]["points"]] == [1e6, 1e7, 1e8]
+
+    def superlinear(r: dict[str, Any], rung: ladder.Rung) -> None:
+        if r["leg"] == "namespace-erasure":
+            r["seconds"] = 1e-6 * r["point"]["docs"] ** 1.3
+
+    result = {"rows": _rows_with("H2", superlinear)}
+    assert ladder.conclude(result, ladder.RUNGS["H2"], list(ladder.LEGS), earlier) > 0
+    bar = {c["criterion"]: c for c in result["verdicts"]}[
+        "postgres namespace-erasure seconds exponent"
+    ]
+    assert bar["verdict"] == "fail" and "b 1.3 " in bar["detail"]
+
+
+def test_a_leg_whose_rows_kept_none_of_their_points_fails_its_exponent_bar() -> None:
+    def unmeasured(r: dict[str, Any], rung: ladder.Rung) -> None:
+        if r["leg"] in ("namespace-erasure", "org-deletion"):
+            r.pop("seconds")
+
+    earlier = [*_rows_with("L", lambda r, rung: None), *_rows_with("H1", lambda r, rung: None)]
+    result: dict[str, Any] = {"rows": _rows_with("H2", unmeasured)}
     assert ladder.conclude(result, ladder.RUNGS["H2"], list(ladder.LEGS), earlier) > 0
     verdicts = {c["criterion"]: c for c in result["verdicts"]}
-    bar = verdicts["postgres namespace-erasure vCPU-seconds exponent"]
-    assert bar["verdict"] == "fail" and "b 1.3" in bar["detail"]
-    pooled = {f["figure"]: f for f in result["pooled_fits"]["postgres"]}
-    # the hosted rungs' points alone: L's shared host is not in the line
-    assert {n for n, _ in pooled["namespace-erasure vCPU-seconds"]["points"]} == {
-        1e5,
-        1e6,
-        1e7,
-        1e8,
-    }
+    for leg in ("namespace-erasure", "org-deletion"):
+        bar = verdicts[f"postgres {leg} seconds exponent"]
+        assert bar["verdict"] == "fail" and "kept none" in bar["detail"]
 
 
 def test_a_time_is_neither_pooled_nor_predicted_across_service_sizes() -> None:
@@ -421,8 +439,8 @@ def test_a_time_is_neither_pooled_nor_predicted_across_service_sizes() -> None:
     result: dict[str, Any] = {"rows": _rows_with("H2", latency)}
     ladder.conclude(result, ladder.RUNGS["H2"], list(ladder.LEGS), earlier)
     pooled = {f["figure"]: f for f in result["pooled_fits"]["postgres"]}
-    assert [n for n, _ in pooled["hnsw p99_ms"]["points"]] == [1e7, 1e8]
-    assert pooled["hnsw p99_ms"]["status"].startswith("not fit")
+    # H2's own points alone, though L has one at 10^6 chunk rows too
+    assert [n for n, _ in pooled["hnsw p99_ms"]["points"]] == [1e6, 1e7, 1e8]
     assert not any(c["criterion"].startswith("hnsw p99_ms at") for c in result["verdicts"])
     # a size pools every rung's points, L's among them, and is predicted by theirs
     sizes = {n for n, _ in pooled["clickhouse bytes a chunk row"]["points"]}
@@ -581,11 +599,17 @@ def _clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return now
 
 
+WORK = {"seconds": 12.5, "passes": 4, "outside_passes_s": 3.0}
+
+
 def _deletion(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, records: Callable[[float], Any]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    records: Callable[[float], Any],
+    work: dict[str, Any] | None = WORK,
 ) -> tuple[dict[str, Any], float]:
     """The deletion leg's row and the clock at its end, the job's record read off `records`
-    at the clock's time."""
+    at the clock's time, and its work `work`."""
     answers = {
         "org.get": httpx.Response(200, json={"state": "suspended", "version": 2}),
         "org.delete": httpx.Response(200, json={"state": "deleting"}),
@@ -595,7 +619,7 @@ def _deletion(
     lad.stores.env = {"LOOM_ORG_DELETE_INTERVAL_SECONDS": "600"}
     now = _clock(monkeypatch)
     monkeypatch.setattr(ladder, "deletion_record", lambda stores: records(now[0]))
-    monkeypatch.setattr(ladder, "deletion_passes", lambda stores, record: (12.5, 4))
+    monkeypatch.setattr(ladder, "deletion_work", lambda stores, record: work)
     monkeypatch.setattr(ladder, "org_residue", lambda stores: {})
     return ladder.deletion_leg(lad, ladder.Point(3000, 3000)), now[0]
 
@@ -611,7 +635,7 @@ def _record(step: str, age_s: float, done: bool = False) -> dict[str, Any]:
     }
 
 
-def test_the_deletion_is_measured_by_its_passes_once_its_record_completes(
+def test_the_deletion_is_measured_by_the_jobs_work_once_its_record_completes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     # recorded at the job's pass 300 s in; done 2,400 s in
@@ -624,6 +648,10 @@ def test_the_deletion_is_measured_by_its_passes_once_its_record_completes(
     assert (row["status"], row["seconds"], row["passes"]) == ("completed", 12.5, 4)
     assert row["stop_wait_s"] == 600 + 900  # the default staleness and the record's d_s
     assert row["wall_s"] == ended < 2500
+    # the completing pass's status row was never written: the time is not measured
+    row, _ = _deletion(monkeypatch, tmp_path, records, work=None)
+    assert row["status"] == "completed" and "seconds" not in row
+    assert fits._answered(row) == "fail"
 
 
 def test_a_deletion_that_never_completes_is_read_for_the_servers_own_bound(
@@ -640,11 +668,17 @@ def test_a_deletion_that_never_completes_is_read_for_the_servers_own_bound(
     assert row["status"] == "stuck" and "seconds" not in row
 
 
-def test_the_deletion_record_and_its_passes_read_the_jobs_own_rows() -> None:
+def test_the_deletion_record_and_its_work_read_the_jobs_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ch = _CH(
         {
             "org_deletions": [("done", 900.0, '{"2026-01": {}}', 1000, 9000, 8.0)],
-            "worker_status": [(12.5, 4, 1)],
+            "system.clusters": [[1]],
+            # two passes, 2 s and 3 s
+            "worker_status": [(1000, 3000), (8000, 11000)],
+            # parts mutated in the first pass and between the two
+            "part_log": [(1500, 2500), (2500, 6000)],
         }
     )
     stores = ladder.Stores(ch, "", "http://x", "clickhouse")
@@ -652,8 +686,20 @@ def test_the_deletion_record_and_its_passes_read_the_jobs_own_rows() -> None:
     assert record is not None
     assert (record["step"], record["d_s"], record["done_ms"]) == ("done", 900.0, 9000)
     assert record["final_sums"] == {"2026-01": {}}
-    assert ladder.deletion_passes(stores, record) == (12.5, 4)
-    assert ch.sent[-1][1] == {"stop": 1000, "done": 9000}
+    work = ladder.deletion_work(stores, record)
+    assert work == {"seconds": 8.0, "passes": 2, "outside_passes_s": 3.0}
+    assert ch.sent[-1][1] == {"stop": 1000, "done": 9000, "db": "loom"}
+    assert ("SYSTEM FLUSH LOGS part_log", {}) in ch.sent
+    # no status row of the pass that completed it: read for two flushes, then None
+    ch.answers["worker_status"] = [(1000, 3000)]
+    now = _clock(monkeypatch)
+    assert ladder.deletion_work(stores, record) is None
+    assert 30 <= now[0] < 40
+
+
+def test_spans_are_covered_once() -> None:
+    assert ladder.covered_s([]) == 0
+    assert ladder.covered_s([(0, 1000), (500, 1500), (3000, 3500), (3100, 3200)]) == 2.0
 
 
 class _LocalCH:
@@ -670,10 +716,14 @@ class _LocalCH:
 
 
 @needs_clickhouse
-def test_the_deletion_passes_are_summed_on_the_real_tables(tmp_path: Any) -> None:
+def test_the_deletion_work_is_read_off_the_real_tables(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # A deletion started 40 minutes ago and completed a minute ago: the pass that started
-    # its record (2.5 s), one between (10 s) and the one that completed it (3 s) count;
-    # a pass before it, one after it and another worker's do not.
+    # its record (2.5 s), one between (10 s), the one that completed it (3 s) and a part its
+    # delete mutated between passes (20 s) count; a pass before it, one after it, another
+    # worker's, a part of a table the job did not delete from and a part mutated after the
+    # deletion do not.
     passes = [
         ("org_delete", -2700, -2699),
         ("org_delete", -2401, -2398.5),
@@ -688,6 +738,12 @@ def test_the_deletion_passes_are_summed_on_the_real_tables(tmp_path: Any) -> Non
         f"{at.format(int(e * 1000))}, 'ok', 1)"
         for w, s, e in passes
     )
+    parts = [("deleted", -1800, 20_000), ("kept", -1700, 20_000), ("deleted", -30, 5_000)]
+    mutated = ", ".join(
+        f"('MutatePart', 'loom', '{t}', today(), now64(6) + toIntervalMillisecond({e * 1000}), "
+        f"{ms})"
+        for t, e, ms in parts
+    )
     run(
         [
             ddl("org_deletions"),
@@ -698,17 +754,29 @@ def test_the_deletion_passes_are_summed_on_the_real_tables(tmp_path: Any) -> Non
             "now64(3) - toIntervalSecond(60), 1",
             "INSERT INTO loom.worker_status (pass_id, worker, instance_label, pass_started, "
             f"pass_finished, status, version) VALUES {rows}",
+            # the job's delete, which system.mutations names by its tag
+            "CREATE TABLE loom.deleted (org String) ENGINE = MergeTree ORDER BY org",
+            "INSERT INTO loom.deleted VALUES ('scale-ladder')",
+            "DELETE FROM loom.deleted WHERE org = 'scale-ladder' "
+            "AND 'loom.org_delete' = 'loom.org_delete'",
+            # a stand-in for system.part_log, which clickhouse-local does not write
+            "CREATE TABLE loom.part_log (event_type String, database String, table String, "
+            "event_date Date, event_time_microseconds DateTime64(6), duration_ms UInt64) "
+            "ENGINE = MergeTree ORDER BY tuple()",
+            f"INSERT INTO loom.part_log VALUES {mutated}",
         ],
         "SELECT 1",
         path=tmp_path,
     )
+    monkeypatch.setattr(ladder, "system_log", lambda ch, log: f"loom.{log}")
     stores = ladder.Stores(_LocalCH(tmp_path), "", "http://x", "clickhouse")
     record = ladder.deletion_record(stores)
     assert record is not None
     assert (record["step"], record["d_s"], record["final_sums"]) == ("done", 900.0, {"m": 1})
     assert record["done_ms"] - record["stop_ms"] == 2_340_000
     assert 2400 <= record["age_s"] < 2460
-    assert ladder.deletion_passes(stores, record) == (15.5, 3)
+    work = ladder.deletion_work(stores, record)
+    assert work == {"seconds": 35.5, "passes": 3, "outside_passes_s": 20.0}
 
 
 def test_a_server_that_does_not_count_the_load_is_refused(
@@ -767,8 +835,12 @@ def test_a_hosted_rung_runs_one_server_an_authority_and_no_disk_guard(
     def run_on(stores: ladder.Stores, rung: ladder.Rung, *_: Any) -> None:
         ran[stores.authority] = stores.base_url
 
+    checked: list[str] = []
+    service = {"replicas": 3, "cpus": 16.0, "memory_gb": 64.0}
     monkeypatch.setattr(ladder, "remote_stores", remote)
     monkeypatch.setattr(ladder, "server_settings", lambda stores: {})
+    monkeypatch.setattr(ladder, "service_size", lambda ch: service)
+    monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: checked.append(stores.base_url))
     monkeypatch.setattr(ladder, "run_on", run_on)
     monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
     out = str(tmp_path / "h1.json")
@@ -776,8 +848,44 @@ def test_a_hosted_rung_runs_one_server_an_authority_and_no_disk_guard(
     assert ladder.main([*argv, "--env", "postgres=pg.env", "--env", "ch.env"]) == 0
     assert ran == {"clickhouse": "http://ch.env", "postgres": "http://pg.env"}
     assert guarded == []
+    assert sorted(checked) == ["http://ch.env", "http://pg.env"]
     with pytest.raises(SystemExit, match="no --env for the clickhouse"):
         ladder.main([*argv, "--env", "postgres=pg.env"])
+    # a service that publishes no CPU quota is refused before any spend
+    ran.clear()
+    service["cpus"] = 0.0
+    with pytest.raises(SystemExit, match="CGroupMaxCPU"):
+        ladder.main([*argv, "--env", "postgres=pg.env", "--env", "ch.env"])
+    assert ran == {}
+
+
+def test_a_server_whose_org_deletion_would_wait_hours_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workers = {
+        "org_delete": {"enabled": True, "max_pass_seconds": 900.0},
+        "code_scip_full": {"enabled": True, "max_pass_seconds": 50_400.0},
+        "never_ran": {"enabled": True, "max_pass_seconds": None},
+        "switched_off": {"enabled": False, "max_pass_seconds": 90_000.0},
+    }
+    asked: list[Any] = []
+
+    def get(url: str, **kw: Any) -> httpx.Response:
+        asked.append((url, kw["headers"]))
+        return httpx.Response(200, json={"workers": workers}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(ladder.httpx, "get", get)
+    stores = ladder.Stores(None, "", "http://x", "postgres")
+    stores.tokens = Tokens(ops={"a": "1"}, admin={"Authorization": "Bearer p"})
+    with pytest.raises(SystemExit, match="code_scip_full") as refused:
+        ladder.check_stop_wait(stores)
+    assert "51,000 s" in str(refused.value) and "switched_off" not in str(refused.value)
+    assert asked == [("http://x/v1/admin/workers.status", {"Authorization": "Bearer p"})]
+    workers["code_scip_full"]["enabled"] = False
+    ladder.check_stop_wait(stores)  # 600 s of staleness and 900 s of D
+    stores.env = {"LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "3000"}
+    with pytest.raises(SystemExit, match="org_delete"):
+        ladder.check_stop_wait(stores)
 
 
 class _CH:
