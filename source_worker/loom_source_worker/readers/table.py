@@ -197,7 +197,8 @@ class _Config(Strict):
 
     @model_validator(mode="after")
     def _held_to(self) -> _Config:
-        """The columns each mode needs, and none it would not read."""
+        """The columns and keys each mode needs, and none it would not read: the digest
+        an administrator approves says what the reader does."""
         columns = self.columns
         if self.deletion_mode == "column" and columns.deleted is None:
             raise ContractRefused(
@@ -219,10 +220,23 @@ class _Config(Strict):
                     "access per_document sets permission_lag_s",
                     where="$.permission_lag_s",
                 )
-        elif mapped and self.acl_columns != "ignore":
+            if self.acl_columns == "ignore":
+                raise ContractRefused(
+                    "acl_columns_ignored",
+                    "access per_document reads its access columns; remove acl_columns: ignore",
+                    where="$.acl_columns",
+                )
+            return self
+        if mapped and self.acl_columns != "ignore":
             raise ContractRefused(
                 "acl_columns_present",
                 "access namespace maps access columns; remove them or set acl_columns: ignore",
+            )
+        if self.permission_lag_s is not None:
+            raise ContractRefused(
+                "permission_lag_present",
+                "access namespace sends no access list; remove permission_lag_s",
+                where="$.permission_lag_s",
             )
         return self
 

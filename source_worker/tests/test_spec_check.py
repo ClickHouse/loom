@@ -513,6 +513,10 @@ def test_a_table_profile_that_breaks_its_contract_is_named_by_the_rule() -> None
     assert [(f.path, f.code) for f in _profile_findings({**profile, "columns": columns})] == [
         ("$", "acl_columns_present")
     ]
+    lagged = {**profile, "permission_lag_s": 3600}
+    assert [(f.path, f.code) for f in _profile_findings(lagged)] == [
+        ("$.permission_lag_s", "permission_lag_present")
+    ]
 
 
 def test_a_profiles_conformance_block_is_checked_by_its_keys() -> None:

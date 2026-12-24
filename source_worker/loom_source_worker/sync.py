@@ -28,7 +28,9 @@ or `acl_stale`, and its copy keeps the list it holds until that one is too old t
 
 A document a complete full listing no longer names loses its copy, unless the reader
 says absence retires nothing (`absence_retires`): such an upstream marks each document
-it removes, which the listing reports gone, and may drop a row it no longer keeps.
+it removes, which the listing reports gone, and may drop a row it no longer keeps. The
+copy of a dropped row stays as it was made, so such a listing says it judged every copy
+(`absence_checked`) only when it named each one.
 
 A put carries a document's `created_at` and `source_author` only to a server that stores
 them, one whose claim answer lists `put_dates`. An older server would drop both, and the
@@ -493,9 +495,10 @@ class _Turn:
         # the last commit says so, and the server reads that listing as no evidence
         # about the copies it did not name.
         self._absence_cut = False
-        # Whether the absence check of a listing that completed ran to its end: the last
-        # commit says so, and only such a listing clears a held retirement or the mark
-        # of a changed field profile. One resumed from a checkpoint runs none.
+        # Whether the absence check of a listing that completed ran to its end, and, of a
+        # reader whose absence retires nothing, found no copy the listing did not name:
+        # the last commit says so, and only such a listing clears a held retirement or
+        # the mark of a changed field profile. One resumed from a checkpoint runs none.
         self._absence_checked = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
@@ -889,16 +892,10 @@ class _Turn:
             # The reader stopped at its own bound: the next turn goes on from the cursor.
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
-        # that named every document of the scope and at least one, of a reader whose
-        # absence retires a copy. Finding it reads every copy the source holds, once,
-        # and asks a mover where the documents it stored nothing for live.
-        if (
-            reader.absence_retires
-            and self._full
-            and complete
-            and self._binding.selection == "listed"
-            and seen
-        ):
+        # that named every document of the scope and at least one. Finding it reads every
+        # copy the source holds, once, and asks a mover where the documents it stored
+        # nothing for live.
+        if self._full and complete and self._binding.selection == "listed" and seen:
             try:
                 copies = await self._stored()
                 # An excluded document was dropped from the listing, so the listing is
@@ -907,12 +904,17 @@ class _Turn:
                     held for held in copies if held not in seen and held not in self._excluded
                 }
                 await self._locate(unnamed)
-                if unnamed and self._now() >= self._deadline:
+                if unnamed and reader.absence_retires and self._now() >= self._deadline:
                     raise _Spent  # no time is left to report them
             except _Spent:
                 # The listing named every document: end `complete` and wait the interval, as
                 # a turn due at once would be cut at the same place; a held retirement stays.
                 self._absence_cut = True
+                return "complete"
+            if not reader.absence_retires:
+                # A copy the listing did not name stays as it was made: the listing judged
+                # every copy only when it named each one.
+                self._absence_checked = not unnamed
                 return "complete"
             absent = [(held, "absent") for held in sorted(unnamed)]
             # Declared on every commit from here on, the last one included: one commit

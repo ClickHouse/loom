@@ -1329,6 +1329,11 @@ assigned source. Every other caller gets none of the three keys:
   sent nothing of them (`acl_stale` in its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists.
 
+A document not stored keeps the copy it had, with its earlier list, so it can be in both
+`access_missing` and `access_stale`: once that list passes the bound, the copy is
+withheld too. The worker ages a list on the same bound, so a row it found older than the
+lag that has a copy is in both counts at once.
+
 The source's row in the dashboard shows the non-zero counts, linking to the
 [`LoomAccessListStale` runbook](../operations/alerts.md#loomaccessliststale) when copies
 are withheld. `loom knowledge source list` prints them on stderr as

@@ -11917,7 +11917,7 @@ export interface KnowledgeSourceWorkerCounts {
   absent?: number;
   /** Documents not stored: a mirrored source's upload had no usable access list. */
   access_missing?: number;
-  /** Documents the worker sent nothing of: their access list was read upstream longer ago than the source's permission lag. */
+  /** Documents the worker sent nothing of: their access list was read upstream longer ago than the source's permission lag. It counts the turn's upstream documents;  */
   acl_stale?: number;
   /** Documents the worker kept back: they carry an access list and the server stores none. */
   withheld_n1?: number;

@@ -1176,9 +1176,19 @@ Then, for the source it names:
   lists, which a server upgrade ends.
 - Upgrade the worker: a worker that reads each list again on every turn sends a list
   younger than the bound.
+- For a `table` source whose profile sets `access: per_document`, the worker sends only
+  the lists the table holds, and counts `acl_stale` for each row whose list is past the
+  bound. The job that fills the table must read each row's list again and move its
+  `acl_checked_at` well within the bound
+  ([table contract 1](../guides/document-worker-as-a-service.md#table-contract-1)).
 - Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
   document that long after their access was removed: re-send its assignment with the
-  longer bound. The bound is how late a revoked reader may still be shown a copy.
+  longer bound. The bound is how late a revoked reader may still be shown a copy. A
+  per-document table source serves no bound longer than its profile's
+  `permission_lag_s`, and ends each turn `blocked` with `tool_not_allowed` until the
+  profile allows it: raise `permission_lag_s` first, print the new digest with
+  `loom-source-sync --check`, and assign the source again with the new
+  `--profile-digest` and the longer bound.
 
 ## LoomRunLabelUnavailable
 

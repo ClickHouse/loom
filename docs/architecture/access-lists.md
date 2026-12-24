@@ -299,6 +299,15 @@ worker found past the source's lag (`acl_stale`) among them; and `withheld_n1`, 
 worker kept back because the server stored no lists. Any other caller is answered none of
 the three keys and costs no statement.
 
+The counts can name one document twice. A document whose new list is missing or too old
+keeps its copy, with the list stored before, and once that list passes the bound the copy
+is in `access_stale` as well. The worker ages a list on the same bound, so a row it found
+past it whose copy exists is in both counts at once. The worker's turn count `acl_stale`
+counts the upstream documents it sent nothing of. The withheld reason of the same name
+counts copies: in an answer's coverage, the stored copies a reader was not shown for
+their list's age, and in `loom.knowledge.access.withheld`, the uploads that came with a
+list already past the bound.
+
 A read of a mirror is private work, so no read path counts a stale list in a shared
 metric. The `LoomAccessListStale` alert reads two counters kept outside it instead. The
 copy age scan counts, per namespace of its page with a mirrored source, the sources not

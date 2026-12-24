@@ -20,7 +20,7 @@ from loom_source_worker.readers.table import TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, ContractRefused, access_of
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import SyncAccess
+from loom_source_worker.sync_types import ReaderError, SyncAccess
 from table_fakes import BINDING, START_MS, Row, Table, document, profile, secret
 from test_table_reader import _Held, _ids, _pages, _refused, _rows, _soon, _turn
 
@@ -55,8 +55,9 @@ def _without(document: dict[str, Any], key: str) -> dict[str, Any]:
 def test_a_profile_that_breaks_the_contract_is_refused_by_its_rule(password: Path) -> None:
     """Fails when a profile that declares no contract, no access mode or no deletion
     mode, names both modes or the reserved one, names other than one namespace, deletes
-    by a column it does not map, or declares an access mode its access columns or lag
-    contradict loads, or is refused by another rule than the one it breaks."""
+    by a column it does not map, declares an access mode its access columns or lag
+    contradict, or sets a key its access mode does not read loads, or is refused by
+    another rule than the one it breaks."""
     plain = document(password)
     acl = document(password, *ACCESS_COLUMNS, access="per_document", permission_lag_s=3600)
     broken = [
@@ -73,6 +74,8 @@ def test_a_profile_that_breaks_the_contract_is_refused_by_its_rule(password: Pat
         ({**acl, "columns": _without(acl["columns"], "acl_groups")}, "acl_columns_missing"),
         (document(password, "acl_emails"), "acl_columns_present"),
         (document(password, *ACCESS_COLUMNS), "acl_columns_present"),
+        ({**acl, "acl_columns": "ignore"}, "acl_columns_ignored"),
+        ({**plain, "permission_lag_s": 3600}, "permission_lag_present"),
     ]
     for wrong, code in broken:
         refused = _refusal(wrong)
@@ -147,9 +150,9 @@ async def test_a_profile_serves_only_an_assignment_of_its_access_mode(
     for source, binding, logged in refused:
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
-            with pytest.raises(Exception) as error:
+            with pytest.raises(ReaderError) as error:
                 source.reader(binding)
-        assert getattr(error.value, "code", "") == "tool_not_allowed"
+        assert error.value.code == "tool_not_allowed"
         assert logged in caplog.text
     assert table.requests == []
     acl.reader(MIRRORED)
@@ -391,8 +394,9 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
 
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
     """Fails when a column table reads a count, retires the copy of a row it no longer
-    holds, sends an absence observation, or keeps the copy of a row it marks deleted; a
-    snapshot table retires the copy of a row it no longer holds."""
+    holds, sends an absence observation, keeps the copy of a row it marks deleted, or
+    says its listing judged every copy while one it did not name is left, or not once
+    none is; a snapshot table retires the copy of a row it no longer holds."""
     rows = _rows(3)
     table, loom = Table(rows), _Held()
     held = profile(password, "deleted", deletion_mode="column")
@@ -408,9 +412,18 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
     rows[1].deleted, rows[1].at = 1, START_MS + 10_000
     report = await _turn(loom, table, held)
     assert (loom.retired, report.retired) == (["row-2"], 1)
+    assert not loom.sent("commit")[-1].get("absence_checked")
 
+    # The dropped row written again marked deleted retires its copy, and the listing
+    # then named every copy the source holds.
+    table.rows.append(Row("row-7", START_MS + 20_000, deleted=1))
+    await _turn(loom, table, held)
+    assert loom.retired == ["row-2", "row-7"]
+    assert loom.sent("commit")[-1]["absence_checked"] is True
+
+    loom.copies["row-8"] = "r"
     report = await _turn(loom, table, profile(password, "deleted"))
-    assert (report.counts["absent"], loom.retired) == (1, ["row-2", "row-7"])
+    assert (report.counts["absent"], loom.retired) == (1, ["row-2", "row-7", "row-8"])
 
 
 async def test_a_row_names_its_own_body_format(

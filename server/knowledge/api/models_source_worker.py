@@ -324,7 +324,9 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         default=0,
         ge=0,
         description="Documents the worker sent nothing of: their access list was read "
-        "upstream longer ago than the source's permission lag.",
+        "upstream longer ago than the source's permission lag. It counts the turn's "
+        "upstream documents; a stored copy whose list is past the bound is the read path's "
+        "`acl_stale` withheld reason instead.",
     )
     withheld_n1: int = Field(
         default=0,

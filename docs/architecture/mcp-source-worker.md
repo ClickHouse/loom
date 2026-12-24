@@ -413,11 +413,13 @@ keeps it: one resumed from a checkpoint, as a rewrite of more documents than a t
 sends is, names only the rest, and one that names no document reports nothing absent. So
 does one whose check the turn's time cut, or whose retirement the share guard holds, and
 either way the note is cleared for the next listing. A `selected` source names each
-document it holds and has no absence check to run. Nor does a table whose
-`deletion_mode` is `column`, which retires only the rows it marks deleted: the copy of a
-row it dropped stays as it was made, with what the earlier field profile let leave, so
-its mark stays set for good. Marking those rows deleted retires their copies, and
-removing the source and assigning it again starts its copies anew.
+document it holds and has no absence check to run. A table whose `deletion_mode` is
+`column` retires only the rows it marks deleted: the copy of a row it dropped stays as
+it was made, with what the earlier field profile let leave. Its worker still reads the
+copies after a complete full listing, and says its check ran to its end only when the
+listing named every copy, so the mark stays while such a copy is left. Writing those
+rows back marked deleted retires their copies and lets the mark clear, and removing the
+source and assigning it again starts its copies anew.
 
 `loom-source-sync spec-check` checks the field profile of a mapping or a table profile
 as the worker loads it, and `qualify` runs the same checks first; the credential rule

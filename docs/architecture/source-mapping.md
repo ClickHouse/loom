@@ -632,7 +632,7 @@ needs. `ServiceBackend` adds the profile's file name, so the worker stops at sta
 `invalid reader profile <file>: <rule> (<code>)`, and `spec-check` reports the code as
 its finding's.
 
-**Binding.** A profile names the namespaces it serves and, with a `container` column,
+**Binding.** A profile names the one namespace it serves and, with a `container` column,
 the values of that column it serves; both are inside the digest an administrator
 approves. `TableSource.reader` raises `tool_not_allowed` before any request for a
 binding in another namespace, for one whose single item is not one of those values,
@@ -708,7 +708,7 @@ another removed both past the cursor change none, and the listing then named the
 as it ended. Two rows of one key and one time are named once and counted twice, so such
 a listing is never complete: it fails closed, and retires nothing by absence. A `column`
 profile reads no count. The reader's `absence_retires` is true for `snapshot` and false
-for `column`, and the engine runs no absence check for a reader whose absence retires
+for `column`, and the engine reports no copy absent for a reader whose absence retires
 nothing ([the engine's turn](#the-engines-turn)). A row that
 sorts before the cursor, as a time column finer than a millisecond causes, raises
 `protocol`: the cursor holds milliseconds, so no later page would name that row. A
@@ -873,8 +873,10 @@ commit that is not `done`, on a listing that runs no absence check (one an `abse
 observation is refused on), and on a turn that reported a copy `absent`.
 
 A reader whose upstream marks each document it deletes, a `column` table, sets
-`absence_retires` false: the engine runs no absence check for it, sends no `absent`
-observation and no `absence_checked`, and a copy its listing no longer names stays.
+`absence_retires` false: the engine sends no `absent` observation for it, and a copy its
+listing no longer names stays. Its check still reads every copy after a listing read
+whole, and the last commit carries `absence_checked` only when the listing named each
+one, so a changed field profile's mark stays while the copy of a dropped row is left.
 Every other reader sets it true.
 
 A listing is read whole when one call of `list_since` read it from its start to its

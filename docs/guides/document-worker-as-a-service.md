@@ -826,24 +826,24 @@ reader puts on each statement. A turn through any other session reads nothing.
 }
 ```
 
-| Key                     | Value                                                                                                                                           |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `contract`              | `1`: the [table contract](#table-contract-1) the profile holds to. Required.                                                                    |
-| `access`                | `namespace` or `per_document`: who reads the copies. Required.                                                                                  |
-| `deletion_mode`         | `column` or `snapshot`: how a document leaves the table. Required.                                                                              |
-| `permission_lag_s`      | With `access: per_document`: the seconds a row is sent after its list was read, 60 to 604,800, and no less than the bound's floor. Required.    |
-| `acl_columns`           | With `access: namespace`: `ignore` to map access columns the reader reads none of. Default `use`.                                               |
-| `origin`                | The HTTP interface of the ClickHouse, `https://host[:port]`. Required. A profile with a `credential_file` is refused.                           |
-| `database`, `table`     | The table or view to read. Required.                                                                                                            |
-| `final`                 | Read the table with `FINAL`. Default `false`.                                                                                                   |
-| `user`, `password_file` | The ClickHouse user, and an absolute path to a file that holds its password: mode `0400` or `0440`, visible ASCII. Required.                    |
-| `namespaces`            | The one namespace a source of this profile may be assigned in. Required.                                                                        |
-| `items`                 | The values of the `container` column a source of this profile may read, 1,000 at most. Required with a `container` column, refused without one. |
-| `columns`               | The table's column for each name of [the table](#the-table). `id`, `title`, `body`, `link` and `updated_at` are required.                       |
-| `body_format`           | `text` or `markdown`: the format of a row that names none. Default `text`.                                                                      |
-| `allow_private`         | Copy rows marked private. Default `false`.                                                                                                      |
-| `allow_private_address` | Ask an origin whose address is private, loopback or link-local. Default `false`.                                                                |
-| `page_rows`             | The rows one listing statement names, 1 to 10,000. Default 1,000.                                                                               |
+| Key                     | Value                                                                                                                                              |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contract`              | `1`: the [table contract](#table-contract-1) the profile holds to. Required.                                                                       |
+| `access`                | `namespace` or `per_document`: who reads the copies. Required.                                                                                     |
+| `deletion_mode`         | `column` or `snapshot`: how a document leaves the table. Required.                                                                                 |
+| `permission_lag_s`      | With `access: per_document` alone: the seconds a row is sent after its list was read, 60 to 604,800, and no less than the bound's floor. Required. |
+| `acl_columns`           | With `access: namespace` alone: `ignore` to map access columns the reader reads none of. Default `use`.                                            |
+| `origin`                | The HTTP interface of the ClickHouse, `https://host[:port]`. Required. A profile with a `credential_file` is refused.                              |
+| `database`, `table`     | The table or view to read. Required.                                                                                                               |
+| `final`                 | Read the table with `FINAL`. Default `false`.                                                                                                      |
+| `user`, `password_file` | The ClickHouse user, and an absolute path to a file that holds its password: mode `0400` or `0440`, visible ASCII. Required.                       |
+| `namespaces`            | The one namespace a source of this profile may be assigned in. Required.                                                                           |
+| `items`                 | The values of the `container` column a source of this profile may read, 1,000 at most. Required with a `container` column, refused without one.    |
+| `columns`               | The table's column for each name of [the table](#the-table). `id`, `title`, `body`, `link` and `updated_at` are required.                          |
+| `body_format`           | `text` or `markdown`: the format of a row that names none. Default `text`.                                                                         |
+| `allow_private`         | Copy rows marked private. Default `false`.                                                                                                         |
+| `allow_private_address` | Ask an origin whose address is private, loopback or link-local. Default `false`.                                                                   |
+| `page_rows`             | The rows one listing statement names, 1 to 10,000. Default 1,000.                                                                                  |
 
 A database, table or column name matches `^[A-Za-z_][A-Za-z0-9_]*$`. A name outside
 that pattern, an unknown key, a value outside its range and a profile that breaks the
@@ -900,7 +900,9 @@ is `NULL`, or whose access columns hold another type, is counted `access_missing
 whose list is older than the lag is counted `acl_stale`. A namespace admin's source list
 shows both as `access_missing`, the documents not stored for want of a usable list.
 Nothing of either row is sent: its copy keeps the list it holds, which the server stops
-serving once that list passes its bound. Empty lists with `acl_anyone` 0 are a list that
+serving once that list passes its bound, and the source list then counts that copy in
+`access_stale` too. A stale row that has a copy is in both counts at once, since its copy's
+list is no newer than the row's. Empty lists with `acl_anyone` 0 are a list that
 admits nobody: such a row is sent, and its copy loses its earlier readers at once. A row
 whose list alone was read again has a new revision, so its copy gets the new list at the
 next turn. The job that fills the table therefore reads each row's list again, and moves
@@ -914,8 +916,10 @@ read again at each turn until then.
   drop old rows. Only a marked or private row loses its copy. The copy of a dropped row
   stays as it was made: after a change of the profile's `fields`, such copies keep what
   the earlier field profile let through, and the source's `sync.profile_changed` stays
-  true. Mark those rows deleted to retire their copies, or remove the source and assign
-  it again, which retires every copy and copies the rows the table holds anew.
+  true while one is left. Write those rows back marked deleted to retire their copies,
+  and the next full listing that names every copy the source holds clears the mark. Or
+  remove the source and assign it again, which retires every copy and copies the rows the
+  table holds anew.
 - `snapshot`: the table holds every document of the item. A row the table no longer
   holds loses its copy at the end of a full listing that read the item whole, under the
   share guard: a turn that would retire more than a tenth of a source of 20 copies or
@@ -943,6 +947,8 @@ names the same code.
 | `acl_columns_missing`    | `access: per_document` without each of the five access columns.                     |
 | `permission_lag_missing` | `access: per_document` without `permission_lag_s`.                                  |
 | `acl_columns_present`    | `access: namespace` with an access column mapped, unless `acl_columns` is `ignore`. |
+| `acl_columns_ignored`    | `access: per_document` with `acl_columns: ignore`.                                  |
+| `permission_lag_present` | `access: namespace` with `permission_lag_s`.                                        |
 
 A profile written before the contract is refused with `contract_missing`. Add
 `contract: 1`, `access` and `deletion_mode`, keep one namespace in `namespaces`, print
