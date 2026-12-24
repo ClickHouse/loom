@@ -1700,7 +1700,9 @@ The gate passes on zero violations of these checks:
   every document head is in ClickHouse at its version; the security mirrors match their
   heads. Under ClickHouse-only, with one store, replica 2 holds what replica 1 holds of the
   workload's memory heads, search documents and document heads, so a write lost on the
-  replica no server reads fails the gate too.
+  replica no server reads fails the gate too. Workers still run while the gate reads, so a
+  key the replicas hold differently is read again once replica 2 has synced, and only a
+  difference that stays fails.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.

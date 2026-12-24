@@ -140,7 +140,11 @@ def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
     (kill,) = [s for s in f8 if s.opens == "F8a"]
     assert kill.args == {"replica": 2}
     assert not {"switch_b_to_ch1", "switch_b_back"} & {s.name for s in f8}
-    assert [s.name for s in f8 if s.closes] == ["wait_caught_up", "wait_caught_up"]
+    heals = [(s.name, s.closes, dict(s.args)) for s in f8 if s.closes]
+    assert heals == [
+        ("wait_caught_up", "F8a", {"fault": "F8a"}),
+        ("wait_caught_up", "F8b", {"fault": "F8b"}),
+    ]
     assert PostgresDeployment.REPLICA_OF == {"A": 1, "B": 2, "C": 1}
     assert "switch_b_to_ch1" in {s.name for s in _phase("postgres", "F8").steps}
 

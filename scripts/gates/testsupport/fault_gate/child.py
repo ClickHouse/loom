@@ -27,6 +27,7 @@ from typing import Any
 
 import asyncpg
 import clickhouse_connect
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 
@@ -47,6 +48,10 @@ _SCOPE_COLUMNS = (
 )
 # The memory key of the self-check's sealed plant.
 SEALED_PLANT = "planted-sealed"
+# The tables of the heads R compares, and the seconds a replica may take to sync each.
+_HEAD_TABLES = ("loom.memory", "loom.memory_embeddings", "loom.documents")
+_SYNC_S = 60
+_TIMEOUT_EXCEEDED = 159  # the server's error code for a SYNC REPLICA past receive_timeout
 
 
 def facts(_: Mapping[str, Any]) -> dict[str, Any]:
@@ -356,6 +361,40 @@ def _heads(port: int, orgs: list[str]) -> tuple[dict[Any, Any], dict[Any, Any], 
     return heads, embeddings, docs
 
 
+def _sync(port: int) -> None:
+    """The replica at `port` synced: each table `_heads` reads holds every entry of its
+    log. A table not synced within _SYNC_S, such as one whose queue the self-check's plant
+    stopped, is read as it is, and the comparison names what it lacks."""
+    from server.core.ch_errors import error_code
+
+    client = _ch(port)
+    try:
+        for table in _HEAD_TABLES:
+            try:
+                client.command(
+                    f"SYSTEM SYNC REPLICA {table}", settings={"receive_timeout": _SYNC_S}
+                )
+            except DatabaseError as e:
+                if error_code(e) != _TIMEOUT_EXCEEDED:
+                    raise
+    finally:
+        client.close()
+
+
+def _read_heads(
+    snap: oracle.Snapshot, ports: list[int], orgs: list[str], *, sync: bool = False
+) -> None:
+    """Each replica's heads into `snap`, read back to back; with `sync`, each replica past
+    the first synced before its read, so it holds every row the first held."""
+    for n, port in enumerate(ports):
+        if sync and n:
+            _sync(port)
+        heads, embeddings, docs = _heads(port, orgs)
+        snap.ch_heads.append(heads)
+        snap.ch_embeddings.append(embeddings)
+        snap.ch_docs.append(docs)
+
+
 async def _pg_heads(conn: Any, scan: Scan) -> None:
     rows = await conn.fetch(
         "SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id::text AS id,"
@@ -467,14 +506,15 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
             await _mirrors(conn, ports, scan)
         finally:
             await conn.close()
+    # Each replica's heads, for R: against Postgres's under its authority, against each
+    # other's on two replicas with one store, where they are read again once synced.
+    if len(ports) > 1:
+        _read_heads(scan.snap, ports, scan.orgs)
+        if not two_stores:
+            again = oracle.Snapshot()
+            _read_heads(again, ports, scan.orgs, sync=True)
+            oracle.settle(scan.snap, again)
     for replica, port in enumerate(ports, start=1):
-        # Each replica's heads, for R: against Postgres's under its authority, against
-        # each other's on two replicas with one store.
-        if len(ports) > 1:
-            heads, embeddings, docs = _heads(port, scan.orgs)
-            scan.snap.ch_heads.append(heads)
-            scan.snap.ch_embeddings.append(embeddings)
-            scan.snap.ch_docs.append(docs)
         _ch_scan(port, replica, scan)
     await _residue(scan)
     scan.snap.census = {

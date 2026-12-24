@@ -6,6 +6,7 @@ in place of the two stores' reconciliation, the replicas against each other."""
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -24,6 +25,7 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     VectorRow,
     Write,
     judge,
+    settle,
 )
 
 A = "fg-a"
@@ -645,9 +647,26 @@ def test_a_search_document_or_document_replica_2_lacks_fails() -> None:
     _passes(world)
 
 
+def test_a_row_written_between_the_replicas_reads_settles_and_a_lost_head_does_not() -> None:
+    """Workers still run while the gate reads, so replica 2 can hold a search document that
+    replica 1 lacked at its read. The read taken once replica 2 synced settles it, a head
+    replica 2 lost stays different, and a key both held alike keeps its first read."""
+    world = _clickhouse_only()
+    fill, lost = _ident("k-1"), _ident("k-2")
+    del world.snapshot.ch_embeddings[0][fill]
+    del world.snapshot.ch_heads[1][lost]
+    _fails(world, "R", "/".join(fill))
+    again = deepcopy(world.snapshot)
+    again.ch_embeddings[0][fill] = (100, 1024)
+    again.ch_heads[1][fill] = ("m-1", 900, False)
+    settle(world.snapshot, again)
+    report = world.judge()
+    assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(lost))]
+    assert world.snapshot.ch_heads[1][fill] == ("m-1", 100, False)
+
+
 def test_rows_the_workload_did_not_write_are_not_compared() -> None:
-    """A row a worker writes after the writers stop can land between the two replicas'
-    reads."""
+    """R compares the keys and documents the workload wrote alone."""
     world = _clickhouse_only()
     world.snapshot.ch_heads[0][_ident("extracted")] = ("m-9", 900, False)
     world.snapshot.ch_docs[0][(A, NS, "summary")] = 2

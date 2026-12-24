@@ -21,10 +21,10 @@ from scripts.gates.testsupport.fault_gate import child, oracle, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     CH_PORTS,
     ROOT,
-    ClickHouseDeployment,
     Deployment,
     GateError,
     PostgresDeployment,
+    ReplicatedDeployment,
     answers,
     wait_for,
 )
@@ -80,9 +80,9 @@ class Runner:
         assert isinstance(self.d, PostgresDeployment), self.d.profile
         return self.d
 
-    def _replicated(self) -> ClickHouseDeployment:
+    def _replicated(self) -> ReplicatedDeployment:
         """The deployment of a step that acts on the two ClickHouse replicas."""
-        assert isinstance(self.d, ClickHouseDeployment), self.d.profile
+        assert isinstance(self.d, ReplicatedDeployment), self.d.profile
         return self.d
 
     def fact(self, key: str, value: Any) -> None:
@@ -468,11 +468,11 @@ class Runner:
             lambda: wait_for(lambda: all(answers(p) for p in CH_PORTS), 300, "both replicas")
         )
 
-    async def wait_caught_up(self) -> None:
+    async def wait_caught_up(self, fault: str) -> None:
         """Both replicas serve and hold every entry of their tables' logs; the run fails
-        when one has not within CATCH_UP_S."""
+        when one has not within CATCH_UP_S. The wait is reported under `fault`, the fault
+        this step heals."""
         d = self._replicated()
-        fault = self.marks[-1][0]  # the fault this step heals opened last
         start = time.monotonic()
         for replica in (1, 2):
             await self.blocking(

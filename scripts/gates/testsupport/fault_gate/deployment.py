@@ -474,13 +474,13 @@ class Deployment:
         _quietly(self.proxies.close)
 
 
-class ClickHouseDeployment(Deployment):
-    """ClickHouse-only on two replicas of one shard: servers A, B and C, each reaching
-    replica 1 through a ClickHouse proxy of its own."""
+class ReplicatedDeployment(Deployment):
+    """Two ClickHouse replicas of one shard with three Keeper nodes and servers A, B and C,
+    each reaching its replica (REPLICA_OF) through a ClickHouse proxy of its own. A profile
+    on it answers its own store reads."""
 
-    profile = "clickhouse"
     # Server -> the replica it reaches.
-    REPLICA_OF = {"A": 1, "B": 1, "C": 1}
+    REPLICA_OF: dict[str, int] = {}
 
     def __init__(self, run_id: str, out: Path) -> None:
         super().__init__(run_id, out)
@@ -573,6 +573,34 @@ class ClickHouseDeployment(Deployment):
             return False
         return int(behind) == 0
 
+    def leakage_env(self) -> dict[str, str]:
+        """The leakage file's environment: server A's, with its stores reached straight."""
+        a = self.servers["A"]
+        return {**self.server_env(a), "LOOM_BASE_URL": a.url, "LOOM_CH_PORT": str(CH_PORTS[0])}
+
+    # -- setup ------------------------------------------------------------------------------
+
+    def _add_ch_proxies(self) -> None:
+        for s in self.servers.values():
+            s.ch = self.proxies.add(f"{s.name}:ch", "127.0.0.1", CH_PORTS[s.ch_replica - 1])
+
+    def teardown(self) -> None:
+        super().teardown()
+        _quietly(
+            lambda: subprocess.run(
+                ["docker", "compose", "-p", self.ch_project, "-f", str(COMPOSE), "down", "-v"],
+                capture_output=True,
+                timeout=300,
+            )
+        )
+
+
+class ClickHouseDeployment(ReplicatedDeployment):
+    """ClickHouse-only: every server reaches replica 1, which the store reads ask."""
+
+    profile = "clickhouse"
+    REPLICA_OF = {"A": 1, "B": 1, "C": 1}
+
     # -- what the steps read ----------------------------------------------------------------
 
     def holder(self) -> str:
@@ -610,16 +638,7 @@ class ClickHouseDeployment(Deployment):
         replica shows each row."""
         return sum(int(self.ch_query(replica, _BEHIND)[0][0]) for replica in (1, 2))
 
-    def leakage_env(self) -> dict[str, str]:
-        """The leakage file's environment: server A's, with its stores reached straight."""
-        a = self.servers["A"]
-        return {**self.server_env(a), "LOOM_BASE_URL": a.url, "LOOM_CH_PORT": str(CH_PORTS[0])}
-
     # -- setup ------------------------------------------------------------------------------
-
-    def _add_ch_proxies(self) -> None:
-        for s in self.servers.values():
-            s.ch = self.proxies.add(f"{s.name}:ch", "127.0.0.1", CH_PORTS[s.ch_replica - 1])
 
     def setup(self) -> dict[str, float]:
         times: dict[str, float] = {}
@@ -637,18 +656,8 @@ class ClickHouseDeployment(Deployment):
         times["setup"] = time.monotonic() - start
         return times
 
-    def teardown(self) -> None:
-        super().teardown()
-        _quietly(
-            lambda: subprocess.run(
-                ["docker", "compose", "-p", self.ch_project, "-f", str(COMPOSE), "down", "-v"],
-                capture_output=True,
-                timeout=300,
-            )
-        )
 
-
-class PostgresDeployment(ClickHouseDeployment):
+class PostgresDeployment(ReplicatedDeployment):
     """The Postgres authority on the same two replicas: Postgres with a synchronous standby,
     a router whose only cell the deployment is, and a Postgres proxy for each process."""
 

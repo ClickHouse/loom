@@ -726,22 +726,49 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
         report.add("R", "mirror", line)
 
 
+def settle(snapshot: Snapshot, again: Snapshot) -> None:
+    """The replicas' heads in `snapshot`, read back to back, settled with `again`, read
+    after them with each replica past the first synced before its read (child.py): a key
+    some replica held otherwise than replica 1 takes its rows in `again` on every replica.
+    Workers still run while the gate reads, so a row one wrote between two replicas' reads
+    converges, and a row lost or diverged on a replica stays different."""
+    tables: list[tuple[list[dict[Any, Any]], list[dict[Any, Any]]]] = [
+        (snapshot.ch_heads, again.ch_heads),
+        (snapshot.ch_embeddings, again.ch_embeddings),
+        (snapshot.ch_docs, again.ch_docs),
+    ]
+    for first, later in tables:
+        moved = {
+            key
+            for rows in first[1:]
+            for key in rows.keys() | first[0].keys()
+            if rows.get(key) != first[0].get(key)
+        }
+        for rows, rows_again in zip(first, later, strict=True):
+            for key in moved:
+                if key in rows_again:
+                    rows[key] = rows_again[key]
+                else:
+                    rows.pop(key, None)
+
+
 def replicas_agree(
     snapshot: Snapshot, keys: set[Ident], docs: set[tuple[str, str, str]], report: Report
 ) -> None:
     """R with one store (ClickHouse-only on replicas): of what the workload wrote, every
     replica holds replica 1's memory heads, the search documents of the live ones and the
-    document heads. Every server reads replica 1, so a write lost or diverged on another
-    replica shows only here. A row a worker writes after the writers stop is not compared:
-    it can land between the reads of two replicas."""
+    document heads, as `settle` left them. Every server reads replica 1, so a write lost or
+    diverged on another replica shows only here."""
     heads = snapshot.ch_heads
+    if len(heads) < 2:  # Lite holds one copy
+        return
+    live = {k for k in keys if k in heads[0] and not heads[0][k][2]}
+    compared: list[tuple[str, Sequence[Mapping[Any, Any]], set[Any]]] = [
+        ("memory head", heads, keys),
+        ("search document", snapshot.ch_embeddings, live),
+        ("document", snapshot.ch_docs, docs),
+    ]
     for n in range(1, len(heads)):
-        live = {k for k in keys if k in heads[0] and not heads[0][k][2]}
-        compared: list[tuple[str, Sequence[Mapping[Any, Any]], set[Any]]] = [
-            ("memory head", heads, keys),
-            ("search document", snapshot.ch_embeddings, live),
-            ("document", snapshot.ch_docs, docs),
-        ]
         for what, held, wanted in compared:
             for key in sorted(wanted):
                 if held[0].get(key) != held[n].get(key):
