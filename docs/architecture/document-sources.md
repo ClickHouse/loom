@@ -2525,12 +2525,13 @@ attendees once read, and its groups are the one part that can go stale: every tu
 opens the meeting store on the source's credential first brings each stored copy's groups
 to the source's, a batch at a time as the folder turn rewrites a list, then records the
 listing row with its start, a turn cut short after that included. A list left unwritten
-or a publication owed holds the row back. The source's own state keeps a digest of the
-groups the last rewrite of every list left, and a turn whose groups match it records the
-row without reading a list: every copy, those it wrote included, names them already. A
-turn whose groups do not match clears the digest before it writes a copy. A turn whose
-credential the store refuses, or whose account is over the user bound, records none:
-either stops the source until an admin acts, and its copies lapse with it.
+or a publication owed holds the row back, and the note that says why leads the turn's
+state, ahead of its error. The source's own state keeps a digest of the groups the last
+rewrite of every list left, and a turn whose groups match it records the row without
+reading a list: every copy, those it wrote included, names them already. A turn whose
+groups do not match clears the digest before it writes a copy. A turn whose credential
+the store refuses, or whose account is over the user bound, records none: either stops
+the source until an admin acts, and its copies lapse with it.
 
 A [permission list](#the-permission-list) is stored only in a mirror: in any other
 namespace every reader of the namespace would read the document. The row builder

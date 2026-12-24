@@ -794,6 +794,8 @@ def test_an_ids_scope_lists_from_its_last_complete_listing(
 
 # ---- the listing --------------------------------------------------------------------------
 
+BUSY = "permissions: another write held a stored copy; its list is written next turn"
+
 
 @dataclasses.dataclass
 class _ListWrites:
@@ -992,6 +994,73 @@ def test_a_held_back_listing_s_note_leads_the_turn_s_error(
     own = _own(world)
     assert mirrored.rows == [] and own["status"] == "failed"
     assert own["error"].startswith("publication: a write is not in ClickHouse yet; ")
+
+
+def test_a_list_left_unwritten_leads_the_error_of_a_turn_a_meeting_left_failed(
+    world: _World,
+    store: RecordingStore,
+    mirrored: _Listings,
+    list_writes: _ListWrites,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The state of a turn with an error shows the error alone. Fails when the note goes
+    among the notes: the turn would hold the row back and its state would not say why.
+    Two batches left unwritten name it once."""
+    world.sources = [_attendees_source()]
+    for k in range(3):
+        store.add_meeting(USERS[0], store.meeting(f"m-{k}", _days_ago(10 + k)))
+    store.broken.add("m-2")
+    asyncio.run(source_sync.run_sync())
+    assert len(mirrored.rows) == 1 and len(_copies(world)) == 2
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 1)
+    list_writes.busy = {0, 1}
+    world.sources = [_attendees_source(audience_groups=["leads@example.com"])]
+    asyncio.run(source_sync.run_sync())
+    own = _own(world)
+    assert len(mirrored.rows) == 1 and own["status"] == "failed"
+    assert own["error"].startswith(f"{BUSY}; ") and own["error"].count(BUSY) == 1
+
+
+@pytest.mark.parametrize(
+    ("owed", "busy", "why"),
+    [("owed", set(), "publication: a write is not in ClickHouse yet"), ("", {0}, BUSY)],
+    ids=["publication-owed", "list-unwritten"],
+)
+def test_the_note_that_holds_the_listing_back_leads_the_turn_s_notes(
+    world: _World,
+    mirrored: _Listings,
+    list_writes: _ListWrites,
+    monkeypatch: pytest.MonkeyPatch,
+    owed: str,
+    busy: set[int],
+    why: str,
+) -> None:
+    """Ahead of three meetings' notes, so the state's 200-character cut keeps it."""
+    src = dataclasses.replace(_attendees_source(), mirror=MIRROR)
+    old = access_list.AccessList(emails=("host@example.com",), groups=("old@example.com",))
+    copies = [
+        {"source_uri": f"zoom:m-{k}#{SOURCE_ID}", "access_json": access_list.to_json(old)}
+        for k in range(3)
+    ]
+
+    async def _every_copy(org: str, namespace: str, tag: str, **_: Any) -> list[dict[str, str]]:
+        return copies
+
+    async def _owed(org: str, namespace: str, uri_suffix: str) -> str:
+        return owed
+
+    monkeypatch.setattr(source_sync_recording.source_store, "every_copy", _every_copy)
+    monkeypatch.setattr(source_sync_recording.documents, "publications_owed", _owed)
+    list_writes.busy = busy
+    result = source_sync.TurnResult()
+    result.note = "; ".join(
+        f"m-{k}: its transcript could not be converted; it is read again next turn"
+        for k in range(3)
+    )
+    turn = source_sync_recording._vouch(src, tuple(GROUPS), datetime.now(UTC), result, "")
+    asyncio.run(turn)
+    assert mirrored.rows == [] and result.status == "ok"
+    assert result.state_error.startswith(f"{why}; m-0: ")
 
 
 def test_the_lists_are_read_sequentially_and_compared_a_batch_at_a_time(

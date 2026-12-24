@@ -655,8 +655,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         vouched = await _vouched_or_cleared(src, detail)
         result, rs = await _turn(src, detail, stamp, run)
         result.mirror = src.mirror
-        # A dependency failure is charged or held first, so a note the listing leaves
-        # leads the error that sets.
+        # Charge or hold dependency failures first, so the listing's note leads the error
+        # they set.
         await sync.resolve_uncharged(src, result)
         # A turn that opened the store on the source's credential vouches for its start,
         # whatever cut it short after (the store's rate limit, one listing's failure).
@@ -698,7 +698,8 @@ async def _vouch(
     groups the last rewrite of every list left (`_vouched_or_cleared`), is not of `groups`:
     otherwise every list names them already, those this turn wrote included. A list left
     unwritten, or a publication owed, holds the listing back
-    (`source_sync_mirror.write_listing`)."""
+    (`source_sync_mirror.write_listing`), and the note that says why leads what the turn's
+    state shows."""
     digest = _groups_digest(groups)
     if vouched == digest:
         await source_sync_mirror.write_listing(src, None, result, owed="", vouched=started)
@@ -723,7 +724,7 @@ async def _vouch(
                 changed[uri] = fixed
         if unwritten := await source_sync_mirror.write_lists(src, changed):
             # A listing must not vouch for a list it could not write; later batches go on.
-            source_sync_mirror.note(result, source_sync_mirror.unwritten_note(unwritten))
+            source_sync_mirror.lead(result, source_sync_mirror.unwritten_note(unwritten))
             all_written = False
     if all_written:
         if not owed:  # every copy was read, and its list names the groups now
