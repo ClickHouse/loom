@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -234,6 +235,22 @@ async def test_a_retired_or_missing_row_is_no_configured_namespace(registry, row
     assert registry.external == [] and registry.refreshes == []
 
 
+async def test_a_binding_the_snapshot_no_longer_holds_reads_its_row(registry) -> None:
+    """A request whose namespace came from a snapshot that held the binding reads its row
+    after a later snapshot dropped it: a binding retired on another replica serves nothing,
+    whatever store it read."""
+    registry_sources.reset_for_tests([_switched()])
+    registry.row = _switched()
+    s = _source()
+    registry_sources.reset_for_tests([])  # a refresh dropped the retired binding
+    registry.active = False
+    assert s.cfg is not None and sources.source_origin(s.cfg.source) == ""
+    with pytest.raises(TrackerUnavailable, match="is not a configured tracker namespace"):
+        await s.item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.point_reads == [{"org": tl.ORG, "name": tl.NAME}]
+    assert registry.external == [] and registry.loom == []
+
+
 async def test_an_operator_source_reads_no_row(registry, monkeypatch) -> None:
     monkeypatch.setattr(
         settings,
@@ -405,6 +422,36 @@ async def test_a_reader_binds_before_it_names_the_namespace_s_repositories(
         (registry.loom, registry.external) if to_loom else (registry.external, registry.loom)
     )
     assert served and left == []
+
+
+_CHECKS_FROM = "remoteSecure('ci.example.com', 'default', 'checks', 'ro', 'pw')"
+
+
+@pytest.mark.parametrize("to_loom", [True, False], ids=["to-loom", "back"])
+async def test_a_test_s_ci_history_is_that_of_the_store_the_binding_reads_now(
+    registry, monkeypatch, to_loom: bool
+) -> None:
+    """The CI history a test's signal reads is chosen after binding the store, on a replica
+    whose snapshot predates a switch: Loom's store, whose spec derives no `checks` table,
+    has none and never runs the operator's FROM clause; the external database switched
+    back to reads the operator's."""
+    monkeypatch.setattr(settings, "tracker_checks_from", _CHECKS_FROM)
+    monkeypatch.setattr(settings, "tracker_checks_repo", "")
+    snapshot, now = (_external(), _switched()) if to_loom else (_switched(), _external())
+    registry_sources.reset_for_tests([snapshot])
+    registry.row = now
+    s = _source()
+    read = s.test_history(tl.ORG, tl.NAMESPACE, "00001_switch", since=datetime(2026, 9, 1))
+    if to_loom:
+        with pytest.raises(TrackerUnavailable, match="no CI checks history configured"):
+            await read
+        assert registry.external == [] and await s.checks_source() == ""
+    else:
+        assert await read is None  # the database's row holds no run
+        assert len(registry.external) == 1 and f"FROM {_CHECKS_FROM}" in registry.external[0]
+        label = "remoteSecure('ci.example.com', 'default', 'checks', ...)"
+        assert await s.checks_source() == label
+    assert registry.loom == [] and registry.refreshes == [True]
 
 
 async def test_a_stale_kept_store_is_read_again_before_the_snapshot(registry) -> None:

@@ -4,13 +4,14 @@ from the tracker's CI-checks table (`checks_config`).
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.settings import settings
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source.base import SourceBase
-from server.tracker.store.source.conventions import checks_config
+from server.tracker.store.source.conventions import checks_config, checks_source_label
 
 
 class CheckReads(SourceBase):
@@ -25,19 +26,31 @@ class CheckReads(SourceBase):
     # runs under `readonly = 2` (SELECT only, still), and these statements
     # also carry it so they never depend on the client's session setting.
 
-    # Which CI history and which repository it is are the
-    # tracker's configuration (`checks_config`), not constants of this class
+    # Which CI history and which repository it is are the configuration of the
+    # store the binding reads now (`checks_config` of the cfg `_bind` bound), not
+    # constants of this class
     _CHECKS_SETTINGS = {"readonly": 2}
 
     def _checks_from(self) -> str:
-        return checks_config(self.org, self.namespace)[0]
+        return checks_config(self.cfg)[0]
 
     @staticmethod
     def _checks_budget() -> int:
         return int(settings.tracker_live_checks_budget_ms)
 
+    async def checks_source(self) -> str:
+        """The checks FROM clause of the store the binding reads now, as callers read it
+        and the rollup ledger stores it (`checks_source_label`). When binding refuses, the
+        snapshot's."""
+        with contextlib.suppress(TrackerUnavailable):
+            await self._bind()
+        return checks_source_label(self.cfg)
+
     async def _admit_checks(self) -> None:
-        frm, repo = checks_config(self.org, self.namespace)
+        """The CI history of the store `_bind` bound, chosen before the first read: a
+        snapshot that predates a switch names the history of the store left behind."""
+        await self._bind()
+        frm, repo = checks_config(self.cfg)
         if not frm:
             raise TrackerUnavailable(
                 f"{self.namespace} has no CI checks history configured (the tracker's `checks` "

@@ -683,6 +683,9 @@ class _WSource:
         self.calls.append(("seq", since, until))
         return [_seq("a")]
 
+    async def checks_source(self) -> str:
+        return await src.TrackerSource(ORG, NS).checks_source()
+
 
 class _WRepo:
     def __init__(self, rolled: dict[date, tuple[bool, datetime]] | None = None) -> None:
@@ -833,6 +836,9 @@ class _Source:
         if self.fail_live:
             raise TrackerUnavailable("test_history exceeded 8000 ms")
         return self.live
+
+    async def checks_source(self) -> str:
+        return await src.TrackerSource(ORG, NS).checks_source()
 
     async def co_failures_in_hours(self, org, ns, name, hours):
         self.calls.append(("co", hours))

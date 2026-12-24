@@ -390,6 +390,9 @@ class _Source:
             raise TrackerUnavailable("test_history exceeded 8000 ms")
         return self.row
 
+    async def checks_source(self) -> str:
+        return await src.TrackerSource(ORG, NS).checks_source()
+
     async def co_failures_in_hours(self, org, ns, name, hours):
         self.calls.append(("co", name, hours))
         if self.fail_hours:

@@ -655,7 +655,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         if ep is not None and ep.store == "loom":
             out.append(_loom_row(name, key, ep, ns_views, row))
             continue
-        kept = store_loom.parse_spec(row.store_spec_json) if row is not None else None
+        kept_spec = store_loom.parse_spec(row.store_spec_json) if row is not None else None
         configured = ep is not None and sources.credential_configured(key)
         fresh_ns = next((v["namespace"] for v in ns_views if v["classification"] == "standard"), "")
         contract_view, freshness = await asyncio.gather(
@@ -684,8 +684,8 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
                 # the spec it keeps for switching back to Loom's store, to whom a loom
                 # binding's is shown
                 **(
-                    {"store_spec": kept.model_dump(mode="json")}
-                    if kept is not None and _admin_of_every(ns_views)
+                    {"store_spec": kept_spec.model_dump(mode="json")}
+                    if kept_spec is not None and _admin_of_every(ns_views)
                     else {}
                 ),
                 # The last feed run (None: none was reported); left out when unread.
@@ -709,13 +709,13 @@ def _loom_row(
     from server.tracker.domain import sources
 
     spec = store_loom.parse_spec(ep.store_spec_json)
-    kept = row if row is not None and row.host else None
+    kept_database = row if row is not None and row.host else None
     return {
         "name": name,
         "origin": sources.source_origin(key),
-        "host": kept.host if kept else "",
-        "port": kept.port if kept else 0,
-        "database": kept.database if kept else "",
+        "host": kept_database.host if kept_database else "",
+        "port": kept_database.port if kept_database else 0,
+        "database": kept_database.database if kept_database else "",
         "configured": spec is not None,
         "contract": _loom_contract_view(name, spec),
         "breaker": {"state": "CLOSED", "consecutive_failures": 0},
@@ -1169,9 +1169,10 @@ def _require_store_inputs(input: TrackerSourceAddInput) -> None:
 
 
 async def _require_store_fleet() -> None:
-    """The fleet gate of adding a binding on Loom's store: an older replica reads every
-    registry row as external, so no such row is added before every live replica reads
-    them. Every other write refuses a binding on Loom's store or keeps its store."""
+    """The fleet gate of every write that puts a binding on Loom's store: an add, a switch,
+    or a spec change of one. An older replica reads every registry row as external, so no
+    such row is written before every live replica reads them. Every other write keeps the
+    store its row names."""
     from server.auth import machines
     from server.core import ch
 
@@ -1853,11 +1854,10 @@ def _with_audience(
     spec = store_loom.parse_spec(src.store_spec_json)
     sent = list(audience.containers) if audience is not None else []
     if (kept := out.get(DATABASE_SPELLING)) is not None:
-        database = {store_loom.spelled(spec, c): c for c in (*kept["repos"], *kept["containers"])}
-        out[DATABASE_SPELLING] = {
-            **kept,
-            "containers": sorted({database.get(store_loom.spelled(spec, c), c) for c in sent}),
-        }
+        named = (*kept["repos"], *kept["containers"])
+        database_spelling_of = {store_loom.spelled(spec, c): c for c in named}
+        containers = {database_spelling_of.get(store_loom.spelled(spec, c), c) for c in sent}
+        out[DATABASE_SPELLING] = {**kept, "containers": sorted(containers)}
     return _respelled(out, {"repos": out["repos"], "containers": _spelled(spec, sent)})
 
 
