@@ -282,7 +282,7 @@ def test_time_past_its_share_wraps_up(monkeypatch: pytest.MonkeyPatch) -> None:
     would end past 80, so it is asked to finish."""
     ticks = _wrap_ups(monkeypatch)
 
-    async def no_unknown_names(_text: str) -> list[str]:
+    async def no_unknown_names(_text: str, _receipts: object) -> list[str]:
         return []
 
     # The name check builds the docs index in a thread on its first call in a process: a

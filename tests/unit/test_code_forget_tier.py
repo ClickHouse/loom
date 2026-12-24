@@ -270,6 +270,9 @@ async def test_forget_tier_refuses_an_unconfigured_entry_before_declaring_its_or
     assert await _forget_tier(_args("go", org="typo")) == 2
     assert await _forget_tier(_args("go", org="o1", namespace="typo")) == 2
     assert await _forget_tier(_args("go", namespace="typo")) == 2
+    # An empty name is a name passed, and no entry holds it.
+    assert await _forget_tier(_args("go", org="")) == 2
+    assert await _forget_tier(_args("go", namespace="")) == 2
     assert run.declared == {}  # no org declared, so a `recording` cell records none
     assert "no configured entry" in capsys.readouterr().err
     assert store.writes == [] and store.record_reads == 0

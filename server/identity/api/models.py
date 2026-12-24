@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
+from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
@@ -22,7 +23,9 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
+from server.identity.api.models_grants import FieldClassName
 from server.identity.domain.clean_up import CleanUpAuto
+from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
@@ -82,6 +85,17 @@ DownRankFactorField = Annotated[
         description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
         "namespace's archived hits by; null uses the server's "
         "search_archived_down_rank_factor.",
+    ),
+]
+
+# Whether reads may group by person-typed facets here, set by namespace.register and
+# collection.settings_set.
+FacetPersonGroupingField = Annotated[
+    GroupingPolicy | None,
+    Field(
+        description="`deny` refuses facet counts and facets group_by over person-typed "
+        "fields in this namespace, while a filter on one person still works; a new "
+        "namespace allows them, and null keeps the stored value."
     ),
 ]
 
@@ -381,6 +395,8 @@ class NamespaceRegisterInput(BaseModel):
     # each written once every replica runs its migration (503 `OVERLOADED` until then).
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
+    # Changed once every replica runs its migration (503 `OVERLOADED` until then).
+    facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
 
@@ -629,6 +645,10 @@ class NamespaceGetOutput(AudienceEcho):
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
     attribution_opt_out: OptOutReadField = None
+    # `deny` when facet counts and facets group_by over person-typed fields are refused
+    # here (a stored value this build does not know reads as deny), else `allow`; None
+    # when not found.
+    facet_person_grouping: GroupingPolicy | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).
@@ -658,7 +678,8 @@ class NamespaceBrowseInput(ReplyResume, PerItemInput, AudienceInput):
     limit: int = Field(default=50, ge=1, le=500)
     # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
     # where the caller, or a delegated token's creator, holds a grant or request, or to a
-    # flat admin.
+    # flat admin (a delegated token only where its creator holds an admin grant in the
+    # org).
     include_closed: bool = False
     # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
     # lists every kind.
@@ -900,7 +921,7 @@ class _SnapshotMemoryRow(BaseModel):
     memory_type: str
     value: str  # already-serialized JSON
     confidence: float
-    source_trace: str
+    source_trace: Annotated[str, CONTENT]
     pinned: bool
     pinned_by: str = ""
     expires_at: datetime | None = None
@@ -1000,6 +1021,12 @@ class _SnapshotGrantRow(BaseModel):
     subject: str
     role: str
     granted_by: str
+    # The field classes the grant lists; none in a snapshot an older build took. A
+    # restore writes them as grants.create does: each defined, once every live replica
+    # reads them.
+    field_classes: list[FieldClassName] = Field(
+        default_factory=list, max_length=MAX_GRANT_CLASSES, fail_fast=True
+    )
 
 
 class _SnapshotAuditRow(BaseModel):

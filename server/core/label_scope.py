@@ -7,24 +7,28 @@ embeddings), carries the label set id and the removals. Every content table the 
 knows is one of the two or is listed in `UNLABELLED_TABLES` with the reason it needs neither
 (`tests/unit/test_label_table_census.py`).
 
-No build writes a value other than the defaults below yet; every version write carries the
-columns from the row it replaces, so a row a later build labels keeps its label through this
-build's rewrites.
+`memory.set`, `memory.pin` and `knowledge.upsert` store a labelled write in its target's
+shadow with the label columns (`server/memory/app/labels.py`); every other version write
+carries the columns from the row it replaces, so a row keeps its label through rewrites.
 
 A read of a labelled or dependent table takes its whole namespace condition from here
 (`where`, `namespaces_sql`, `admits`): the namespaces the request reads, and the rows whose
-removals lapsed for a reader that does not hold them left out. The request's `LabelScope`
-comes from the loader the platform installs at boot (`namespace_labels.request_scope`);
-without one, as in the CLI and unit tests, a scope is the plain namespace filter.
+removals lapsed for a reader that does not hold them left out, and each target's shadow rows
+whose label set the request may read let in. The request's `LabelScope` comes from the
+loader the platform installs at boot (`namespace_labels.request_scope`); without one, as in
+the CLI and unit tests, a scope is the plain namespace filter. A reply names a served shadow
+row's target, never the shadow (`present`, `present_answer`).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal
+
+from pydantic import BaseModel
 
 from server.core import ch_params, naming, readiness
 
@@ -37,6 +41,10 @@ LABEL_READER_MIGRATION: Final = 350
 # every live build runs it. Every build at or above it reads every labelled table through
 # this module.
 LABEL_MIGRATION: Final = 373
+# The first build that stores a labelled write (schemas/migrations/394_write_labels_gate.sql,
+# no statement). The build before it runs `LABEL_MIGRATION` too, but stores such a write
+# unlabelled in its target, so the write-labels capability is enforced only from here.
+WRITE_LABELS_MIGRATION: Final = 394
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -94,6 +102,22 @@ PERSON_ENTRY_PREFIX: Final = "user:"
 def is_person_entry(entry: str) -> bool:
     """Whether a label entry names a person ('user:<subject>') rather than a namespace."""
     return entry.startswith(PERSON_ENTRY_PREFIX)
+
+
+def entry_namespace(entry: str) -> str:
+    """The namespace of a label entry (`<namespace>` of `<namespace>#<incarnation>`); a
+    person entry whole."""
+    return entry_parts(entry)[0]
+
+
+def entry_parts(entry: str) -> tuple[str, int]:
+    """`(namespace, incarnation)` of a label entry or a removal's holder
+    (`<namespace>#<incarnation>`); a person entry whole, at incarnation 0. The one parser
+    of the entry form, as `Removal` is its one formatter."""
+    if is_person_entry(entry):
+        return entry, 0
+    head, sep, incarnation = entry.rpartition("#")
+    return (head, int(incarnation)) if sep else (entry, 0)
 
 
 def newest_label(order: str = "version") -> str:
@@ -181,6 +205,19 @@ class Removal:
         return f"{self.namespace}#{self.incarnation}"
 
 
+def removal_holder(entry: str) -> str:
+    """What a reader holds to read past a removal entry (`Removal.holder` of
+    `Removal.entry`), as `namespaces_sql` strips the rule in SQL."""
+    return _RULE_TAIL_RE.sub("", entry)
+
+
+def removal_parts(entry: str) -> tuple[str, int, str]:
+    """`(namespace, incarnation, rule)` of a removal entry `<ns>#<inc>:<rule>`."""
+    holder = removal_holder(entry)
+    namespace, incarnation = entry_parts(holder)
+    return namespace, incarnation, entry[len(holder) + 1 :]
+
+
 @dataclass(frozen=True, slots=True)
 class GrantFacts:
     """What holds now for one target's removals: its default label, whether the public
@@ -220,19 +257,51 @@ def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
 
 
 @dataclass(frozen=True, slots=True)
+class AdmitContext:
+    """What a request holds to read a label: the entries `<namespace>#<incarnation>` of the
+    namespaces its effective reach reads now (its caller's, under its delegation and its
+    audience)."""
+
+    allowed: frozenset[str] = frozenset()
+
+
+def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
+    """Whether `ctx` holds one label entry. A person entry is held by no request yet."""
+    return not is_person_entry(entry) and entry in ctx.allowed
+
+
+def set_admitted(entries: Iterable[str], ctx: AdmitContext) -> bool:
+    """Whether `ctx` holds every entry of a label set."""
+    return all(entry_admitted(e, ctx) for e in entries)
+
+
+# The label set ids one shadow's term binds; past it the term reads `loom.label_sets` in a
+# subquery that applies `entry_admitted`, so a statement never binds an unbounded array.
+# not a setting: a statement shape, the same on every deployment
+SHADOW_IDS_BOUND_MAX: Final = 1_000
+
+
+@dataclass(frozen=True, slots=True)
 class LabelScope:
     """What one request may read of one set of targets. `targets` are the namespaces the
     gate authorized, sorted, or None for an org-wide read. `unheld` maps a target to the
     lapsed entries its rows may carry that the request does not hold; `summary_unread`
     says the removals could not be read, so a row carrying any entry the request does not
     hold (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the
-    request may read there."""
+    request may read there, and `capped` names the shadows whose sets the loader could not
+    read whole. `org` and `admit` (what the request holds) let the term of a shadow past
+    `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
+    `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
+    the ids the scope holds, and a capped shadow serves only those."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     summary_unread: bool = False
     shadows: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     allowed: frozenset[str] = frozenset()
+    capped: frozenset[str] = frozenset()
+    org: str = ""
+    admit: AdmitContext | None = None
 
     @property
     def narrows(self) -> bool:
@@ -246,7 +315,7 @@ class LabelScope:
         """Whether the condition is the plain namespace filter, so every reader of the
         targets reads the same rows: only then may what one reader was served be kept for
         another."""
-        return not (self.narrows or self.shadows)
+        return not (self.narrows or self.shadows or self.capped)
 
     def leaves_out(self, target: str) -> bool:
         """Whether the condition leaves out rows of `target` itself, beyond its name: a
@@ -269,13 +338,17 @@ class LabelScope:
         grant change moves the scope and leaves the rows as they were. Two scopes with one
         key render one condition. Two that render one condition can still differ in key (an
         `allowed` set the condition does not read), which costs a cache entry, never another
-        reader's answer."""
+        reader's answer. A shadow judged in SQL (`_shadow_term`) binds the org and what the
+        request holds (`admit`), so both are part of it."""
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),
             self.summary_unread,
             tuple(sorted(self.shadows.items())),
             tuple(sorted(self.allowed)),
+            tuple(sorted(self.capped)),
+            self.org,
+            None if self.admit is None else tuple(sorted(self.admit.allowed)),
         )
 
 
@@ -293,12 +366,44 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     return groups or {(): []}
 
 
+def without_shadows(scope: LabelScope) -> LabelScope:
+    """`scope` over its targets' own rows: no shadow row is read."""
+    return beside_write(scope, 0)
+
+
+def beside_write(scope: LabelScope, label_set_id: int) -> LabelScope:
+    """`scope` over the rows a write of the label set `label_set_id` (0: unlabelled) is
+    judged beside: its targets' own rows and, for a labelled write, the shadow rows of its
+    own set where the request reads them. A write is never folded into, marked against or
+    refused by a row whose readers differ from its own: an unlabelled one reads no shadow
+    row, and a labelled one no row of another set."""
+    shadows = {
+        shadow: (label_set_id,)
+        for shadow, ids in scope.shadows.items()
+        if label_set_id and label_set_id in ids
+    }
+    if shadows == scope.shadows and not scope.capped:
+        return scope
+    return replace(scope, shadows=shadows, capped=frozenset())
+
+
+def sql_admitted(scope: LabelScope) -> dict[str, frozenset[str]]:
+    """Each capped shadow whose term judges its sets in SQL (`_shadow_term`), with the
+    entries the request holds: a row served there carries a set made of them alone,
+    whether the loader read that set or not."""
+    if scope.admit is None:
+        return {}
+    return dict.fromkeys(scope.capped, scope.admit.allowed)
+
+
 def _readable_shadows(scope: LabelScope, targets: Iterable[str]) -> list[tuple[str, list[int]]]:
-    """Each shadow of `targets` holding a label set the request may read, with those sets."""
+    """Each shadow of `targets` holding a label set the request may read, with those sets,
+    and each capped one a statement can judge in SQL (`_shadow_term`)."""
     out = []
     for target in targets:
         shadow = naming.shadow_of(target)
-        if ids := scope.shadows.get(shadow):
+        ids = scope.shadows.get(shadow, ())
+        if ids or (shadow in scope.capped and scope.admit is not None):
             out.append((shadow, list(ids)))
     return out
 
@@ -310,6 +415,7 @@ def namespaces_sql(
     column: str = "namespace",
     alias: str = "",
     prefix: str = "ls",
+    shadows_only: bool = False,
 ) -> str:
     """The whole namespace condition of a read under `scope`, as one parenthesized term
     over `column` (and the label columns beside it under `alias`), each value bound in
@@ -318,7 +424,9 @@ def namespaces_sql(
     for an org-wide read every name but the reserved ones. It holds a label column only
     where a removal lapsed for the request, a shadow is readable, or the removals were not
     read. Applied where version resolution has already happened (a `FINAL` WHERE, the
-    outer level of an `argMax` read), never before it."""
+    outer level of an `argMax` read), never before it. `shadows_only`: the targets'
+    readable shadows alone, for a read beside one of the targets themselves (`0` when
+    none is readable, `reads_shadows`)."""
     col, a = _column(column, alias)
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
@@ -335,19 +443,20 @@ def namespaces_sql(
     else:
         alternatives, slot = [], 0
         for i, (entries, members) in enumerate(_groups(scope).items()):
-            if len(members) == 1:
-                params[f"{prefix}_t{i}"] = members[0]
-                names = [f"{col} = {{{prefix}_t{i}:String}}"]
-            else:
-                params[f"{prefix}_g{i}"] = members
-                names = [f"{col} IN {{{prefix}_g{i}:Array(String)}}"]
+            names = []
+            if not shadows_only:
+                if len(members) == 1:
+                    params[f"{prefix}_t{i}"] = members[0]
+                    names.append(f"{col} = {{{prefix}_t{i}:String}}")
+                else:
+                    params[f"{prefix}_g{i}"] = members
+                    names.append(f"{col} IN {{{prefix}_g{i}:Array(String)}}")
             for shadow, ids in _readable_shadows(scope, members):
-                params[f"{prefix}_s{slot}"], params[f"{prefix}_l{slot}"] = shadow, ids
-                names.append(
-                    f"({col} = {{{prefix}_s{slot}:String}}"
-                    f" AND {a}label_set_id IN {{{prefix}_l{slot}:Array(UInt64)}})"
-                )
+                term = (f"{prefix}_s{slot}", f"{prefix}_l{slot}")
+                names.append(_shadow_term(scope, params, col, a, term, shadow, ids))
                 slot += 1
+            if not names:
+                continue
             part = " OR ".join(names)
             if entries:
                 params[f"{prefix}_u{i}"] = list(entries)
@@ -355,7 +464,7 @@ def namespaces_sql(
                     f"(({part}) AND NOT hasAny({a}reach_removed, {{{prefix}_u{i}:Array(String)}}))"
                 )
             alternatives.append(part)
-        condition = " OR ".join(alternatives)
+        condition = " OR ".join(alternatives) or "0"
     if scope.summary_unread:
         unread = f"empty({a}reach_removed)"
         if scope.allowed:
@@ -366,6 +475,38 @@ def namespaces_sql(
             )
         condition = f"({condition}) AND {unread}"
     return f"({condition})"
+
+
+def _shadow_term(
+    scope: LabelScope,
+    params: dict[str, Any],
+    col: str,
+    a: str,
+    names: tuple[str, str],
+    shadow: str,
+    ids: list[int],
+) -> str:
+    """One shadow's rows whose label set the request may read, its name and ids bound under
+    `names`: the ids as one array, or past `SHADOW_IDS_BOUND_MAX` ids and for a capped
+    shadow the shadow's sets read in a subquery that keeps those every entry of which the
+    request holds (`admit`), which also admits the sets the loader could not read. The
+    statement needs no decision settings for the subquery: the query condition cache only
+    skips granules it found without a match, so an entry made before the sets changed can
+    hide a row of a set admitted since, never serve one of a set the request may not read."""
+    shadow_name, ids_name = names
+    params[shadow_name] = shadow
+    whole = len(ids) <= SHADOW_IDS_BOUND_MAX and shadow not in scope.capped
+    if whole or scope.admit is None:
+        params[ids_name] = ids
+        ids_sql = f"{{{ids_name}:Array(UInt64)}}"
+        return f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN {ids_sql})"
+    params[f"{ids_name}_org"], params[f"{ids_name}_a"] = scope.org, sorted(scope.admit.allowed)
+    return (
+        f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN (SELECT label_set_id"
+        f" FROM loom.label_sets FINAL WHERE org = {{{ids_name}_org:String}}"
+        f" AND namespace = {{{shadow_name}:String}} AND removed = 0"
+        f" AND arrayAll(e -> has({{{ids_name}_a:Array(String)}}, e), input_namespaces)))"
+    )
 
 
 def key_sql(
@@ -384,8 +525,7 @@ def key_sql(
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         return f"NOT match({col}, {{{prefix}_r:String}})"
-    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
-    params[names_param(prefix)] = [*scope.targets, *shadows]
+    params[names_param(prefix)] = read_names(scope)
     return f"{col} IN {{{names_param(prefix)}:Array(String)}}"
 
 
@@ -406,6 +546,20 @@ def pieces(targets: Iterable[str]) -> Iterator[list[str]]:
 def _key_width(target: str) -> tuple[int]:
     """What `target` and its shadow add to `key_sql`'s list."""
     return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
+
+
+def read_names(scope: LabelScope) -> list[str]:
+    """The namespaces a read under a scope of named targets reads rows of: the targets
+    and their readable shadows. What a statement beside the rows binds (their
+    retirements), which carries no label column and so only narrows what the rows'
+    condition already admits."""
+    targets = scope.targets or ()
+    return [*targets, *reads_shadows(scope, targets)]
+
+
+def reads_shadows(scope: LabelScope, targets: Iterable[str]) -> list[str]:
+    """The shadows of `targets` the request may read a row of."""
+    return [shadow for shadow, _ in _readable_shadows(scope, targets)]
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
@@ -505,15 +659,17 @@ def pg_key(
     col, _ = _column(column, alias)
     if scope.targets is None:
         return f"{col} !~ {bind(naming.RESERVED_NAME_PATTERN)}::text"
-    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
-    return f"{col} = ANY({bind([*scope.targets, *shadows])}::text[])"
+    return f"{col} = ANY({bind(read_names(scope))}::text[])"
 
 
 def admits(row: object, scope: LabelScope) -> bool:
     """Whether `scope`'s condition keeps `row`, one row already fetched (a mapping, or an
     object with the columns as attributes): its namespace is a target (for an org-wide
     read, any name but a reserved one) or a readable shadow of one, and it carries no
-    entry the request leaves out."""
+    entry the request leaves out. A shadow row is readable when the scope holds its label
+    set, or, where the shadow's term judges its sets in SQL (`_shadow_term`), when the
+    request holds every entry of the row's `input_namespaces` as the term does; a row
+    that carries no entries there (a dependent row) needs its set held."""
     get = _getter(row)
     namespace = str(get("namespace", "") or "")
     target = naming.target_of(namespace)
@@ -521,22 +677,141 @@ def admits(row: object, scope: LabelScope) -> bool:
         if naming.is_reserved_name(namespace):
             return False
     elif namespace not in scope.targets:
-        ids = scope.shadows.get(namespace, ())
-        if target not in scope.targets or int(get("label_set_id", 0) or 0) not in ids:
+        if target not in scope.targets or not _shadow_admits(get, namespace, scope):
             return False
     removed = [str(e) for e in get("reach_removed", ()) or ()]
     unheld = scope.unheld.get(target, ())
     if any(e in unheld for e in removed):
         return False
-    return not scope.summary_unread or all(
-        _RULE_TAIL_RE.sub("", e) in scope.allowed for e in removed
-    )
+    return not scope.summary_unread or all(removal_holder(e) in scope.allowed for e in removed)
+
+
+def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> bool:
+    """Whether a fetched row of `shadow` is of a label set the scope reads (`admits`)."""
+    ids = scope.shadows.get(shadow, ())
+    if int(get("label_set_id", 0) or 0) in ids:
+        return True
+    if scope.admit is None or (len(ids) <= SHADOW_IDS_BOUND_MAX and shadow not in scope.capped):
+        return False  # the term binds the ids alone
+    entries = [str(e) for e in get("input_namespaces", ()) or ()]
+    return bool(entries) and set_admitted(entries, scope.admit)
 
 
 def present(namespace: str) -> str:
     """The namespace a reply names for a row served from `namespace`: its target, never
     its shadow."""
     return naming.target_of(namespace)
+
+
+# What a shadow named as a namespace inside text does not follow: a character a namespace
+# name may hold, which makes it part of a longer name, or a `/`, which makes it a segment
+# of a key, a URI or a path. And a character that would carry a name on past its suffix.
+_NAME_CHAR: Final = r"[A-Za-z0-9_.~/-]"
+_NAME_GOES_ON: Final = r"[A-Za-z0-9_-]"
+# The fields that hold what a row's writer wrote, sent as stored: its text (a memory value,
+# a document's text, title and description) and the clips of it a reply carries (a search
+# hit's excerpt or narrowed span, a chunk's heading breadcrumb), and the identifiers it
+# chose, by the end of their names (a memory key, a source URI, a path, a tag).
+STORED_TEXT_FIELDS: Final = frozenset(
+    {"value", "content", "title", "description", "content_excerpt", "excerpt", "span", "section"}
+)
+STORED_ID_SUFFIXES: Final = ("key", "keys", "uri", "uris", "path", "paths", "tags")
+
+
+def present_answer(answer: Any, shadows: Collection[str]) -> Any:
+    """`answer` (a model, mapping, list or value) as a reply sends it once the request served
+    rows of `shadows`: every value or mapping key that names one of them names its target
+    instead, and so does every mention inside a text the server composed (the namespace of
+    a `memory:` or `knowledge:` reference, a rendered line), but not one inside a key or a
+    URI (`_NAME_CHAR`). What a writer wrote is sent as stored (`_as_stored`). The values a
+    mapping keyed by namespace held under a target and its shadow are merged (`_merged`).
+    Only the containers that change are copied; the stored rows the server keeps are not
+    touched, so the read's record and its receipts keep the shadow."""
+    named = sorted(s for s in shadows if naming.is_shadow(s))
+    if not named:
+        return answer
+    alternatives = "|".join(re.escape(naming.target_of(s)) for s in named)
+    mention = re.compile(
+        f"(?<!{_NAME_CHAR})({alternatives}){re.escape(naming.SHADOW_SUFFIX)}(?!{_NAME_GOES_ON})"
+    )
+
+    def text(value: str) -> str:
+        return mention.sub(r"\1", value) if naming.SHADOW_SUFFIX in value else value
+
+    def field_value(name: Any, value: Any) -> Any:
+        return value if _as_stored(name, value) else walk(value)
+
+    def keyed(value: Mapping[Any, Any]) -> Any:
+        out: dict[Any, Any] = {}
+        changed = False
+        for k, v in value.items():
+            key = text(k) if isinstance(k, str) else k
+            new = field_value(k, v)
+            changed = changed or key != k or new is not v
+            if key not in out:
+                out[key] = new
+            elif key == k:  # the target's own entry, met after its shadow's
+                out[key] = _merged(new, out[key])
+            else:
+                out[key] = _merged(out[key], new)
+        return out if changed else value
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, str):
+            return text(value)
+        if isinstance(value, BaseModel):
+            changed = {}
+            for name in type(value).model_fields:
+                old = getattr(value, name)
+                new = field_value(name, old)
+                if new is not old:
+                    changed[name] = new
+            return value.model_copy(update=changed) if changed else value
+        if isinstance(value, Mapping):
+            return keyed(value)
+        if isinstance(value, (list, tuple)):
+            parts = [walk(v) for v in value]
+            if all(n is o for n, o in zip(parts, value, strict=True)):
+                return value
+            if hasattr(value, "_fields"):  # a named tuple
+                return type(value)(*parts)
+            return tuple(parts) if isinstance(value, tuple) else parts
+        return value
+
+    return walk(answer)
+
+
+def _as_stored(name: Any, value: Any) -> bool:
+    """Whether `value`, under the field `name`, is what a row's writer wrote: any value of
+    a field of `STORED_TEXT_FIELDS`, whatever its shape (a memory's value is any JSON), and
+    a text, or a list of texts, of a field whose name ends in one of `STORED_ID_SUFFIXES`."""
+    if not isinstance(name, str):
+        return False
+    if name in STORED_TEXT_FIELDS:
+        return True
+    if not name.endswith(STORED_ID_SUFFIXES):
+        return False
+    texts = value if isinstance(value, (list, tuple)) else (value,)
+    return all(isinstance(v, str) for v in texts)
+
+
+def _merged(target: Any, shadow: Any) -> Any:
+    """The one value a reply keeps under a key a target and its shadow both held: counts
+    added, flags joined, lists joined in order, mappings merged key by key; for any other
+    pair (two times, two texts) the target's value, or the shadow's where the target holds
+    none."""
+    if isinstance(target, bool) and isinstance(shadow, bool):
+        return target or shadow
+    if type(target) is int and type(shadow) is int:
+        return target + shadow
+    if isinstance(target, (list, tuple)) and isinstance(shadow, (list, tuple)):
+        return [*target, *shadow]
+    if isinstance(target, Mapping) and isinstance(shadow, Mapping):
+        out = dict(target)
+        for k, v in shadow.items():
+            out[k] = _merged(out[k], v) if k in out else v
+        return out
+    return shadow if target is None else target
 
 
 # The request binding: the platform installs the loader at boot.
@@ -750,6 +1025,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             (
                 "loom.item_links",
                 "loom.item_link_ends",
+                "loom.link_target_checks",
                 "loom.address_aliases",
                 "loom.address_alias_owners",
                 "loom.document_facets",

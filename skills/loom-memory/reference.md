@@ -312,10 +312,36 @@ These filters are `knowledge.search` via `loom_op` (`since`, `until`,
   `memory_id` of your `memory.get` and its `content_sha256` as
   `if_match_sha256`, which clears the mark.
   `unresolved` means it was renamed or removed and not followed: find it again;
-  `missing` means it is gone.
+  `missing` means it is gone. If the text is still right, do as for `changed`.
   `dependencies_note` ("Code it relies on changed: ...") comes while
   `code_state` is `fresh` or `moved` and names code that the linked code calls
   or reads: read that code, then do as for `changed`.
+- **A first line that says what the answer covers, a `verdict`, or `since` on an
+  item.** The call read a past time: see "Reading the past" below.
+
+## Reading the past
+
+Only when your tool list shows the fields on `loom_search` or `loom_memory_get`.
+
+- **Two clocks**, each an ISO time with its zone (`2030-03-01T09:00:00Z`):
+  `known_as_of` asks what Loom had recorded then, `as_of` what was true then,
+  and both what Loom then held about that date.
+- **Other reads**, through `loom_op`: `memory.history` (one key's versions),
+  `memory.changes` (what changed between `since` and `until`),
+  `namespace.history_coverage` (what can be reconstructed, no content) and
+  `run.reliance` with `include_content` (what a run was served).
+- **Read the first line.** It says what the answer covers. When it says
+  incomplete, repeat what is missing to the user. A call that carried a time
+  field and has no such line answered today's state: never report it as the past.
+- **A verdict is an answer.** `no_recorded_assertion`: Loom held nothing then.
+  `not_retained`: it did and no longer keeps it. `withdrawn`, `ended`,
+  `redacted`: say which. `pending`: ask again in a few minutes.
+- **`since: changed` or `deleted`** on an item means the key is different now:
+  read it without a time field before you act on it.
+- Never save a past answer as a current fact; quote it with its date.
+- A wrong statement about a past period is corrected only when the user asks,
+  with `memory.amend` through `loom_op`: `valid_from`, `valid_to` and the
+  corrected `value`.
 
 ## End-of-task review (before you report done)
 
@@ -515,5 +541,9 @@ to use. It never holds facts: those go to memory.
   keep the current one.
 - On `conflict: true` someone saved first: merge your change into
   `current.content` and send it again with the returned `revision`.
+- Where the namespace requires independent review, a person saves the guide:
+  a save refused with `AUTH_INSUFFICIENT` (`reason: "review_required"`) is
+  not sent again or another way. Tell the person the text you would have
+  saved.
 - Looking for the right namespace? `namespace.browse` with `query` searches
   public namespaces' guide summaries.

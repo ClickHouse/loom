@@ -99,6 +99,13 @@ import {
   retireRetentionLines,
   waitingLine,
   DEPENDENCY_WORDS,
+  cadenceRefusal,
+  cadenceRefusalLine,
+  hoursMinutes,
+  unshareBoundOf,
+  unshareFields,
+  unshareLine,
+  unshareSeconds,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 
@@ -1178,6 +1185,93 @@ describe("a rolling Drive source", () => {
     // Before the governance pass read the copies, and from an older server: no line.
     expect(rollingAgeLine({ ...drive, sync: {} })).toBe("");
     expect(rollingAgeLine({ ...drive, sync: null })).toBe("");
+  });
+});
+
+describe("a page store source's unshare bound", () => {
+  it("is answered only for a page store source whose server states it", () => {
+    expect(unshareBoundOf({ kind: "notion", kind_options: { author_tags: null, unshare_bound_s: 7200 } })).toBe(7200);
+    expect(unshareBoundOf({ kind: "notion", kind_options: { author_tags: null } })).toBeNull();
+    expect(unshareBoundOf({ kind: "notion", kind_options: null })).toBeNull();
+    expect(unshareBoundOf({ kind: "gdrive", kind_options: { unshare_bound_s: 7200 } })).toBeNull();
+  });
+
+  it("reads hours and minutes as seconds within 15 minutes and 7 days", () => {
+    expect(unshareSeconds("2", "30")).toBe(9000);
+    expect(unshareSeconds("", "15")).toBe(900);
+    expect(unshareSeconds("168", "")).toBe(604_800);
+    expect(
+      [
+        ["0", "14"],
+        ["168", "1"],
+        ["1.5", "0"],
+        ["x", "0"],
+        ["", ""],
+      ].map(([h, m]) => unshareSeconds(h, m)),
+    ).toEqual([null, null, null, null, null]);
+    expect(unshareFields(9000)).toEqual({ hours: "2", minutes: "30" });
+    expect(unshareFields(null)).toEqual({ hours: "", minutes: "" });
+  });
+
+  it("words a span in hours and minutes", () => {
+    expect([9000, 7200, 2700, 720, 30].map(hoursMinutes)).toEqual(["2 h 30 min", "2 h", "45 min", "12 min", "30 s"]);
+  });
+
+  it("names the smallest bound a refusal gives and what sets it, and nothing for another error", () => {
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 5340, binds: "rate" } })).toEqual({
+      smallest_s: 5340,
+      binds: "rate",
+    });
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 9600, binds: "turns" } })).toEqual({
+      smallest_s: 9600,
+      binds: "turns",
+    });
+    expect(cadenceRefusalLine({ smallest_s: 5340, binds: "rate" })).toBe(
+      "This source's rate budget holds an unshare bound of 1 h 29 min at the least for the pages an id pass lists. Set at least 1 h 29 min.",
+    );
+    expect(cadenceRefusalLine({ smallest_s: 9600, binds: "turns" })).toBe(
+      "The server's sync turns hold an unshare bound of 2 h 40 min at the least. Set at least 2 h 40 min.",
+    );
+    expect(cadenceRefusal({ detail: { reason: "kind_options" } })).toBeNull();
+    // A refusal that does not say what sets the smallest bound falls back to its message.
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 5340 } })).toBeNull();
+    expect(cadenceRefusal(new Error("x"))).toBeNull();
+  });
+
+  it("says in its details the bound, the last pass's age, the pages left and a bound it cannot hold", () => {
+    const held = {
+      bound_s: 7200,
+      last_pass_at: "",
+      pass_age_s: 720,
+      listed: 100_000,
+      pages: 100_000,
+      smallest_bound_s: 5340,
+      binds: "rate" as const,
+      deferred: 0,
+      missed: 0,
+    };
+    expect(unshareLine({ sync: { unshare: held } })).toEqual({ text: "2 h · last id pass 12 min ago", warn: "" });
+    expect(unshareLine({ sync: { unshare: { ...held, deferred: 1_200 } } })?.text).toBe(
+      "2 h · last id pass 12 min ago · 1,200 pages left to a later pass",
+    );
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pass_age_s: null, pages: 200_000, smallest_bound_s: 10_680 } } }),
+    ).toEqual({
+      text: "2 h · no id pass yet",
+      warn: "The unshare bound 2 h is below the smallest this source's rate budget holds for the 200,000 pages an id pass lists (2 h 58 min).",
+    });
+    // A source that stores a few of the pages its integration shares: the pass lists them all.
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pages: 1_000, listed: 500_000, smallest_bound_s: 13_380 } } })?.warn,
+    ).toBe(
+      "The unshare bound 2 h is below the smallest this source's rate budget holds for the 500,000 pages an id pass lists (3 h 43 min).",
+    );
+    // A raised sync interval sets the smallest bound, whatever the source stores.
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pages: 40, smallest_bound_s: 9600, binds: "turns" } } })?.warn,
+    ).toBe("The unshare bound 2 h is below the smallest the server's sync turns hold (2 h 40 min).");
+    expect(unshareLine({ sync: { unshare: null } })).toBeNull();
+    expect(unshareLine({ sync: null })).toBeNull();
   });
 });
 

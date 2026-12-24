@@ -76,6 +76,12 @@ var parityCalls = map[string]parityCall{
 	"delegation.list": typedCall(func(ctx context.Context, c *Client, in DelegationListInput) (*DelegationListOutput, error) {
 		return c.Delegation.List(ctx, WithInput(in))
 	}),
+	"entity.history": typedCall(func(ctx context.Context, c *Client, in EntityHistoryInput) (*EntityHistoryOutput, error) {
+		return c.Entity.History(ctx, WithInput(in))
+	}),
+	"entity.suggestions": typedCall(func(ctx context.Context, c *Client, in EntitySuggestionsInput) (*EntitySuggestionsOutput, error) {
+		return c.Entity.Suggestions(ctx, WithInput(in))
+	}),
 	"erasure.list": typedCall(func(ctx context.Context, c *Client, in ErasureListInput) (*ErasureListOutput, error) {
 		return c.Erasure.List(ctx, WithInput(in))
 	}),
@@ -96,6 +102,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"knowledge.citations.check": typedCall(func(ctx context.Context, c *Client, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
 		return c.Knowledge.CitationsCheck(ctx, in)
+	}),
+	"knowledge.composite.list": typedCall(func(ctx context.Context, c *Client, in KnowledgeCompositeListInput) (*KnowledgeCompositeListOutput, error) {
+		return c.Knowledge.CompositeList(ctx, WithInput(in))
 	}),
 	"knowledge.get": typedCall(func(ctx context.Context, c *Client, in KnowledgeGetInput) (*KnowledgeGetOutput, error) {
 		return c.Knowledge.Get(ctx, "", WithInput(in))

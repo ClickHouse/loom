@@ -62,8 +62,6 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
         )
     if not await _connect_github(args, cfg):
         return 1
-    # The entry's own namespace, as the Forgejo walk and the other backfills write: with
-    # no --namespace, _repo_cfg may answer the first configured entry.
     step = await walk_window(
         cfg,
         CodeRepo(),

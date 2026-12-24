@@ -77,6 +77,11 @@ def option_spec(kind: str, key: str) -> OptionSpec | None:
     return next((o for o in found.options if o.key == key), None) if found else None
 
 
+def items_take(found: OptionSpec, items: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a source of `items` takes the option `found` (`OptionSpec.for_items`)."""
+    return found.for_items is None or found.for_items(items)
+
+
 def parse_kind_options(
     kind: str, raw: Mapping[str, Any], *, prior: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -122,13 +127,14 @@ def answer_withheld(stored: Any) -> None:
 
 
 def entry_options(src: KnowledgeSource) -> dict[str, Any] | None:
-    """A source entry's `kind_options`: each option the kind declares, as its `answer`
-    gives its value (`option`), never a stored key the kind does not declare; None for a
-    source that takes none (`takes_options`)."""
+    """A source entry's `kind_options`: each option the kind declares that a source of
+    its items takes (`items_take`), as its `answer` gives its value (`option`), never a
+    stored key the kind does not declare; None for a source that takes none
+    (`takes_options`)."""
     found = SPECS.get(src.kind)
     if found is None or not _takes(src):
         return None
-    return {o.key: o.answer(option(src, o.key)) for o in found.options}
+    return {o.key: o.answer(option(src, o.key)) for o in found.options if items_take(o, src.items)}
 
 
 def author_tags_on(src: KnowledgeSource, item_type: str) -> bool:
@@ -218,6 +224,7 @@ __all__ = [
     "author_types",
     "created_date_kinds",
     "entry_options",
+    "items_take",
     "option",
     "option_spec",
     "parse_kind_options",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,8 @@ import pytest
 from server.operations.toolsets import _MCP_HIDDEN_OPS, CREDENTIAL_INPUT_OPS
 from server.transport import mcp_op
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _call(op: str, arguments: dict | None = None) -> dict:
@@ -201,6 +204,26 @@ def test_mcp_sends_a_decisions_confirmation_to_the_person() -> None:
     assert "`loom review show <memory_id>`" in body["instead"]
     direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
     assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert op.http_path in {r.path for r in build_router().routes}
+
+
+def test_mcp_sends_a_findings_confirmation_to_the_links_section() -> None:
+    """Confirming an agent's finding is a person's act: `loom_op` refuses
+    knowledge.links.confirm and names the dashboard control that calls it, the document
+    view's Links section and its Confirm, by the words the dashboard shows. The text names
+    no op, and HTTP serves it."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.http import build_router
+
+    op = OPERATIONS_BY_NAME["knowledge.links.confirm"]
+    args = {"finding": "record:eng/finding/k1", "from_address": "issue://example/app/2"}
+    body = _call(op.name, {"org": "acme", "namespace": "eng", **args})["structuredContent"]
+    assert body["code"] == "OP_NOT_ON_MCP" and body["instead"].startswith(mcp_op.PERSON_DECISION)
+    assert "Links section → Confirm" in body["instead"] and op.name not in body["instead"]
+    assert "dashboard" in op.reach
+    words = (ROOT / "frontend/src/lib/docsText.ts").read_text(encoding="utf-8")
+    assert '"ui.item_links.heading": "Links"' in words
+    assert '"ui.item_links.finding.confirm": "Confirm"' in words
     assert op.http_path in {r.path for r in build_router().routes}
 
 

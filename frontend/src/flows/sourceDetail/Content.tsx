@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
+import { listGrants } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { humanizeError } from "../../lib/errorWords";
 import {
@@ -9,8 +10,10 @@ import {
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
+import { auditWords } from "../../lib/linkAudit";
 import { useAbortableEffect } from "../../lib/hooks";
 import { CopyButton } from "../../components/CopyButton";
+import { PageLink } from "../../components/PageLink";
 import { HeldCases } from "../../components/SuiteHoldNotice";
 import { SectionHeading } from "../../components/ui";
 import { heldWords } from "../../views/admin/ProposalChecksCell";
@@ -29,7 +32,8 @@ export const EXTRACTORS_SINCE = "Since this version first ran";
  * extractors its profile runs and its link profile. The extractors and the defaults the
  * editor offers are the namespace's list answer's, which inspect does not hold: the
  * page's (`listed`) when it has read one, which an apply that changed the profile has the
- * page read again (`onChanged`), else one read here, and again after each such apply.
+ * page read again (`onChanged`), else one read here, and again after each such apply. The
+ * field classes a facet rule may name are the grant list's.
  */
 export function Content({
   org,
@@ -67,10 +71,26 @@ export function Content({
     [org, namespace, detail.name, reads, applies],
   );
   const shown = listed ?? read;
+  // The deployment's field classes: one row of the grant list answers them.
+  const [fieldClasses, setFieldClasses] = useState<string[] | null>(null);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!profiled) return;
+      try {
+        const page = await listGrants({ org, namespace }, { limit: 1, signal });
+        if (live()) setFieldClasses(page.defined_field_classes ?? null);
+      } catch {
+        // No class picker: a facet rule's JSON still names one, and the dry run checks it.
+      }
+    },
+    [org, namespace, profiled],
+  );
   return (
     <div className="space-y-6">
       <HeldFiles org={org} namespace={namespace} detail={detail} />
-      {profiled && <Extractors listed={shown} error={listed ? null : listError} />}
+      {profiled && (
+        <Extractors listed={shown} error={listed ? null : listError} source={detail.name} namespace={namespace} />
+      )}
       {profiled && (
         <SourceProfileSection
           org={org}
@@ -81,6 +101,7 @@ export function Content({
             setApplies((n) => n + 1);
             onChanged?.();
           }}
+          fieldClasses={fieldClasses}
         />
       )}
     </div>
@@ -97,10 +118,21 @@ const reasons = (dropped: Readonly<Record<string, number>>) =>
 /**
  * The reference extractors the source's profile runs, each with its version, its origin
  * and what it did since that version first ran: the counters start again at a new
- * version, unlike the last pass's link counts in Coverage. Nothing for an older server,
- * which lists no extractor.
+ * version, unlike the last pass's link counts in Coverage. To a namespace admin each also
+ * shows its audit, and Audit links opens it on the Review queue's Link audits tab. Nothing
+ * for an older server, which lists no extractor.
  */
-function Extractors({ listed, error }: { listed: ExtractorListing | null; error: unknown }) {
+function Extractors({
+  listed,
+  error,
+  source,
+  namespace,
+}: {
+  listed: ExtractorListing | null;
+  error: unknown;
+  source: string;
+  namespace: string;
+}) {
   if (error) return <p className="text-sm text-text-muted">{humanizeError(error, { read: true })}</p>;
   const extractors = listed?.extractors;
   if (!extractors) return null;
@@ -116,6 +148,7 @@ function Extractors({ listed, error }: { listed: ExtractorListing | null; error:
             {extractors.map((x) => {
               const dropped = reasons(x.dropped ?? {});
               const cut = x.read_in_part ?? 0;
+              const audit = auditWords(x);
               return (
                 <li key={x.id} className="space-y-0.5 py-1.5 text-xs">
                   <div className="flex flex-wrap items-center gap-x-2">
@@ -128,6 +161,20 @@ function Extractors({ listed, error }: { listed: ExtractorListing | null; error:
                     {dropped && `; dropped: ${dropped}`}
                     {cut > 0 && `; ${fmtInt(cut)} ${cut === 1 ? "item" : "items"} read in part`}
                   </div>
+                  {audit && (
+                    <div className="flex flex-wrap items-center gap-x-2 text-text-muted">
+                      <span>{audit}</span>
+                      <PageLink
+                        view="admin:review_queue"
+                        query={{ tab: "link_audits", audit_source: source, audit_extractor: x.id }}
+                        namespace={namespace}
+                        label={`Audit links of ${x.id}`}
+                        mono={false}
+                      >
+                        Audit links
+                      </PageLink>
+                    </div>
+                  )}
                 </li>
               );
             })}

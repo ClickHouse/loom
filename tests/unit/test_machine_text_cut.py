@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -18,18 +19,20 @@ import pytest
 
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_anchors import ReplacesOut
-from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.app import discussion_hits, document_reads, source_access
 from server.knowledge.app.decision_mark_reads import DecisionPage, RestsOnRead
 from server.knowledge.app.links_read import ServedLinks
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks, SectionIndex
-from server.knowledge.domain import provenance, sections
+from server.knowledge.domain import hidden_text, provenance, sections
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.document_links import LinkWarning
 from server.knowledge.domain.document_review import NO_RULES
-from server.knowledge.domain.hidden_text import Served, ServedPassage
+from server.knowledge.domain.hidden_text import Part, Served, ServedPassage
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import decision_targets
 from server.memory.app.decision_targets import ReaderView
 
 # Stored text: four parts of five characters, each with its separator.
@@ -215,15 +218,15 @@ BILLING = {"team": "billing"}
 
 
 def test_a_document_a_machine_wrote_serves_no_property_of_its_frontmatter() -> None:
-    """The whole text is cut, the frontmatter with it: no property read from it is served.
-    A read that cuts nothing, and a person's document, keep them."""
+    """The whole text is cut, the frontmatter with it: the text served holds none, so no
+    property is served. A read that cuts nothing, and a person's document, keep them."""
     row = _row(FRONT + "release notes", "agent", {})
-    assert _cut(row, None).properties is None
+    assert _cut(row, None).properties == {}
     assert document_reads._get_output(row, row.source_uri).properties == BILLING
     assert _cut(_row(FRONT + "release notes", "person", {}), None).properties == BILLING
 
 
-@pytest.mark.parametrize(("bot", "properties"), [(1, None), (2, BILLING)])
+@pytest.mark.parametrize(("bot", "properties"), [(1, {}), (2, BILLING)])
 def test_a_chat_serves_no_property_of_a_cut_turn(bot: int, properties: Any) -> None:
     """The properties go only when a cut turn holds the frontmatter; a bot's later turn,
     cut alone, leaves them."""
@@ -254,19 +257,31 @@ def test_an_exclude_read_and_its_items_serve_no_property_a_machine_wrote(
         return asyncio.run(document_reads.handle_knowledge_get(_get_input(row, **over)))
 
     one = read()
-    assert (one.content, one.machine_omitted, one.properties) == ("", 1, None)
+    assert (one.content, one.machine_omitted, one.properties) == ("", 1, {})
     (item,) = read(source_uri="", items=[{"source_uri": row.source_uri}]).items
-    assert (item.content, item.properties) == ("", None)
+    assert (item.content, item.properties) == ("", {})
     assert read(machine_authored="demote").properties == BILLING
 
 
 DECISION = "code-shop/decision:3f9a0c2e7b1d4a55"
 
 
-def _declared(row: DocumentRow) -> PageMarks:
-    """A read of `row`'s marks and links: its parse record is current, its frontmatter
-    names DECISION, and it replaces one document by a write's field and one by its
-    frontmatter."""
+def _replaced(by: str, uri: str) -> ReplacesOut:
+    out = ReplacesOut(readable=True, declared_by=by, namespace="team", source_uri=uri)  # type: ignore[arg-type]
+    out._target = ("team", uri)
+    return out
+
+
+def _declared(
+    row: DocumentRow,
+    decisions: tuple[str, ...] = (DECISION,),
+    replaces: tuple[ReplacesOut, ...] = (
+        _replaced("field", "field.md"),
+        _replaced("frontmatter", "frontmatter.md"),
+    ),
+) -> PageMarks:
+    """A read of `row`'s marks and links: its parse record is current, names
+    `decisions` and its links replace `replaces`."""
     record = {
         "content_sha256": "",
         "doc_version": row.version,
@@ -276,10 +291,6 @@ def _declared(row: DocumentRow) -> PageMarks:
         "sections": sections.to_record(sections.keyed(row.source_uri, row.content, [])),
     }
     key = (row.namespace, row.source_uri)
-    replaces = tuple(
-        ReplacesOut(readable=True, declared_by=by, namespace="team", source_uri=f"{by}.md")
-        for by in ("field", "frontmatter")
-    )
     return PageMarks(
         org=row.org,
         docs={key: DocumentMarks(key, SectionIndex.of(record), (), ())},  # type: ignore[arg-type]
@@ -287,28 +298,120 @@ def _declared(row: DocumentRow) -> PageMarks:
         checks={},
         names={},
         links=ServedLinks({}, {}, replaces={key: replaces}),
-        decisions=DecisionPage({split_address(DECISION): ReaderView(True)}),
-        rests_on=RestsOnRead([], [DECISION], []),
+        decisions=DecisionPage({split_address(d): ReaderView(True) for d in decisions}),
+        rests_on=RestsOnRead([], list(decisions), []),
         hints={},
+    )
+
+
+def _rests_and_replaces(output: KnowledgeGetOutput) -> tuple[list[str] | None, list[str] | None]:
+    """The decisions and the replaced documents `output` serves, null as null."""
+    rests_on, replaces = output.rests_on, output.replaces
+    return (
+        None if rests_on is None else [f"{e.namespace}/{e.key}" for e in rests_on],
+        None if replaces is None else [r.source_uri for r in replaces],
     )
 
 
 @pytest.mark.parametrize(
     ("author_kind", "rests_on", "replaces"),
-    [("bot", None, ["field"]), ("person", [DECISION], ["field", "frontmatter"])],
+    [("bot", [], ["field.md"]), ("person", [DECISION], ["field.md", "frontmatter.md"])],
 )
 def test_a_cut_frontmatter_declares_no_decision_and_no_replaced_document(
-    author_kind: str, rests_on: list[str] | None, replaces: list[str]
+    author_kind: str, rests_on: list[str], replaces: list[str]
 ) -> None:
-    """A bot's document under `exclude` serves no `rests_on` list and no document its
-    frontmatter replaces, as it serves no property: each is read from the text it cuts.
-    The document a write's field replaces stays; a person's document serves them all."""
+    """A bot's document under `exclude` serves no decision and no document its
+    frontmatter replaces, as it serves no property: the text it serves names none. The
+    document a write's field replaces stays; a person's document serves them all."""
     row = _row(FRONT + "release notes", author_kind, {})
     output = _cut(row, None)
     document_reads._living(output, row, _declared(row), NO_RULES, None)
-    served = output.rests_on
-    assert (None if served is None else [f"{e.namespace}/{e.key}" for e in served]) == rests_on
-    assert [r.declared_by for r in output.replaces or ()] == replaces
+    assert _rests_and_replaces(output) == (rests_on, replaces)
+
+
+SHOWN, HIDDEN = (f"team/decision:{c * 16}" for c in "ab")
+REPLACED = (("field", "field.md"), ("frontmatter", "kept.md"), ("frontmatter", "hidden.md"))
+
+
+def test_a_hidden_cut_serves_what_the_rest_of_the_frontmatter_declares() -> None:
+    """A record parsed with a hidden frontmatter passage in, as an earlier build parsed
+    it, names a decision and a replaced document only that passage declares: a default
+    read serves the decision and the documents the rest names, and the document a
+    write's field named. A person's read, which cuts nothing, serves the record whole."""
+    parts = hidden_text.join_parts(
+        [
+            Part(f"---\nreplaces: knowledge:team/kept.md\ndecisions:\n  - {SHOWN}"),
+            Part(f"  - {HIDDEN}\nsupersedes: knowledge:team/hidden.md", "vanish"),
+            Part("---\nrelease notes"),
+        ]
+    )
+    spans = hidden_text.spans_json(parts.spans, checked=True)
+    row = _row(parts.content, "person", {}).model_copy(update={"hidden_json": spans})
+    replaced = tuple(_replaced(by, u) for by, u in REPLACED)
+    page = _declared(row, (SHOWN, HIDDEN), replaced)
+    for include, decisions, replaced_uris in (
+        (False, [SHOWN], ["field.md", "kept.md"]),
+        (True, [SHOWN, HIDDEN], ["field.md", "kept.md", "hidden.md"]),
+    ):
+        output = document_reads._get_output(row, row.source_uri, include_hidden=include)
+        document_reads._living(output, row, page, NO_RULES, None)
+        assert _rests_and_replaces(output) == (decisions, replaced_uris)
+
+
+# Six unknown bare keys, one more than a hint is read for: the first is in a line a read cuts.
+KEYS = [f"decision:{c * 16}" for c in "0abcde"]
+OPENS, FIRST = "---\ndecisions:", f"  - {KEYS[0]}"
+REST = "".join(f"  - {k}\n" for k in KEYS[1:]) + "---\nrelease notes"
+
+
+def _hidden_first_key() -> tuple[DocumentRow, KnowledgeGetOutput]:
+    """A default read of a document whose first key is in a hidden passage, which a record
+    an earlier build parsed names (the parse blanks it now)."""
+    parts = hidden_text.join_parts([Part(OPENS), Part(FIRST, "vanish"), Part(REST)])
+    spans = hidden_text.spans_json(parts.spans, checked=True)
+    row = _row(parts.content, "person", {}).model_copy(update={"hidden_json": spans})
+    return row, document_reads._get_output(row, row.source_uri)
+
+
+def _bot_first_key() -> tuple[DocumentRow, KnowledgeGetOutput]:
+    """An `exclude` read of a chat whose first key is in a bot's turn, which the record
+    names."""
+    said = (OPENS, FIRST, REST)
+    chat = "\n".join(said)
+    turns = tuple(
+        _turn(n, chat.index(t), chat.index(t) + len(t), "bot" if t == FIRST else "person")
+        for n, t in enumerate(said, 1)
+    )
+    row = _row(chat, "person", {"source_kind": "slack"})
+    return row, _cut(row, dataclasses.replace(_map(), turns=turns))
+
+
+@pytest.mark.parametrize("read", [_hidden_first_key, _bot_first_key])
+async def test_a_cut_frontmatter_hints_the_keys_the_rest_of_it_declares(
+    read: Callable[[], tuple[DocumentRow, KnowledgeGetOutput]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record names six unknown bare keys and the marks read looked a hint up for the
+    first five; the answer cuts the first. It serves the other five, each with the
+    namespace it may be named in, the last one too."""
+    row, output = read()
+    warnings = [LinkWarning("unknown", "decisions", k) for k in KEYS]
+    record = {k: ("code-shop",) for k in KEYS[:5]}
+    page = dataclasses.replace(
+        _declared(row, ()), rests_on=RestsOnRead([], [], warnings), hints=record
+    )
+
+    async def hints(_org: str, wanted: Any, **_: Any) -> dict[str, tuple[str, ...]]:
+        return {k: ("code-shop",) for k in wanted}
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", hints)
+    # A record of another version serves no list: nothing is read for it.
+    later = row.model_copy(update={"version": row.version + 1})
+    assert await document_reads._cut_hints("acme", output, later, page) is page
+    document_reads._living(
+        output, row, await document_reads._cut_hints("acme", output, row, page), NO_RULES, None
+    )
+    assert [e.declared for e in output.rests_on or ()] == KEYS[1:]
+    assert all(e.message.endswith(f" Write code-shop/{e.declared}.") for e in output.rests_on)
 
 
 def test_a_read_at_a_past_time_refuses_exclude() -> None:

@@ -1669,7 +1669,7 @@
   "tests/unit/test_digest_chunk_granularity.py": 0.01,
   "tests/unit/test_digest_defers_to_cited_fact.py": 0.14,
   "tests/unit/test_digest_descent.py": 0.19,
-  "tests/unit/test_direct_audit_hash_only.py": 0.09,
+  "tests/unit/test_direct_audit_keeps_no_text.py": 0.09,
   "tests/unit/test_direct_roles.py": 0.11,
   "tests/unit/test_direct_write_markers.py": 22.92,
   "tests/unit/test_directory_control_cleanup.py": 0.77,

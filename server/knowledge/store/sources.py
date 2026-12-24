@@ -112,6 +112,7 @@ from server.knowledge.domain.sources import (
     WorkerSourceHistory,
     discovers_org_wide,
     id_list_config,
+    identity_options,
     is_worker_source,
     items_from_config,
     json_object,
@@ -175,6 +176,12 @@ _COVERAGE_COLUMNS = (
 # access and owner. No config, secret, item or option is read.
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
+)
+# What the extractors' serving index lists a source by (`index_sources_of`): its address,
+# kind and access, whether it is a worker's, and when it was registered. No secret,
+# config, item or option is read.
+_INDEX_COLUMNS = (
+    "org, namespace, name, source_id, kind, source_kind, access, credential_mode, created_at"
 )
 
 
@@ -426,6 +433,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     mapping = stored_reads_as(stored)
     if mapping is None:
         _unread_option(row, READS_AS, "it maps nothing")
+    identity_stream, identity_kind = identity_options(stored)
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),
@@ -461,6 +469,9 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         recheck_after_s=recheck_after(native),
         # A native row's alone: a worker row keeps its pause in its registration bytes.
         paused=paused_option(native),
+        # Only a source assigned to a worker runs identity turns, so only its row sets them.
+        identity_stream=identity_stream and mode == "worker",
+        identity_kind=identity_kind,
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -629,6 +640,20 @@ async def active_sources_in(
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
         "ORDER BY namespace, name",
         params={"org": org, "names": namespaces},
+    )
+    return [_source(r) for r in rows]
+
+
+async def index_sources_of(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
+    """Every active source of the org, by namespace and name, with only what the
+    extractors' serving index lists them by (`_INDEX_COLUMNS`): their secrets, config,
+    items and options are left empty. One statement over the table key's `org` prefix."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.index_rows(org)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_INDEX_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+        "ORDER BY namespace, name",
+        params={"org": org},
     )
     return [_source(r) for r in rows]
 
@@ -1349,8 +1374,9 @@ SUBJECT_SOURCES_MAX = 2000  # not a setting: a bound on one statement
 
 class SubjectSource(NamedTuple):
     """An active source assigned to a worker subject as that subject's poll reads it:
-    its key, its row version, its registration without its items, its id and who reads
-    its copies (`access`)."""
+    its key, its row version, its registration without its items, its id, who reads
+    its copies (`access`) and its stored options, which say whether it runs identity
+    turns."""
 
     namespace: str
     name: str
@@ -1358,6 +1384,7 @@ class SubjectSource(NamedTuple):
     config_json: str
     source_id: str
     access: str
+    options_json: str
 
 
 async def assigned_across(
@@ -1379,6 +1406,7 @@ async def assigned_across(
             str(r["config_json"] or ""),
             str(r["source_id"]),
             str(r["access"]),
+            str(r.get("options_json") or ""),
         )
         for r in rows
     ]
@@ -1387,7 +1415,7 @@ async def assigned_across(
 async def _assigned_across(org: str, subject: str, ch: _CHClient | None) -> list[dict[str, Any]]:
     return await (ch or _default_client()).query_all(
         "SELECT namespace, name, version, config_json, toString(source_id) AS source_id, "
-        f"access FROM {TABLE} FINAL "
+        f"access, options_json FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND active "
         f"AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} "
         "AND worker_subject = {subject:String} AND worker_subject != '' "
@@ -1932,6 +1960,14 @@ async def slack_follow_details(*, limit: int) -> list[str]:
     probe's own statement reads them."""
     await pg_cursors.require_done(SYNC_STATE_COPY)
     return await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=limit)
+
+
+async def unshare_due_bys(*, limit: int) -> list[str]:
+    """When each active `notion` source passes its unshare bound, `limit` at most, under the
+    Postgres authority (`loom.knowledge.unshare_pass_overdue_seconds`). On ClickHouse the
+    probe's own statement reads them."""
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    return await pg_sources.unshare_due_bys(SYNC_STATE_CONSUMER, limit=limit)
 
 
 def _team(config: Any) -> str:
@@ -2683,7 +2719,8 @@ async def source_revisions(
     store's file id it came from, the revision stamp of the ingested copy, and for a kind
     that keeps them (else "") when the copy was read (`read_at`), the exact hash of what
     was written (`text_sha256`) and the archive import job that wrote it (`import_job`),
-    and for a tracker copy its team or data set (`source_container`). A tag filter over
+    and for a tracker copy its team or data set (`source_container`) and an issue's comment
+    count (`comment_count`, '0' for any other copy). A tag filter over
     the namespace's key prefix like `source_documents`, read in pages of addresses
     (`_revisions`), so no document is left out.
 
@@ -2898,12 +2935,15 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_import_job') AS import_job, "
         # When a rolling source's copy was derived; '' for any other copy.
         "JSONExtractString(metadata, 'derived_at') AS derived_at, "
-        # A tracker copy's team or data set.
+        # A tracker copy's team or data set, and an issue's comment count.
         f"{_CONTAINER} AS source_container, "
+        "toString(JSONExtractInt(metadata, 'source_comment_count')) AS comment_count, "
         # The strip rules that removed text from the copy, joined by commas (no rule id
         # holds one).
         "arrayStringConcat(JSONExtract(metadata, 'stripped_by', 'Array(String)'), ',')"
         " AS stripped_by, "
+        # The host's stable id of the item (`source_fields.DOCUMENT_ID_KEY`).
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2949,6 +2989,8 @@ async def _with_liveness(
             "derived_at": str(r.get("derived_at") or ""),
             "source_container": str(r.get("source_container") or ""),
             "stripped_by": str(r.get("stripped_by") or ""),
+            "document_id": str(r.get("document_id") or ""),
+            "comment_count": str(r.get("comment_count") or "0"),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }
@@ -2989,6 +3031,20 @@ async def count_documents(
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.documents FINAL {_TAGGED_COPIES}",
+            params=_revision_params(org, namespace, tag, False),
+        )
+    return int((row or {}).get("n") or 0)
+
+
+async def count_items(org: str, namespace: str, tag: str, *, ch: _CHClient | None = None) -> int:
+    """How many store items the live documents the sync wrote under `tag` (`domain.home`)
+    came from: an item at two addresses, a moved one's held old copy beside its new one,
+    counts once. A decision statement: the count decides the unshare bound a page store
+    source holds."""
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            "SELECT uniqExact(JSONExtractString(metadata, 'ingested_from')) AS n "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES}",
             params=_revision_params(org, namespace, tag, False),
         )
     return int((row or {}).get("n") or 0)
@@ -3414,6 +3470,7 @@ __all__ = [
     "count_stale_lists",
     "count_copies_by_source",
     "count_documents",
+    "count_items",
     "directory_row",
     "document_at",
     "every_copy",

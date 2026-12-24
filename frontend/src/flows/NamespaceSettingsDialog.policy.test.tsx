@@ -336,9 +336,15 @@ describe("NamespaceSettingsDialog automatic clean-up", () => {
     expect(control()).toHaveAccessibleDescription(`${HINT} ${BY_AGE}`);
   });
 
-  it("can still be turned off where the removal by age came later", async () => {
+  it("can only be turned off where the removal by age came later", async () => {
     whyNot = BY_AGE;
     await open({ clean_up_auto: "misleading" });
+    await userEvent.click(control());
+    const options = (await screen.findAllByRole("dialog", undefined, WAIT)).at(-1) as HTMLElement;
+    await within(options).findByText("Misleading only", undefined, WAIT);
+    // The server refuses a change to the other choice, so it is not offered.
+    expect(within(options).queryByText("Misleading and no use reported")).toBeNull();
+    await userEvent.keyboard("{Escape}");
     await pick(LABEL, "Off");
     expect(registered().map((body) => body.clean_up_auto)).toEqual([""]);
     expect(control()).toBeDisabled();

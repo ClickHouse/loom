@@ -143,10 +143,12 @@ _SDK_NAME = re.compile(r"agent((?:\.\w+)+)(\.\*)?")
 _SDK_MODULE = re.compile(r"(loom\.\w+)\.(\w+)")
 _SDK_METHOD = re.compile(r"\.(\w+)\(")
 # The first line `loom worklist` prints for a kind: its name, its total and, for the
-# kinds that count them, its changed upstream keys or its open conflicts.
+# kinds that count them, its changed upstream keys, the replaced decisions its rows name
+# or its open conflicts.
 _KIND_HEAD = re.compile(
     r"(\w+): (at least )?(\d+) waiting"
-    r"(?: (?:on (?:at least )?(\d+) changed upstreams?|in (\d+) conflicts?))?, settled by .*"
+    r"(?: (?:on (?:at least )?(\d+) (?:changed upstreams?|decisions?)|in (\d+) conflicts?))?"
+    r", settled by .*"
 )
 
 # The command families with no dashboard view, each with the reason.
@@ -570,16 +572,27 @@ def _all_families_but_one() -> str:
     return _table([("Memories", f"`loom {name}`", "") for name in families[1:]])
 
 
+# The count `loom worklist` prints beside the total of each kind that counts one: its
+# changed upstream keys, its replaced decisions or its open conflicts. Each is unlike the
+# total of 3 these kinds wait on, so a count read back as another number shows.
+_KIND_COUNTS = {
+    "upstream_changed": {"groups_total": 2},
+    "names_replaced": {"groups_total": 1},
+    "conflict": {"open_conflicts": 2},
+}
+
+
 def _worklist_sample_of(
     kinds: tuple[Any, ...], reasons: dict[str, str] | None = None, idle: str = ""
 ) -> str:
     """A page whose worklist sample is what the command prints for `kinds`, each with
-    one row waiting, but the kind `idle` names with none, and its own reason, or the one
-    `reasons` gives its name."""
+    one row waiting, or three and its count for a kind in `_KIND_COUNTS`, but the kind
+    `idle` names with none, and its own reason, or the one `reasons` gives its name."""
     answered = [
         {
             "kind": kind.kind,
-            "total": 0 if kind.kind == idle else 1,
+            "total": 0 if kind.kind == idle else 3 if kind.kind in _KIND_COUNTS else 1,
+            **({} if kind.kind == idle else _KIND_COUNTS.get(kind.kind, {})),
             "reason": (reasons or {}).get(kind.kind, kind.reason),
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
@@ -606,6 +619,18 @@ def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
     assert "\nnothing waiting in the other kind (-v prints it)\n" in page.read_text(
         encoding="utf-8"
     )
+    assert not worklist_faults(page)
+
+
+def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
+    """Fails when the sample's changed upstreams, replaced decisions or open conflicts
+    are read back as no count or as another number."""
+    page = tmp_path / "page.md"
+    page.write_text(_worklist_sample_of(KINDS), encoding="utf-8")
+    printed = page.read_text(encoding="utf-8")
+    assert "\nupstream_changed: 3 waiting on 2 changed upstreams, settled by " in printed
+    assert "\nnames_replaced: 3 waiting on 1 decision, settled by " in printed
+    assert "\nconflict: 3 waiting in 2 conflicts, settled by " in printed
     assert not worklist_faults(page)
 
 

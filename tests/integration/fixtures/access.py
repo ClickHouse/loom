@@ -215,10 +215,12 @@ def leak_probe(
     *,
     path: str = "worker",
     listed: dict[str, Any] | None = None,
+    **assignment: Any,
 ) -> Probe:
     """A mirrored source assigned to a worker, which uploads one document whose list names
     only `READER` (or `listed`), beside a control org with the same source and no upload.
-    `path` names how the copy arrives; a worker's upload is the only one."""
+    `path` names how the copy arrives; a worker's upload is the only one. `assignment`
+    adds to what both sources are assigned with."""
     from server.knowledge.domain.assigned_source import assigned_uri
 
     if path != "worker":
@@ -227,7 +229,7 @@ def leak_probe(
     # Labels of one length: an answer that counts its org's name counts the same in each.
     for label in ("leak-probe", "leak-blank"):
         org = worker_source_org(unique_org(label))
-        _assign_notes(base, mint, ch_client, org, WORKER, HOME, access="mirrored")
+        _assign_notes(base, mint, ch_client, org, WORKER, HOME, access="mirrored", **assignment)
         orgs.append(org)
     org, control = orgs
     word = f"kelp{secrets.token_hex(5)}"

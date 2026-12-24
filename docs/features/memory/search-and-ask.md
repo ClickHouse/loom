@@ -457,7 +457,9 @@ printed. A count or a sum a pack prints rests only on memories it would serve, s
 kept for another session, branch or person either. A session digest that repeats a memory
 the pack leaves out is not printed. A pack prints no date difference, no current-state
 observation and no entity summary. `memory.search`, `memory.list` and `loom_search` still
-serve both kinds, the undecided one labelled.
+serve both kinds, the undecided one labelled. The two searches rank both, and a memory off
+the request's line, a few places below the others
+([what is settled here ranks first](../../concepts/retrieval-and-ranking.md#what-is-settled-here-ranks-first)).
 
 `memory.apply_everywhere` makes a scoped memory apply everywhere, as a new version
 without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) stay, and
@@ -727,7 +729,8 @@ When a hit you expected ranks below one you did not, run the search with
 `explain=true`: its `score_components` carry the ranking signals and, after a reranker,
 each row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when it changed the
 order, the row's own fused score (`rank_score_pre_rerank`). A row moved down because its
-linked code changed carries the places it moved (`code_changed_places`). A key's newest
+linked code changed carries the places it moved (`code_changed_places`), and one moved down
+because it is undecided or applies elsewhere carries `not_here_places`. A key's newest
 row served in the place of a better-ranked row of that key carries `newest_of_key` and,
 in `newest_of_key_lift`, how far the place's score is above its own.
 

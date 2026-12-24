@@ -1,6 +1,7 @@
 // A source's link profile as `knowledge.source.inspect` answers it, and what a dry run or
 // an apply of a change to it answers (docs/guides/source-profiles.md).
 import { ApiError } from "./errors";
+import { firstFieldError } from "./errorWords";
 import { isRecord } from "./guards";
 
 /** One rule of a profile's list key, or its container rule. The server checks every field:
@@ -25,6 +26,11 @@ export interface SourceProfile {
   blocks?: ProfileRule[];
   /** Strip rules: the template text removed from each item before it is stored. */
   boilerplate?: ProfileRule[];
+  /** Schemes whose link targets are never looked up: `legacy`, or a site as
+   *  `https://<host>`, stored lower-cased and sorted. */
+  unresolvable_schemes?: string[];
+  /** A `github` source's backport rules, the first that matches a pull request deciding. */
+  backports?: ProfileRule[];
   [key: string]: unknown;
 }
 
@@ -173,6 +179,8 @@ export const PROFILE_KEYS = [
   "facets",
   "blocks",
   "boilerplate",
+  "unresolvable_schemes",
+  "backports",
 ] as const;
 export type ProfileKey = (typeof PROFILE_KEYS)[number];
 
@@ -213,9 +221,18 @@ export function refusedRow(field: string, key: string): number | null {
   return Number.isInteger(row) && row >= 0 ? row : null;
 }
 
-/** The field a validation refusal names in its `field`, or "". */
-export function refusalField(error: unknown): string {
-  return error instanceof ApiError && typeof error.detail.field === "string" ? error.detail.field : "";
+/** Where a validation refusal points and what it says there: its `field` and message, or,
+ *  for an input-model refusal whose first error is at a row of a profile list
+ *  (`["profile", "backports", 0, "name"]`), that row's field as a refusal names one
+ *  (`profile.backports[0].name`) and the error's message. Null for neither. */
+export function profileRefusal(error: unknown): { field: string; message: string } | null {
+  if (!(error instanceof ApiError)) return null;
+  if (typeof error.detail.field === "string") return { field: error.detail.field, message: error.serverMessage };
+  const first = firstFieldError(error);
+  const [top, key, row, ...rest] = first?.loc ?? [];
+  if (first === null || top !== "profile" || typeof key !== "string" || !Number.isInteger(row)) return null;
+  const parts = rest.map((part) => `.${String(part)}`).join("");
+  return { field: `profile.${key}[${String(row)}]${parts}`, message: first.msg };
 }
 
 /** The `<key>` of a 422 `extra_forbidden` at `["profile", <key>]`: a profile key the server

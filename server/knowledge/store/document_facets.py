@@ -1,8 +1,9 @@
 """`loom.document_facets`: an item's typed field values, one row per (item, field, value),
 keyed for filters and counts; `loom.document_facet_items` holds the same rows keyed by
 item, written by its materialized view only (docs/architecture/links.md#tables-and-keys).
-A search's facet counts read the field-keyed table, with the access-list groups of the
-mirrored copies its count set may hold.
+A search's facet counts, and the share of a facets dataset's items holding each field,
+read the field-keyed table, with the access-list groups of the mirrored copies its count
+set may hold.
 
 Every write goes to `document_facets`: a direct write to the item-keyed table would
 count its rows twice. The reads by item (a derive's owned-set diff, a fetch's facets, a
@@ -20,6 +21,7 @@ from typing import Any, Final, NamedTuple
 from server.core import ch_params
 from server.core.ch import decision_settings, sequential_reads
 from server.core.datetimes import to_naive_utc
+from server.core.field_classes import MASKED
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.facet_counts import MIRROR_SID_SQL, item_key_sql
 from server.knowledge.domain.facets import FacetKey, FacetValue, LiveFacet, explain_text
@@ -202,28 +204,38 @@ _ITEMS: Final = (
     f"FROM {FACET_ITEMS_TABLE} FINAL "
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
     "AND (namespace, source_uri) IN {items:Array(Tuple(String, String))} AND removed = 0 "
+)
+_ITEMS_ORDER: Final = (
     "ORDER BY namespace, source_uri, field, value LIMIT {n:UInt32} BY namespace, source_uri"
 )
 
 
 async def items_facets(
-    org: str, items: Sequence[tuple[str, str]], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    items: Sequence[tuple[str, str]],
+    *,
+    limit: int,
+    field: str | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], dict[str, list[str]]]:
     """The live facet values of each of `items` (namespace, source_uri), by field, each
-    field's values sorted, at most `limit` an item: one keyed read of the item-keyed table
-    per parameter's worth of items. An item with none is absent."""
+    field's values sorted, at most `limit` an item, of `field` alone when it is set: one
+    keyed read of the item-keyed table per parameter's worth of items. An item with none
+    is absent."""
     client = ch or _default_client()
+    one = "" if field is None else "AND field = {field:String} "
+    sql = f"{_ITEMS}{one}{_ITEMS_ORDER}"
     out: dict[tuple[str, str], dict[str, list[str]]] = {}
     for part in ch_params.chunks(sorted(set(items))):
-        rows = await client.query_all(
-            _ITEMS,
-            params={
-                "org": org,
-                "nss": sorted({ns for ns, _ in part}),
-                "items": part,
-                "n": limit,
-            },
-        )
+        params: dict[str, Any] = {
+            "org": org,
+            "nss": sorted({ns for ns, _ in part}),
+            "items": part,
+            "n": limit,
+        }
+        if field is not None:
+            params["field"] = field
+        rows = await client.query_all(sql, params=params)
         for r in rows:  # read by item, field, then value
             by_field = out.setdefault((str(r["namespace"]), str(r["source_uri"])), {})
             by_field.setdefault(str(r["field"]), []).append(str(r["value"]))
@@ -388,6 +400,7 @@ async def counts(
     fields: Sequence[str],
     values: int,
     mirrors: bool,
+    masked: Sequence[tuple[str, str]] = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The counts of `fields` over the count set the chunk terms `where` keep (bound by
@@ -395,10 +408,19 @@ async def counts(
     `values` most frequent values, each with the field's value-count total, distinct
     values and items holding one, read from one scan of the facet table, and a `t` row
     of the count set's items. An item counts once whatever its stored revisions, a mirror
-    copy under its home's address (`item_key_sql`). With `mirrors`, the admission term of
-    `where` decides which mirrored copies count, so the statement is a decision read."""
+    copy under its home's address (`item_key_sql`). Every value of a field stored in a
+    namespace that `masked` pairs it with, (storage namespace, field), counts under the
+    one value MASKED. With `mirrors`, the admission term of `where` decides which
+    mirrored copies count, so the statement is a decision read."""
     key = item_key_sql(mirrors=mirrors)
     csw = " AND ".join(where)
+    # Bound only when some field is masked, so the parameter is never an empty array.
+    value = (
+        "if((namespace, field) IN {masked:Array(Tuple(String, String))}, "
+        f"'{MASKED}', value) AS value"
+        if masked
+        else "value"
+    )
     sql = (
         "SELECT part, field, value, n, pairs, distinct_values, f FROM ("
         "SELECT 'v' AS part, field, value, n, pairs, distinct_values, f FROM ("
@@ -406,7 +428,7 @@ async def counts(
         "sum(n) OVER (PARTITION BY field) AS pairs, "
         "count() OVER (PARTITION BY field) AS distinct_values, "
         "uniqExactMerge(st) OVER (PARTITION BY field) AS f "
-        f"FROM (SELECT field, value, uniqExactState({key}) AS st "
+        f"FROM (SELECT field, {value}, uniqExactState({key}) AS st "
         f"FROM {FACET_TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
         "AND field IN {fields:Array(String)} AND removed = 0 "
@@ -419,7 +441,44 @@ async def counts(
         f"FROM loom.chunks WHERE {csw}"
     )
     bound = {**params, "fields": list(fields), "values": values}
+    if masked:
+        bound["masked"] = list(masked)
     rows = await (ch or _default_client()).query_all(
         sql, params=bound, settings=decision_settings() if mirrors else None
     )
     return [dict(r) for r in rows]
+
+
+async def presence(
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    *,
+    columns: Sequence[tuple[str, str]],
+    mirrors: bool,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """How many items of the count set the chunk terms `where` keep (bound by `params`)
+    hold a live value of each of `columns` (field, its value type), by field, and under
+    '' the count set's items: one statement, one scan of the facet table. A field no
+    item holds is absent. An item counts once, as `counts` counts it, and with `mirrors`
+    the statement is a decision read, as `counts` is."""
+    key = item_key_sql(mirrors=mirrors)
+    csw = " AND ".join(where)
+    sql = (
+        f"SELECT field, uniqExact({key}) AS n FROM {FACET_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+        "AND field IN {fields:Array(String)} "
+        # An Enum8 compared by its name, as a search's facet predicates compare it.
+        "AND (field, toString(value_type)) IN {typed:Array(Tuple(String, String))} "
+        "AND removed = 0 "
+        f"AND (namespace, source_uri) IN (SELECT DISTINCT namespace, source_uri "
+        f"FROM loom.chunks WHERE {csw}) "
+        "GROUP BY field "
+        "UNION ALL "
+        f"SELECT '' AS field, uniqExact({key}) AS n FROM loom.chunks WHERE {csw}"
+    )
+    bound = {**params, "fields": [f for f, _ in columns], "typed": list(columns)}
+    rows = await (ch or _default_client()).query_all(
+        sql, params=bound, settings=decision_settings() if mirrors else None
+    )
+    return {str(r["field"]): int(r["n"]) for r in rows}

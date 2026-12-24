@@ -1,4 +1,5 @@
 import { Button } from "@clickhouse/click-ui/Button";
+import { Icon } from "@clickhouse/click-ui/Icon";
 import {
   canReadAgain,
   channelLabel,
@@ -8,6 +9,7 @@ import {
   linkCounts,
   okChannelNames,
   proposeLine,
+  pullsStatusLine,
   repositoryLine,
   skippedBlocks,
   slackChannelsOf,
@@ -291,30 +293,40 @@ export function Coverage({
   );
 }
 
-/** A github source's repositories: each one's status in words, why and its copies, and for
- *  one whose listing is stuck at a page, since when and what to do. */
+/** A github source's repositories: each one's status in words, why and its copies, how
+ *  the reading of its pull requests stands, and for one whose listing is stuck at a page,
+ *  since when and what to do. */
 function Repositories({ repositories }: { repositories: KnowledgeSourceRepositoryState[] }) {
   return (
     <section>
       <SectionHeading label="Repositories" count={repositories.length} />
       <ul className="space-y-1 text-sm">
-        {repositories.map((r) => (
-          <li key={r.repository}>
-            <span className="font-medium">{r.repository}</span>: {repositoryLine(r)}
-            {r.stuck_since && (
-              <div className="space-y-0.5 text-xs text-text-muted">
-                <p>{stuckLine(r)}</p>
-                <p>{STUCK_HINT}</p>
-              </div>
-            )}
-          </li>
-        ))}
+        {repositories.map((r) => {
+          const pulls = pullsStatusLine(r);
+          return (
+            <li key={r.repository}>
+              <span className="font-medium">{r.repository}</span>: {repositoryLine(r)}
+              {pulls && <p className="text-xs text-text-muted">{pulls}</p>}
+              {r.stuck_since && (
+                <div className="space-y-0.5 text-xs text-text-muted">
+                  <p>{stuckLine(r)}</p>
+                  <p>{STUCK_HINT}</p>
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
 }
 
-/** A tracker source's teams: each one's name and key, its status and its counts. */
+/** What the lock beside a private team says to a screen reader. */
+export const PRIVATE_TEAM_LABEL = "Private team";
+
+/** A tracker source's teams: each one's name and key, a lock for a private one, its status
+ *  and its counts, and, to a caller the server shows a private team in full (its members
+ *  and a platform admin), how its members were read, in words (`teamLine`). */
 function TrackerTeams({ detail }: { detail: KnowledgeSourceDetail }) {
   const teams = detail.teams ?? [];
   return (
@@ -323,6 +335,11 @@ function TrackerTeams({ detail }: { detail: KnowledgeSourceDetail }) {
       <ul className="space-y-1 text-sm">
         {teams.map((t) => (
           <li key={t.id}>
+            {t.private && (
+              <span role="img" aria-label={PRIVATE_TEAM_LABEL} className="mr-1 inline-flex align-middle">
+                <Icon name="lock" size="xs" color="var(--color-text-muted)" aria-hidden="true" />
+              </span>
+            )}
             <span className="font-medium">{t.name || t.id}</span>
             {t.key && <span className="text-text-muted"> ({t.key})</span>}: {teamLine(t)}
           </li>

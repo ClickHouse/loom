@@ -63,8 +63,8 @@ def _audit_namespace(op: Operation, input_obj: Any, response_body: Any, gated: s
 
 def _audit_subject(op: Operation, input_obj: Any, response_body: Any) -> dict[str, Any]:
     """The audit row's subject: the op's `audit_subject`, else the validated
-    input with its text values hashed (`audit.input_subject`); {} when either
-    fails (the row is still written)."""
+    input with its text values as their length (`audit.input_subject`); {} when
+    either fails (the row is still written)."""
     try:
         if op.audit_subject:
             return op.audit_subject(input_obj, response_body)

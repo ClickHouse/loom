@@ -19,7 +19,8 @@ A redacted version, a withheld one and the record of a delete hold no text to re
 A version is written back only over the row it is a version of: when several agents,
 users or sessions hold the key, `--agent`, `--user-id` and `--session-id` name the row.
 A `read_only` lock refuses the write until an administrator of the namespace unlocks
-the key.
+the key. An agent refused because only a person may change the memory is given the
+command that asks a person for the change.
 
 A memory that instruction files carry is listed with each file (`in file:`); the next
 instructions plan rewrites its line there.
@@ -231,13 +232,16 @@ def _shown(value: Any) -> str:
 
 def _would(args: argparse.Namespace, head: Mapping[str, Any], version: Mapping[str, Any]) -> str:
     """What a dry run prints above its closing lines: the version and the current row,
-    the hash of the current text, the files that carry it, and both texts."""
+    each with the writer it stores after `written by`, the hash of the current text, the
+    files that carry it, and both texts. Neither is the record of a delete, which stores
+    the writer of the version it removed: `_check` refuses one before this is printed."""
     lines = [
         f"would restore version {args.version} of {_line(args.key)} in {_line(args.namespace)}",
         f"  version {args.version}  recorded {_line(version.get('recorded_at') or '')}"
-        f"  by {_line(version.get('actor') or '-')}",
+        f"  written by {_line(version.get('actor') or '-')}",
         f"  current version {_line(head.get('version'))}"
-        f"  written {_line(head.get('updated_at') or '')}  by {_line(head.get('actor') or '-')}",
+        f"  updated {_line(head.get('updated_at') or '')}"
+        f"  written by {_line(head.get('actor') or '-')}",
         f"  current sha256: {_line(head.get('content_sha256') or '')}",
     ]
     for ref in head.get("instruction_refs") or []:
@@ -283,7 +287,9 @@ async def _write(
                 f"the current text of {args.key!r} changed since it was read, so nothing "
                 "was restored; run the command without --apply to read it again"
             ) from None
-        if e.code == "LOCKED":
+        # A memory only a person changes answers LOCKED too, and names no lock: that refusal
+        # is raised for `report`, which prints the command that asks a person.
+        if e.code == "LOCKED" and e.detail.get("lock_mode"):
             raise _Refused(_lock_lines(args.key, e.detail)) from None
         raise
     return answer

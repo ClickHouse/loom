@@ -24,7 +24,13 @@ _STORED = (
 
 
 def seed_source(
-    ch: Any, org: str, ns: str, name: str = NAME, credential: str = "not-a-sealed-value"
+    ch: Any,
+    org: str,
+    ns: str,
+    name: str = NAME,
+    credential: str = "not-a-sealed-value",
+    *,
+    kind: str = "gdrive",
 ) -> None:
     put_source(
         ch,
@@ -34,7 +40,7 @@ def seed_source(
             "name": name,
             # Its own id: Postgres keeps one source per (org, source_id).
             "source_id": str(uuid.uuid4()),
-            "kind": "gdrive",
+            "kind": kind,
             "config_json": json.dumps(CONFIG),
             "credential_enc": credential,
             "created_by": "alice",

@@ -802,7 +802,8 @@ def test_a_revise_target_that_holds_the_plans_own_write_has_not_moved(
     value = stored["value"]
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
 
-    async def by_id(_: Any) -> SimpleNamespace:
+    async def by_id(_: Any, *, in_namespace: str) -> SimpleNamespace:
+        assert in_namespace == "ns"  # the plan's namespace: a restored one holds the id too
         return _served(content_sha256=served_content_sha256(value), value=value)
 
     async def readable(org: str, namespace: str, memory_id: str) -> Any:
@@ -870,7 +871,7 @@ def test_a_revise_target_is_read_again_only_when_it_moved_and_the_item_holds_a_v
     version, or for a redacted item, which holds no value to match a write by."""
     stored = {**_stored(_item("price")), **({"value": None} if redacted else {})}
 
-    async def by_id(_: Any) -> SimpleNamespace:
+    async def by_id(_: Any, **_named: Any) -> SimpleNamespace:
         return _served(version=version)
 
     async def readable(*_: Any) -> Any:
@@ -907,7 +908,7 @@ def test_a_revise_target_stored_again_with_its_content_has_not_moved(
     stored = _stored(_item("price"))
     now = _served(**served)
 
-    async def by_id(_: Any) -> SimpleNamespace:
+    async def by_id(_: Any, **_named: Any) -> SimpleNamespace:
         return now
 
     async def readable(*_: Any) -> Any:
@@ -928,7 +929,7 @@ def test_the_plan_read_takes_only_the_status_of_a_revise_target_from_its_second_
 
     stored = _stored(_item("price"))
 
-    async def by_id(_: Any) -> SimpleNamespace:
+    async def by_id(_: Any, **_named: Any) -> SimpleNamespace:
         return _served()
 
     async def readable(*_: Any) -> Any:

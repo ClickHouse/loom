@@ -18,7 +18,7 @@ fails refuses 503, never a code it did not establish."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -40,7 +40,7 @@ from server.knowledge.api.models_access_explain import (
     KnowledgeAccessExplainOutput,
 )
 from server.knowledge.app import copy_freshness, source_access
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, group_cap
 from server.knowledge.domain.access_explain import (
     ACCESS_CODES,
     AccessCode,
@@ -93,7 +93,7 @@ class _Copy:
     @property
     def assigned(self) -> bool:
         """A source assigned to a worker subject: each copy carries its own list's read
-        time, and no listing or membership is read for it."""
+        time, and no listing is read for it."""
         row = self.source
         return row["credential_mode"] == "worker" and bool(row.get("worker_subject"))
 
@@ -307,7 +307,11 @@ async def _judged(
         (r["namespace"], r["source_id"]): r
         for r in await store.listings(org, [c.key for c in held if not c.assigned])
     }
-    groups = await _groups(org, held, lists, reader.emails, at) if reader.emails else {}
+    # One read per source: its copies share their registration.
+    evidence = {key: await _evidence(org, c) for key, c in {c.key: c for c in held}.items()}
+    groups = _Groups()
+    if reader.emails:
+        groups = await _groups(org, held, lists, reader.emails, evidence, at)
     owners: dict[str, str] = {}
     judged: list[tuple[bool, list[AccessCode]]] = []
     for copy in held:
@@ -315,17 +319,19 @@ async def _judged(
             judged.append((False, ["not_listed"]))
             continue
         access = lists[copy.pair]
-        current, stale = groups.get(copy.key, (frozenset(), frozenset()))
+        current, stale = groups.of(copy.key)
         judged.append(
             list_reasons(
                 access,
-                fresh=await _fresh(org, copy, access, listings.get(copy.key), at),
+                fresh=_fresh(copy, access, listings.get(copy.key), evidence[copy.key], at),
                 subject=reader.subject,
                 canonical_owner=await _owner(org, access, owners) if reader.subject else "",
                 emails=reader.emails,
                 domains=reader.domains,
                 groups=current,
                 stale_groups=stale,
+                capped=copy.key in groups.capped,
+                uncounted=copy.key in groups.uncounted,
                 opted_in=source_access.opts_in(copy.source),
                 classified=source_access.classifies(copy.source),
             )
@@ -333,30 +339,60 @@ async def _judged(
     return judged
 
 
-async def _fresh(
-    org: str, copy: _Copy, access: AccessList, listing: dict[str, Any] | None, at: datetime
+@dataclass(frozen=True)
+class _Evidence:
+    """What a copy's evidence is judged by: seconds its source trusts a list or a
+    membership after it was read (None when the registration was rewritten since, or no
+    longer decodes, so none of its evidence is current), a crawl's current generation,
+    and whether its memberships are read: an assigned source's only while its identity
+    stream, their only writer, is on."""
+
+    bound_s: int | None
+    generation: str = ""
+    members: bool = True
+
+
+async def _evidence(org: str, copy: _Copy) -> _Evidence:
+    """The copy's `_Evidence`, as a read judges it: an assigned source's registration's
+    bound, any other source's the deployment's, a crawl's only while its registration is
+    still the mirrored one the row names."""
+    row = copy.source
+    stale_s = int(settings.knowledge_source_acl_stale_seconds)
+    if not copy.assigned and row["credential_mode"] != "crawl":
+        return _Evidence(stale_s)
+    source = await _registration(org, row)
+    if source is None:
+        return _Evidence(None)
+    if not copy.assigned:
+        return _Evidence(stale_s, source.crawl_generation)
+    try:
+        config, _items = decode_assigned_source(source)
+    except AssignedSourceRefused:
+        return _Evidence(None)
+    return _Evidence(assigned_bound_s(config), members=source.identity_stream)
+
+
+def _fresh(
+    copy: _Copy,
+    access: AccessList,
+    listing: dict[str, Any] | None,
+    evidence: _Evidence,
+    at: datetime,
 ) -> bool:
     """Whether the copy's evidence is within its source's bound, as a read judges it: an
-    assigned source's copy by its own list's read time against the registration's bound,
-    any other by its source's listing, a crawl's of its current generation. A registration
-    rewritten since, or one that no longer decodes, holds no current evidence."""
-    row = copy.source
+    assigned source's copy by its own list's read time, any other by its source's
+    listing, a crawl's of its current generation."""
+    if evidence.bound_s is None:
+        return False
     if copy.assigned:
-        source = await _registration(org, row)
-        if source is None:
-            return False
-        try:
-            config, _items = decode_assigned_source(source)
-        except AssignedSourceRefused:
-            return False
-        return access_list.fresh(access, bound_s=assigned_bound_s(config), now=at)
+        return access_list.fresh(access, bound_s=evidence.bound_s, now=at)
     if listing is None:
         return False
-    if row["credential_mode"] == "crawl":
-        source = await _registration(org, row)
-        if source is None or listing.get("crawl_generation") != source.crawl_generation:
-            return False
-    return fresh(listing["started_at"], at, settings.knowledge_source_acl_stale_seconds)
+    if copy.source["credential_mode"] == "crawl" and (
+        listing.get("crawl_generation") != evidence.generation
+    ):
+        return False
+    return fresh(listing["started_at"], at, evidence.bound_s)
 
 
 async def _registration(org: str, row: dict[str, Any]) -> KnowledgeSource | None:
@@ -367,29 +403,60 @@ async def _registration(org: str, row: dict[str, Any]) -> KnowledgeSource | None
     return source
 
 
+@dataclass(frozen=True)
+class _Groups:
+    """The person's listed groups by (mirror, source id): those whose membership holds
+    one of their verified emails read within the source's bound, and read past it (or
+    judged with an over-cap row read past it); the sources whose over-cap row names
+    them, and those whose over-cap row names every reader."""
+
+    current: dict[Pair, frozenset[str]] = field(default_factory=dict)
+    stale: dict[Pair, frozenset[str]] = field(default_factory=dict)
+    capped: frozenset[Pair] = frozenset()
+    uncounted: frozenset[Pair] = frozenset()
+
+    def of(self, key: Pair) -> tuple[frozenset[str], frozenset[str]]:
+        return self.current.get(key, frozenset()), self.stale.get(key, frozenset())
+
+
 async def _groups(
     org: str,
     held: list[_Copy],
     lists: dict[Pair, AccessList],
     emails: frozenset[str],
+    evidence: dict[Pair, _Evidence],
     at: datetime,
-) -> dict[Pair, tuple[frozenset[str], frozenset[str]]]:
-    """Of each copy's listed groups, by (mirror, source id), those whose membership holds
-    one of `emails`: read within the bound, and read past it. A source assigned to a worker
-    subject reads no membership, so its groups admit nobody."""
-    wanted = sorted(
-        {(*c.key, group) for c in held if not c.assigned for group in lists[c.pair].groups}
-    )
+) -> _Groups:
+    """Of each copy's listed groups, those whose membership holds one of `emails`, read
+    within the source's bound and read past it, with each source's over-cap row read in
+    the same statement. A source whose evidence is not current, or whose memberships are
+    not read (`_Evidence.members`), trusts none."""
+    wanted = [
+        (*c.key, group)
+        for c in held
+        if evidence[c.key].bound_s is not None and evidence[c.key].members
+        for group in lists[c.pair].groups
+    ]
     if not wanted:
-        return {}
-    requested = set(wanted)
-    found: dict[Pair, tuple[set[str], set[str]]] = {}
-    for row in await store.group_members(org, wanted):
-        if source_access.member_evidence(row, requested, emails, at, keep_stale=True):
-            current, stale = found.setdefault((row["namespace"], row["source_id"]), (set(), set()))
-            within = fresh(row["read_at"], at, settings.knowledge_source_acl_stale_seconds)
-            (current if within else stale).add(row["group"])
-    return {key: (frozenset(c), frozenset(s)) for key, (c, s) in found.items()}
+        return _Groups()
+    asked = source_access.group_rows(wanted)
+
+    def bound(key: Pair) -> int:
+        return evidence[key].bound_s or 0
+
+    judged = group_cap.admission(
+        await store.group_members(org, asked, emails),
+        requested=asked,
+        bound_s=bound,
+        now=at,
+        keep_stale=True,
+    )
+    current: dict[Pair, frozenset[str]] = {}
+    stale: dict[Pair, frozenset[str]] = {}
+    for key, found in judged.groups.items():
+        current[key] = frozenset(g for g, read in found.items() if fresh(read, at, bound(key)))
+        stale[key] = frozenset(found) - current[key]
+    return _Groups(current, stale, judged.capped, judged.uncounted)
 
 
 async def _owner(org: str, access: AccessList, owners: dict[str, str]) -> str:

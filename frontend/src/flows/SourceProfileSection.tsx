@@ -1,10 +1,12 @@
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { inspectKnowledgeSource, previewSourceProfile, setSourceProfile } from "../api/knowledgeSources";
 import { Alert } from "../components/ui/Alert";
+import { described, fieldError } from "../components/ui/fieldError";
 import { SectionHeading } from "../components/ui/SectionHeading";
-import { ApiError, errorRequestId } from "../lib/errors";
+import { errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
@@ -19,8 +21,8 @@ import {
   type ProfileAnswer,
   type ProfilePreview,
   type ProfileRule,
+  profileRefusal,
   profileUnread,
-  refusalField,
   refusedRow,
   type SourceProfile,
   unservedKeyLine,
@@ -34,8 +36,14 @@ export const PROFILE_PREVIEWING = "Previewing up to 200 items…";
 export const PROFILE_UNSERVED = "This server does not run source profiles yet.";
 export const PROFILE_UNREAD = "This source's stored link profile could not be read.";
 
-/** The part of a source's inspect answer the section reads. */
-export type ProfileDetail = Pick<KnowledgeSourceDetail, "name" | "profile" | "degraded">;
+/** The part of a source's inspect answer the section reads; without its `kind` the section
+ *  shows only the rule keys every kind holds. */
+export type ProfileDetail = Pick<KnowledgeSourceDetail, "name" | "profile" | "degraded"> &
+  Partial<Pick<KnowledgeSourceDetail, "kind">>;
+
+/** The rule keys a source of `kind` holds (`ProfileRuleKind.kinds`). */
+const kindsFor = (kind: string | undefined) =>
+  PROFILE_RULE_KINDS.filter((k) => !k.kinds || (kind !== undefined && k.kinds.includes(kind)));
 
 const SWITCHES = [
   {
@@ -49,6 +57,18 @@ const SWITCHES = [
     help: "Links from an item to the people its fields name. Off by default.",
   },
 ] as const;
+
+const SCHEMES = "unresolvable_schemes";
+export const SCHEMES_HELP =
+  "One per line: a scheme as a link's address spells it (legacy, issue), or a site as https://host. Links to them are counted apart and never looked up.";
+
+/** The schemes the input's text holds: one a line, blank lines dropped. */
+const schemesOf = (text: string) =>
+  text
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+const schemesText = (profile: SourceProfile | undefined) => (profile?.unresolvable_schemes ?? []).join("\n");
 
 /** "Previewed 1 item", "Previewed 200 items". */
 export const previewedLine = (n: number) => `Previewed ${fmtInt(n)} ${n === 1 ? "item" : "items"}`;
@@ -299,11 +319,12 @@ function kindRow(field: string, kind: ProfileRuleKind): number | null {
 
 /** The refusal text under each list's rows, by list key and row. */
 function rowRefusals(error: unknown): Map<string, Map<number, string>> {
-  const field = refusalField(error);
-  const text = error instanceof ApiError ? error.serverMessage || humanizeError(error) : "";
   const out = new Map<string, Map<number, string>>();
+  const refusal = profileRefusal(error);
+  if (refusal === null) return out;
+  const text = refusal.message || humanizeError(error);
   for (const kind of PROFILE_RULE_KINDS) {
-    const row = kindRow(field, kind);
+    const row = kindRow(refusal.field, kind);
     if (row !== null) out.set(kind.key, new Map([[row, text]]));
   }
   return out;
@@ -322,6 +343,15 @@ const withRules = (draft: SourceProfile, kind: ProfileRuleKind, rules: ProfileRu
   [kind.key]: kind.single ? (rules[0] ?? null) : rules,
 });
 
+/** The field classes a facet rule's dialog offers: every class the deployment defines and
+ *  every class the stored or edited profile names, which a deployment may have stopped
+ *  defining; none (no picker) while the defined ones are not known. */
+function fieldClassChoices(defined: readonly string[] | null | undefined, ...profiles: SourceProfile[]) {
+  if (!defined) return undefined;
+  const named = profiles.flatMap((p) => (p.facets ?? []).map((r) => r.field_class));
+  return [...new Set([...defined, ...named.filter((c): c is string => typeof c === "string" && !!c)])];
+}
+
 /**
  * A source's link profile, for a namespace admin: the edge switches and a list per rule
  * key, edited as a copy of the stored profile the dialog's inspect answer holds. "Dry
@@ -335,6 +365,7 @@ export function SourceProfileSection({
   detail,
   extractorDefaults,
   onApplied,
+  fieldClasses,
 }: {
   org: string;
   namespace: string;
@@ -344,6 +375,9 @@ export function SourceProfileSection({
   extractorDefaults?: readonly ExtractorDefault[] | null;
   /** The server stored a change: what the source runs may differ. */
   onApplied?: () => void;
+  /** The field classes the deployment defines (`grants.list`'s `defined_field_classes`);
+   *  absent before that answer, and from an older server. */
+  fieldClasses?: readonly string[] | null;
 }) {
   const { name } = detail;
   const headingId = useId();
@@ -351,6 +385,8 @@ export function SourceProfileSection({
   const [read, setRead] = useState<ProfileDetail>(detail);
   const [readError, setReadError] = useState<unknown>(null);
   const [draft, setDraft] = useState<SourceProfile>(detail.profile ?? {});
+  // The schemes input's text as typed; the draft holds its lines.
+  const [schemes, setSchemes] = useState(schemesText(detail.profile));
   const [applies, setApplies] = useState(0);
   const [busy, setBusy] = useState<"dry" | "apply" | null>(null);
   const [previewed, setPreviewed] = useState<{ body: string; preview: ProfilePreview } | null>(null);
@@ -366,6 +402,7 @@ export function SourceProfileSection({
         if (!live()) return;
         setRead(fresh);
         setDraft(fresh.profile ?? {});
+        setSchemes(schemesText(fresh.profile));
         setReadError(null);
       } catch (e) {
         if (live()) setReadError(e);
@@ -422,8 +459,10 @@ export function SourceProfileSection({
       setBusy(null);
     }
   };
-  const field = refusalField(error);
+  const refusal = profileRefusal(error);
+  const field = refusal?.field ?? "";
   const requestId = errorRequestId(error);
+  const schemesRefused = field.startsWith(`profile.${SCHEMES}`) ? refusal?.message || humanizeError(error) : "";
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <SectionHeading id={headingId} label="Link profile" level={4} />
@@ -451,7 +490,7 @@ export function SourceProfileSection({
           </p>
         ),
       )}
-      {PROFILE_RULE_KINDS.map((kind) => {
+      {kindsFor(read.kind).map((kind) => {
         if (!(kind.key in loaded))
           return (
             <p key={kind.key} className="text-xs text-text-muted">
@@ -468,9 +507,31 @@ export function SourceProfileSection({
             refusals={refusals.get(kind.key)}
             disabled={busy !== null}
             presets={kind.presets?.(rules, extractorDefaults ?? undefined)}
+            fieldClasses={kind.key === "facets" ? fieldClassChoices(fieldClasses, loaded, draft) : undefined}
           />
         );
       })}
+      {SCHEMES in loaded ? (
+        <div>
+          <TextAreaField
+            id={`${headingId}-schemes`}
+            label="Unresolvable schemes"
+            rows={3}
+            value={schemes}
+            disabled={busy !== null}
+            onChange={(v) => {
+              setSchemes(v);
+              edit({ ...draft, [SCHEMES]: schemesOf(v) });
+            }}
+            {...described(`${headingId}-schemes-help`, fieldError(`${headingId}-schemes-error`, schemesRefused))}
+          />
+          <p id={`${headingId}-schemes-help`} className="mt-1 text-xs text-text-muted">
+            {SCHEMES_HELP}
+          </p>
+        </div>
+      ) : (
+        <p className="text-xs text-text-muted">{unservedKeyLine(SCHEMES)}</p>
+      )}
       {error !== null && (
         <div role="alert" className="space-y-1">
           <Alert state="danger" text={errorText(error)} />

@@ -122,7 +122,7 @@ else
   window_files "$WORK" "$BASE" "$HEAD_SHA"
   # a window that adds a translation unit or edits the build changes what the
   # compile database must list
-  git_paths diff --name-only -z --no-renames --diff-filter=A --end-of-options "$BASE" "$HEAD_SHA" \
+  git_paths diff --no-ext-diff --no-textconv --name-only -z --no-renames --diff-filter=A --end-of-options "$BASE" "$HEAD_SHA" \
     >"$WORK/added.txt"
   if grep -qzE '\.(cpp|cc|cxx)$' "$WORK/added.txt" \
     || grep -qzE '(^|/)CMakeLists\.txt$|\.cmake$' "$WORK/changed.txt" "$WORK/deleted.txt"; then

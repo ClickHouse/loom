@@ -7,7 +7,8 @@ request lists its fields in, a value matched in a spelling no item stores, a ran
 text field or a field of two types, an unknown field matched against nothing instead of
 refused, a refusal that lists every declared field, a failed read of the declared fields
 that answers a search unfiltered, a source list whose unread fields read as none
-declared, and a wire bound past which a request is still read."""
+declared, a default field of a source's kind read as undeclared, and a wire bound past
+which a request is still read."""
 
 from __future__ import annotations
 
@@ -82,6 +83,13 @@ def test_a_value_set_is_one_key_range_read_of_the_live_facet_rows() -> None:
             ["value_version <= {fct0_hi:Array(UInt32)}"],
             {"fct0_hi": [26, 10]},
         ),
+        (
+            FacetPredicate(
+                "release", column="value_version", types=("version",), hi=(26, 10), hi_strict=True
+            ),
+            ["value_version < {fct0_hi:Array(UInt32)}"],
+            {"fct0_hi": [26, 10]},
+        ),
     ],
 )
 def test_a_range_compares_its_typed_column_within_its_type(
@@ -93,6 +101,33 @@ def test_a_range_compares_its_typed_column_within_its_type(
         assert t in term
     assert "value IN" not in term
     assert params == {"fct0_f": pred.field, "fct0_t": list(pred.types), **bound}
+
+
+def test_a_negated_condition_keeps_the_items_holding_no_match() -> None:
+    (term,), _ = facet_sql([FacetPredicate("component", values=("A",), negate=True)])
+    assert term.startswith("(namespace, source_uri) NOT IN (SELECT")
+
+
+def test_a_condition_with_no_value_keeps_the_items_holding_any_value() -> None:
+    (held,), params = facet_sql([FacetPredicate("ttr")])
+    (missing,), _ = facet_sql([FacetPredicate("ttr", negate=True)])
+    assert held.startswith("(namespace, source_uri) IN (") and "value" not in held
+    assert held.endswith("field = {fct0_f:String} AND removed = 0)")
+    assert missing.startswith("(namespace, source_uri) NOT IN (")
+    assert params == {"fct0_f": "ttr"}
+
+
+def test_a_condition_with_types_reads_only_the_values_of_those_types() -> None:
+    (held,), params = facet_sql([FacetPredicate("ttr", types=("duration",))])
+    assert held.endswith(
+        "field = {fct0_f:String} AND removed = 0 AND toString(value_type) IN {fct0_t:Array(String)})"
+    )
+    assert params == {"fct0_f": "ttr", "fct0_t": ["duration"]}
+    (one_of,), params = facet_sql([FacetPredicate("component", values=("A",), types=("keyword",))])
+    assert one_of.endswith(
+        "toString(value_type) IN {fct0_t:Array(String)} AND value IN {fct0_v:Array(String)})"
+    )
+    assert params == {"fct0_f": "component", "fct0_t": ["keyword"], "fct0_v": ["A"]}
 
 
 def test_parameter_names_do_not_move_with_the_order_fields_are_listed_in() -> None:
@@ -225,8 +260,8 @@ async def test_resolve_reads_the_declared_fields_once_and_serves_values_at_the_c
 ) -> None:
     reads: list[list[tuple[str, str, str]]] = []
 
-    async def live(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
-        return {("eng", "tickets"): "sid-1"}
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        return {} if kinds else {("eng", "tickets"): "sid-1"}
 
     async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
         reads.append(list(sources))
@@ -260,8 +295,8 @@ async def test_a_source_filter_reads_the_declared_fields_of_its_sources_alone(
     reads: list[list[tuple[str, str, str]]] = []
     points = {"tickets": "number", "notes": "keyword"}
 
-    async def live(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
-        return {("eng", "tickets"): "sid-1", ("eng", "notes"): "sid-2"}
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        return {} if kinds else {("eng", "tickets"): "sid-1", ("eng", "notes"): "sid-2"}
 
     async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
         reads.append(sorted(sources))
@@ -332,13 +367,13 @@ async def test_a_failed_read_of_the_declared_fields_refuses_the_search(
     never answers it unfiltered: fails when either is caught and read as no field
     declared, which drops the filter unsaid."""
 
-    async def live(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
-        return {("eng", "tickets"): "sid-1"}
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        return {} if kinds else {("eng", "tickets"): "sid-1"}
 
     async def down(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
         raise BackendUnavailableError("down")
 
-    async def over(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
+    async def over(org: str, namespaces: Any, **_: Any) -> dict[tuple[str, str], str]:
         raise coverage_sources.SourcesOverBound()
 
     monkeypatch.setattr(coverage_sources, "live_sources", live)
@@ -377,6 +412,85 @@ async def test_the_declared_fields_carry_the_values_their_enum_rules_list() -> N
     ) in st.sql
 
 
+async def test_a_source_declares_the_default_fields_of_its_kind_its_own_rules_leave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`repos` and `forks` are github sources, whose kind ships default facet rules;
+    `forks` fills `state` with an enum rule of its own, and `tickets` is of a kind that
+    ships none. Fails when a filter or a count over a default field refuses as unknown,
+    when a default is declared over a field a source's own rule fills, or when the rules
+    of a source of another kind are read for it."""
+    sources = {("eng", "repos"): "sid-r", ("eng", "forks"): "sid-f", ("eng", "tickets"): "sid-t"}
+    kind_of = {"repos": "github", "forks": "github", "tickets": "tracker"}
+    read: list[list[tuple[str, str, str]]] = []
+
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        return {k: sid for k, sid in sources.items() if not kinds or kind_of[k[1]] in kinds}
+
+    async def declared(org: str, srcs: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
+        forks = any(name == "forks" for _, name, _ in srcs)
+        return (
+            {"state": DeclaredField(frozenset({"enum"}), frozenset({"Open"}))} if forks else {}
+        ), False
+
+    async def rule_keys(org: str, srcs: Any, **_: Any) -> dict[Any, Any]:
+        read.append(sorted(srcs))
+        return {("eng", "forks", "sid-f"): (frozenset({"my_state"}), frozenset({"state"}))}
+
+    monkeypatch.setattr(coverage_sources, "live_sources", live)
+    monkeypatch.setattr(source_rules, "declared_facets", declared)
+    monkeypatch.setattr(source_rules, "facet_rule_keys", rule_keys)
+    found = await facet_reads.declared("acme", ["eng"])
+    assert {field: d.types for field, d in found.items()} == {
+        "state": {"enum", "keyword"},
+        "merged_at": {"datetime"},
+        "base_ref": {"keyword"},
+        "head_ref": {"keyword"},
+        "merge_commit": {"keyword"},
+    }
+    assert read == [[("eng", "forks", "sid-f"), ("eng", "repos", "sid-r")]]
+    ask = await facet_reads.resolve(
+        "acme", ["eng"], {"base_ref": "main"}, ["state", "merged_at", "base_ref"], None
+    )
+    assert ask.filters == (FacetPredicate("base_ref", values=("main",)),)
+    assert ask.count_fields == ("state", "merged_at", "base_ref")
+    # The source's own rule states `state`; the defaults it leaves are declared as theirs.
+    forks = await facet_reads.declared("acme", ["eng"], sources={("eng", "forks")})
+    assert (forks["state"].types, forks["merged_at"].types) == (
+        frozenset({"enum"}),
+        frozenset({"datetime"}),
+    )
+    # A source of a kind that ships no defaults declares none and reads no rule for them.
+    assert await facet_reads.declared("acme", ["eng"], sources={("eng", "tickets")}) == {}
+    assert len(read) == 3
+
+
+async def test_the_facet_rule_keys_of_each_source_are_read_from_their_rows() -> None:
+    ch = RecordingCH().on(
+        "FROM loom.knowledge_source_rules",
+        [
+            {
+                "namespace": "eng",
+                "source_name": "repos",
+                "source_id": "sid-r",
+                "rule_ids": ["p_facet_my_state", "p_facet_later"],
+                "fields": ["state", ""],
+            }
+        ],
+    )
+    found = await source_rules.facet_rule_keys(
+        "acme",
+        [("eng", "repos", "sid-r"), ("eng", "forks", "sid-f")],
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert found == {
+        ("eng", "repos", "sid-r"): (frozenset({"my_state", "later"}), frozenset({"state"}))
+    }
+    (st,) = ch.statements("FROM loom.knowledge_source_rules")
+    assert "GROUP BY namespace, source_name, source_id" in st.sql
+    assert (st.params["kind"], st.params["limit"]) == ("facet", 2)
+
+
 async def test_the_source_list_names_the_declared_fields_and_null_when_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -397,6 +511,52 @@ async def test_the_source_list_names_the_declared_fields_and_null_when_unread(
     degradations.begin()
     assert await sources._facet_fields("acme", "eng") is None
     assert "knowledge.source.list: facets_unread (ConnectionError)" in degradations.current()
+
+
+async def test_a_search_that_selects_nothing_resolves_its_facets_without_the_declared_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search whose source filter selects no item reads no declared field: it keeps no
+    condition, and each asked field, named once, counts empty in a value list of its own,
+    with the field bound and the value ceiling still applied. Fails when such a search
+    reads the facet rules, refuses a field as undeclared, or its empty counts share one
+    list."""
+    from server.knowledge.app import knowledge_search, search
+    from server.knowledge.app.knowledge_search import SearchScope
+    from server.knowledge.app.source_filter import SourceSelection
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a search that reads nothing reads no declared field")
+
+    monkeypatch.setattr(coverage_sources, "live_sources", unread)
+    monkeypatch.setattr(settings, "knowledge_facet_count_max_values", 20)
+    sent = KnowledgeSearchInput(
+        org="acme",
+        namespace="eng",
+        query="",
+        kinds=["tracker"],
+        facets={"nope": "x"},
+        facet_counts=["component", "points", "component"],
+        facet_values=500,
+    )
+    await knowledge_search.compile_facets(sent, scope=SearchScope((), (), SourceSelection.of([])))
+    ask = sent._facets
+    assert ask is not None
+    assert (ask.filters, ask.count_fields, ask.count_values) == ((), ("component", "points"), 20)
+    assert [a.field for a in ask.applied] == ["facet_values"]
+    nothing = search.HybridSearchQuery(
+        org="acme", namespaces=(), embedding_model="m", query_vec=[], top_k=1
+    )
+    counts = (await facet_reads.counts(nothing, ask, None)).counts
+    assert set(counts) == {"component", "points"}
+    assert all((c.values, c.other_count, c.missing) == ([], 0, 0) for c in counts.values())
+    assert counts["component"].values is not counts["points"].values
+    monkeypatch.setattr(settings, "knowledge_facet_count_max_fields", 1)
+    with pytest.raises(ValidationError) as limited:
+        await facet_reads.resolve(
+            "acme", [], None, ["component", "points"], None, selects_nothing=True
+        )
+    assert limited.value.extra["reason"] == "limit_exceeded"
 
 
 def test_the_wire_refuses_a_range_without_a_bound_and_stops_at_too_many_fields() -> None:

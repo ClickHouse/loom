@@ -234,6 +234,7 @@ READER_CALLS: dict[str, Call] = {
     "issue_text": ((7,), {}),
     "item_counts": ((), {}),
     "items_by_number": (([7],), {}),
+    "items_by_ref": (([f"{REPO}#7"],), {}),
     "link_issues": ((), {"since": T0}),
     "link_pr_candidates": (
         (),

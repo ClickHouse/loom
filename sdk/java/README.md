@@ -253,6 +253,15 @@ neither, both follow the HTTP status, as [the errors reference](../../docs/refer
 describes. A call that got no answer (connection refused, timeout) has `status()` 0 and
 is a retryable `dependency` error.
 
+A save sent with `private` true, through `set` or as `memory.set` or `memory.pin` through
+`call`, throws `LoomException` with code `PRIVATE_NOT_KEPT` when the answer does not say
+`private: true`. A server that keeps no
+[private notes](../../docs/features/namespaces-and-sharing.md#private-notes), such as an
+older build during a rolling upgrade, stored the text for everyone who reads the
+namespace. The message names the namespace and the key, and `detail()` is the answer. The
+client deletes nothing: delete the memory there or tell the person. The error is not
+retryable, and a `dry_run` is not checked.
+
 `.timeout(Duration)` (30 s by default) bounds one call from the request sent to the last
 byte of the answer. A call past it throws `LoomException` with code `TIMEOUT`, whether
 the answer had not begun or its body had not arrived whole, and its read is cancelled,

@@ -991,6 +991,11 @@ _WORKERS: tuple[_Worker, ...] = (
         # the pass stops starting pages at four fifths of it
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
+    # Records whether each source-asserted link's target resolves: the links written since
+    # its last visit of a namespace, a backfill on the first, and the unresolved rows again
+    # once they age; a link to a scheme its source declares unresolvable is never looked up.
+    # Idle until every replica runs the check table's migration.
+    _Worker("link_target_check", "server.knowledge.workers.link_target_check", None, 300),
     # Asks Zoom about the stored transcripts of a recording source whose store check runs
     # or which follows the store; spends the store's quota for an org. A pass that left
     # checking to do is followed by the next one after the behind interval.
@@ -1546,11 +1551,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "security_canary": _picks("server.insights.app.security_canary.takes_org"),
     "knowledge_ingest": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.ingest.run_pass",
+        ("server.knowledge.app.ingest_jobs.offered", "server.knowledge.workers.ingest.run_pass"),
     ),
     "knowledge_transcribe": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.transcribe._fill",
+        "server.knowledge.app.ingest_jobs.offered",
     ),
     "projection_repair": _picks(
         (
@@ -1739,6 +1744,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
+    # the pick read takes `refused`; each namespace is checked with org_registry.takes_work
+    "link_target_check": _picks("server.knowledge.app.link_checks.run_pass"),
     # spends an org's store quota: the pick read takes `refused`, each source's slice is
     # checked with org_registry.takes_work
     "knowledge_store_check": _picks(
@@ -1858,12 +1865,18 @@ NOT_PICKS: dict[str, str] = {
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
+    "server.knowledge.store.pg_jobs._FILL_ROUTE": (
+        "fills the route format by key for a job `pg_jobs.due` read"
+    ),
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
     "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
     "server.memory.store.pg_extraction_jobs._DROPPABLE": "fails requests waiting too long",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
+    "server.memory.store.run_reads_pg.sweep_expired": (
+        "deletes runs' read records past their expiry"
+    ),
     "server.memory.store.summary_sources._OPEN_DELIVERY": (
         "deletes a namespace's digest deliveries past their lease as a send opens its own"
     ),
@@ -1995,6 +2008,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.identity.store.pg_invites.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
+    "server.memory.store.run_reads_pg.sweep_expired": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
     "server.knowledge.store.pg_conversation_states.delete_older": (
         "(b) each row's lock, and the round's version bound spares a head written since"
     ),
@@ -2035,6 +2051,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "(a) an erasure's step, a request's too",
     "server.core.jobs._ERASE_FINISHED_USER": "(a) an erasure's step, a request's too",
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
+    "server.knowledge.store.pg_jobs._FILL_ROUTE": (
+        "(b) the row lock skips a concurrent writer and the update fills only an empty route format"
+    ),
     "server.memory.store.pg_extraction_jobs._DROPPABLE": (
         "(b) a SKIP LOCKED pick of waiting jobs, each failed with its token raised: an "
         "overlapping pass finds it failed"

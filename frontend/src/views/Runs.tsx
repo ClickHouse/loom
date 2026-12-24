@@ -117,7 +117,7 @@ export const RUNS_FIELDS = [
  *
  * History has one row per run: what the agent set out to do, how it ended, which
  * memories it USED (its own report), what it wrote (the memories under its run_id,
- * as its close counted them), and — in the replay — what it recalled, observed and cost,
+ * as its close counted them), and — in the replay — what it was served, observed and cost,
  * which run.get derives at read time with what the run wrote so far.
  *
  * run.list pages, sorts and searches on the server: the page asks for one page (offset,
@@ -131,7 +131,7 @@ export const RUNS_FIELDS = [
  * grouping of the runs that shared one connection (1 session → N runs).
  * "Group by session" puts the page's runs under a heading per session. Runs loom
  * only inferred from a connection that did no memory work (implicit MCP
- * runs, idle-closed, nothing recalled or written) are "connection-only": hidden by
+ * runs, idle-closed, nothing served or written) are "connection-only": hidden by
  * default so empty shells don't masquerade as real agent work, revealable with one
  * toggle.
  *
@@ -317,7 +317,7 @@ export const EMPTY_WHY = {
 /** Where a run's recalled keys come from: a record apart from the reads What this run read
  *  lists, so the two can differ. */
 const RECALLED_KEYS =
-  "The keys the searches in the recall history returned under this run, and those the agent listed as recalled when it completed it.";
+  "The keys the searches in the recall history returned under this run, and those the agent listed as served when it completed it.";
 
 /** The budget run.begin set and the time used against it, e.g. "$1.00 · 30m 0s · 42s
  * elapsed"; "—" when it set none. Read off run.get: run.list rows are projected and do
@@ -437,7 +437,7 @@ const FIGURES_HEADING_ID = "run-figures-heading";
 
 const ABOUT = "One row per agent execution: the goal, how it ended, the memories it used and what it wrote.";
 const ABOUT_MORE =
-  "Open a run to replay what it recalled, observed and cost. A session is one connection's worth of runs: group by it to see a whole working sitting.";
+  "Open a run to replay what it was served, what it observed and what it cost. A session is one connection's worth of runs: group by it to see a whole working sitting.";
 
 // The most runs a server that does not page answers (its run.list cap).
 const LOCAL_LIMIT = 200;

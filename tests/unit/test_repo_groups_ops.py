@@ -7,7 +7,6 @@ import pytest
 
 from server.code.api.models_repo_groups import CodeRepoGroupDeleteInput, CodeRepoGroupSetInput
 from server.code.app.repo_groups import group_audit_namespace, group_audit_subject
-from server.observability.audit import digest
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -42,7 +41,7 @@ def _set_response(**over: object) -> dict:
     return {"group": group, "created": True, "added": ["orders", "billing"], "removed": []} | over
 
 
-def test_a_set_audit_row_names_the_group_and_digests_the_description() -> None:
+def test_a_set_audit_row_names_the_group_and_keeps_the_descriptions_length() -> None:
     inp = CodeRepoGroupSetInput(
         org="acme", repo_group="checkout", members=["orders", "billing"], description="pay path"
     )
@@ -56,7 +55,7 @@ def test_a_set_audit_row_names_the_group_and_digests_the_description() -> None:
         "created": True,
         "deleted": False,
         "version": 42,
-        "description": digest("pay path"),
+        "description": {"chars": len("pay path")},
     }
     assert "pay path" not in str(row)
     # Filed under no member, so only a caller that reads the org whole reads it.

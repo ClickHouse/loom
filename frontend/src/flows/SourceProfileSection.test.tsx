@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { post } from "../api";
 import { ApiError } from "../lib/errors";
 import { ROLLOUT_LINE } from "../lib/errorWords";
+import type { SourceCaller } from "../lib/knowledgeSources";
 import type { ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 import { axeViolations } from "../test/axe";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
@@ -11,8 +12,10 @@ import {
   PROFILE_UNREAD,
   PROFILE_UNSERVED,
   type ProfileDetail,
+  SCHEMES_HELP,
   SourceProfileSection,
 } from "./SourceProfileSection";
+import { sectionShown } from "./sourceDetail/sections";
 
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post: vi.fn() }));
 
@@ -103,6 +106,9 @@ const open = async (profile: SourceProfile = STORED, defaults?: typeof DEFAULTS)
 const dryRun = () => screen.getByRole("button", { name: "Dry run" });
 const apply = () => screen.getByRole("button", { name: "Apply" });
 const personEdges = () => screen.getByRole("switch", { name: "Write person edges" });
+const schemesInput = () => screen.getByRole("textbox", { name: "Unresolvable schemes" });
+/** A profile as a server that runs unresolvable schemes answers it. */
+const DECLARING: SourceProfile = { ...STORED, unresolvable_schemes: ["legacy"] };
 
 const refusal = (status: number, code: string, message: string, detail: Record<string, unknown> = {}) =>
   new ApiError({ status, code, message, requestId: "req-7", detail: { code, message, ...detail } });
@@ -549,6 +555,54 @@ describe("SourceProfileSection", () => {
     expect(apply()).toBeEnabled();
   });
 
+  it("holds backport rules for a github source alone, sends only them and shows a refusal under its row", async () => {
+    const template = {
+      name: "release-backport",
+      head_branch: "backport/[^/]+/(?P<n>[0-9]+)",
+      labels: [],
+      reference: "head_branch",
+    };
+    const text = "profile.backports[0].head_branch: holds no group named n for the original's number";
+    const shape = "String should match pattern '^[a-z][a-z0-9_-]{0,47}$'";
+    const calls = server(
+      undefined,
+      { name: "tickets", preview: PREVIEW },
+      refusal(422, "VALIDATION_FAILED", text, { field: "profile.backports[0].head_branch" }),
+      refusal(422, "VALIDATION_FAILED", "Input validation failed", {
+        errors: [{ type: "string_pattern_mismatch", loc: ["profile", "backports", 0, "name"], msg: shape }],
+      }),
+    );
+    render(section({ name: "tickets", kind: "github", profile: { ...STORED, backports: [] } }));
+    const list = await screen.findByRole("region", { name: "Backport rules" });
+    await userEvent.click(within(list).getByRole("button", { name: "Add rule to Backport rules" }));
+    const field = await screen.findByRole("textbox", { name: "Rule JSON" });
+    expect(JSON.parse((field as HTMLTextAreaElement).value)).toEqual(template);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const [row] = within(list).getAllByRole("listitem");
+    expect(row).toHaveTextContent("release-backport");
+    expect(row).toHaveTextContent(`head branch ${template.head_branch}; number from head_branch`);
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({ backports: [template] });
+    await userEvent.click(apply());
+    await screen.findByRole("alert");
+    expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent(text);
+    // A refusal of the input model shows its message under the row its `loc` names.
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent(shape));
+    expect(screen.getByRole("alert")).toHaveTextContent("field profile.backports[0].name");
+    cleanup();
+    // Another kind's source shows no list and no line for the key, and a github source on
+    // a server that does not run it reads it as an unserved key.
+    render(section({ name: "tickets", kind: "linear", profile: { ...STORED, backports: [] } }));
+    await screen.findByRole("heading", { name: "Link profile" });
+    expect(screen.queryByRole("region", { name: "Backport rules" })).not.toBeInTheDocument();
+    expect(screen.queryByText("This server does not run profile.backports yet")).not.toBeInTheDocument();
+    cleanup();
+    render(section({ name: "tickets", kind: "github", profile: STORED }));
+    expect(await screen.findByText("This server does not run profile.backports yet")).toBeInTheDocument();
+  });
+
   it("lists each item's facet values and its facet drops apart from the link drops", async () => {
     const faceted: ProfilePreview = {
       ...PREVIEW,
@@ -712,5 +766,58 @@ describe("SourceProfileSection", () => {
     } finally {
       window.innerWidth = width;
     }
+  });
+
+  it("lists the profile's unresolvable schemes and sends only them on Dry run and Apply", async () => {
+    const answer = { profile_version: 3, digest: "d", changed: true };
+    const calls = server(
+      { ...DECLARING, unresolvable_schemes: ["https://docs.example.com", "legacy"] },
+      { name: "tickets", preview: PREVIEW },
+      { name: "tickets", profile: answer },
+    );
+    await open(DECLARING);
+    const input = schemesInput();
+    expect(input).toHaveValue("legacy");
+    expect(input).toHaveAccessibleDescription(SCHEMES_HELP);
+    fireEvent.change(input, { target: { value: "legacy\n https://docs.example.com \n\n" } });
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    await userEvent.click(apply());
+    expect(await screen.findByText("Applied: profile version 3.")).toBeInTheDocument();
+    const scope = { org: "acme", namespace: "eng", name: "tickets" };
+    const sent = { unresolvable_schemes: ["legacy", "https://docs.example.com"] };
+    expect(updates(calls)).toEqual([
+      { ...scope, profile: sent, dry_run: true },
+      { ...scope, profile: sent },
+    ]);
+    // the profile read after the apply fills the input, sorted as the server stored it
+    await waitFor(() => expect(schemesInput()).toHaveValue("https://docs.example.com\nlegacy"));
+  });
+
+  it("shows a refused scheme under the input", async () => {
+    const text = "profile.unresolvable_schemes[1]: 'https' is not a scheme or https://<host>.";
+    server(
+      DECLARING,
+      refusal(422, "VALIDATION_FAILED", text, { reason: "bad_scheme", field: "profile.unresolvable_schemes[1]" }),
+    );
+    await open(DECLARING);
+    fireEvent.change(schemesInput(), { target: { value: "legacy\nhttps" } });
+    await userEvent.click(dryRun());
+    await screen.findByRole("alert");
+    expect(schemesInput()).toHaveAttribute("aria-invalid", "true");
+    expect(schemesInput()).toHaveAccessibleDescription(`${SCHEMES_HELP} ${text}`);
+  });
+
+  it("names the schemes as unserved by a server that does not run them", async () => {
+    await open(STORED);
+    expect(screen.queryByRole("textbox", { name: "Unresolvable schemes" })).not.toBeInTheDocument();
+    expect(screen.getByText("This server does not run profile.unresolvable_schemes yet")).toBeInTheDocument();
+  });
+
+  it("is drawn for the place's administrator alone", () => {
+    const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+    expect(sectionShown("content", reader)).toBe(false);
+    expect(sectionShown("content", { ...reader, writer: true })).toBe(false);
+    expect(sectionShown("content", { ...reader, admin: true, writer: true })).toBe(true);
   });
 });

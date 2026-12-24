@@ -9,8 +9,8 @@ import { MemoryInspector } from "./MemoryInspector";
 import { RevisionCompare, versionInstant } from "./RevisionCompare";
 
 // Two versions ticked in History are compared: each is read by its version with
-// memory.get, each header names who wrote it, when, its source and the period it stood
-// for, and the two texts are shown as a difference.
+// memory.get, each header names the writer it stores, when, its source and the period it
+// stood for, and the two texts are shown as a difference.
 
 const V1 = "1893400000000000000";
 const V2 = "1893488400000123456";
@@ -280,6 +280,27 @@ describe("MemoryInspector compares two versions", () => {
     expect(within(compare).getByTestId("revision-compare-marker")).toHaveTextContent("This version was redacted");
     expect(compare).toHaveTextContent("ship on thursday");
     expect(compare).not.toHaveTextContent("ship on monday");
+  });
+
+  it("a delete's header names no writer", async () => {
+    // A delete stores the writer of the version it removed (`human:ana` here), not who
+    // deleted it: shown in the delete's header, the name would read as who deleted.
+    const rows = HISTORY.map((h) =>
+      h.version_text === V2 ? { ...h, value: null, actor: "human:ana", tombstoned_at: "2029-12-31T10:00:00Z" } : h,
+    );
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.version === V2
+        ? { ...LIVE, found: false, value: null, verdict: "no_recorded_assertion", actor: "human:ana" }
+        : at(opts?.version),
+    );
+    render(<RevisionCompare identity={identity} memoryKey="k" versions={[V1, V2]} rows={rows} labelOf={() => null} />);
+    const compare = await screen.findByTestId("revision-compare");
+    const [before, after] = within(compare)
+      .getAllByTestId("revision-compare-header")
+      .map((el) => el.textContent ?? "");
+    expect(before.startsWith(`${written(V1)} · human:ana`)).toBe(true);
+    expect(after).toBe(`${written(V2)} · derived run:42 · held ${written(V2)} to ${written(V3)}`);
+    expect(within(compare).getByTestId("revision-compare-marker")).toHaveTextContent("This version is a delete");
   });
 
   it("says so when a version cannot be read", async () => {

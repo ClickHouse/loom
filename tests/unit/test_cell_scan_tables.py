@@ -30,6 +30,7 @@ _DATA_TABLES = frozenset(
         "loom.item_link_ends",
         "loom.item_links",
         "loom.link_audit_labels",
+        "loom.link_target_checks",
         "loom.memory_refusals",
         "loom.blob_uploads",
         "loom.governance_outbox",

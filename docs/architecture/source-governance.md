@@ -496,12 +496,14 @@ runs the revocation leg first, starting no entry past a quarter of the pass
 ([revocation of a rolling source](#revocation-of-a-rolling-source)), then the sources leg,
 then the rolling leg ([rolling sources](#rolling-sources)), then the release leg (what
 released legal holds let go), then the catalogue leg ([card tags](#card-tags)), then the
-opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), and last the advice leg
+opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), then the floor leg, which
+counts the current extractor versions below the precision floor
+([extractor audits](links.md#extractor-audits)), and last the advice leg
 ([mode advice](source-contract.md#mode-advice)), which starts no namespace in the pass's
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
-the pass and the release leg still runs; a failed catalogue, opt-out or advice leg is
-noted and the other legs' counts stand. A pass whose only failures are the advice leg's
+the pass and the release leg still runs; a failed catalogue, opt-out, floor or advice leg
+is noted and the other legs' counts stand. A pass whose only failures are the advice leg's
 waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
 advice failed is due again a day later. Five deployment-wide reads (the active sources,
 the governance rows, the controls that can delete, the sources with an active exclusion
@@ -1262,10 +1264,24 @@ the purge deletes every version. A copy a privacy record already covers is left 
 logged error and never falls back to a restorable retirement; without one (a removal
 that kept its documents), they retire restorably. A worker pass removes inside its
 time budget and its document bound, which each removed copy lowers. The audit row names
-the reason, the requester sent (a principal, or an email address as its org-salted person
-hash, `requester_person_sha256`, the form an erasure's audit row gives a person; none
-when the caller is the requester, whom the row names as its actor), what is left and the
-change id; the change row holds the requester in full.
+the reason, the requester sent (a principal, or an email address as `{"hmac"}`: a hash
+keyed by the root secret and bound to the org and namespace, `removal_audit.requester_hmac`;
+none when the caller is the requester, whom the row names as its actor), what is left and
+the change id; the change row holds the requester in full. The rows of
+`knowledge.source.exclude` and `knowledge.source.set_rules` name a requester the same way,
+and the ledger rows of a removal, an exclusion and a rule change keep none of it.
+
+The keyed hash is the hex HMAC-SHA-256 of
+`json.dumps([org, namespace, address], separators=(",", ":"), ensure_ascii=False)`
+encoded as UTF-8, the address case-folded as the requester is stored, under a key that is
+the HMAC-SHA-256 of the label `removal-requester-audit` under the root secret
+(`LOOM_JWT_SECRET`; `server.observability.audit.keyed`). Without the secret, a reader of
+the rows confirms a guessed address only by making the server hash it in that namespace:
+whoever may change a source's exclusion list there, by an exclusion that changes nothing,
+or a namespace admin, by a `knowledge.source.set_rules` dry run, and each call writes a
+row naming its caller. The same address gives another value in another namespace, so one
+requester's rows in two namespaces do not match, and rows written before and after a
+rotation of the root secret no longer match.
 
 ## Revocation of a rolling source
 

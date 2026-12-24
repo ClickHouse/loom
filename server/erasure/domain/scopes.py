@@ -106,6 +106,15 @@ MIRROR_VERSIONS_MIGRATION = 371
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 SCOPE_VERSIONS_MIGRATION = 380
 
+# The migration whose build lists and selects the person's turns that carry no label, and
+# a participant entry of theirs with no name and no turn, under `(unnamed)`
+# (`speaker_match.UNNAMED`). A confirmation whose preview record selects that label waits
+# until every live replica runs it, in place of SCOPE_VERSIONS_MIGRATION, which it implies:
+# an older build's saga selects no such turn or entry, so it would leave them and its
+# census would not count them.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
+UNNAMED_LABEL_MIGRATION = 392
+
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
@@ -282,9 +291,9 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     may (a caller narrows those by writer); an unreadable list or unknown scope does too.
     A session scope never does: it deletes one session's raw turns, which only memory
     intake waits for (`may_cover_intake`). Nor does a speaker scope: it touches only
-    discussion documents and extractor decisions, whose readers ask
-    `may_cover_documents`; answering True would stop every memory feature of its
-    namespaces while it runs."""
+    discussion documents, extractor decisions and the person's entity rows and mention
+    links, whose readers ask `may_cover_documents` and `may_cover_links`; answering True
+    would stop every memory feature of its namespaces while it runs."""
     if scope_type in ("session", "speaker"):
         return False
     return names_namespace(scope_type, scope_value, namespace) is not False
@@ -299,6 +308,19 @@ def may_cover_documents(scope_type: str, scope_value: str, namespace: str) -> bo
         return may_cover(scope_type, scope_value, namespace)
     try:
         return speaker_fence_of(scope_value).covers(namespace)
+    except ValueError:
+        return True
+
+
+def may_cover_links(scope_type: str, scope_value: str, namespace: str) -> bool:
+    """Whether an erasure of this scope may reach the mention links of `namespace` and
+    their target checks: a speaker scope those its entity step reaches
+    (`SpeakerFence.reaches_entities`; every namespace when its value cannot be read), any
+    other scope as `may_cover`. What the link target check pass asks."""
+    if scope_type != "speaker":
+        return may_cover(scope_type, scope_value, namespace)
+    try:
+        return speaker_fence_of(scope_value).reaches_entities(namespace)
     except ValueError:
         return True
 
@@ -781,6 +803,21 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class IdentifiedHashes:
+    """The hashes of the upstream ids a speaker preview found by the person's stored
+    identity, as its record holds them: each chat member id's `slack_id` hash and each
+    other upstream id's `uid` hash (`<kind>:<id>`). A confirmation adds them to the
+    request's, so its stored scope matches those participants whatever the request
+    names."""
+
+    slack_ids: frozenset[str] = frozenset()
+    uids: frozenset[str] = frozenset()
+
+
+_NONE_IDENTIFIED = IdentifiedHashes()
+
+
 def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
     """A request's identifiers as its stored form holds them: each kind's `person_hash`
     values, sorted and distinct."""
@@ -800,13 +837,18 @@ def hash_speaker_scope(
     narrowed: Mapping[str, Mapping[str, Sequence[str]]],
     decisions_reach: DecisionReach,
     report: tuple[str, str] = ("", ""),
+    identified: IdentifiedHashes = _NONE_IDENTIFIED,
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
-    `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
-    Sorted keys, compact: the text the ledger and every fence reader hold. The upstream
-    ids and the mirror choices are stored only when there are any, `mirror_versions` only
-    when a mirror is included, and `scope_versions` always."""
+    `person_hash`, the title token hashes added; `narrowed` holds name hashes already, and
+    `identified` the hashes of the upstream ids the preview found by the person's stored
+    identity, each added to the request's of its kind. Sorted keys, compact: the text the
+    ledger and every fence reader hold. The upstream ids and the mirror choices are stored
+    only when there are any, `mirror_versions` only when a mirror is included, and
+    `scope_versions` always."""
     identifiers = hashed_identifiers(org, scope)
+    for kind, found in (("slack_user_ids", identified.slack_ids), (_UPSTREAM_IDS, identified.uids)):
+        identifiers[kind] = sorted({*identifiers[kind], *found})
     if not identifiers[_UPSTREAM_IDS]:
         del identifiers[_UPSTREAM_IDS]
     stored: dict[str, Any] = {
@@ -891,6 +933,12 @@ class SpeakerFence:
         """Whether the saga rewrites documents of `namespace`, or purges its decisions in
         a namespace-scoped reach."""
         return namespace in self.namespaces or namespace in self.mirrors
+
+    def reaches_entities(self, namespace: str) -> bool:
+        """Whether the saga erases the person's entity rows and mention links in
+        `namespace`: every namespace under an org-wide confirmation, its own otherwise
+        (`speaker_saga.entity_reach`)."""
+        return self.decisions_reach == "org" or namespace in self.namespaces
 
 
 def speaker_fence_of(scope_value: str) -> SpeakerFence:

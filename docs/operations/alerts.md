@@ -571,6 +571,81 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomUnshareBoundMissed
+
+A `notion` source that holds its own token is past its unshare bound
+(`kind_options.unshare_bound_s`), for 15 minutes: its last id pass started more than the
+bound ago, or pages a pass left to a later one have waited past it, those whose lookup
+failed among them (gauge `loom.knowledge.unshare_pass_overdue_seconds`, the seconds past it
+of the furthest source, a paused one included), or a pass retired pages more than the
+bound after that time (counter `loom.knowledge.unshare_bound_missed`, any increase within
+an hour). A page unshared from the integration in that time may have been served past the
+bound ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
+
+First step: the workers' WARNING line names the source, as `unshare pass of
+<org>/<namespace>/<source>`; it never names a page. Only a turn of the source logs it:
+when no line names one, the source's turns are not running (cause 5).
+
+Causes and remedies:
+
+1. `loom knowledge source inspect --namespace <ns> --name <source>` prints its `unshare`
+   line: the bound, the last id pass's age, the smallest bound the source holds for the
+   pages it stores and the page ids its search lists and what sets it (`sync turns` or
+   `rate budget`), and the pages left to a later pass; `--json` also answers the `listed`
+   count.
+2. A source that grew past what its budget meets for the bound, an integration shared
+   with more pages, or a sync interval or sync pass raised past it: set the bound to at
+   least that smallest one, or, when the rate budget sets it, raise the source's rate
+   budget. Set the bound with
+   `loom knowledge source update --kind-option unshare_bound_s=<seconds>`.
+3. Pages left to a later pass: the search missed more of the source's pages than one pass
+   looks up (4% of its pages), unshared at once or left out of the search. The passes look
+   them up in rounds, each starting after the page the last one reached, and the bound
+   counts from the start of the first pass of the last round to end: the more pages wait,
+   the longer a round and the further the source falls behind. It is back inside its bound
+   once a pass leaves none or the rounds are short again; pages the search keeps leaving
+   out show as `kept` on the workers' INFO line of the pass's lookups.
+4. A rate limit or a refused token stops the pass until the next turn. A refused token
+   ends the turn `credential_invalid`; a turn that ends `rate_limited` before the pass
+   runs none; a rate limit in the pass stops the pass alone, and the turn's `error` names
+   it (`unshare id pass: ...`). The source's `status` and `error` in `inspect` say which.
+   A turn cut short resumes the pass at the next one, and its `cut_reason` in `inspect`
+   says what cut it. `documents`: the turn's writes spent its document budget, which the
+   pass's lookups share, so a source that keeps writing leaves them waiting; raise
+   `knowledge_source_sync_documents_per_turn`. `time`: the turn's own reading ran out of
+   time and left the pass none. A pass that runs out of time itself stops alone, with no
+   `cut_reason`, and resumes at the next turn, so a large listing spans turns and the
+   last pass's age grows. For either, raise `knowledge_source_sync_max_pass_seconds`,
+   which also raises the smallest bound the sync turns hold.
+5. The source's turns are not running: a sync pass held by an embedder or store outage,
+   an upstream hold, an upstream turned off, or a pause by its admin. Nothing measures
+   the source then, so no line names it, and the gauge goes on from the time its last
+   turn stored. Health → Sources, or `loom knowledge source list` within one namespace,
+   shows its `status`, `last_synced_at`, any `dependency_hold` and `paused`; the remedies
+   are those of [LoomSourceSyncBehind](#loomsourcesyncbehind). A paused source still
+   serves its copies, so it stays counted, unlike in that alert: resume it, or expect the
+   alert while it is paused, since a page unshared then is served past the bound.
+6. More sources than the sync passes turn: each workers pod runs up to
+   `knowledge_source_sync_concurrency` turns at once, a pass stops starting sources at
+   three quarters of `knowledge_source_sync_max_pass_seconds`, and the next pass resumes
+   at the first source that did not start. A source's next turn can then end later than
+   the sync interval plus twice the longest pass, the gap its smallest bound allows for,
+   so it falls past its bound while its `status`, smallest bound and `deferred` pages look
+   healthy; its `last_synced_at` falls further behind than one pass plus the sync
+   interval. Raise `knowledge_source_sync_concurrency`, add a workers pod, or raise
+   `knowledge_source_sync_max_pass_seconds`, which also raises the smallest bound the sync
+   turns hold.
+7. A lookup that fails on every turn: a pass asks a failed lookup again each turn, after
+   the pages not yet asked, until the next pass is due, then leaves the page to a later
+   pass; it counts in the `deferred` pages of `inspect`. The bound counts for that page
+   from what it counted from when its lookup first failed, so the source falls past its
+   bound while the store keeps failing it; the other pages are still looked up and
+   retired within the bound. The workers' INFO line of the pass's lookups
+   (`id pass lookups: failed=<n>`, with the source's id) counts the failures each turn.
+   The source is back inside its bound once the store answers that page: not found, in
+   the trash or archived retires it (counted past the bound), and found or refused keeps
+   it.
+
 ## LoomRecordingDiscoveryStalled
 
 An active recording source that reads the meetings of named people has listed no window
@@ -734,6 +809,29 @@ Once fixed, run the qualification again with `knowledge.source.sync_now` and
 catalogue's next pass, and the alert within five minutes more. A removed source stops
 counting at once, and under the Postgres authority once its last contract row is two
 days old.
+
+## LoomExtractorBelowPrecisionFloor
+
+One or more source extractor versions have an audited precision whose Wilson lower bound
+is under `knowledge_extractor_precision_floor`, for 30 minutes (gauge
+`loom.extractors.below_floor`, counted by each `knowledge_source_governance` pass). Their
+links serve as leads: a `strong` read leaves them out, and `authority: "all"` shows them
+as `lead` ([extractor audits](../architecture/links.md#extractor-audits)).
+
+First step: `loom worklist --kind extractor_audit_due` lists each extractor that needs
+labels or is below the floor, with its source, id and version, for a namespace admin.
+`knowledge.source.list` shows each extractor's `serving`, `labels` and `lower_bound`.
+
+Causes and remedies:
+
+- **The pattern matches more than it should.** Open the samples on Review queue → Link
+  audits and read the incorrect ones. Narrow the rule's pattern or add a validator and
+  raise its `version`, then apply the profile; an apply that keeps the version is refused
+  (`extractor_version_reused`). A shipped rule is narrowed by holding it inline, under its
+  id, at a version above the shipped one. The new version starts with no labels and, as
+  an inline rule, serves leads until its audit passes.
+- **Too few labels for the bound.** An extractor with few labels and some incorrect ones
+  has a wide interval. Label more samples; each correct label raises the bound.
 
 ## LoomCodeTiersFailing
 

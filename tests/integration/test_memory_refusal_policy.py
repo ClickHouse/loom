@@ -229,6 +229,61 @@ async def test_a_long_deleted_value_is_refused_inside_later_text(
 
 
 @pytest.mark.asyncio
+async def test_a_dry_run_of_a_deleted_value_answers_the_refusal_of_the_write(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A dry run inserts no row, so no commit checks its value: it asks the commit's
+    check itself. `memory.set` and `memory.import` answer a deleted text the same 422 with
+    `dry_run` as without, for an embedded type and a type that is not, and store nothing;
+    a dry run of another text still answers."""
+    org = unique_org("refusal-dry-run")
+    token = mint_test_token(org=org, namespaces=["facts"], roles=["writer"])
+    identity = {"org": org, "namespace": "facts", "agent": "writer", "user_id": "subject"}
+    value = f"The lighthouse keeper rows out at dusk {uuid.uuid4().hex}"
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=120
+    ) as client:
+
+        async def call(op: str, **fields):
+            return await client.post(f"/v1/{op}", json={**identity, **fields})
+
+        def refusal(answer: httpx.Response) -> tuple[int, str, str]:
+            detail = answer.json()["detail"]
+            return answer.status_code, detail["code"], detail["reason"]
+
+        wrote = await call("memory.set", memory_key="source", value=value)
+        assert wrote.status_code == 200, wrote.text
+        deleted = await call("memory.delete", memory_key="source")
+        assert deleted.status_code == 200 and deleted.json()["tombstoned"], deleted.text
+
+        forgotten = (422, "VALIDATION_FAILED", "forgotten")
+        for memory_type in ("semantic", "episodic"):
+            for dry_run in (True, False):
+                refused = await call(
+                    "memory.set",
+                    memory_key="returned",
+                    value=f"Reminder: {value}",
+                    memory_type=memory_type,
+                    dry_run=dry_run,
+                )
+                assert refusal(refused) == forgotten, (memory_type, dry_run, refused.text)
+        for dry_run in (True, False):
+            refused = await call("memory.import", entries=[{"value": value}], dry_run=dry_run)
+            assert refusal(refused) == forgotten, (dry_run, refused.text)
+
+        other = await call(
+            "memory.set", memory_key="returned", value="A separate current fact", dry_run=True
+        )
+        assert other.status_code == 200, other.text
+        answer = other.json()
+        assert (answer["dry_run"], answer["noop"], answer["version"]) == (True, True, 0), answer
+        # No call above stored a row: the deleted key is the scope's only one, and it is gone.
+        listed = await call("memory.list")
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["entries"] == [], listed.text
+
+
+@pytest.mark.asyncio
 async def test_structured_deleted_values_are_refused_canonically(
     control_plane_url: str, mint_test_token
 ) -> None:

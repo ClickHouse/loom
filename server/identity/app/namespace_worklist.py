@@ -113,6 +113,7 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
                 capped=c.capped,
                 groups_total=c.groups,
                 open_conflicts=c.open_conflicts,
+                open_total=c.open_total,
                 paused_reason=paused if c.kind.kind == LINK_SUGGESTION else None,
             )
             for c in found.kinds

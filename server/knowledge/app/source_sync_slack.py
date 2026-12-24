@@ -74,7 +74,6 @@ from __future__ import annotations
 
 import bisect
 import functools
-import itertools
 import logging
 import math
 import time
@@ -143,7 +142,6 @@ FOLLOW_LOOKUPS = 50  # not a setting: missing followed channels a turn looks up
 HISTORY_PAGES_PER_CHANNEL = 20  # not a setting: one listing of one channel (≈ 20,000 messages)
 SLACK_TURN_SHARE = 0.25  # not a setting: share of the pass's start window a turn's calls use
 RECENT_SHARE_LEFT = 0.5  # not a setting: channel check and leg 1 stop with half the share left
-MEMBERS_SHARE_LEFT = 0.75  # not a setting: member reads stop with three quarters of the share left
 # not a setting: identities due a read that are read one by one (users.info), about what
 # the member reads' share holds; more are read from the workspace's directory when cheaper
 IDENTITY_LOOKUPS = 15
@@ -1027,14 +1025,14 @@ async def _channel_gone(t: _Turn, channel: str) -> str | None:
 
 async def _member_lists(t: _Turn) -> None:
     """Each reading channel's access list, from its members read now (`_member_list`),
-    in the cycle's order (`_Turn.cycle`) until MEMBERS_SHARE_LEFT of the turn's share is
-    left, then every stored copy's list brought to its channel's (`_rewrite_lists`). A
-    channel whose change this turn is not known keeps its copies' lists while it holds
-    the listing back (`_holds_listing`) and is unread otherwise; one the reads did not
-    reach keeps them too. No history of either is read this turn, and the cycle goes on
-    from the first of them. The listing may vouch for the cycle's start once every
-    changed list is written (`_Turn.vouched`), and for nothing while a failed members
-    read holds it back."""
+    in the cycle's order (`_Turn.cycle`) until `source_sync_mirror.MEMBERS_SHARE_LEFT` of
+    the turn's share is left, then every stored copy's list brought to its channel's
+    (`_rewrite_lists`). A channel whose change this turn is not known keeps its copies'
+    lists while it holds the listing back (`_holds_listing`) and is unread otherwise; one
+    the reads did not reach keeps them too. No history of either is read this turn, and
+    the cycle goes on from the first of them. The listing may vouch for the cycle's start
+    once every changed list is written (`_Turn.vouched`), and for nothing while a failed
+    members read holds it back."""
     # Whether these changed is not known: their check failed, or no listing showed them
     # and no lookup found the app left them.
     unchecked = t.unreadable | {
@@ -1047,7 +1045,7 @@ async def _member_lists(t: _Turn) -> None:
         for cid in t.items.keys() | unchecked
         if t.entries[cid]["status"] not in slack_domain.STOPPED
     )
-    phase = t.budget.phase(MEMBERS_SHARE_LEFT)
+    phase = t.budget.phase(source_sync_mirror.MEMBERS_SHARE_LEFT)
     stopped_at: str | None = None
     held = False
     for cid in t.cycle.rotated(reading, str):
@@ -1123,27 +1121,21 @@ async def _rewrite_lists(t: _Turn, *, kept: set[str]) -> bool:
     channels in `kept`, whose copies keep theirs, and the copies this turn handed to
     removal. A dropped channel's copies are rewritten too: the pass's document bound may
     leave them for later turns to retire. A list is compared with the one the storage
-    authority holds, a batch at a time; whether every changed list was written."""
-    wanted: dict[str, tuple[str, access_list.AccessList]] = {}
-    for copy in t.all:
+    authority holds (`source_sync_mirror.refresh_lists`); whether every changed list was
+    written."""
+
+    def list_of(copy: dict[str, str]) -> access_list.AccessList | None:
         uri = copy["source_uri"]
         a = slack_domain.parse_address(uri)
         cid = a.channel_id if a is not None else ""
-        if cid not in kept and uri not in t.gone:
-            wanted[uri] = (copy["access_json"], t.acls.get(cid, access_list.UNREAD))
-    written = True
-    for batch in itertools.batched(wanted, source_sync_mirror.REWRITE_BATCH):
-        held = await documents.committed_lists(t.src.org, t.ns, list(batch))
-        changed: dict[str, access_list.AccessList] = {}
-        for uri in batch:
-            stored, access = wanted[uri]
-            if access_list.from_json(held.get(uri, stored)) != access:
-                changed[uri] = access
-        if changed and (unwritten := await source_sync_mirror.write_lists(t.src, changed)):
-            # The listing must not vouch for a list it could not write: read again next turn.
-            source_sync_mirror.note(t.result, source_sync_mirror.unwritten_note(unwritten))
-            written = False
-    return written
+        if cid in kept or uri in t.gone:
+            return None
+        return t.acls.get(cid, access_list.UNREAD)
+
+    if unwritten := await source_sync_mirror.refresh_lists(t.src, t.all, list_of):
+        # The listing must not vouch for a list it could not write: read again next turn.
+        source_sync_mirror.note(t.result, source_sync_mirror.unwritten_note(unwritten))
+    return not unwritten
 
 
 async def _channel_members(t: _Turn, cid: str) -> list[str] | None:

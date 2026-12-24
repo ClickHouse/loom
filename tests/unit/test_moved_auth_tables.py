@@ -120,6 +120,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/service_accounts.py:inheriting_tokens_of": (
             "pg:server.auth.pg_service_accounts.inheriting_tokens"
         ),
+        "server/auth/service_accounts.py:personal_tokens_of": (
+            "pg:server.auth.pg_service_accounts.personal_tokens"
+        ),
         "server/auth/service_accounts.py:hand_down_lineage": (
             "pg:server.auth.pg_service_accounts.made_below"
         ),

@@ -245,13 +245,17 @@ class ExtractedSDKSource(unittest.TestCase):
                 "RUNNER_TEMP": directory,
                 "GITHUB_WORKSPACE": str(workspace),
                 "SDK_DATABASE": "go",
+                "SDK_BUNDLE_VERSION": "1.2.3",
                 "SDK_ANCHOR": name,
                 "GITHUB_STEP_SUMMARY": str(root / "summary"),
             }
             with patch.dict(os.environ, env, clear=True):
                 if success:
                     exec(compile(script, str(_WORKFLOW), "exec"), {})
-                    self.assertIn("1 matching production SDK", (root / "summary").read_text())
+                    self.assertIn(
+                        "CodeQL 1.2.3 extracted 1 matching production SDK",
+                        (root / "summary").read_text(),
+                    )
                 else:
                     with self.assertRaisesRegex(AssertionError, refusal):
                         exec(compile(script, str(_WORKFLOW), "exec"), {})

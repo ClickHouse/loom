@@ -167,18 +167,20 @@ async def test_a_removal_needs_no_active_account(
 ) -> None:
     """An alias of a person deactivated since, or whose email is no longer verified, still
     comes off: the handler hands the name as given to the removal, which reads the person's
-    account in any state."""
+    account in any state. The audit row keys the login handle that held the alias, as the
+    add's row does, not the spelling the call sent."""
 
     async def departed(org: str, subject: str, **_: Any) -> str | None:
         raise AssertionError("a removal looked for an active account")
 
     monkeypatch.setattr(aliases, "verified_owner", departed)
+    asked = AliasRemoveInput(org="acme", person="Lee@Example.com", address="lee2@example.com")
     with acting_as(principal("org_admin", subject="op")):
-        out = await h.handle_remove(
-            AliasRemoveInput(org="acme", person="Lee@Example.com", address="lee2@example.com")
-        )
+        out = await h.handle_remove(asked)
     assert out.removed
     assert directory["removals"] == [("acme", "Lee@Example.com", "lee2@example.com")]
+    subject = h.remove_audit_subject(asked, out.model_dump(mode="json"))
+    assert subject["person"] == {"hmac": h.person_hmac("acme", "lee")}
 
 
 @pytest.fixture

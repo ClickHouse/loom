@@ -25,6 +25,7 @@ from server.knowledge.app import (
     fetch_items,
     fresh_reads,
     item_links_read,
+    links_derived,
     source_access,
 )
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
@@ -225,6 +226,7 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
         fresh_reads.FRESH_SHAPE,
         item_links_read.LINKS_SHAPE,
         item_links_read.WALK_SHAPE,
+        links_derived.DERIVED_SHAPE,
     }
     assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == priced
     plan = SimpleNamespace(marked=False)

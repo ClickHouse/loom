@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import pg
+from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import CODE_HOST_KIND, names_person, quotes_person
 from server.knowledge.domain.discussion import normalize_name, speaker_key
@@ -48,6 +49,8 @@ class FoundDecision:
     frozen_by: str  # why the row stays when its document leaves, '' when it does not
     quoting: bool
     naming: bool
+    # The row's class when it was copied from outside Loom (`copied_class`), else ''.
+    source_class: str = ""
 
 
 def _texts(record: dict[str, object], edges: Sequence[LineageEdge]) -> list[str]:
@@ -169,6 +172,7 @@ def _judged(
             frozen_by=frozen_by(row, edge, content_author=author),
             quoting=quoting,
             naming=naming,
+            source_class=copied_class(row.source_class),
         )
     ]
 

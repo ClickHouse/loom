@@ -128,8 +128,8 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "-"
-    # The question, searched in every plane at once. Empty lists documents newest first
-    # under `contains` or a filter (`order`).
+    # The question, searched in every plane at once. Leave empty to list items matching
+    # the filters newest first (`order`).
     query: str
     # Keep only hits whose text holds this exact string, in any case (1-200 characters):
     # an error code, an id, a quoted line. The knowledge section filters by it, and the
@@ -230,7 +230,8 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # `cut.next`, conversations list newest first, and memory, profile and tracker are
     # skipped (`order_recent`). Unset: relevance when the query holds a word; with none,
     # recent when `contains` or a filter (`sources`, `kinds`, `uri_prefix`, `tags`,
-    # `since`, `until`) is sent, else refused (ORDER_RECENT_NEEDS_A_WORD).
+    # `since`, `until`, `facets`, `linked_to`, `not_linked`) is sent, else refused
+    # (ORDER_RECENT_NEEDS_A_WORD).
     order: Literal["relevance", "recent"] | None = None
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
@@ -397,7 +398,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # time field; unset adds nothing.
     expand: ExpandRequest | None = None
     # Facet conditions, as on knowledge.search: only the knowledge section reads them,
-    # every other section answers `skipped: "filtered_out"`. Refused with a time field.
+    # every other section answers `skipped: "filtered_out"`. Refused with a time field, and
+    # one on a field whose class your access does not include with 403
+    # `field_class_not_granted`, naming it in `field`.
     facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
     # Facet fields to count over every readable knowledge item that passes the filters,
     # answered under the top-level `facet_counts`; as on knowledge.search.
@@ -647,8 +650,8 @@ class CatalogSearchHit(BaseModel):
     card under its type, such as `catalog://<namespace>/registration/<live source>`); an
     item's fetches its source's card, and an operation's calls it."""
 
-    # source, item, registration (a live source) or operation (one of its approved
-    # operations).
+    # source, item, registration (a live source), operation (one of its approved
+    # operations) or composite (an approved composite read).
     type: IndexCardType
     name: str
     namespace: str
@@ -772,7 +775,8 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # memory section abstains and whose other sections are empty says it too.
     searched: str = Field(default="", exclude_if=operator.not_)
     # With `facet_counts`: the knowledge section's counts, as knowledge.search answers
-    # them; absent otherwise, or when the counts could not be read or ran past the section's
+    # them, a field whose class your access does not include counted under `masked`;
+    # absent otherwise, or when the counts could not be read or ran past the section's
     # deadline (coverage says why).
     facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
     # Request options served differently from how they were asked, such as a
@@ -829,14 +833,20 @@ TRACKER_HIT_FIELDS: tuple[str, ...] = (
     "fixed_in_source",
     "backported_to",
 )
+# The hits `fields` projects on `search.query`: a hit of any section but the profile's and
+# the tracker's, whose records `TRACKER_HIT_FIELDS` names. A memory or knowledge hit also
+# carries `SearchSectionHit`'s keys.
+SEARCH_HIT_MODELS: tuple[type[BaseModel], ...] = (
+    _SearchHit,
+    _MemorySearchHit,
+    _ConversationHit,
+    LiveSearchHit,
+    CatalogSearchHit,
+)
 # The hit fields `fields` may name: those of a hit of any section but the profile's, and
 # not those only the live section's `op_results` carry, which `fields` leaves whole.
 SEARCH_HIT_FIELDS: frozenset[str] = frozenset().union(
-    _SearchHit.model_fields,
-    _MemorySearchHit.model_fields,
-    _ConversationHit.model_fields,
-    LiveSearchHit.model_fields,
-    CatalogSearchHit.model_fields,
+    *(m.model_fields for m in SEARCH_HIT_MODELS),
     SearchSectionHit.__annotations__,
     TRACKER_HIT_FIELDS,
 )

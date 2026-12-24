@@ -278,11 +278,8 @@ counts off with the session's run.
   `/workspaces/<repo>` in dev containers. Each import then rewrites the other machine's
   notes of the same name as `changed` and lists its other notes as `removed`.
 - A note held only by a memory outside your read scope, such as another person's, is
-  listed `in Loom` and not written, and your sessions do not recall it; the
+  listed `in Loom` and not written, and it is not served to your sessions; the
   `Now served` count leaves it out.
-- A dry run cannot tell that Loom refuses a text because it was deleted. An import lists
-  such a note as `new`, and the run with `--apply` lists it as `deleted`; an undo lists a
-  key whose earlier value Loom refuses as `restored`, and the run with `--apply` keeps it.
 - An undo without `--apply` asks Loom about each key before any key is undone. A key
   whose earlier value the same import wrote under another key is listed `kept`; with
   `--apply` it is `restored` when that other key is listed before it and gets its own

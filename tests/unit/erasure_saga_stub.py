@@ -16,7 +16,7 @@ from server.erasure.app import saga
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import steps_memory
-from server.knowledge.domain import item_links, marks
+from server.knowledge.domain import item_links, link_checks, marks
 
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
 _ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE|DROP PARTITION)\b")
@@ -27,6 +27,7 @@ _KEY_READ = re.compile(r" AS k FROM (\S+) ")
 _KEYS = {
     item_links.LINK_TABLE: item_links.LINK_KEY,
     item_links.ENDS_TABLE: item_links.LINK_KEY,
+    link_checks.TABLE: item_links.LINK_KEY,
     item_links.ALIAS_TABLE: item_links.ALIAS_KEY,
     item_links.ALIAS_OWNERS_TABLE: item_links.ALIAS_KEY,
     item_links.FACET_TABLE: item_links.FACET_KEY,
@@ -164,6 +165,10 @@ class _TraceCH:
                     "resolved_at": datetime(2026, 1, 1),
                 }
             ]
+        # The erased user holds no entity record, so a person erasure's plan is empty and
+        # its step deletes by the user id alone (test_erasure_entity_steps plans more).
+        if "FROM loom.entity_records" in sql:
+            return []
         if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
             key = _KEYS[m.group(1)]
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]

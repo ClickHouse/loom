@@ -604,8 +604,9 @@ def unknown_user_refusal(found: Probe) -> BadConfigError | None:
 async def _probe_github(
     items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
 ) -> Probe:
-    """Mint the installation's token, refusing one that holds more than reads of issues and
-    metadata, check each item is one the installation reads, and sample the first item a
+    """Mint the installation's token, refusing any permission beyond read, a missing read
+    of issues or metadata, and a missing `pull_requests` read when an item sets `pulls`,
+    check each item is one the installation reads, and sample the first item a
     turn reads (`GITHUB_ATTESTED`): a page of its SAMPLE_TITLES issues and pull requests
     changed last, the pull requests left out. The installation's list is read as far as it
     names the items, a few pages at most; each repository it does not name is looked up:
@@ -625,7 +626,7 @@ async def _probe_github(
             return await _github_repository(inst, key)
 
     try:
-        inst = await _github_installation(app, checks)
+        inst = await _github_installation(app, checks, pulls=any(map(github.takes_pulls, items)))
         listed, _complete = await github_issues.installed_repositories(
             inst, keys, pages=_PROBE_REPOSITORY_PAGES
         )
@@ -688,9 +689,13 @@ def _github_app(credential: Credential, checks: list[CheckLine]) -> Application:
         ) from None
 
 
-async def _github_installation(app: Application, checks: list[CheckLine]) -> Installation:
+async def _github_installation(
+    app: Application, checks: list[CheckLine], *, pulls: bool
+) -> Installation:
     """The installation's token, minted, with the credential's and the permissions' lines;
-    a refused mint adds the line it failed at and raises as the client does."""
+    a refused mint adds the line it failed at and raises as the client does. With `pulls`
+    (an item sets it), an installation that does not read pull requests is refused
+    (`permission_refused`, naming that read)."""
     from server.clients import github_issues
 
     answers = f"The App key signs and installation {app.installation_id} answers"
@@ -707,6 +712,14 @@ async def _github_installation(app: Application, checks: list[CheckLine]) -> Ins
         )
         raise
     checks.append(CheckLine("credential", "passed", answers))
+    if pulls and not github.pulls_readable(inst.permissions):
+        names = [f"{github.PULLS_PERMISSION}:read"]
+        checks.append(CheckLine("permissions", "refused", _PULLS_LINE))
+        raise CredentialRefused(
+            "the installation must read pull requests for an item that sets pulls: "
+            + ", ".join(names),
+            detail={"reason": "permission_refused", "permissions": names, "checks": _wire(checks)},
+        )
     held = ", ".join(f"{k}: {v}" for k, v in sorted(inst.permissions.items()))
     checks.append(CheckLine("permissions", "passed", _cut(held)))
     return inst
@@ -734,6 +747,7 @@ def _require_repositories(
 
 
 _CREDENTIAL_FORM_LINE = "The credential is not a GitHub App's id, installation id and private key"
+_PULLS_LINE = "pull_requests: read is missing: an item that sets pulls reads pull requests"
 # What a private repository's checklist line asks for, refused on an add or update that
 # reads one without the attestation.
 PRIVATE_LINE = "a person states the namespace's readers are their audience"

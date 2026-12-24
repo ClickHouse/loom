@@ -102,17 +102,21 @@ class _LedgerHidden:
 
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
-# `grants.resolve` call asks about, a suite's cases, a crawl's people. The op's audit row
-# holds such a value only as a hash keyed by the root secret. The ledger row has other
-# readers and a longer life than the records that hold the value: a namespace admin reads
-# it through `erasure.export` but cannot read a crawl source's selectors, and an erasure
-# keeps its digest (`_sha256`) after the value is gone. That digest is unkeyed and names
-# no scope, so with the value in it such a reader tests guesses of the value offline. The
-# `args` of the row and their digest are built without the field, and without every
-# argument the input does not declare, where such a value can be sent under another name
-# (`server.observability.event_args.read_args`). Written `Annotated[T, LEDGER_HIDDEN]` on
-# a field of the input model itself, as `EXAMPLE_HIDDEN` is, and read by identity from the
-# field's metadata, so the mark changes neither validation nor the schema.
+# `grants.resolve` call asks about, an alias's person and address, a removal's requester,
+# a rule change's rules, a suite's cases, a crawl's people, and an id that is an unkeyed
+# hash of such a value (an alias's, `alias_rows.alias_id`). The op's audit row holds an
+# address or a text of such a field only as a hash keyed by the root secret; a principal
+# requester (`user:<id>`) it names in clear, as it names its actor. The ledger row has
+# other readers and a longer life than the records that hold the value: a
+# namespace admin reads it through `erasure.export` but cannot read a crawl source's
+# selectors, and an erasure keeps its digest (`_sha256`) after the value is gone. That
+# digest is unkeyed and names no scope, so with the value in it such a reader tests
+# guesses of the value offline. The `args` of the row and their digest are built without
+# the field, and without every argument the input does not declare, where such a value can
+# be sent under another name (`server.observability.event_args.read_args`). Written
+# `Annotated[T, LEDGER_HIDDEN]` on a field of the input model itself, as `EXAMPLE_HIDDEN`
+# is, and read by identity from the field's metadata, so the mark changes neither
+# validation nor the schema.
 LEDGER_HIDDEN = _LedgerHidden()
 
 
@@ -173,6 +177,9 @@ class Operation:
         audit: if true, success writes one row to audit_log.
         session_content: a hook or client sends session text or derived figures
             without an agent choosing the content, including dual-use operations.
+        stores_content: the op's wire handler computes the label of the content it
+            stores from the caller's reads and declarations
+            (`server.memory.app.labels`), and refuses a write whose label it cannot.
         maturity: ``stable`` | ``experimental`` (MATURITIES).
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no
@@ -226,6 +233,7 @@ class Operation:
     # says it for an op whose name is not one.
     destructive: bool = False
     session_content: bool = False
+    stores_content: bool = False
     # Fields that hold session content on an op whose other calls hold none (the edited
     # files of a checkout): a call that fills one is protected as `session_content` is, and
     # one without them is answered as an ordinary read.
@@ -238,9 +246,11 @@ class Operation:
     # `loom_fetch`). A former name answers as any unknown tool does.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
-    # the input as `audit.input_subject` shapes it (naming fields as sent, other text
-    # hashed). `loom.audit_log` outlives erasures, so an op whose input carries a
-    # credential leaves it out.
+    # the input as `audit.input_subject` shapes it (naming fields as sent, other values
+    # as their length). `loom.audit_log` outlives erasures, so an op whose input carries
+    # a credential leaves it out. Both transports pass it the input object the handler was
+    # given, so a handler may leave what it read there on a private attribute
+    # (`ErasureRequestInput._identified`).
     audit_subject: Callable[[Any, Any], dict[str, Any]] | None = None
     # The namespace an `audit=True` row is filed under, from the input and the
     # response, when the op picks it (a collection created from its title); None
@@ -277,7 +287,8 @@ class Operation:
     # call acted in (a bundle's part, a transfer of another org's rows), and for one that
     # carries a credential, a challenge, a live claim, a read under the caller's access
     # now, the role an invitation's accepter holds now or a status that asks for a retry
-    # (`overloaded`). A read-only op stores no answer whatever it declares.
+    # (`overloaded`), and for a `row_scoped` op whose handler notes no single namespace a
+    # repeat could be checked on. A read-only op stores no answer whatever it declares.
     replays: bool = True
     # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
     # true. Such a call changes nothing and answers a read under the caller's access now,

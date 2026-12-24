@@ -76,7 +76,7 @@ def test_an_address_round_trips_any_name(namespace: str, card: str) -> None:
         "catalog://support/team/notes",  # a '/' in the card is spelled %2F
         "catalog://support/team%2fnotes",  # not the spelling Loom serves
         "catalog://support/source/handbook",  # a source's card is addressed bare
-        "catalog://support/composite/handbook",  # no card has the type
+        "catalog://support/widget/handbook",  # no card has the type
         "catalog://support/repository_set/api",  # no reader serves the card at an address
         "catalog://support/registration/a/b",
         "catalog://support/registration/",
@@ -284,6 +284,27 @@ async def test_a_field_of_a_documents_past_drafts_turns_or_hidden_text_is_refuse
     with pytest.raises(ValidationError) as refused:
         await document_reads.handle_knowledge_get(_get(card_uri(NS, "handbook"), **over))
     assert refused.value.message == catalog_fetch.CARD_FIELDS_REFUSED
+    assert cards == [(ORG, NS, "handbook", "source")]
+
+
+@pytest.mark.parametrize(
+    ("over", "reason"),
+    [
+        ({"lines": {"start": 5, "end": 2}}, "bad_lines"),
+        ({"lines": {"start": 1, "end": 2}, "chars": {"start": 0, "end": 10}}, "chars_with_lines"),
+        ({"chars": {"start": 10, "end": 5}}, "bad_chars"),
+    ],
+)
+async def test_a_span_a_document_read_refuses_is_refused_on_a_card(
+    cards: list[Any], over: dict[str, Any], reason: str
+) -> None:
+    """Fails when a read of a card the reader is shown serves `lines` or `chars` that a
+    read of one document refuses. A card write checks an example's call as a document's
+    read and leaves the card's address to the card's answer, which must refuse them too
+    (`catalog_probe.check_before_read`)."""
+    with pytest.raises(ValidationError) as refused:
+        await document_reads.handle_knowledge_get(_get(card_uri(NS, "handbook"), **over))
+    assert refused.value.extra["reason"] == reason
     assert cards == [(ORG, NS, "handbook", "source")]
 
 

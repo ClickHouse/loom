@@ -1106,6 +1106,7 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", record)
     monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
+    monkeypatch.setattr(saga, "pin_person_hashes", bump)  # no directory to read
     monkeypatch.setattr(erasure_pg_ledger, "reopen", reopen)
 
     skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
@@ -1201,6 +1202,7 @@ async def test_a_pass_between_a_user_sagas_name_rewrite_and_its_removal_copies_n
     monkeypatch.setattr(erasure_backends, "all_backends", lambda: [])
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", nothing)
     monkeypatch.setattr(namespace_write_marks, "bump", nothing)
+    monkeypatch.setattr(saga, "pin_person_hashes", nothing)  # no directory to read
 
     row: Any = {"org": "o", "id": "r"}
     await saga._saga_user_id("o", "u", completed=set(), row=row, verify={})

@@ -25,6 +25,17 @@ needs_clickhouse = pytest.mark.skipif(
 ORG, NS, KEY = "o", "team", "decision:aaaaaaaaaaaaaaaa"
 
 
+@pytest.fixture(autouse=True)
+def no_writer_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The writers' live rows `decision_versions` reads each version's class from: none, so
+    every version reads as one written in Loom."""
+
+    async def none(idents: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(decision, "memory_rows_by_identity_keys", none)
+
+
 async def _write(ch: clickhouse_local.KeptCH, key: str, status: str, **over: Any) -> str:
     rid = str(uuid.uuid4())
     row = {

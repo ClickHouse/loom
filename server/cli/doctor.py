@@ -644,7 +644,7 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 # idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
 # the single coverage ready event, the bucket walk and user erasure of document originals,
 # and a knowledge delete's read after a restore (under the Postgres authority also the read
-# that drops a head ClickHouse no longer holds, an erasure's read of the document ids it
+# that confirms a head ClickHouse does not hold, an erasure's read of the document ids it
 # refuses afterwards and the originals sweep's ClickHouse read after its read of the
 # unpublished commits), a skill save's compare-and-set and per-namespace bounds, the archive
 # gate of a skill fetch (an archive another replica acknowledged stops the fetch serving),
@@ -1673,21 +1673,19 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
 def _read_failure(e: Exception, bound_s: float) -> str:
     """Why a diagnostic read failed, on one line: `<ExceptionType>: <message>` for an error
     whose text ClickHouse, Loom's Postgres or chDB checks or the operating system writes,
-    with any password a quoted statement holds cut out (`cut_passwords`: the SQL surface's
-    probe sets one); the type and the code `error_summary` gives (a ClickHouse code, an HTTP
-    status or a SQLSTATE) alone for any other, whose text may quote a setting's value (a
-    malformed LOOM_PG_DSN quotes part of its password); the bound for a read that did not
-    answer."""
+    with SQL passwords and hashes redacted. Other errors may quote a setting's value,
+    so only their type and code from `error_summary` are shown. A read that did not
+    answer gives its time limit."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
-    from server.core.ch_errors import cut_passwords
+    from server.core.ch_errors import redact_sql_error
     from server.core.chdb import ChdbUnavailable
     from server.core.error_summary import error_summary
     from server.core.pg import AuthorityMismatch, PostgresUnavailableError
 
     if isinstance(e, TimeoutError) and not str(e):
         return f"TimeoutError: no answer within {bound_s:g} s"
-    text = cut_passwords(" ".join(str(e).split()))
+    text = redact_sql_error(" ".join(str(e).split()))
     if text and isinstance(
         e, (DatabaseError, AuthorityMismatch, PostgresUnavailableError, ChdbUnavailable, OSError)
     ):

@@ -375,6 +375,29 @@ async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
     return _best(maps, collections.lineage(namespace), public)
 
 
+async def granted_classes_of(org: str, subject: str, namespace: str) -> frozenset[str]:
+    """The field classes `subject`'s grants list on the collection `namespace`, read as
+    `granted_role` reads its role. A failed read raises."""
+    return await granted_classes(org, await _held_by(org, subject), namespace)
+
+
+async def granted_classes(org: str, subjects: Sequence[str], namespace: str) -> frozenset[str]:
+    """The field classes the live grants of `subjects` list on `namespace` and, on a shared
+    collection, on each collection above it, as `_best` reads their roles: the public
+    principal's on the collection itself only. A failed read raises."""
+    lineage = [namespace]
+    if is_collection(namespace):
+        collections = await tree(org)
+        if namespace not in collections.parent:
+            return frozenset()
+        lineage = collections.lineage(namespace)
+    maps, own = await _subject_maps(org, subjects)
+    return frozenset().union(
+        *(m.classes_on(ns) for m in maps for ns in lineage),
+        *(m.classes_on(namespace) for m in own),
+    )
+
+
 async def role(auth: AuthorizationClaims, org: str, namespace: str) -> Role | None:
     """The request's role on the collection `namespace`."""
     return (await roles(auth, org, [namespace]))[namespace]

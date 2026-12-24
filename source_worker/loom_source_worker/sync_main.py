@@ -18,7 +18,7 @@ import logging
 import os
 import random
 import signal
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
@@ -31,7 +31,7 @@ from ._startup import StartupError, Strict, read_file, read_token, tls_roots
 from ._syntax import canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .field_profile import FieldsSpec
-from .loom_client import HttpLoom, LoomOps
+from .loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from .service_backend import Profile, ServiceBackend, load_profiles
 from .sync import SyncLimits, run_turn
 from .sync_binding import SyncBackend
@@ -90,14 +90,19 @@ class _UntilStopped:
             raise _Stopped
         return self._loom
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        return await self._go().claim(readers, digests)
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        return await self._go().claim(readers, digests, kinds)
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().stored(arguments)
 
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().put(arguments)
+
+    async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._go().put_identities(arguments)
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().commit(arguments)

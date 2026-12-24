@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
+import json
 from datetime import timedelta
 from typing import Any
 
@@ -16,12 +18,13 @@ import pytest
 
 from server.core.datetimes import parse_iso_aware
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import source_sync
+from server.knowledge.app import revalidation, source_sync
 from server.knowledge.domain import failures, kinds
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.settings import settings
 from tests.unit.github_issues_fake import (
+    EPOCH,
     INSTALLATION,
     MARKED_LEVELS,
     FakeGitHub,
@@ -36,6 +39,8 @@ from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 API, WEB = "acme/api", "acme/web"
+# The time the revalidation pass reads (`revalidation._now`), a month past the fake's epoch.
+REVALIDATED_AT = EPOCH + timedelta(days=31)
 
 
 def _item(full_name: str, **kw: Any) -> dict[str, Any]:
@@ -73,7 +78,27 @@ def hub(world: _World, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) ->
     fake.repo(API)
     fake.repo(WEB)
     world.sources = [_github(key[0])]
+    monkeypatch.setattr(revalidation, "_now", lambda: REVALIDATED_AT)
+    monkeypatch.setattr(revalidation.store, "revalidation_page", functools.partial(_page, world))
     return fake
+
+
+async def _page(
+    world: _World, org: str, namespace: str, tag: str, after: str, limit: int, *, ch: Any = None
+) -> tuple[list[dict[str, Any]], str]:
+    """The revalidation pass's page of the world's copies past `after`, each written when
+    its `ingested_at` says, else when the pass runs, so a turn's own writes are not due."""
+    uris = sorted(u for u, d in world.docs.items() if tag in d["tags"] and u > after)[:limit]
+    now = revalidation._now().replace(tzinfo=None)
+    rows = [
+        {
+            "source_uri": u,
+            "ingested_at": world.docs[u].get("ingested_at") or now,
+            "metadata": json.dumps(world.docs[u]["metadata"]),
+        }
+        for u in uris
+    ]
+    return rows, uris[-1] if uris else ""
 
 
 def _sync(**kw: Any) -> source_sync.PassResult:
@@ -168,6 +193,22 @@ def test_a_changed_issue_is_written_again_and_an_unchanged_one_is_not_fetched(
     listing = next(r for r in hub.requests if r.url.path == f"/repos/{API}/issues")
     assert listing.url.params["since"] == "2026-01-01T00:10:00.000Z"
     assert hub.graphql_numbers() == [2]
+
+
+def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World, hub: FakeGitHub) -> None:
+    """Fails when a quiet turn of a source of two repositories, one issue each, sends more
+    or fewer requests than tests/unit/source_quiet_turns.py and the page state."""
+    from tests.unit.source_quiet_turns import by_name
+
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=11)
+    first = _sync()
+    assert (first.changed, _detail(world)["status"]) == (2, "ok")
+    hub.requests.clear()
+    world.upserts.clear()
+    quiet = _sync()
+    assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, [])
+    assert len(hub.requests) == by_name("github").requests, hub.paths()
 
 
 def test_an_issue_without_comments_sends_no_comment_query(

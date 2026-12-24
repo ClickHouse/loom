@@ -41,6 +41,8 @@ _ALLOWED_KEYS = {
     "outcome",
     "stage",
     "state",
+    "relation",
+    "rule",
 }
 
 _FORBIDDEN_SUBSTRINGS = (
@@ -65,6 +67,9 @@ class _Recorder:
         self.calls.append((value, dict(attributes or {})))
 
     def add(self, value, attributes=None):
+        self.calls.append((value, dict(attributes or {})))
+
+    def set(self, value, attributes=None):
         self.calls.append((value, dict(attributes or {})))
 
 
@@ -1063,3 +1068,67 @@ def test_a_complete_answer_counts_nothing(monkeypatch) -> None:
     assert cov.complete
     m.record_coverage("memory.search", cov)
     assert rec.calls == []
+
+
+def test_link_target_checks_count_by_outcome_and_skip_zero(monkeypatch) -> None:
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_link_target_checks", counter)
+    m.record_link_target_checks({"resolved": 3, "unresolved": 0, "unresolvable_skipped": 30})
+    assert counter.calls == [
+        (3, {"outcome": "resolved"}),
+        (30, {"outcome": "unresolvable_skipped"}),
+    ]
+
+
+def test_the_unresolved_ratio_is_set_per_relation_with_late_relations_sharing_other(
+    monkeypatch,
+) -> None:
+    from server.observability import label_cap
+
+    gauge = _Recorder()
+    monkeypatch.setattr(m, "_links_unresolved", gauge)
+    monkeypatch.setattr(label_cap, "_seen", {"relation": {f"r{i}" for i in range(63)}})
+    m.set_links_unresolved_ratio(
+        {"references": [5, 5], "fixed_by": [1, 4], "late": [0, 2], "unchecked": [0, 0]}
+    )
+    # `references` takes the last free label; the later relations add up under `other`,
+    # and one the pass checked nothing of keeps its last value
+    assert gauge.calls == [
+        (1.0, {"relation": "references"}),
+        (1 / 6, {"relation": label_cap.OTHER}),
+    ]
+
+
+def test_link_target_check_metrics_never_raise(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+        set = add
+
+    monkeypatch.setattr(m, "_link_target_checks", Broken())
+    monkeypatch.setattr(m, "_links_unresolved", Broken())
+    m.record_link_target_checks({"resolved": 1})
+    m.set_links_unresolved_ratio({"references": [1, 1]})
+
+
+def test_a_derived_rule_walk_records_its_rule_and_counts_by_outcome(monkeypatch) -> None:
+    seconds, cuts, evaluations = _Recorder(), _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_link_read_seconds", seconds)
+    monkeypatch.setattr(m, "_link_read_cuts", cuts)
+    monkeypatch.setattr(m, "_links_derived_evaluations", evaluations)
+    m.record_link_read(0.25, depth=1, cuts=["nodes"])
+    m.record_link_read(0.5, depth=2, rule="owned_by")
+    assert seconds.calls == [
+        (0.25, {"depth": "1", "rule": ""}),
+        (0.5, {"depth": "2", "rule": "owned_by"}),
+    ]
+    assert cuts.calls == [(1, {"reason": "nodes"})]
+    for outcome in ("ok", "cut", "relation_retired", "unheard_of"):
+        m.record_derived_evaluation(outcome)
+    # an outcome outside the closed set is dropped
+    assert evaluations.calls == [
+        (1, {"outcome": "ok"}),
+        (1, {"outcome": "cut"}),
+        (1, {"outcome": "relation_retired"}),
+    ]
