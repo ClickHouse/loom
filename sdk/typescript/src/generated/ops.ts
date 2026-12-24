@@ -1503,6 +1503,7 @@ export interface DecisionRow {
   check_flags?: CheckFlagOut[];
   memory_key: string;
   namespace?: string;
+  source_class?: string;
   memory_id?: string;
   content_sha256?: string;
   version?: number;
@@ -6567,6 +6568,7 @@ export interface QueueRow {
   memory_id: string;
   namespace: string;
   memory_key: string;
+  source_class?: string;
   sensitivity?: string;
   content_sha256: string;
   version: number;
@@ -7337,12 +7339,14 @@ export interface SpeakerQuotingDecision {
   frozen: boolean;
   frozen_by?: string;
   source_uri?: string;
+  source_class?: string;
 }
 
 export interface SpeakerNamingDecision {
   memory_id: string;
   namespace: string;
   outcome: string;
+  source_class?: string;
 }
 
 export interface SpeakerMatchedId {
@@ -11464,6 +11468,24 @@ export interface KnowledgeLinksAuditOutput {
   samples?: LinkAuditSample[];
 }
 
+export interface KnowledgeLinksConfirmInput {
+  org: string;
+  namespace: string;
+  finding: string;
+  from_address: string;
+}
+
+export interface KnowledgeLinksConfirmOutput {
+  finding: string;
+  relation: string;
+  from_address: string;
+  to_address: string;
+  basis?: "decided";
+  authority: "strong" | "lead";
+  asserters: string[];
+  written: boolean;
+}
+
 export interface KnowledgeListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -14073,6 +14095,7 @@ export interface KnowledgeSourceListOutput {
   accepts_sources?: boolean;
   self_service?: boolean;
   slack_private_channels?: boolean;
+  linear_private_team_members?: boolean;
   /** The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconn */
   revoked_sources?: KnowledgeSourceRevoked[];
   /** The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. */
@@ -14680,6 +14703,7 @@ export interface ProfilePreview {
 export interface PreviewItem {
   source_uri: string;
   title?: string;
+  source_class?: string;
   added?: PreviewLink[];
   changed?: PreviewLink[];
   removed?: PreviewLink[];
@@ -20514,6 +20538,12 @@ export interface MemoryRecordWriteInput {
   include_per_item?: boolean | "own" | null;
 }
 
+export interface FindingLink {
+  relation: string;
+  from_address: string;
+  to_address: string;
+}
+
 export interface MemoryRecordWriteOutput {
   audience?: string | null;
   record_id: string;
@@ -20523,6 +20553,7 @@ export interface MemoryRecordWriteOutput {
   fold?: Record<string, unknown>;
   superseded_record_id?: string;
   conflicts?: number;
+  finding?: FindingLink | null;
 }
 
 export interface MemoryRedactInput {
@@ -21638,6 +21669,7 @@ export interface MemorySchemaSummary {
   description?: string;
   status?: string;
   fields?: SchemaFieldOutput[];
+  link?: SchemaLinkInput | null;
 }
 
 export interface SchemaFieldOutput {
@@ -21648,6 +21680,12 @@ export interface SchemaFieldOutput {
   enum_values?: string[];
   constraints?: Record<string, unknown>;
   description?: string;
+}
+
+export interface SchemaLinkInput {
+  relation: string;
+  address_field: string;
+  title_field?: string | null;
 }
 
 export interface MemorySchemaListOutput {
@@ -21677,6 +21715,7 @@ export interface MemorySchemaRegisterInput {
   fields: SchemaFieldInput[];
   created_by?: string;
   status?: "active" | "proposed";
+  link?: SchemaLinkInput | null;
 }
 
 export interface MemorySchemaRegisterOutput {
@@ -24637,6 +24676,7 @@ export interface QuestionAnswer {
   decision_key?: string;
   decision_namespace?: string;
   decision_record_id?: string;
+  source_class?: string;
 }
 
 export interface QuestionAnswerOutput {
@@ -24688,6 +24728,7 @@ export interface QuestionPrecedent {
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   namespace: string;
+  source_class?: string;
   scenario?: string;
   outcome?: string;
   similarity?: number;
@@ -28246,6 +28287,7 @@ export type OpName =
   | "knowledge.legal_hold.release"
   | "knowledge.legal_hold.update"
   | "knowledge.links.audit"
+  | "knowledge.links.confirm"
   | "knowledge.list"
   | "knowledge.move"
   | "knowledge.outline"
@@ -28849,6 +28891,7 @@ export interface OpMap {
   "knowledge.legal_hold.release": { input: KnowledgeLegalHoldReleaseInput; output: KnowledgeLegalHoldReleaseOutput };
   "knowledge.legal_hold.update": { input: KnowledgeLegalHoldUpdateInput; output: KnowledgeLegalHoldUpdateOutput };
   "knowledge.links.audit": { input: KnowledgeLinksAuditInput; output: KnowledgeLinksAuditOutput };
+  "knowledge.links.confirm": { input: KnowledgeLinksConfirmInput; output: KnowledgeLinksConfirmOutput };
   "knowledge.list": { input: KnowledgeListInput; output: KnowledgeListOutput };
   "knowledge.move": { input: KnowledgeMoveInput; output: KnowledgeMoveOutput };
   "knowledge.outline": { input: KnowledgeOutlineInput; output: KnowledgeOutlineOutput };
@@ -29452,6 +29495,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.legal_hold.release", group: "knowledge", method: "legalHoldRelease", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.legal_hold.update", group: "knowledge", method: "legalHoldUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.links.audit", group: "knowledge", method: "linksAudit", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "knowledge.links.confirm", group: "knowledge", method: "linksConfirm", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"cause": "", "deleted_only": "", "delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "rests_on": "", "stale": "", "audience": "audience"} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": "", "audience": "audience"} },

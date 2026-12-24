@@ -182,7 +182,7 @@ def test_a_write_that_leaves_the_text_alone_does_not_move_the_printed_day(
     row = rows.build_memory_version_row(head, version=2, updated_at=rows.written_now(), **write)
     assert row["updated_at"] != first and row["value"] == json.dumps(said)
     hit = row | {"code_state": "unlinked"}
-    assert for_file.listing_line(hit) == (
+    assert for_file.listing_line(hit, chars=300) == (
         f"- rules/buckets{' (pinned)' if row['pinned'] else ''}"
         f" (code_state=unlinked first_written=2026-03-02): {said}"
     )
@@ -215,7 +215,7 @@ def test_a_rewritten_row_says_first_written_on_a_row_read_and_written_on_a_hit(
     )
     assert (row["value"], row["created_at"], row["updated_at"]) == (json.dumps(said), first, again)
     read = row | {"code_state": "changed", "code_rev": "ba5e" * 10}
-    assert for_file.listing_line(read) == (
+    assert for_file.listing_line(read, chars=300) == (
         "- rules/buckets (code_state=changed rev=ba5eba5eba5e first_written=2026-03-02) (its"
         f" code changed since it was written: check before relying on it): {said}"
     )

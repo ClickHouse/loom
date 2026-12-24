@@ -99,6 +99,9 @@ def fence_block(kind: str, label: str, text: str, nonce: str) -> str:
 # The opening marker line of a `data` block (`fence_block`) under a nonce `new_nonce`
 # drew, with the line break after it; the nonce captured.
 DATA_FENCE_OPEN: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ ([0-9a-f]{{{NONCE_CHARS}}})>>\n")
+# The opening marker of a `data` block wherever it sits: an answer holding a line its op
+# fenced already (`fenced_line`) shows one though the transport fences nothing more.
+DATA_FENCE_MARK: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ [0-9a-f]{{{NONCE_CHARS}}}>>")
 
 
 def fence(label: str, text: str, nonce: str) -> str:
@@ -157,6 +160,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "speakers",
     "facets",
 )
+# The fields of `UNTRUSTED_TEXT_FIELDS` that may hold a list of records Loom builds: such
+# a list is fenced record by record, as records inside the untrusted one, so their own text
+# fields are fenced and the names, types and rules Loom wrote are left as they are (the
+# facet values a profile preview lists, `PreviewFacet`). A document's facet values by
+# field are no list and are fenced whole.
+RECORD_LIST_FIELDS: Final = frozenset({"facets"})
 # The cells of a list of items written as a table (a search reply's hits under `format:
 # "table"`): one array per item under `rows`, in the order `columns` names the items'
 # fields, a field that holds an object of plain values split into one `<field>.<key>`
@@ -174,17 +183,30 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
 # the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
-# of it; and a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
+# of it; a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
 # hit's linked item, which the items that assert the link wrote, any of which may be
 # copied, and a derived link's projected facet values (`GraphEdge.projected`), which a
-# source's rules read from the linked item's text, as `facet_counts`; the edge keeps no
-# class of either.
+# source's rules read from the linked item's text, as `facet_counts`, the edge keeping no
+# class of either; the text of the decision a document's mark
+# names (`DecisionPartOut`, under a mark part's `decision`) or a document rests on
+# (`RestsOnOut`, under `rests_on`), and of its successor, which is read from the
+# decisions' records, whose rows' class the read keeps no trace of, and any of which may
+# be copied; and what a mined decision's quotes show of the meeting, chat or document it
+# was mined from (its words, speaker and title, the turns around it, the item's title and
+# topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`), which that
+# document's upstream wrote, while the decision row names its own class (a mined row is
+# `derived`), not the document's.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
     "check_flags": frozenset({"suggestion"}),
     "edges": frozenset({"attributes", "projected"}),
     "edge": frozenset({"attributes", "projected"}),
+    "decision": frozenset({"scenario", "outcome", "successor_scenario"}),
+    "rests_on": frozenset({"scenario", "successor_scenario"}),
+    "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
+    "more_quotes": frozenset({"text", "speaker"}),
+    "item": frozenset({"title", "topic"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
@@ -198,20 +220,35 @@ UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
     {"repo_path", "matched_files", "local_path", "original_filename", "permalink"}
 )
+# The text a decision's writer chose (`DecisionRow`, `QuestionPrecedent`, `QueueRow`),
+# fenced under the keys that hold such a row (`UNTRUSTED_FIELDS_UNDER`); not its key or
+# category, which reads send back. An erasure preview's decisions quote their outcome
+# alone (`SpeakerQuotingDecision`, `SpeakerNamingDecision`).
+_DECISION_TEXT: Final = frozenset(
+    {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome", "decision_maker"}
+)
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters; the revision stamp and permalink a fresh read serves
 # of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
 # 4096 characters; the passage of a copied document's text or title a facet explanation
 # quotes, and the author its upstream names of the machine block a value was read from
-# (`KnowledgeFacetExplain.excerpt`, `.author`); and the names a mark of a replaced decision
+# (`KnowledgeFacetExplain.excerpt`, `.author`); the names a mark of a replaced decision
 # quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
 # search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
-# writers chose, kept to a name's characters but up to 60 of them; and the memory's text
-# a lesson on a code answer quotes, and a model's correction of it for the code now
-# (`CodeLesson.excerpt`, `.suggestion`). Not every `name`, `revision` or `excerpt`: a
-# source's, a coverage note's or a code place's name is Loom's, and so is a document's
-# revision number and a code chunk's excerpt.
+# writers chose, kept to a name's characters but up to 60 of them; the memory's text a
+# lesson on a code answer quotes, and a model's correction of it for the code now
+# (`CodeLesson.excerpt`, `.suggestion`); what a source profile's preview quotes of a
+# copied item (`PreviewItem`): the text around an extractor's match, the passage a strip
+# rule removes and the author of a machine block; and the text of a copied decision a
+# run's decisions, a precedent search (as `decision.precedents` and `question.ask` serve
+# it), a chain's seed, the review queue's rows or an erasure preview's decisions serve
+# (`_DECISION_TEXT`), and of a question's answer a copied decision settled or wrote
+# (`QuestionAnswer`: its label, note and decision maker; its `text` is one of
+# `UNTRUSTED_TEXT_FIELDS`).
+# Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
+# place's name is Loom's, and so is a document's revision number and a code chunk's
+# excerpt.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
@@ -219,6 +256,16 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),
     "lessons": frozenset({"excerpt", "suggestion"}),
+    "matches": frozenset({"before", "after"}),
+    "stripped": frozenset({"excerpt"}),
+    "blocks": frozenset({"author"}),
+    "decisions": _DECISION_TEXT,
+    "precedents": _DECISION_TEXT,
+    "seed_decision": _DECISION_TEXT,
+    "rows": frozenset({"scenario", "outcome"}),
+    "decisions_quoting": frozenset({"outcome"}),
+    "decisions_naming": frozenset({"outcome"}),
+    "answer": frozenset({"label", "note", "answered_by"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its
@@ -244,6 +291,19 @@ def fence_data(label: str, text: str, nonce: str) -> str:
     return fence_block("data", label, link_text(text), nonce)
 
 
+def fenced_line(label: str, text: str, chars: int) -> str:
+    """`text` on one line, cut and then fenced whole as data under `label` (`fence_data`),
+    the markers on the line too, within `chars`: the cut comes first, so it never takes
+    the closing marker, and writing a link as text or neutralising a closing marker never
+    lengthens the text. The nonce is drawn from the cut text under the fence secret
+    (`new_nonce`): the same text prints the same line, and its writer cannot know the
+    closing marker."""
+    room = chars - len(fence_block("data", label, "", "0" * NONCE_CHARS))
+    flat = " ".join(text.split())
+    body = flat if len(flat) <= room else flat[: room - 1].rstrip() + "…"
+    return fence_data(label, body, new_nonce(body)).replace("\n", " ")
+
+
 def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a key
     of `UNTRUSTED_FIELDS_UNDER` its fields there, but not its headings under a key of
@@ -252,12 +312,15 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a live result or a
     memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
     an import; or when it names no class, or an empty one, inside an untrusted one (a
-    chat document's `discussion`, a draft whose write declared none). A table of items is
+    chat document's `discussion`, a draft whose write declared none). A list of records
+    under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table of items is
     fenced as the items its rows stand for (`_fenced_table`). The fields of
     `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under a key of
     `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping of any
-    class. Pure: a part that fences nothing is the same object, and only the containers
-    above a fenced field are copied."""
+    class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted one, whose
+    writer chose its keys (a memory's JSON value naming a `decision`). Pure: a part that
+    fences nothing is the same object, and only the containers above a fenced field are
+    copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -265,23 +328,28 @@ def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> boo
     """Whether `fence_untrusted` can fence a cell of `rows`, items with the fields `names`
     in that order, held under no untrusted record and written as objects or as a table: a
     field names the item's class or is fenced on an item of any class
-    (`UNTRUSTED_ANY_CLASS_FIELDS`), or a cell holds a record or a list, which can name
-    either. False when fencing them changes nothing."""
-    if "source_class" in names or not UNTRUSTED_ANY_CLASS_FIELDS.isdisjoint(names):
+    (`_any_class_label`), or a cell holds a record or a list, which can name either.
+    False when fencing them changes nothing."""
+    if "source_class" in names or any(_any_class_label(name) for name in names):
         return True
     return any(isinstance(cell, Mapping | list | tuple) for row in rows for cell in row)
 
 
-def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, int]:
+def _fence(
+    value: Any, nonce: str, untrusted: bool, under: str, *, own: bool = False
+) -> tuple[Any, int]:
     """`fence_untrusted` of `value`, held under the key `under` ('' at the top, and a
-    list's items under the list's key)."""
+    list's items under the list's key). `own`: `value` sits in a field of
+    `UNTRUSTED_KEYED_FIELDS` of a trusted record, JSON its writer shaped, whose keys name
+    nothing Loom serves, so no field is fenced on any class there
+    (`UNTRUSTED_ANY_CLASS_FIELDS`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) nor read as a table."""
     if isinstance(value, Mapping):
         if value.get("source_class"):
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
-        any_class = UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(under, frozenset())
+        any_class = frozenset() if own else _any_class_under(under)
         headings = HEADING_FIELDS_UNDER.get(under, frozenset())
-        columns = _table_columns(value)
+        columns = None if own else _table_columns(value)
         changed: dict[Any, Any] = {}
         count = 0
         if columns is not None:
@@ -289,12 +357,15 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
         for key, item in value.items():
             if key in headings or (columns is not None and key in _TABLE_CELLS):
                 continue
-            if untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
+            if untrusted and key in RECORD_LIST_FIELDS and _records(item):
+                new, n = _fence(item, nonce, untrusted, str(key), own=own)
+            elif untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
                 new, n = _fenced_text(item, str(key), nonce)
-            elif key in UNTRUSTED_ANY_CLASS_FIELDS or key in any_class:
+            elif key in any_class:
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
-                new, n = _fence(item, nonce, untrusted, str(key))
+                held = own or (not untrusted and key in UNTRUSTED_KEYED_FIELDS)
+                new, n = _fence(item, nonce, untrusted, str(key), own=held)
             else:
                 continue
             if n:
@@ -305,13 +376,25 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
         out: list[Any] | None = None
         count = 0
         for i, item in enumerate(value):
-            new, n = _fence(item, nonce, untrusted, under)
+            new, n = _fence(item, nonce, untrusted, under, own=own)
             if n:
                 out = out if out is not None else list(value)
                 out[i] = new
                 count += n
         return (value if out is None else out), count
     return value, 0
+
+
+def _any_class_under(under: str) -> frozenset[str]:
+    """The fields fenced on a record of any class held under `under`
+    (`UNTRUSTED_ANY_CLASS_FIELDS`, and `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` for that key)."""
+    return UNTRUSTED_ANY_CLASS_FIELDS | UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(under, frozenset())
+
+
+def _records(value: Any) -> bool:
+    """Whether `value` is a list or tuple whose every item is a mapping
+    (`RECORD_LIST_FIELDS`)."""
+    return isinstance(value, list | tuple) and all(isinstance(v, Mapping) for v in value)
 
 
 def _table_columns(value: Mapping[Any, Any]) -> list[str] | None:
@@ -371,18 +454,20 @@ def _fenced_cells(
 ) -> tuple[Sequence[Any], int]:
     """`cells`, one item's values under the column `names`, fenced as the item's fields
     are: the cell of a text column (`_text_label`) when the item is untrusted, under the
-    label its field takes in the item, the cell of a column of `UNTRUSTED_ANY_CLASS_FIELDS`
-    whatever the item's class, a record or a list in any other as held under its column
-    (`_fence`); and how many strings were fenced."""
+    label its field takes in the item, the cell of a column fenced on an item of any class
+    (`_any_class_label`) whatever the item's class, a record or a list in any other as held
+    under its column (`_fence`, as a trusted item's own JSON under a column of
+    `UNTRUSTED_KEYED_FIELDS`); and how many strings were fenced."""
     out: list[Any] | None = None
     count = 0
     for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
         if untrusted and (label := _text_label(name)) is not None:
             new, n = _fenced_text(cell, label, nonce)
-        elif name in UNTRUSTED_ANY_CLASS_FIELDS:
-            new, n = _fenced_text(cell, name, nonce)
+        elif label := _any_class_label(name):
+            new, n = _fenced_text(cell, label, nonce)
         elif isinstance(cell, Mapping | list | tuple):
-            new, n = _fence(cell, nonce, untrusted, name)
+            own = not untrusted and name.partition(".")[0] in UNTRUSTED_KEYED_FIELDS
+            new, n = _fence(cell, nonce, untrusted, name, own=own)
         else:
             continue
         if n:
@@ -394,10 +479,24 @@ def _fenced_cells(
 
 def _text_label(name: str) -> str | None:
     """The label a table's column of an item's text is fenced under: a field of
-    `UNTRUSTED_TEXT_FIELDS`, or for a `<field>.<key>` column split from an object the
-    field, else the key, that is one, as the object's fence labels it. None for a column
-    of no text."""
+    `UNTRUSTED_TEXT_FIELDS`, or for a `<field>.<key>` column split from an object the key
+    the object fences under that field (`UNTRUSTED_FIELDS_UNDER`), else the field, else
+    the key, that is one, as the object's fence labels it. None for a column of no text."""
+    field, _, key = name.partition(".")
+    if key in UNTRUSTED_FIELDS_UNDER.get(field, ()):
+        return key
     return next((part for part in name.split(".") if part in UNTRUSTED_TEXT_FIELDS), None)
+
+
+def _any_class_label(name: str) -> str:
+    """The label a table's column is fenced under on an item of any class: a field of
+    `UNTRUSTED_ANY_CLASS_FIELDS`, or for a `<field>.<key>` column split from an object the
+    key the object fences under that field on any class (`UNTRUSTED_ANY_CLASS_FIELDS_UNDER`);
+    '' for any other column."""
+    if name in UNTRUSTED_ANY_CLASS_FIELDS:
+        return name
+    field, _, key = name.partition(".")
+    return key if key in UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(field, ()) else ""
 
 
 def _untrusted_class(source_class: Any, default: bool) -> bool:

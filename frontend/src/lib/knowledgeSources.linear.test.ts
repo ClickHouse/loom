@@ -18,6 +18,7 @@ import {
   teamRefs,
   toggleLinearInclude,
   trackerItemSets,
+  trackerOptions,
   trackerItemText,
   trackerSetChanges,
   type SourceForm,
@@ -133,6 +134,63 @@ describe("a tracker source of teams", () => {
     expect(teamLine({ ...team, private: true })).toBe(
       "Not visible to the key: taken as private; its copies are removed; 3 copies",
     );
+  });
+});
+
+describe("a tracker source's private teams and archived issues", () => {
+  const options = (f: SourceForm) => (sourceAddBody("acme", "eng", f, true) as { kind_options?: unknown }).kind_options;
+
+  it("sends each choice only when it is not the default", () => {
+    expect(options(trackerForm())).toBeUndefined();
+    expect(options(trackerForm({ archived: "retire", privateTeams: "members" }))).toEqual({
+      archived: "retire",
+      private_teams: { access: "members" },
+    });
+    expect(options(trackerForm({ privateTeams: "namespace" }))).toEqual({ private_teams: { access: "namespace" } });
+    expect(options(trackerForm({ privateTeams: "namespace", privateTeamsAttested: true }))).toEqual({
+      private_teams: { access: "namespace" },
+      private_teams_attested: true,
+    });
+    // The attestation goes with namespace access alone.
+    expect(options(trackerForm({ privateTeams: "members", privateTeamsAttested: true }))).toEqual({
+      private_teams: { access: "members" },
+    });
+  });
+
+  it("sends none of them for a source of projects", () => {
+    const f = trackerForm({ linearScope: "projects", projects: TEAM_ID, archived: "retire", privateTeams: "members" });
+    expect(options(f)).toBeUndefined();
+    expect(sourceFormFingerprint(f)).toBe(
+      sourceFormFingerprint(trackerForm({ linearScope: "projects", projects: TEAM_ID })),
+    );
+  });
+
+  it("checks again for another private teams choice, which changes who reads the copies", () => {
+    const f = trackerForm();
+    expect(sourceFormFingerprint(trackerForm({ privateTeams: "members" }))).not.toBe(sourceFormFingerprint(f));
+    expect(sourceFormFingerprint(trackerForm({ archived: "retire" }))).toBe(sourceFormFingerprint(f));
+  });
+
+  it("waits for the attestation before namespace access is checked", () => {
+    const problem = "Tick the statement under Private teams, or choose another option.";
+    expect(sourceFormProblems(trackerForm({ privateTeams: "namespace" }))).toContain(problem);
+    expect(sourceFormProblems(trackerForm({ privateTeams: "namespace", privateTeamsAttested: true }))).toEqual([]);
+    expect(sourceFormProblems(trackerForm({ privateTeams: "members" }))).toEqual([]);
+  });
+
+  it("reads the stored choices of a source of teams, and none of another", () => {
+    const linear = { kind: "linear" };
+    expect(trackerOptions({ ...linear, kind_options: { archived: "retire", private_teams: null } })).toEqual({
+      archived: "retire",
+      privateTeams: "",
+    });
+    expect(
+      trackerOptions({ ...linear, kind_options: { archived: "keep", private_teams: { access: "members" } } }),
+    ).toEqual({ archived: "keep", privateTeams: "members" });
+    // A source of projects, or an older server, answers no archived choice.
+    expect(trackerOptions({ ...linear, kind_options: { author_tags: true } })).toBeNull();
+    expect(trackerOptions({ ...linear, kind_options: null })).toBeNull();
+    expect(trackerOptions({ kind: "slack", kind_options: { archived: "keep" } })).toBeNull();
   });
 });
 

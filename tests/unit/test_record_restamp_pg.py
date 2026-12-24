@@ -114,8 +114,8 @@ def stores(monkeypatch: pytest.MonkeyPatch, strict_guard: None) -> _Stores:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(governance_journal, "_census", frozenset({"pg:loom.records"}))
 
-    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
-        return "sid", FIELDS, {str(f["field_name"]): f for f in FIELDS}
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", FIELDS, {str(f["field_name"]): f for f in FIELDS}, ""
 
     async def stored(*_a: Any, **_k: Any) -> Any:
         rows = {R1: _row(R1, 2), R2: _row(R2, 1, "superseded")}

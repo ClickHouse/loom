@@ -1436,8 +1436,9 @@ def _memory_section_lines(
         unshown_notes(disputes),
         strict=True,
     ):
-        excerpt = _memory_excerpt(h, names_lead)
-        if h.get("source_class") in UNTRUSTED_CLASSES:
+        copied = h.get("source_class") in UNTRUSTED_CLASSES
+        excerpt = _memory_excerpt(h, names_lead, copied=copied)
+        if copied:
             names_lead = ""  # fenced with the excerpt
         ns_label = h.get("namespace") or "-"
         # An event's or an upstream label is the line's one parenthetical: no code note
@@ -1507,11 +1508,11 @@ def _reader_block_lines(
     return out
 
 
-def _memory_excerpt(h: dict[str, Any], names: str = "") -> str:
+def _memory_excerpt(h: dict[str, Any], names: str, *, copied: bool) -> str:
     """A memory hit's served text on one line, cut to 200 characters, fenced on it when
-    the hit was copied from outside Loom (`_untrusted`). On such a hit the fence opens with
-    `names`, what the hit names of a replaced decision (`replaced_names.lead`): the names
-    it quotes are text that writers chose."""
+    the hit was copied from outside Loom (`copied`, `_untrusted`). On such a hit the fence
+    opens with `names`, what the hit names of a replaced decision (`replaced_names.lead`):
+    the names it quotes are text that writers chose."""
     served = served_label.text(
         h.get("content_excerpt") or "",
         h.get("stage") or "",
@@ -1520,9 +1521,7 @@ def _memory_excerpt(h: dict[str, Any], names: str = "") -> str:
         memory_key=str(h.get("memory_key") or ""),
     )
     excerpt = served.replace("\n", " ").strip()[:200]
-    if h.get("source_class") in UNTRUSTED_CLASSES:
-        return _untrusted(names + excerpt)
-    return excerpt
+    return _untrusted(names + excerpt) if copied else excerpt
 
 
 # How many skipped namespaces the loom_search text names before "+N more".
