@@ -212,7 +212,7 @@ async def _extractor_links(
     org: str, authority: str = "strong", uris: list[str] = ITEMS
 ) -> dict[str, set[str]]:
     """The authority a links read serves each of `uris`' extractor links at, by item, as
-    `knowledge.get` reads them."""
+    `knowledge.get` reads them on LABELLER's service account admin token."""
     out: dict[str, set[str]] = {}
     rows = await documents_store.get_many_by_uris(org, NS, uris)
     for seed in rows:
@@ -239,8 +239,9 @@ async def _due(org: str) -> list[Any]:
 async def _audit(
     org: str, ns: str, extractor: str = ERROR_CODES["id"], **args: Any
 ) -> KnowledgeLinksAuditOutput:
-    """`knowledge.links.audit` of an inline extractor, as a person who administers `org`
-    in `ns`, LABELLER, on their own HTTP call: only a person samples and labels."""
+    """`knowledge.links.audit` of an extractor, inline or shipped, as a person who
+    administers `org` in `ns`, LABELLER, on their own HTTP call: only a person samples and
+    labels."""
     body = KnowledgeLinksAuditInput(org=org, namespace=ns, source=NAME, extractor=extractor, **args)
     return await _as(org, ns, lambda: link_audits.handle_knowledge_links_audit(body), person=True)
 

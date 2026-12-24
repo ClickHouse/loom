@@ -1406,7 +1406,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_FACET_COUNT_MAX_FIELDS` | `int` | `8` | live | The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with 422 `limit_exceeded` naming this setting. |
 | `LOOM_KNOWLEDGE_FACET_COUNT_MAX_VALUES` | `int` | `50` | live | The values a search's facet counts list per field, most frequent first, 1 to 1,000; the rest sum in `other_count`. A larger `facet_values` is served at this value. |
 | `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` | `int` | `1000` | live | The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the items of the rest are left out, and coverage names leg `facet_counts` partial. |
-| `LOOM_KNOWLEDGE_EXTRACTOR_PRECISION_FLOOR` | `float` | `0.95` | live | The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels show it below. |
+| `LOOM_KNOWLEDGE_EXTRACTOR_PRECISION_FLOOR` | `float` | `0.95` | live | The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels put it under the floor. |
 | `LOOM_KNOWLEDGE_EXTRACTOR_AUDIT_MIN_LABELS` | `int` | `50` | live | The labels an extractor version's audit needs before it gives any verdict, 20 to 1,000; not the number that promotes it: at the default floor, 73 correct labels do. A lead-serving version stays on the admins' worklist until it passes. |
 | `LOOM_KNOWLEDGE_UNRESOLVED_SAMPLES_MAX` | `int` | `20` | live | The distinct sample addresses each group of a source's unresolved-reference report lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. |
 
@@ -1677,7 +1677,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between expiry sweep passes. |
 | `LOOM_MEMORY_EXPIRY_SWEEP_BATCH_SIZE` | `int` | `500` |  | Expired rows one sweep pass applies. |
 | `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` | `int` | `86400` |  | Seconds between passes of the automatic clean-up, which expires at most 50 memories a UTC day in each namespace that turned it on (`clean_up_auto`). |
-| `LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` | `int` | `300` |  | Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600). |
+| `LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` | `int` | `300` |  | Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that stopped with namespaces left: more than its page of 500, or too little time before its deadline to take another (1 to 3600). |
 | `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` | `float` | `0.5` |  | `demote` multiplies confidence by this factor, never below `memory_expiry_demote_floor`. |
 | `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` | `float` | `0.05` |  | Lowest confidence a `demote` (expiry or run.complete) leaves on a row. |
 
