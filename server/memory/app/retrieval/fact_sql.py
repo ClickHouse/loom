@@ -19,10 +19,9 @@ from server.memory.domain.search_types import SearchQuery, _CHClient
 
 def _main_leg_threads_sql(settings_obj: Any) -> str:
     """The thread pin on the main fact statement is a setting, written in the statement's own
-    SETTINGS clause so it holds whoever sends the statement. `max_threads = 4` measured
-    neutral on the plain FINAL scan; under the codes plan the same table serves (quantized
-    shortlist, lazy join over many parts) the pin cost server time for identical rows. 0 = no
-    pin (the threads follow the marks)."""
+    SETTINGS clause so it holds whoever sends the statement. 0 = no pin (the threads follow
+    the marks): under the codes plan (quantized shortlist, lazy join over many parts)
+    `max_threads = 4` cost server time for identical rows."""
     pin = int(settings_obj.memory_search_scan_max_threads or 0)
     return f"max_threads = {pin},\n            " if pin > 0 else ""
 
@@ -83,19 +82,19 @@ _NARROWING = frozenset(
 )
 
 
-def head_test_sql(prewhere: list[str]) -> str:
-    """The WHERE test that keeps each identity's highest version among the rows `prewhere`
-    selects: the row FINAL would keep. `prewhere` tests identity columns alone, the same for
-    every version, so the set holds each identity's whole history. A statement that uses it
-    sends `enable_shared_storage_snapshot_in_query = 1`, so the set and the read see the
-    same parts. Rows that tie on the highest version all pass, and the leg keeps the better
-    ranked hit of the row (`search._merge_leg_hits`). How this differs from FINAL:
+def head_test_sql(identity_tests: list[str]) -> str:
+    """The WHERE test that keeps each identity's highest version among the rows
+    `identity_tests` select: the row FINAL would keep. They test identity columns alone, the
+    same for every version, so the set holds each identity's whole history. A statement that
+    uses it sends `enable_shared_storage_snapshot_in_query = 1`, so the set and the read see
+    the same parts. Rows that tie on the highest version all pass, and the leg keeps the
+    better ranked hit of the row (`search._merge_leg_hits`). How this differs from FINAL:
     docs/architecture/clickhouse.md, "The fact leg's head test"."""
     return f"""(sipHash128({_ROW_IDENTITY}), e.version) IN (
-            SELECT sipHash128({_ROW_IDENTITY}), max(e.version)
+            SELECT sipHash128({_ROW_IDENTITY}) AS identity_hash, max(e.version)
             FROM loom.memory_embeddings AS e
-            PREWHERE {" AND ".join(prewhere)}
-            GROUP BY {_ROW_IDENTITY})"""
+            PREWHERE {" AND ".join(identity_tests)}
+            GROUP BY identity_hash)"""
 
 
 def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
@@ -211,11 +210,10 @@ async def _fact_leg_sql(
 
     order_clause = fact_order(q)
 
-    # PREWHERE only the identity columns (the same for every version) and the namespace
-    # names: the head test's set is read over them and the read's other identity tests
-    # (`_NARROWING`). A test of the row's state (tombstoned_at, status, the label scope's
-    # removals) goes in the WHERE, after the head test, so a tombstone that is the head
-    # drops its row and an older version of the row is not the head.
+    # The PREWHERE also filters the head test's set, with the read's other identity tests
+    # (`_NARROWING`), so it holds identity columns alone. A test of the row's state
+    # (tombstoned_at, status, the label scope's removals) there would leave a head out of
+    # the set and let an older version of the row pass.
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
@@ -271,10 +269,10 @@ async def _fact_leg_sql(
         LIMIT {{internal_limit:UInt32}}
         {settings_head}
             {main_threads_sql}-- A text index on content_excerpt_lc, if one is declared, fires on
-            -- hasAnyTokens with no per-query setting. Its DIRECT-READ
-            -- shortcut (the __text_index_*_hasAnyTokens virtual columns) hands
-            -- back an empty block without the PREWHERE columns under FINAL for
-            -- some token sets — code 10, deterministic on 26.6. The shortcut stays off.
+            -- hasAnyTokens with no per-query setting. On 26.6 its direct-read shortcut (the
+            -- __text_index_*_hasAnyTokens virtual columns) handed back an empty block without
+            -- the PREWHERE columns for some token sets on a FINAL read (code 10). Nothing
+            -- shows the shortcut right without FINAL, so it stays off.
             query_plan_direct_read_from_text_index = 0,
             -- The head test's set and the read take one snapshot of the table's parts, so a
             -- revision written meanwhile is in both or in neither. The default, sent so a

@@ -73,8 +73,9 @@ async def test_the_fact_read_names_the_head_set_not_final() -> None:
     sql = _fact_leg(ch)
     assert "memory_embeddings AS e FINAL" not in sql
     assert sql.count("max(e.version)") == 1
-    # grouped by the columns: two identities whose hashes are equal keep an entry each
-    assert f"GROUP BY {fact_sql._ROW_IDENTITY})" in sql
+    # grouped by the hash: of two identities with one hash, only the higher head passes
+    assert "AS identity_hash, max(e.version)" in sql
+    assert "GROUP BY identity_hash)" in sql
     # the set and the read see the same parts
     assert "enable_shared_storage_snapshot_in_query = 1," in sql
 
@@ -121,7 +122,7 @@ async def test_the_head_set_tests_identity_columns_alone() -> None:
         head_set = _head_set_prewhere(_fact_leg(ch))
         assert "e.org = {org:String}" in head_set, narrowed
         columns = set(re.findall(r"\be\.(\w+)", head_set))
-        assert columns <= {"org", *_IDENTITY}, (narrowed, columns - _IDENTITY)
+        assert columns <= {"org", *_IDENTITY}, (narrowed, columns - {"org", *_IDENTITY})
 
 
 def test_every_narrowing_test_is_of_an_identity_column() -> None:

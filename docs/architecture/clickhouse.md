@@ -960,43 +960,52 @@ The fact leg reads each row's newest version without `FINAL`, which merges the n
 parts in sort-key order: where a namespace's versions spread over many parts, that merge
 costs more than the distances. The leg tests each row against a set of every identity's
 128-bit hash (`sipHash128`) with the highest version of its rows, read over the identity
-columns the read tests (`fact_sql.head_test_sql`). The codes plan stays as it is, under a
-step that builds the set. The statement sends `enable_shared_storage_snapshot_in_query = 1`,
-so the set and the read take one snapshot of the table's parts, and a revision written
-meanwhile is in both or in neither. The query condition cache can keep the test's granules
-in which no row is a head: they stay so, as a newer version only supersedes more rows, a
-merge keeps each identity's newest version, and no write deletes a newest version and keeps
-an older one.
+columns the read tests and grouped by the hash (`fact_sql.head_test_sql`). The codes plan
+stays as it is, under a step that builds the set. The statement sends
+`enable_shared_storage_snapshot_in_query = 1`, so the set and the read take one snapshot of
+the table's parts, and a revision written meanwhile is in both or in neither.
+
+The query condition cache can keep the test's granules in which no row is a head, keyed by
+part name. Such a granule gains a head only when a newer version leaves the table. A delete
+leaves the cache right: a lightweight `DELETE` runs as a mutation that renames every part
+(`lightweight_delete_mode` defaults to `alter_update`), and one written as a patch part
+(`lightweight_update`) keeps the names, but a read that applies patch parts does not use the
+cache. On 26.12, the head test with a warm cache served the older version after the newest
+was deleted, either way. Retention is the limit: a TTL merge drops expired rows and renames
+only the parts it merges. Where it drops a newest version, a warm cache can leave out an
+older version of the row in a part it did not merge, which `FINAL` serves.
 
 Two cases differ from `FINAL`:
 
-- A superseded row passes when another identity has the same hash and a newest version
-  equal to the row's. No attack is known to find two inputs with one `sipHash128` faster
-  than the generic birthday search of about 2^64 tries. The set is grouped by the identity
-  columns, not the hash, so neither identity hides the other's head.
+- Of two identities with one hash, only the one with the higher newest version is read: the
+  other drops out of the leg, and no superseded row passes. No attack is known to find two
+  inputs with one `sipHash128` faster than the generic birthday search of about 2^64 tries.
 - Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
   keeps the later insert. The `WHERE` tests each copy, and the leg keeps the better ranked
   hit. Two metadata copies of one read row written at once tie, and so can a status mirror
   that serves a row again, written at read + 1 too; a retire, or a mirror that hides a row,
   is written above any such copy and never ties.
 
-Medians of the read on 3,072-dim vectors, which returned the same rows as `FINAL` in each
-case:
+Medians of the read on 3,072-dim vectors, after two warm-up runs, which returned the same
+rows as `FINAL` in each case:
 
 | Keys    | Rows superseded | Parts                 | Codes | Head test | `FINAL` |
 | ------- | --------------- | --------------------- | ----- | --------- | ------- |
-| 113,447 | 29%             | 150                   | off   | 224 ms    | 534 ms  |
-| 80,000  | none            | 14                    | off   | 92 ms     | 134 ms  |
-| 340,000 | none            | 63 over 13 partitions | off   | 359 ms    | 461 ms  |
-| 340,000 | none            | 13, one a partition   | off   | 306 ms    | 338 ms  |
-| 340,000 | none            | 63 over 13 partitions | on    | 317 ms    | 320 ms  |
-| 340,000 | none            | 13, one a partition   | on    | 228 ms    | 169 ms  |
-| 23,520  | 40%             | 28 over 6 partitions  | on    | 97 ms     | 124 ms  |
+| 113,447 | 29%             | 150                   | off   | 220 ms    | 484 ms  |
+| 80,000  | none            | 14                    | off   | 102 ms    | 139 ms  |
+| 340,000 | none            | 63 over 13 partitions | off   | 363 ms    | 480 ms  |
+| 340,000 | none            | 13, one a partition   | off   | 320 ms    | 337 ms  |
+| 340,000 | none            | 63 over 13 partitions | on    | 290 ms    | 300 ms  |
+| 340,000 | none            | 13, one a partition   | on    | 236 ms    | 169 ms  |
+| 23,520  | 40%             | 28 over 6 partitions  | on    | 92 ms     | 103 ms  |
 
-The set reads the identity columns of every version the identity tests select, which took
-44 to 66 ms alone at 340,000 rows and grows with the rows. Where every partition is one
-part, `FINAL` has nothing to merge, and the set is the extra. The head test held a sixth to
-a half of `FINAL`'s memory in each case without the codes.
+The set reads the identity columns of every version the identity tests select: alone, it
+took 39 to 61 ms and 30 to 34 MiB at 340,000 rows, and grows with the rows it reads. Where
+every partition is one part, `FINAL` merges one part per partition, and the set costs more
+than that merge. Without the codes, the head test held 13% to 37% of `FINAL`'s memory.
+bm25_hybrid's neighbour read (`_nearest_within_sql`) holds the head test twice: with the
+codes it took 463 ms against 346 ms under `FINAL` on the 13-part layout, 583 against 680 ms
+on 63 parts and 173 against 225 ms on the 23,520-key namespace, with the same rows.
 `tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
 parts of their own.
 
@@ -1819,9 +1828,9 @@ graphs had been loaded, all 30 reads of the single-part graph missed the cache
 (`VectorSimilarityIndexCacheMisses`), reloaded it and took 4.8 s instead of 9 ms.
 
 The codes-first read is what cuts a large namespace's scan instead: at 100k rows and more it
-reads 6-11x fewer bytes than the exact scan, inside the tenant's granules and under `FINAL`.
-An index becomes worth revisiting when ClickHouse searches it within the primary-key ranges
-a read selects and serves only each row's newest version.
+reads 6-11x fewer bytes than the exact scan, inside the tenant's granules. An index becomes
+worth revisiting when ClickHouse searches it within the primary-key ranges a read selects
+and serves only each row's newest version.
 
 ### The memory vector index
 
