@@ -256,26 +256,45 @@ async def test_a_user_erasure_keeps_an_original_another_writer_s_open_job_reads(
 async def test_a_user_s_release_reads_the_original_the_user_s_open_job_reads(
     stores: None,
 ) -> None:
-    """`steps_pg.users_unstored_originals` on real rows: a user's open job names its
-    original for that user and namespace; another writer's job, the user's job in
-    another namespace and the job once it ended name none."""
+    """`steps_pg.users_unstored_originals` on real rows: a user's open job names, for
+    that user and namespace, the file it was uploaded with, the transcript it reads and
+    the artifact it stored, an empty or an absent one left out; another writer's job,
+    the user's job in another namespace or in another org and a job once it ended name
+    none."""
+    from server.core import pg
     from server.erasure.store import steps_pg
     from server.knowledge.store import ingestions, pg_jobs
 
     org = unique_org("pgjobs-unstored")
+
+    async def named() -> set[tuple[str, str]]:
+        rows = await steps_pg.users_unstored_originals(org, "alice", "docs")
+        assert len(rows) == len({(r["namespace"], r["sha"]) for r in rows})  # each once
+        return {(r["namespace"], r["sha"]) for r in rows}
+
     mine = _job(org, sha256="c" * 64, user_id="alice")
-    theirs = _job(org, sha256="d" * 64, user_id="bob")
+    media = _job(org, sha256="1" * 64, user_id="alice", transcript_sha256="2" * 64)
+    parsed = _job(org, sha256="3" * 64, user_id="alice", artifact_sha256="4" * 64)
+    theirs = _job(org, sha256="d" * 64, user_id="bob", transcript_sha256="5" * 64)
     elsewhere = _job(org, sha256="e" * 64, user_id="alice", namespace="other")
-    for row in (mine, theirs, elsewhere):
+    other_org = _job(unique_org("pgjobs-unstored-b"), sha256="f" * 64, user_id="alice")
+    for row in (mine, media, parsed, theirs, elsewhere, other_org):
         await pg_jobs.insert(row)
-    named = [{"namespace": "docs", "sha": "c" * 64}]
-    assert await steps_pg.users_unstored_originals(org, "alice", "docs") == named
-    taken = await pg_jobs.take(*_key(mine), ttl_s=60)
-    assert taken is not None
-    await pg_jobs.save(ingestions.ingestion_row(mine, state="ready"), taken.token)
-    await taken.release()
-    assert await steps_pg.users_unstored_originals(org, "alice", "docs") == []
-    await _end(theirs, elsewhere)
+    # A job's row may hold no transcript or artifact key: the read leaves out an absent one.
+    await pg.execute(
+        "UPDATE loom.knowledge_jobs SET row = row - 'transcript_sha256' - 'artifact_sha256' "
+        "WHERE org = $1 AND namespace = $2 AND ingestion_id = $3",
+        *_key(mine),
+    )
+    assert await named() == {("docs", digit * 64) for digit in "c1234"}
+    for row in (mine, media, parsed):
+        taken = await pg_jobs.take(*_key(row), ttl_s=60)
+        assert taken is not None
+        await pg_jobs.save(ingestions.ingestion_row(row, state="ready"), taken.token)
+        await taken.release()
+        assert ("docs", str(row["sha256"])) not in await named()
+    assert await named() == set()
+    await _end(theirs, elsewhere, other_org)
 
 
 async def test_a_user_erasure_deletes_the_user_s_jobs_alone(stores: None) -> None:

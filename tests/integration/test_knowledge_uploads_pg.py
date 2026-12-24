@@ -159,9 +159,11 @@ async def test_a_user_s_release_reads_the_originals_the_user_s_unexpired_uploads
     await pg_uploads.insert(_upload(sha256="b" * 64, user_id="alice", expires_at=past))
     await pg_uploads.insert(_upload(sha256="c" * 64, user_id="bob"))
     await pg_uploads.insert(_upload(sha256="d" * 64, user_id="alice", namespace="elsewhere"))
+    await pg_uploads.insert(_upload(sha256="e" * 64, user_id="alice", org="o2"))
 
     unstored = await steps_pg.users_unstored_originals("o", "alice", "docs")
 
+    # Not the expired one, another user's, another namespace's or another org's.
     assert unstored == [{"namespace": "docs", "sha": "a" * 64}]
     # A user Postgres cannot store holds no row.
     assert await steps_pg.users_unstored_originals("o", "al\x00ice", "docs") == []

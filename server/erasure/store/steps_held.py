@@ -602,13 +602,18 @@ async def _unsettled_at(org: str, pairs: Sequence[tuple[str, str]]) -> list[dict
 
 
 # The originals a user's writes of one namespace name that ClickHouse does not store as
-# a document version: an unexpired upload, an open ingestion job.
+# a document version: an unexpired upload, and for an open ingestion job the file it was
+# uploaded with, the transcript it reads and the artifact it stored ('' for a job with
+# none, which names no original).
 _USERS_UNSTORED = (
     "SELECT DISTINCT namespace, sha FROM ("
     "SELECT namespace, toString(sha256) AS sha FROM loom.knowledge_uploads "
     f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND expires_at > now64(3) "
-    "UNION ALL SELECT namespace, toString(sha256) AS sha FROM loom.knowledge_ingestions FINAL "
-    f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND state IN {{open:Array(String)}})"
+    "UNION ALL SELECT namespace, "
+    "arrayJoin([toString(sha256), transcript_sha256, artifact_sha256]) AS sha "
+    "FROM loom.knowledge_ingestions FINAL "
+    f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND state IN {{open:Array(String)}}) "
+    "WHERE sha != ''"
 )
 
 
@@ -620,9 +625,10 @@ async def _users_unstored(
     authority one statement: the user's unexpired uploads and open ingestion jobs.
     Under the Postgres authority one Postgres statement and no ClickHouse one
     (`steps_pg.users_unstored_originals`): the user's deliveries not yet settled, open
-    jobs and unexpired uploads. Bound by org, user and namespace: another user's
-    write, one in another namespace or org, an expired upload, an ended job and a
-    settled delivery answer nothing. HoldsUnreadable when the read fails."""
+    jobs and unexpired uploads. An open job names the file it was uploaded with, the
+    transcript it reads and the artifact it stored. Bound by org, user and namespace:
+    another user's write, one in another namespace or org, an expired upload, an ended
+    job and a settled delivery answer nothing. HoldsUnreadable when the read fails."""
     if pg.enabled():
         from server.erasure.store import steps_pg
 

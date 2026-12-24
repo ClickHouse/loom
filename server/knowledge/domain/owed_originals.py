@@ -23,5 +23,12 @@ NEEDS_ORIGINAL = "NOT settled AND row->>'superseded_at' IS NULL AND row->>'blob_
 # FROM loom.knowledge_jobs WHERE ... AND <this>: the open ingestion jobs, each of which
 # reads its original (`row->>'sha256'`).
 OPEN_JOB = "state IN ('pending', 'processing')"
+# FROM loom.knowledge_jobs, <this> AS sha: one row per sha a job names: the file it was
+# uploaded with, the transcript it reads and the artifact it stored, the empty and the
+# absent ones left out.
+JOB_SHAS = (
+    "unnest(array_remove(array_remove(ARRAY[row->>'sha256', row->>'transcript_sha256', "
+    "row->>'artifact_sha256'], ''), NULL))"
+)
 # ... AND <this>: the ended jobs, which no longer read their audio or video upload.
 ENDED_JOB = "state NOT IN ('pending', 'processing')"

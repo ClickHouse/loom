@@ -17793,9 +17793,10 @@ in ClickHouse as before.
      yet settled, open ingestion jobs and unexpired uploads, in one Postgres statement
      and no ClickHouse one. Each such original stays out of the runner's filter, with
      the user's upload record of it, its catalog row and its bytes. A server of N-1
-     reads the stored versions alone. Both builds store rows of one form: a wait row
-     either build wrote is a row the other's release leg runs and writes `done`. A
-     rollback needs no step of its own. `tests/unit/test_held_statements.py`,
+     sends no such read: of the user's other writes it reads the stored versions alone.
+     Both builds store rows of one form: a wait row either build wrote is a row the
+     other's release leg runs and writes `done`. A rollback needs no step of its own.
+     `tests/unit/test_held_statements.py`,
      `tests/unit/test_legal_holds_local_ch.py` and
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.

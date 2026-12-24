@@ -787,14 +787,15 @@ flowchart TD
   document names, with the user's upload records of them, and waits at each held
   document that names an original the user has an upload record of, whoever wrote it.
   The release deletes the user's upload record of each original a released document
-  names, unless a document still held, another document the user wrote, or an upload, an
-  ingestion job or a commit of the user's not yet stored as a document names it, and
+  names, unless a document still held, another document the user wrote, or an unexpired
+  upload, an open ingestion job or an unpublished commit of the user's names it, and
   the bytes where no live document, unexpired upload or open job of another writer names
   them. A record the release keeps, since a document that came under a hold after the
-  erasure names its original or no stored version of the released documents names it,
-  stays until the originals sweep deletes the original with its upload records or the
-  user's erasure is requested again, which waits at a document still held and deletes
-  the record with none. Under the Postgres authority the upload records are
+  erasure names its original, a write of the user's not yet stored names it, or no
+  stored version of the released documents names it, stays until the originals sweep
+  deletes the original with its upload records or the user's erasure is requested
+  again, which waits at a document still held and deletes the record with none.
+  Under the Postgres authority the upload records are
   rows of
   `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`,
   beside a hold with the bytes and catalog row of each original that step finds erasable.

@@ -1989,6 +1989,7 @@ def test_under_postgres_a_users_release_reads_the_users_writes_not_yet_stored_in
         "FROM loom.knowledge_uploads",
         "NOT settled",
         owed_originals.OPEN_JOB,
+        f"FROM loom.knowledge_jobs, {owed_originals.JOB_SHAS} AS sha",
         "expires_at > now()",
     ):
         assert part in sql, part
