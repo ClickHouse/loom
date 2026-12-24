@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, isRecord, NAMESPACE, type InstallOptions } from "./fixtures";
+import { installApi, isRecord, mineAs, NAMESPACE, type InstallOptions } from "./fixtures";
 
 // A skill written on the Skills page: a new skill is saved as a draft, is in the list its
 // author returns to, reopens with its text, and is deleted; a draft is saved with a note
@@ -30,6 +30,7 @@ interface Held {
   history: { act: string; revision: number; actor: string; at: string }[];
   /** The operations the revision named when it was saved, as a read answers them. */
   operations?: Record<string, unknown>[];
+  approvals?: { actor: string; admin: boolean; at: string }[];
 }
 
 /** The one skill the namespace may hold, and the writes its sessions sent. */
@@ -46,7 +47,7 @@ const newServer = (): Server => ({ held: null, removalChecked: false, saves: [],
 /** Who a session is signed in as, and its role on the namespace. */
 interface Session {
   subject: string;
-  role: "admin" | "viewer";
+  role: "admin" | "viewer" | "writer";
   selfPublish?: boolean;
 }
 
@@ -63,7 +64,7 @@ async function installSkills(
     return isRecord(sent) ? sent : {};
   };
   const builtin = { namespace: "", name: "loom", kind: "builtin", description: "What an agent does with loom." };
-  const writer = session.role === "admin";
+  const writer = session.role !== "viewer";
   const draft = (held: Held) => ({
     revision: held.revision,
     content_sha256: SHA,
@@ -184,6 +185,13 @@ async function installSkills(
       revision_state: "draft",
       unserved_content: held.content,
       unserved_files: [],
+      ...(held.approvals && sent.include_reviews
+        ? {
+            approvals: held.approvals,
+            can_approve: held.author !== session.subject && !held.approvals.some((a) => a.actor === session.subject),
+            can_publish_approved: held.author === session.subject && held.approvals.some((a) => a.admin),
+          }
+        : {}),
       open_draft: draft(held),
     });
   });
@@ -491,6 +499,77 @@ test("a second administrator publishes the draft its author cannot, and a viewer
 
 // Fails when the server's words for a publish it refused are out of view once the focus
 // took the page to the Decision section, on a skill taller than the window.
+test("a peer approves, an administrator approves, then the author publishes the checked revision", async ({
+  browser,
+}) => {
+  const server = newServer();
+  const held: Held = {
+    name: "deploy-notes",
+    description: "How this team deploys.",
+    revision: 1,
+    content: TEXT,
+    author: "author@example.com",
+    published: 0,
+    history: [{ act: "save", revision: 1, actor: "author@example.com", at: SAVED_AT }],
+    approvals: [],
+  };
+  server.held = held;
+  for (const [subject, role, action] of [
+    ["peer@example.com", "writer", "approve"],
+    [held.author, "writer", "wait"],
+    ["admin@example.com", "admin", "approve"],
+    [held.author, "writer", "publish"],
+  ] as const) {
+    const page = await browser.newPage();
+    await installApi(page, role === "writer" ? { mine: mineAs("writer") } : {});
+    await page.route("**/v1/whoami", (route) =>
+      route.fulfill({
+        json: {
+          authenticated: true,
+          subject,
+          org: "dev",
+          namespaces: [NAMESPACE],
+          roles: [role],
+          is_service_account: false,
+        },
+      }),
+    );
+    await installSkills(page, server, { subject, role });
+    const seen: unknown[] = [];
+    await page.route("**/v1/skill.review", (route) => {
+      const sent = route.request().postDataJSON();
+      seen.push(sent);
+      if (sent.action === "approve") held.approvals?.push({ actor: subject, admin: role === "admin", at: DECIDED_AT });
+      else held.published = held.revision;
+      return route.fulfill({
+        json: { revision: 1, admin_approved: held.approvals?.some((r) => r.admin), published: !!held.published },
+      });
+    });
+    await page.goto(`/skills?skill=${NAMESPACE}/deploy-notes&revision=1`);
+    const decision = page.getByRole("region", { name: "Decision" });
+    await expect(decision).toBeVisible();
+    if (action === "wait") {
+      await expect(decision.getByText(/peer@example.com/)).toBeVisible();
+      await expect(decision.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
+    } else {
+      const label = action === "publish" ? "Publish" : "Approve";
+      await decision.getByRole("button", { name: label, exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: label, exact: true }).click();
+      await expect.poll(() => seen.length).toBe(1);
+      expect(seen[0]).toMatchObject({
+        action,
+        name: held.name,
+        namespace: NAMESPACE,
+        revision: 1,
+        approved_sha256: SHA,
+      });
+      expect(held.published).toBe(action === "publish" ? 1 : 0);
+    }
+    await page.close();
+  }
+  expect(server.decisions).toHaveLength(0);
+});
+
 test("a refused publish is in view on a skill taller than the window", async ({ page }) => {
   const server = newServer();
   server.held = {

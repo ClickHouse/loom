@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   decideSkill,
+  reviewSkill,
   getNamespace,
   getSkill,
   isSingleUser,
@@ -39,6 +40,7 @@ vi.mock("../../api", async (importOriginal) => ({
   getLatestSkill: vi.fn(),
   checkSkill: vi.fn(),
   decideSkill: vi.fn(),
+  reviewSkill: vi.fn(),
   listGrants: vi.fn(),
   skillUsage: vi.fn(),
   isSingleUser: vi.fn(() => false),
@@ -173,6 +175,36 @@ describe("The decision bar", () => {
     cleanup();
     vi.clearAllMocks();
   });
+
+  it.each(["approve", "publish"] as const)(
+    "a writer can %s the revision shown with the corresponding permission",
+    async (action) => {
+      const approving = action === "approve";
+      useStore.setState({
+        whoami: { ...person(approving ? "peer" : "bob", ["viewer"]), namespaces: ["ns"] },
+        myNamespaces: [grant("ns", "writer")],
+      });
+      reads(() => ({
+        ...DRAFT,
+        can_approve: approving,
+        can_publish_approved: !approving,
+        approvals: [{ actor: "human:dana", admin: !approving, at: "2026-01-02T07:00:00Z" }],
+      }));
+      vi.mocked(confirmAction).mockResolvedValueOnce(true);
+      vi.mocked(reviewSkill).mockResolvedValue({ revision: 3, admin_approved: !approving, published: !approving });
+      render(<Skills />);
+      const decision = await bar();
+      expect(within(decision).getByText(/dana ·/)).toBeVisible();
+      const button = within(decision).getByRole("button", { name: approving ? "Approve" : "Publish" });
+      await waitFor(() => expect(live(button)).toBe(true));
+      if (approving) expect(publishButton(decision)).toBeNull();
+      await userEvent.click(button);
+      await waitFor(() =>
+        expect(reviewSkill).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "deploy-notes", 3, DRAWN, action),
+      );
+      expect(decideSkill).not.toHaveBeenCalled();
+    },
+  );
 
   // Fails if a stray click on Publish publishes: the person is asked first, and Cancel
   // sends nothing.
@@ -1022,7 +1054,7 @@ describe("The decision bar", () => {
       const { unmount } = render(<Skills />);
       const decision = await bar();
       await waitFor(() => expect(live(publishButton(decision))).toBe(true));
-      expect(within(decision).queryByText(/Changed since it was forked/)).toBeNull();
+      expect(within(decision).queryByText(/Changed since it was copied/)).toBeNull();
       expect(within(decision).queryByText(/Review it as this namespace's own text/)).toBeNull();
       unmount();
     }

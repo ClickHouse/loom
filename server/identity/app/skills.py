@@ -99,6 +99,7 @@ from server.identity.api.models_skills import (
     SkillSource,
 )
 from server.identity.app import past_reads, skill_evidence, skill_from_memories
+from server.identity.app.skill_approvals import reviews_for
 from server.identity.app.skill_publishers import Publishing, publishing_of
 from server.identity.domain import skill_catalog
 from server.identity.domain.skill_arguments import argument_findings
@@ -884,6 +885,12 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         if revision.state == DRAFT
         else Publishing()
     )
+    if writer and input.history and input.include_reviews:
+        reviews = await reviews_for(input.org, input.namespace, input.name, revision)
+        skill["approvals"] = reviews.approvals
+        if revision.revision == state.open_draft:
+            skill["can_approve"] = reviews.can_approve
+            skill["can_publish_approved"] = bool(reviews.approved_by)
     evidence = await _evidence_fields(input.org, revision) if input.include_evidence else {}
     return SkillGetOutput(
         **skill,

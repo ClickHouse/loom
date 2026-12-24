@@ -26524,6 +26524,7 @@ export interface SkillGetInput {
   path?: string;
   revision?: number;
   history?: boolean;
+  include_reviews?: boolean;
   known_as_of?: string | null;
   include_evidence?: boolean;
   include_per_item?: boolean | "own" | null;
@@ -26576,6 +26577,12 @@ export interface SkillHistoryEntry {
   note?: string;
 }
 
+export interface SkillApproval {
+  actor: string;
+  admin: boolean;
+  at: string; // date-time
+}
+
 export interface SkillGetOutput {
   audience?: string | null;
   found?: boolean;
@@ -26611,6 +26618,9 @@ export interface SkillGetOutput {
   evidence?: SkillEvidenceEntry[];
   evidence_withheld?: boolean;
   history?: SkillHistoryEntry[];
+  approvals?: SkillApproval[];
+  can_approve?: boolean;
+  can_publish_approved?: boolean;
   recorded_at?: string | null;
   since?: "" | "current" | "changed" | "deleted";
   superseded_at?: string | null;
@@ -26658,6 +26668,25 @@ export interface SkillListOutput {
   next_cursor?: string;
   coverage?: Coverage | null;
   namespaces_not_listed?: string[];
+}
+
+export interface SkillReviewInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  name: string;
+  revision: number;
+  approved_sha256: string;
+  action: "approve" | "publish";
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface SkillReviewOutput {
+  audience?: string | null;
+  revision: number;
+  admin_approved: boolean;
+  published: boolean;
 }
 
 export interface SkillEvidence {
@@ -28714,6 +28743,7 @@ export type OpName =
   | "skill.fork"
   | "skill.get"
   | "skill.list"
+  | "skill.review"
   | "skill.save"
   | "skill.usage"
   | "stewardship.assign"
@@ -29319,6 +29349,7 @@ export interface OpMap {
   "skill.fork": { input: SkillForkInput; output: SkillForkOutput };
   "skill.get": { input: SkillGetInput; output: SkillGetOutput };
   "skill.list": { input: SkillListInput; output: SkillListOutput };
+  "skill.review": { input: SkillReviewInput; output: SkillReviewOutput };
   "skill.save": { input: SkillSaveInput; output: SkillSaveOutput };
   "skill.usage": { input: SkillUsageInput; output: SkillUsageOutput };
   "stewardship.assign": { input: StewardshipAssignInput; output: StewardshipAssignOutput };
@@ -29924,6 +29955,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.fork", group: "skill", method: "fork", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "skill.review", group: "skill", method: "review", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "skill.usage", group: "skill", method: "usage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "audience": "audience"} },

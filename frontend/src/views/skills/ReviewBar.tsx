@@ -9,6 +9,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   ApiError,
   decideSkill,
+  reviewSkill,
   getNamespace,
   getSkill,
   heldRevisions,
@@ -31,7 +32,7 @@ import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
 import { isAvailable } from "./EvidencePanel";
 import { ReachPanel } from "./ReachPanel";
-import { lineageLine, noPublisherLine, singleUser, sourceLine } from "./revision";
+import { authorName, lineageLine, noPublisherLine, singleUser, sourceLine } from "./revision";
 
 // The members and settings dialogs pull in their forms; each chunk loads on its first open.
 const MembersDialog = lazy(() => import("../../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
@@ -169,7 +170,8 @@ export function ReviewBar({
   // Why the draft may have nobody to publish it, as the server read it from the grants. It
   // is a hint: Publish and Send back are offered as without it.
   const noPublisher = noPublisherLine(detail.no_publisher, namespace);
-  const noOtherAdmin = detail.no_publisher === "no_other_admin" ? noPublisher : "";
+  const approved = waiting && !!detail.can_publish_approved && !detail.self_publish;
+  const noOtherAdmin = !approved && detail.no_publisher === "no_other_admin" ? noPublisher : "";
   const notAPerson = personReason(whoami, detail.no_publisher === "sign_in_off" ? noPublisher : "");
   const adminPerson = notAPerson === null && roleReason === null;
   // The rule decides only for an administrator, signed in as a person, who saved part of
@@ -203,7 +205,7 @@ export function ReviewBar({
   // The reason names the rule; where it is Publish's description, the rule has a line of
   // its own, and where it is a line, the settings stand beside it.
   const ruleOn = readsRule && !detail.self_publish && rule === "on";
-  const ruleLine = ruleOn && waiting;
+  const ruleLine = ruleOn && waiting && !approved;
   const settings = ruleOn && (
     <Button type="secondary" htmlType="button" onClick={() => setSettingsOpen(true)}>
       Settings…
@@ -217,8 +219,7 @@ export function ReviewBar({
   const publishReason =
     notAPerson ??
     stale ??
-    contributed ??
-    roleReason ??
+    (approved ? null : (contributed ?? roleReason)) ??
     (compares && servedNow === null ? "Still reading the published revision." : null);
   // Only the draft that waits is sent back, and a service account may send it back.
   const sendBackReason = roleReason ?? stale;
@@ -229,6 +230,28 @@ export function ReviewBar({
   const evidenceBlocks = (detail.evidence ?? []).some((e) => !isAvailable(e)) || (evidenceGone && waiting);
   // The server's refusal for evidence says the same in its own words: the fact is said once.
   const refusedForEvidence = refused instanceof ApiError && refused.detail.reason === "evidence_unavailable";
+
+  const approve = async () => {
+    if (busy || !detail.can_approve || !waiting || !detail.content_sha256) return;
+    const yes = await confirmAction({
+      title: `Approve revision ${revision} of ${namespace}/${name}?`,
+      message: adminPerson
+        ? "Your approval lets the author publish this revision. It remains a draft until someone publishes it."
+        : "This records your review. An administrator still needs to approve or publish this revision.",
+      confirmLabel: "Approve",
+    });
+    if (!yes || !mounted.current) return;
+    setBusy(true);
+    try {
+      await reviewSkill({ org, namespace }, name, revision, detail.content_sha256, "approve");
+      toast(`Approved revision ${revision} of ${name}. It remains a draft.`, "ok");
+      onDecided();
+    } catch (e) {
+      onRefused(e);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
 
   const publish = async () => {
     if (busy || publishReason) return;
@@ -247,6 +270,12 @@ export function ReviewBar({
     setBusy(true);
     try {
       // The hash of the answer drawn: never one read at the press, or taken from a refusal.
+      if (approved) {
+        await reviewSkill({ org, namespace }, name, revision, detail.content_sha256 ?? "", "publish");
+        toast(`Published revision ${revision} of ${name} with administrator approval.`, "ok");
+        onDecided();
+        return;
+      }
       const answer = await decideSkill({ org, namespace }, name, {
         decision: "publish",
         revision,
@@ -302,6 +331,36 @@ export function ReviewBar({
     <section aria-labelledby={DECISION_HEADING_ID} className="space-y-3 rounded border border-border p-3">
       <SectionHeading id={DECISION_HEADING_ID} level={2} label="Decision" focusable />
       {refused !== null && <Alert role="alert" state="danger" text={<span>{inline(humanizeError(refused))}</span>} />}
+      {!!detail.approvals?.length && (
+        <div className="space-y-1 text-sm">
+          <strong>Approvals for revision {revision}</strong>
+          <ul className="m-0 list-disc pl-5">
+            {detail.approvals.map((review) => (
+              <li key={review.actor} className="wrap-anywhere">
+                {authorName(review.actor)} · {review.admin ? "Administrator" : "Peer review"} ·{" "}
+                {new Date(review.at).toLocaleString()}
+              </li>
+            ))}
+          </ul>
+          {waiting && (
+            <p className="m-0 text-xs text-text-muted">
+              {detail.approvals.some((review) => review.admin)
+                ? "An administrator approved this revision. Its author can publish it."
+                : "Peer reviews are advisory. An administrator can approve or publish this revision."}
+            </p>
+          )}
+        </div>
+      )}
+      {waiting && detail.can_approve && !notAPerson && (
+        <div className="flex flex-wrap items-center gap-2">
+          <BusyButton type="secondary" htmlType="button" busy={busy} onClick={() => void approve()}>
+            Approve
+          </BusyButton>
+          <span className="text-xs text-text-muted">
+            {adminPerson ? "Let the author publish this revision later." : "Record your review without publishing."}
+          </span>
+        </div>
+      )}
       {noOtherAdmin && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="m-0 text-sm text-text-muted">{noOtherAdmin}</p>
@@ -359,7 +418,11 @@ export function ReviewBar({
         <>
           <p className="m-0 text-sm wrap-anywhere">
             Publish to <strong>{namespace}</strong>
-            {ownPublish || singleUser(whoami) ? " yourself. No second administrator is required." : "."}
+            {approved
+              ? " with administrator approval."
+              : ownPublish || singleUser(whoami)
+                ? " yourself. No second administrator is required."
+                : "."}
           </p>
           <ReachPanel namespace={namespace} />
           {servedNow && "error" in servedNow && (

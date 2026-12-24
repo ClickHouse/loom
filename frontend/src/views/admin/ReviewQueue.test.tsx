@@ -2371,7 +2371,7 @@ describe("ReviewQueue", () => {
     await screen.findByText("value of city", {}, WAIT);
     expect(listStewardship).not.toHaveBeenCalled();
     await openBrowse(/Owners & review dates/);
-    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    expect(await screen.findByText("No review owners yet", {}, WAIT)).toBeVisible();
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     // The tab is in the address, so a reload opens it.
@@ -2386,7 +2386,7 @@ describe("ReviewQueue", () => {
     window.history.replaceState(null, "", `${QUEUE}?tab=stewardship`);
     seed("ns-a", "writer");
     render(<ReviewQueue />);
-    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    expect(await screen.findByText("No review owners yet", {}, WAIT)).toBeVisible();
     selected(/Owners & review dates/);
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });

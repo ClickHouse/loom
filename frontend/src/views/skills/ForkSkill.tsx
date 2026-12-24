@@ -28,7 +28,8 @@ import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isSelectableNamespace } from "../../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from "../../lib/namespaceRole";
 import { NOTE_ON_FORK } from "../../lib/skillWords";
-import { savePick, useIdentity, useStore } from "../../lib/state";
+import { pickNamespace } from "../../lib/pickNamespace";
+import { useIdentity, useStore } from "../../lib/state";
 import { inline } from "../assistant/AnswerText";
 import { checkNote, NoteField } from "./NoteField";
 import { draftSavedLine, lowerFirst, reviewLine, revisionLine } from "./revision";
@@ -231,10 +232,7 @@ export function ForkSkillDialog({
         const line = draftSavedLine(`Copied ${name} into ${target} as a draft`, answer, target);
         toast(line, "ok", { durationMs: errorToastMs(line) });
         if (!fixed) {
-          if (target !== identity.namespace) {
-            useStore.getState().setIdentity({ ...identity, namespace: target });
-            savePick(target);
-          }
+          if (target !== identity.namespace) pickNamespace(target);
           navigate("skills", { query: { skill: `${target}/${name}`, revision: String(answer.revision) } });
         }
         onClose(true, false);

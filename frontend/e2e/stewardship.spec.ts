@@ -3,7 +3,7 @@ import { violations } from "./axe";
 import { installApi } from "./fixtures";
 
 // The Review queue's Stewardship tab: who answers for each shared memory, in a Click UI
-// Table (a list of cards under 769 px), with the namespace's counts, the fallback steward,
+// Table (a list of cards under 769 px), with the namespace's counts, the backup owner,
 // the item dialog a row's key opens and the review a row's menu opens. At desktop and phone
 // width it has rows, stays clean under axe and never scrolls the page sideways.
 
@@ -110,6 +110,16 @@ for (const width of [1400, 375]) {
       return route.fulfill({ json: LIST });
     });
     await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: READ }));
+    await page.route("**/v1/grants.list", (route) =>
+      route.fulfill({
+        json: {
+          rows: [
+            { subject: "writer@example.com", role: "writer", status: "active" },
+            { subject: "reader@example.com", role: "viewer", status: "active" },
+          ],
+        },
+      }),
+    );
     await page.goto("/admin/review_queue");
     await expect(page.locator("main h1").first()).toBeVisible();
     // Stewardship is in the Browse group.
@@ -123,7 +133,7 @@ for (const width of [1400, 375]) {
     await expect(table.locator("tbody tr")).toHaveCount(4);
     expect(reads).toBe(1);
     await expect(page.getByText(/^In this namespace: 4 items under stewardship/)).toBeVisible();
-    await expect(page.getByText("Fallback steward: lead@example.com", { exact: true })).toBeVisible();
+    await expect(page.getByText("Backup owner: lead@example.com", { exact: true })).toBeVisible();
     await expect(table.getByText("No steward", { exact: true })).toBeVisible();
     await expect(table.getByText("Steward has no writer grant", { exact: true })).toBeVisible();
     await expect(table.getByText("Item unavailable", { exact: true })).toBeVisible();
@@ -139,6 +149,11 @@ for (const width of [1400, 375]) {
     const dialog = page.getByRole("dialog", { name: "Owner & review date · refund-window", exact: true });
     await expect(dialog.getByText("every 180 days")).toBeVisible();
     await expect(dialog.getByText("by lead@example.com")).toBeVisible();
+    const picker = dialog.getByRole("combobox", { name: "Review owner" });
+    await picker.click();
+    await expect(dialog.getByRole("option", { name: /reader@example/ })).toBeDisabled();
+    await dialog.getByRole("option", { name: /writer@example/ }).click();
+    await expect(picker).toHaveValue("writer@example.com");
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
   });
@@ -164,7 +179,7 @@ for (const width of [1400, 375]) {
 
     // An unavailable item has no content to read, so its menu offers no review.
     await page.getByRole("button", { name: "Actions for old-runbook", exact: true }).click();
-    await expect(page.getByRole("menuitem", { name: "Change steward…", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Change owner…", exact: true })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "Review…", exact: true })).toHaveCount(0);
     await page.keyboard.press("Escape");
 

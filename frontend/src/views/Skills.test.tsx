@@ -1642,7 +1642,7 @@ describe("Skills", () => {
     expect(within(dialog).queryByText(/It is served once an administrator/)).toBeNull();
   });
 
-  const WAITS = "A signed-in administrator publishes this draft.";
+  const WAITS = "An administrator can approve this draft for the author or publish it directly.";
   /** The cell of the State row. */
   const stateCell = () => screen.getByText("State", { selector: "dt" }).nextElementSibling as HTMLElement;
 

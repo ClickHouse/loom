@@ -1006,9 +1006,11 @@ function SkillPage({ address }: { address: string }) {
                   detail.revision_state === "draft" &&
                   detail.open_draft?.revision === revision && (
                     <span className="block text-xs text-text-muted">
-                      {detail.self_publish
-                        ? "You can publish this draft yourself."
-                        : "A signed-in administrator publishes this draft."}
+                      {detail.can_publish_approved
+                        ? "An administrator approved this revision. You can publish it."
+                        : detail.self_publish
+                          ? "You can publish this draft yourself."
+                          : "An administrator can approve this draft for the author or publish it directly."}
                     </span>
                   )
                 )}
@@ -1295,8 +1297,15 @@ async function readTeamSkill(
 ): Promise<SkillDetail> {
   const named = { name, kind: "team" as const };
   const full = revision
-    ? await getSkill(id, named, { revision, history: true, includeFiles: true, includeEvidence: true, signal })
-    : await getLatestSkill(id, name, { includeFiles: true, includeEvidence: true, signal });
+    ? await getSkill(id, named, {
+        revision,
+        history: true,
+        includeFiles: true,
+        includeEvidence: true,
+        includeReviews: true,
+        signal,
+      })
+    : await getLatestSkill(id, name, { includeFiles: true, includeEvidence: true, includeReviews: true, signal });
   return full.found ? full : getSkill(id, named, { revision, includeEvidence: true, signal });
 }
 

@@ -28,6 +28,7 @@ from server.identity.api.models_skills import (
     SkillDeleteInput,
     SkillEvidence,
     SkillGetInput,
+    SkillReviewInput,
 )
 from server.identity.app import skill_decide
 from server.identity.app.skill_delete import handle_skill_delete
@@ -870,3 +871,45 @@ async def test_a_dry_run_judges_and_writes_nothing(store: Skills) -> None:
     with pytest.raises(PreconditionFailedError, match="nothing to archive"):
         await _decide(ROBOT, "archive", dry_run=True)
     assert (len(store.claims), _written(store)) == (claims, before)
+
+
+async def test_an_approval_requires_a_different_person_and_a_record(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = await _save(ADA, "First.")
+    rows: list[dict[str, Any]] = []
+
+    async def approvals(*args: Any) -> list[dict[str, Any]]:
+        assert args == (ORG, NAMESPACE, NAME, 1, sha)
+        return rows
+
+    async def approve(row: dict[str, Any]) -> None:
+        assert store.audit[-1]["event_type"] == "skill.review"
+        rows.append(row)
+
+    monkeypatch.setattr(skill_decide.repo, "approvals", approvals)
+    monkeypatch.setattr(skill_decide.repo, "insert_approval", approve)
+    review = SkillReviewInput(
+        org=ORG, namespace=NAMESPACE, name=NAME, revision=1, approved_sha256=sha, action="approve"
+    )
+    with acting_as(BOB):
+        with pytest.raises(AuthInsufficientError):
+            await skill_decide.handle_skill_review(review)
+        with over_http():
+            store.aliases[BOB.subject] = [ADA.subject.upper()]
+            with pytest.raises(AuthInsufficientError):
+                await skill_decide.handle_skill_review(review)
+            store.aliases.clear()
+            store.audit_fails = True
+            with pytest.raises(BackendUnavailableError):
+                await skill_decide.handle_skill_review(review)
+            assert not rows
+            store.audit_fails = False
+            assert (await skill_decide.handle_skill_review(review)).admin_approved
+    assert len(rows) == 1
+    assert rows[0]["actor"] == "human:bob@example.com"
+    assert [r["act"] for r in store.rows] == ["save"]
+    with acting_as(ADA), over_http():
+        store.aliases[ADA.subject] = [BOB.subject.upper()]
+        with pytest.raises(AuthInsufficientError):
+            await skill_decide.handle_skill_review(review.model_copy(update={"action": "publish"}))

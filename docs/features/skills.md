@@ -79,7 +79,7 @@ A skill has a state, and each of its revisions has one:
 
 | A revision is | When                                             | The dashboard says |
 | ------------- | ------------------------------------------------ | ------------------ |
-| `draft`       | No decision names it                             | Draft |
+| `draft`       | No decision names it                             | Draft              |
 | `published`   | It is the served revision                        | Published          |
 | `rejected`    | Its last decision is a rejection                 | Sent back          |
 | `superseded`  | It was published, and another revision is served | Superseded         |
@@ -135,16 +135,17 @@ A session with a token narrowed to one user or one session is listed nothing. [S
 
 ## Operations by surface
 
-| Operation                                                      | What it does                                          | HTTP                    | MCP                                | SDKs                  | CLI                                                                   | Dashboard                      |
-| -------------------------------------------------------------- | ----------------------------------------------------- | ----------------------- | ---------------------------------- | --------------------- | --------------------------------------------------------------------- | ------------------------------ |
-| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds                     | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`, `loom skill status`                                | The Skills page's list         |
-| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files               | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`, `loom skill pull`                                  | A skill's own page             |
-| [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder, or builds a draft from memories      | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`, `loom skill save --from-memory`             | **Check a folder**             |
-| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft            | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir> [--evidence]`, `loom skill save --from-memory` | The editor, the import         |
-| [`skill.fork`](../reference/operations/skill.md#skillfork)     | Copies another namespace's published skill as a draft | `POST /v1/skill.fork`   | `loom_op` with `op: "skill.fork"`  | `skill.fork` method   | `loom skill fork <namespace>/<name>`                                  | **Copy to namespace…** |
-| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill                   | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`                                | **Delete…**                    |
-| [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives                        | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive`                             | A skill page's review          |
-| [`skill.usage`](../reference/operations/skill.md#skillusage)   | Reports which revisions were fetched                  | `POST /v1/skill.usage`  | `loom_op` with `op: "skill.usage"` | `skill.usage` method  | `loom skill usage <namespace>`                                        | The **Fetches** tab            |
+| Operation                                                      | What it does                                          | HTTP                    | MCP                                | SDKs                  | CLI                                                                   | Dashboard                  |
+| -------------------------------------------------------------- | ----------------------------------------------------- | ----------------------- | ---------------------------------- | --------------------- | --------------------------------------------------------------------- | -------------------------- |
+| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds                     | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`, `loom skill status`                                | The Skills page's list     |
+| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files               | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`, `loom skill pull`                                  | A skill's own page         |
+| [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder, or builds a draft from memories      | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`, `loom skill save --from-memory`             | **Check a folder**         |
+| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft            | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir> [--evidence]`, `loom skill save --from-memory` | The editor, the import     |
+| [`skill.fork`](../reference/operations/skill.md#skillfork)     | Copies another namespace's published skill as a draft | `POST /v1/skill.fork`   | `loom_op` with `op: "skill.fork"`  | `skill.fork` method   | `loom skill fork <namespace>/<name>`                                  | **Copy to namespace…**     |
+| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill                   | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`                                | **Delete…**                |
+| [`skill.review`](../reference/operations/skill.md#skillreview) | Approves a draft or publishes an approved draft       | `POST /v1/skill.review` | Not served                         | `skill.review` method | `loom call skill.review`                                              | **Approve** or **Publish** |
+| [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives                        | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive`                             | A skill page's review      |
+| [`skill.usage`](../reference/operations/skill.md#skillusage)   | Reports which revisions were fetched                  | `POST /v1/skill.usage`  | `loom_op` with `op: "skill.usage"` | `skill.usage` method  | `loom skill usage <namespace>`                                        | The **Fetches** tab        |
 
 The four reads need `viewer` on the namespace the call names, also for a built-in skill, `skill.save` needs `writer`, `skill.fork` needs `writer` on the namespace it saves to and `viewer` on the one that holds the original, and `skill.delete` and `skill.decide` need `admin`: a caller outside the namespace is refused as on any op. `skill.usage` with `by_subject` also needs `admin`. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the reads, the save and the fork as tools; `loom_op` calls them by name. MCP does not serve `skill.delete` or `skill.decide`: a session must not remove a team's reviewed text, and a session that read a draft must not publish it, so `loom_op` refuses both and names no other operation. Every generated SDK carries the eight, at the same names. The [status page](../reference/status.md) gives their maturity.
 
@@ -583,6 +584,19 @@ The text of a revision that is not published is never in `content`. `skill.get` 
 
 ## Review a draft
 
+On **Skills**, open the draft and check its files and **Changes**. The **Decision** section lists who approved this revision. The review queue lists open drafts for writers. Sending a draft for review does not notify an individual.
+
+| Who acts                         | What they can do                                                                                                                            |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Another writer                   | **Approve** to record a peer review. The draft still needs an administrator.                                                                |
+| Another administrator            | **Approve** to let the author publish later, or **Publish** to make this revision available now.                                            |
+| A writer who contributed         | **Publish** after an administrator approves the revision.                                                                                   |
+| An administrator who contributed | **Publish** directly or wait for reviews. A namespace that explicitly requires independent review still requires a different administrator. |
+
+A private namespace with one person offers **Save draft** and **Publish** to its administrator. A private namespace shared with other people also offers **Send for review**.
+
+For the API, read the draft with `skill.get`, `history=true`, `include_reviews=true` and its revision. `approvals` lists people and their roles at approval time. `can_approve` and `can_publish_approved` describe the signed-in person's choices. Use `skill.review` with the skill's name, revision, `approved_sha256` from the files you read and `action=approve` or `action=publish`. Changing the draft requires fresh approvals. This operation is for signed-in people calling directly over HTTP.
+
 ```bash
 loom skill diff team/deploy-notes
 loom skill publish team/deploy-notes --revision 2 --sha256 <content_sha256>
@@ -601,7 +615,7 @@ loom skill archive team/deploy-notes --apply
 | `reject`  | `revision`, `note`            | Records that the open draft is not to be published, and why                     |
 | `archive` | An optional `note`            | Stops the skill being served; its revisions stay                                |
 
-Who may publish:
+The following rules apply to direct publication with `skill.decide`.
 
 - **An administrator of the namespace, signed in as a person.** A service account's token and a call with no sign-in are refused with HTTP 403. On a deployment with sign-in off a call without a token publishes nothing, except on a single-user server only its own machine reaches ([the one user](../architecture/security.md#the-one-user)): there the one user publishes from the dashboard, the CLI or an SDK, never over MCP. A call with a token is judged by its token there too.
 - **Not a contributor, where the namespace requires independent review.** `contributors` on `skill.get` names who saved the unpublished text: each saver, and for a token the person who made it. Where the namespace's `review_policy` is `independent`, a caller it names, under any alias the org's directory ties to them, is refused with HTTP 403 and told which entries match, and another administrator publishes. Where it is `off` (the default), a contributor publishes it too, signed in as themselves, from the dashboard, the CLI or an SDK: the answer says `self_published: true`, and so does the audit row. A contributor is refused in every namespace when the call comes from a service account, from a token made from another, or from an agent's tool connection. When the rule cannot be read, a contributor's publish answers HTTP 503 and nothing is published.

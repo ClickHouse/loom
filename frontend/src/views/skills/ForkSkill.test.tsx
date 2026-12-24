@@ -220,7 +220,7 @@ describe("Fork a skill", () => {
     const { dialog } = await open();
     await pick("apps");
     expect(await within(dialog).findByTestId("fork-target")).toHaveTextContent(
-      "The revision becomes visible to the writers of apps. It is served once an administrator of apps, signed in as a person, publishes it.",
+      "Writers in apps can review the draft. An administrator can publish it or approve it so you can publish it yourself.",
     );
     // The namespace's skill of that name is read at its latest revision, in the namespace picked.
     expect(vi.mocked(getLatestSkill).mock.calls[0].slice(0, 2)).toEqual([
@@ -230,7 +230,7 @@ describe("Fork a skill", () => {
     await live(dialog);
     // A namespace that holds no such skill adds nothing to that line.
     expect(within(dialog).getByTestId("fork-target").textContent).toBe(
-      "The revision becomes visible to the writers of apps. It is served once an administrator of apps, signed in as a person, publishes it.",
+      "Writers in apps can review the draft. An administrator can publish it or approve it so you can publish it yourself.",
     );
   });
 

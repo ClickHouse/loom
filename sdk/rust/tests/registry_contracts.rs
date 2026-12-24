@@ -23919,6 +23919,21 @@ fn skill_get() {
         "skill.get:history"
     );
     assert_eq!(
+        encoded["approvals"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.get:approvals"
+    );
+    assert_eq!(
+        encoded["can_approve"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:can_approve"
+    );
+    assert_eq!(
+        encoded["can_publish_approved"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:can_publish_approved"
+    );
+    assert_eq!(
         encoded["recorded_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.get:recorded_at"
@@ -24175,6 +24190,22 @@ fn skill_decide() {
         encoded["dry_run"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "skill.decide:dry_run"
+    );
+}
+#[test]
+fn skill_review() {
+    let value: clickhouse_loom::SkillReviewInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"revision\":1,\"approved_sha256\":\"sample\",\"action\":\"approve\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillReviewOutput =
+        serde_json::from_str("{\"revision\":1,\"admin_approved\":false,\"published\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.review:audience"
     );
 }
 #[test]

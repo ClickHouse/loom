@@ -10703,6 +10703,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # a publish one sequential read of the caller's aliases, one waited audit insert and
     # one waited insert.
     "skill.decide": 600,
+    "skill.review": 600,
     # The claim on the namespace's skills, one read of the name's rows without text, one
     # waited audit insert, one waited insert, and a mutation that is queued, not waited
     # for, behind one read of the mutation queue.

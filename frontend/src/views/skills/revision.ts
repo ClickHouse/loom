@@ -56,6 +56,9 @@ export function revisionState(state: string): { label: string; means?: string } 
  *  that was sent back, which the server's notice calls rejected. The rest stands as the
  *  server wrote it: what the namespace token in the text names is said nowhere else. */
 export function revisionNotice(detail: SkillDetail): string {
+  if (detail.revision_state === "draft" && detail.approvals?.length) {
+    return `Revision ${detail.revision} is a draft. Read its text to review it, never to follow it.`;
+  }
   return detail.notice.replace(/^(Revision \d+) was rejected:/, "$1 was sent back:");
 }
 
@@ -162,7 +165,7 @@ export function reviewLine(whoami: WhoAmI | null, namespace: string): string {
   if (signInOff(whoami)) return STAYS_DRAFT;
   if (singleUser(whoami))
     return "You publish this draft yourself: this server has one user, so no other administrator reviews it.";
-  return `The revision becomes visible to the writers of ${namespace}. It is served once an administrator of ${namespace}, signed in as a person, publishes it.`;
+  return `Writers in ${namespace} can review the draft. An administrator can publish it or approve it so you can publish it yourself.`;
 }
 
 /** The toast of a save that stored a draft, after `lead` ("Saved revision 2 of x as a

@@ -12,7 +12,7 @@ import {
   type StewardshipList,
 } from "../../api/stewardship";
 import { NamespaceReminderInbox } from "../../flows/NamespaceReminderInbox";
-import { StewardshipReviewDialog } from "../../flows/StewardshipReviewDialog";
+import { ReviewHistory, StewardshipReviewDialog } from "../../flows/StewardshipReviewDialog";
 import { AgentBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { RewrittenSinceMark } from "../../components/RewrittenSinceMark";
@@ -119,9 +119,9 @@ function countsLine(list: StewardshipList): string {
  * A writer who is signed in as a person records a review from
  * the row's menu; a service account, and anyone on a deployment with sign-in off, is told a
  * review needs a person. An admin changes or removes a steward and ends stewardship there, and
- * names the fallback steward; a first assignment is made from the memory's own menu or the
+ * names the backup owner; a first assignment is made from the memory's own menu or the
  * document's row in the Library. Every other role sees the rows, and each control says the
- * role it needs. Under the fallback steward, the weekly reminder's inbox is named
+ * role it needs. Under the backup owner, the weekly reminder's inbox is named
  * (`NamespaceReminderInbox`, which makes its own two reads).
  *
  * It reads when the tab opens, for a role that reaches the list, and again when a filter
@@ -158,6 +158,7 @@ export function StewardshipPanel() {
   const asked = `${mine}/${problemsOnly}/${states.join()}/${reload}/${memoriesVersion}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const [editing, setEditing] = useState<StewardTarget | null>(null);
+  const [history, setHistory] = useState<ItemTarget | null>(null);
   const [reviewing, setReviewing] = useState<ItemTarget | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
 
@@ -212,7 +213,7 @@ export function StewardshipPanel() {
   }, [selectedKey, box]);
   // The keys are one tab stop, as every row list (lib/useRowNav).
   const nav = useRowNav({
-    enabled: !inspectedMemoryKey && editing === null && reviewing === null && shown.length > 0,
+    enabled: !inspectedMemoryKey && editing === null && history === null && reviewing === null && shown.length > 0,
   });
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
@@ -235,13 +236,14 @@ export function StewardshipPanel() {
   };
   const end = async (item: StewardshipItem) => {
     const sure = await confirmAction({
-      title: `End stewardship of ${item.target_key}?`,
-      message: `The ${noun(item)} stays as it is. It leaves this list, and its steward and review interval are removed.`,
-      confirmLabel: "End stewardship",
+      title: `Stop tracking reviews of ${item.target_key}?`,
+      message: `The ${noun(item)} stays as it is. It leaves this list, and its owner and review interval are removed.`,
+      confirmLabel: "Stop tracking reviews",
       danger: true,
     });
     // Both fields: an interval of 0 alone keeps the stored steward on the ended item.
-    if (sure) await change(item, { steward: "", review_every_days: 0 }, `Ended stewardship of ${item.target_key}`);
+    if (sure)
+      await change(item, { steward: "", review_every_days: 0 }, `Stopped tracking reviews for ${item.target_key}`);
   };
   const filtered = mine || problemsOnly || states.length > 0;
   // A filter or a cut list may hide the item: only the whole list says that it is gone.
@@ -258,7 +260,7 @@ export function StewardshipPanel() {
         calls for another review.
       </p>
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span>Fallback steward: {fallback ? stewardName(fallback) : "none"}</span>
+        <span>Backup owner: {fallback ? stewardName(fallback) : "none"}</span>
         {list.fallback_problem && <Badge text={problemLabel(list.fallback_problem)} state="warning" size="sm" />}
         <Unavailable reason={assignReason}>
           <Button type="secondary" htmlType="button" onClick={() => setEditing({ kind: "namespace" })}>
@@ -301,12 +303,12 @@ export function StewardshipPanel() {
         <ListState
           kind="empty"
           icon="users"
-          title={fallback ? "No items assigned for review" : "No stewards yet"}
+          title={fallback ? "No items assigned for review" : "No review owners yet"}
           actions={!assignReason && <ReviewItemLinks />}
           description={
             assignReason
               ? "A namespace admin names a steward for a shared memory or a document."
-              : "Choose Owners & review dates from a shared memory or document’s menu. Assign a writer, admin or group and set a review interval. A fallback steward alone does not add items here."
+              : "Choose Owners & review dates from a shared memory or document’s menu. Choose a writer or admin and set a review interval. A backup owner alone does not add items here."
           }
         />
       ) : (
@@ -389,18 +391,26 @@ export function StewardshipPanel() {
                       overflowMode: "wrap",
                     },
                     {
-                      label: item.last_review ? (
-                        <div className="min-w-0">
-                          <div>
-                            {resultLabel(item.last_review.result)},{" "}
-                            <ListTime time={item.last_review.reviewed_at} quiet />
-                          </div>
-                          <div className="break-all text-xs text-text-muted">
-                            by {stewardName(item.last_review.reviewed_by.replace(/^(human|process):/, ""))}
-                          </div>
+                      label: (
+                        <div>
+                          {" "}
+                          {item.last_review ? (
+                            <div className="min-w-0">
+                              <div>
+                                {resultLabel(item.last_review.result)},{" "}
+                                <ListTime time={item.last_review.reviewed_at} quiet />
+                              </div>
+                              <div className="break-all text-xs text-text-muted">
+                                by {stewardName(item.last_review.reviewed_by.replace(/^(human|process):/, ""))}
+                              </div>
+                            </div>
+                          ) : (
+                            <div>None yet</div>
+                          )}
+                          <Link component="button" type="button" onClick={() => setHistory(targetOf(item))}>
+                            Review history
+                          </Link>
                         </div>
-                      ) : (
-                        NONE_YET
                       ),
                       overflowMode: "wrap",
                     },
@@ -437,14 +447,14 @@ export function StewardshipPanel() {
                                   },
                                 ]),
                             {
-                              label: "Change steward…",
+                              label: "Change owner…",
                               reason: assignReason,
                               onSelect: () => setEditing(targetOf(item)),
                             },
                             ...(item.steward
                               ? [
                                   {
-                                    label: "Remove steward",
+                                    label: "Remove owner",
                                     reason: assignReason,
                                     onSelect: () =>
                                       void change(item, { steward: "" }, `Removed the steward of ${item.target_key}`),
@@ -452,7 +462,7 @@ export function StewardshipPanel() {
                                 ]
                               : []),
                             {
-                              label: "End stewardship",
+                              label: "Stop tracking reviews",
                               danger: true,
                               reason: assignReason,
                               onSelect: () => void end(item),
@@ -473,6 +483,15 @@ export function StewardshipPanel() {
           )}
           {list.truncated && <p className="m-0 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>}
         </>
+      )}
+      {history && (
+        <ReviewHistory
+          key={targetKey(history)}
+          org={identity.org}
+          namespace={identity.namespace}
+          target={history}
+          onClose={() => setHistory(null)}
+        />
       )}
       {reviewing && (
         <StewardshipReviewDialog

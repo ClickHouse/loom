@@ -159,14 +159,14 @@ describe("a document in the register", () => {
     expect(within(memory).queryByText("Document")).toBeNull();
 
     await userEvent.click(within(document).getByRole("button", { name: `Actions for ${URI}` }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "End stewardship" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Stop tracking reviews" }));
     await waitFor(() =>
       expect(assignStewardship).toHaveBeenCalledWith(SCOPE, TARGET, { steward: "", review_every_days: 0 }),
     );
     expect(vi.mocked(confirmAction).mock.calls[0][0].message).toMatch(/^The document stays as it is\./);
 
     await userEvent.click(within(memory).getByRole("button", { name: `Actions for ${URI}` }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "End stewardship" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Stop tracking reviews" }));
     await waitFor(() =>
       expect(assignStewardship).toHaveBeenLastCalledWith(
         SCOPE,
@@ -428,7 +428,7 @@ describe("the item dialog of a document", () => {
     const box = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
     expect(box).toHaveTextContent("Who answers for this document, and how often it is reviewed.");
     expect(getStewardship).toHaveBeenCalledWith(SCOPE, TARGET, expect.anything());
-    await userEvent.type(await within(box).findByRole("combobox", { name: "Steward" }), "ana@example.com");
+    await userEvent.type(await within(box).findByRole("combobox", { name: "Review owner" }), "ana@example.com");
     expect(within(box).getByRole("spinbutton", { name: "Review every (days)" })).toHaveValue(90);
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
