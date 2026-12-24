@@ -22283,16 +22283,24 @@ async def test_person_grouping_denied_where_the_caller_cannot_read_is_never_name
     assert insider.status_code == 422, insider.text[:300]
     detail = insider.json()["detail"]
     assert (detail["reason"], detail["denied_in"]) == ("person_grouping_denied", [restricted])
-    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
     admin = mint_test_token(
         org=org, namespaces=[restricted], roles=["admin"], subject=f"admin-{tag}@example.com"
     )
-    rows = _past_own_pace(
-        control_plane_url,
-        admin,
-        "audit.list",
-        {"org": org, "namespace": restricted, "event_type": "knowledge.person_grouping_refused"},
-    )
-    assert rows.status_code == 200, rows.text[:300]
-    [row] = rows.json()["rows"]
-    assert row["actor"].endswith(f":reader-2-{tag}"), rows.text[:300]
+
+    def refusals() -> list[dict[str, Any]]:
+        rows = _past_own_pace(
+            control_plane_url,
+            admin,
+            "audit.list",
+            {
+                "org": org,
+                "namespace": restricted,
+                "event_type": "knowledge.person_grouping_refused",
+            },
+        )
+        assert rows.status_code == 200, rows.text[:300]
+        return list(rows.json()["rows"])
+
+    # The refusal's audit row is an async insert, listed once the server's queue flushes it.
+    [row] = wait_until(refusals, description="the refusal's audit row")
+    assert row["actor"].endswith(f":reader-2-{tag}"), row
