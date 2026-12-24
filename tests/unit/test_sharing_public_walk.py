@@ -157,7 +157,8 @@ def test_a_move_journals_no_reach_of_the_public_under_a_public_collection(
     grant on the parent toward the moved collection, or leaves out the collection's own
     grants: a move under a collection granted to the public would then record the public
     reaching the moved one, which the read rule never serves it, and a detach would miss
-    what the collection keeps of its own."""
+    what the collection keeps of its own; or when the two sides' grants take more than one
+    read."""
     from server.core import governance_fields
     from server.identity.app import collections
 
@@ -178,15 +179,19 @@ def test_a_move_journals_no_reach_of_the_public_under_a_public_collection(
 
     monkeypatch.setattr(sharing, "load_tree", load_tree)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    RecordingCH().on("loom.namespace_grants", answer).install(monkeypatch)
+    ch = RecordingCH().on("loom.namespace_grants", answer).install(monkeypatch)
     rule = governance_fields.GOVERNED_FIELDS[("loom.collections", "parent")]
 
     def moved(old: str, new: str) -> tuple[Any, Any, set[str]]:
+        ch.calls.clear()
         stored, row = asyncio.run(
             collections._moved(
                 ORG, {"namespace": d, "parent": old}, {"namespace": d, "parent": new}
             )
         )
+        # Both sides' grants in one read, the collection's own once.
+        (read,) = ch.calls
+        assert read.params["nss"] == sorted({d, old, new} - {""})
         effects, _ = governance_fields.effect_of(rule, stored["parent"], row["parent"])
         return stored["parent"], row["parent"], effects
 

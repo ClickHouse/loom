@@ -412,15 +412,18 @@ async def _moved(
     collection itself alone, the same on both sides, so a move never records one."""
     tree = await sharing.load_tree(org)
     namespace = str(row["namespace"])
+    lineages = {
+        parent: {namespace, *(tree.lineage(parent) if parent else ())}
+        for parent in (current["parent"], row["parent"])
+    }
+    # One read of the grants on both sides' lineages, the collection's own once.
+    grants = await grants_repo.lineage_grants(org, sorted(set().union(*lineages.values())))
 
-    async def reach(parent: str) -> tuple[str, dict[str, int]]:
-        lineage = [namespace, *(tree.lineage(parent) if parent else [])]
-        return parent, sharing.reach_map(namespace, await grants_repo.lineage_grants(org, lineage))
+    def reach(parent: str) -> tuple[str, dict[str, int]]:
+        lineage = lineages[parent]
+        return parent, sharing.reach_map(namespace, (g for g in grants if g[0] in lineage))
 
-    return (
-        {**current, "parent": await reach(current["parent"])},
-        {**row, "parent": await reach(row["parent"])},
-    )
+    return {**current, "parent": reach(current["parent"])}, {**row, "parent": reach(row["parent"])}
 
 
 async def handle_collection_list(input: CollectionListInput) -> CollectionListOutput:

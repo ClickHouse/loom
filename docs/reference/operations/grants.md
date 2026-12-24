@@ -85,7 +85,7 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `subject` | `str` | The subject as the request spelled it (the row is stored under the login handle of the account whose verified email it is, else as spelled). |
+| `subject` | `str` | The subject as the request spelled it (the row is stored under the login handle of the account whose verified email it is, else as spelled); `public` for a grant to the public, however spelled. |
 | `role` | `Literal['viewer', 'writer', 'admin']` | The role now active for the subject, or on a dry run the role it would get. |
 | `granted` | `bool` | False for a dry run's answer: nothing was granted. |
 | `granted_at` | `datetime \| None` | When the grant row was written (UTC); None on a dry run. |

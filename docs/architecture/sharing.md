@@ -241,22 +241,26 @@ could outlast the claim's bound; then under the collection's account claim it re
 directory row's classification as stored, past the process's snapshot (else 422
 `public_grant_restricted`), computes the hash again and writes: a change of the directory
 row holds the same claim, so a restriction that lands first refuses the grant, and two
-confirms never pass the same check. The confirm writes the row as any grant (`store_grant`
+confirms never pass the same check. The hash computed again reads the label state, the
+grants and the collection tree the lapse rule rests on from the store, past the process's
+caches (`grant_cache.stored_reads`), so a change another replica committed first refuses
+the confirm before this one polls the watermark. The confirm writes the row as any grant (`store_grant`
 with `public_grant`), whose governance journal record widens. Over MCP the subject
 `public` is a field only a person gives (`Operation.person_fields`), so an agent's call is
 refused with `OP_NOT_ON_MCP`.
 
 The counts are taken over what the dry run's caller reads, and every reader of the
 collection reads its audit rows, which every build answers as stored. So the dry run's
-record and the confirm's row keep only what the grant opens (`PublicGrantOpened`): the
-collection's own documents, rows and feeding sources. What stays withheld names the places
-of the caller's reach and counts the label sets its scope admits, so it is answered to the
-caller and never stored, and the confirm answers it as counted again (`applied`), over the
-removal entries its hash pins. The hash covers those entries, so both rows hold it keyed
+record and the confirm's row keep only what the grant opens that no read scope narrows
+(`PublicGrantOpened`): the collection's own documents and feeding sources. Its memory
+rows are counted inside the caller's read scope, and what stays withheld names the places
+of the caller's reach and counts the label sets its scope admits, so both are answered to
+the caller and never stored, and the confirm answers them as counted again (`applied`),
+over the removal entries its hash pins. The hash covers those entries, so both rows hold it keyed
 with the root secret (`preview_hmac`), and the confirm keys the hash it is sent the same
 way to find its record: a reader without the key cannot test a guessed place against the
-stored value. A count of the collection's own documents and rows is told to any reader of
-it whatever removal entries it holds: it names no place, and a reader of a place is told
+stored value. A count of the collection's own documents is told to any reader of it
+whatever removal entries it holds: it names no place, and a reader of a place is told
 the rows its removal entries hold there, unread ones included, by any dry run that lists
 the place.
 

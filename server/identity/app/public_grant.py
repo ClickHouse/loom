@@ -7,22 +7,22 @@ run counts what the grant opens and what stays withheld, over what the caller re
 records its hash and what it counted as opened in an audit row of its own that it waits
 for, which the confirm reads back: a confirm by another caller, or a day later, finds no
 record and is refused. Every build answers that row, and the op's, as stored to every
-reader of the collection, so neither holds what stays withheld, which names places and
-counts label sets that the caller's reach decides, and each holds the hash only keyed with
-the root secret, since the hash covers those places' removal entries. The hash covers the
-collection's grants, its label settings and the removal entries the grant lapses, never a
-count: a document synced between the two calls changes nothing, a new grant or a newly
-lapsing entry refuses the confirm. A dry run hashes before it counts, so a change that
-lands while it counts refuses its confirm. A confirm finds its caller's record and counts
-first, then checks the classification and the hash as stored, in decision reads, and
-grants under the collection's account claim, so two confirms never pass the same check
-and a restriction that lands first refuses the grant.
+reader of the collection, so neither holds the rows the grant opens, counted inside the
+caller's read scope, nor what stays withheld, which names places and counts label sets
+that the caller's reach decides, and each holds the hash only keyed with the root secret,
+since the hash covers those places' removal entries. The hash covers the collection's
+grants, its label settings and the removal entries the grant lapses, never a count: a
+document synced between the two calls changes nothing, a new grant or a newly lapsing
+entry refuses the confirm. A dry run hashes before it counts, so a change that lands while
+it counts refuses its confirm. A confirm finds its caller's record and counts first, then
+checks the classification and the hash as stored, in decision reads past this process's
+caches, and grants under the collection's account claim, so two confirms never pass the
+same check and a change committed on any replica first refuses the grant.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Final
 
 from pydantic import ValidationError as ModelInvalid
 
@@ -30,13 +30,14 @@ from server.auth import authz, machines, namespace_labels, reach
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change
 from server.auth.namespace_labels import Withheld
-from server.core import label_scope, naming
+from server.core import grant_cache, label_scope, naming
 from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.logging_config import request_id_var
 from server.core.principals import PUBLIC
 from server.identity.api.models_grants import (
+    FEEDING_SOURCES_MAX,
     FeedingSource,
     GrantsCreateInput,
     GrantsCreateOutput,
@@ -58,10 +59,6 @@ from server.memory.app.query import memory_tally
 from server.memory.app.records import record_tally
 from server.memory.app.search import pg_validation
 from server.observability import audit
-
-# The feeding sources one answer lists; the model holds it to the same bound.
-# not a setting: a reply page bound
-FEEDING_SOURCES_MAX: Final = 200
 
 
 async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
@@ -160,8 +157,11 @@ async def stored_restricted(org: str, namespace: str) -> bool:
 
 async def stored_hash(org: str, namespace: str) -> str:
     """`public_grant_hash` of the collection as stored now, which the confirm checks under
-    the account claim: its reads decide the grant, so each is a decision read."""
-    with sequential_reads(), decision_reads():
+    the account claim: its reads decide the grant, so each is a decision read, and the
+    label state, grants and collection tree the lapse rule reads come from the store, past
+    this process's caches (`grant_cache.stored_reads`), so a change another replica
+    committed first refuses the confirm before this one's next watermark poll."""
+    with sequential_reads(), decision_reads(), grant_cache.stored_reads():
         return await public_grant_hash(org, namespace)
 
 

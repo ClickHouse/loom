@@ -9,7 +9,7 @@ that lead to one; `ops_grants.py` declares each op and the role it needs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +18,9 @@ from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyChars
 
 GrantStatusStr = Literal["active", "pending"]
+# The feeding sources a public grant's dry run lists, at most.
+# not a setting: a reply page bound
+FEEDING_SOURCES_MAX: Final = 200
 
 
 class GrantsCreateInput(BaseModel):
@@ -79,23 +82,22 @@ class FeedingSource(BaseModel):
 
 
 class PublicGrantOpened(BaseModel):
-    """What a grant of a collection to `public` opens.
+    """What a grant of a collection to `public` opens, as any reader of it may be told.
 
-    The collection's own documents, rows and sources, counted over what the caller reads.
-    These are what the dry run's record and the op's audit row keep, which every reader of
-    the collection reads, on any build. Each counts the collection's own content and names
-    no place outside it; a reader that holds fewer removal entries than the caller is told
-    how many more rows the caller reads there, as a lapse preview tells a reader of a place
-    the rows its removal entries hold, unread ones included."""
+    The collection's own documents and the sources that write into it: what the dry run's
+    record and the op's audit row keep, which every reader of the collection reads, on any
+    build. A document carries no read scope, so no count here rests on the caller's. None
+    names a place outside the collection; a reader that holds fewer removal entries than
+    the caller is told how many more documents the caller reads there, as a lapse preview
+    tells a reader of a place the rows its removal entries hold, unread ones included."""
 
     # The collection's own current documents, whoever wrote them: a document's end user
     # records who wrote it and narrows no read.
     items_readable: int = Field(ge=0)
-    # Its own live memory rows and active records. A row of its derived shadow is not
-    # counted here: `shadow_rows_withheld` counts those that stay withheld.
-    rows_readable: int = Field(ge=0)
     # The sources that write into it, by name, at most 200.
-    feeding_sources: list[FeedingSource] = Field(default_factory=list, max_length=200)
+    feeding_sources: list[FeedingSource] = Field(
+        default_factory=list, max_length=FEEDING_SOURCES_MAX
+    )
     # True when `feeding_sources` was cut at 200.
     feeding_sources_truncated: bool = False
 
@@ -103,10 +105,15 @@ class PublicGrantOpened(BaseModel):
 class PublicGrantCounts(PublicGrantOpened):
     """What a grant of a collection to `public` opens, and what stays withheld from it.
 
-    Each count is taken over what the caller reads. What stays withheld names places, and
-    counts sets, that the caller's reach decides, so it is answered to the caller alone
-    and never stored."""
+    Each count is taken over what the caller reads. The rows it opens are counted inside
+    the caller's read scope, and what stays withheld names places, and counts sets, that
+    the caller's reach decides, so these are answered to the caller alone and never
+    stored."""
 
+    # Its own live memory rows inside the caller's read scope, and its active records. A
+    # row of its derived shadow is not counted here: `shadow_rows_withheld` counts those
+    # that stay withheld.
+    rows_readable: int = Field(ge=0)
     # Each place the caller reads whose rows the grant's lapsing removals withhold from
     # readers outside the collection, with their estimated count by removal rule.
     lapsed_withheld: list[WithheldTarget] = Field(default_factory=list)
@@ -127,7 +134,8 @@ class GrantsCreateOutput(BaseModel):
     org: str
     namespace: str
     # The subject as the request spelled it (the row is stored under the login handle
-    # of the account whose verified email it is, else as spelled).
+    # of the account whose verified email it is, else as spelled); `public` for a grant
+    # to the public, however spelled.
     subject: str
     # The role now active for the subject, or on a dry run the role it would get.
     role: GrantRoleStr

@@ -76,7 +76,9 @@ async def adopt_namespace(
     from server.core.ch import get_client
 
     if is_public(new_admin):
-        raise _public_reserved(f"{PUBLIC_RESERVED}: name the person who adopts the namespace")
+        raise _public_reserved(
+            "public is a reserved subject: name the person who adopts the namespace"
+        )
     if is_collection(namespace):
         raise ValidationError("a collection is not adopted; a platform admin can grant on it")
     ch = get_client()

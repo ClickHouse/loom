@@ -41035,11 +41035,11 @@ pub struct WithheldTarget {
 #[non_exhaustive]
 pub struct PublicGrantPreview {
     pub items_readable: Integer,
-    pub rows_readable: Integer,
     #[serde(default = "default_public_grant_preview_feeding_sources")]
     pub feeding_sources: Vec<FeedingSource>,
     #[serde(default = "default_public_grant_preview_feeding_sources_truncated")]
     pub feeding_sources_truncated: bool,
+    pub rows_readable: Integer,
     #[serde(default = "default_public_grant_preview_lapsed_withheld")]
     pub lapsed_withheld: Vec<WithheldTarget>,
     #[serde(default = "default_public_grant_preview_lapsed_withheld_truncated")]
@@ -41052,7 +41052,6 @@ pub struct PublicGrantPreview {
 #[non_exhaustive]
 pub struct PublicGrantOpened {
     pub items_readable: Integer,
-    pub rows_readable: Integer,
     #[serde(default = "default_public_grant_opened_feeding_sources")]
     pub feeding_sources: Vec<FeedingSource>,
     #[serde(default = "default_public_grant_opened_feeding_sources_truncated")]
@@ -41063,11 +41062,11 @@ pub struct PublicGrantOpened {
 #[non_exhaustive]
 pub struct PublicGrantCounts {
     pub items_readable: Integer,
-    pub rows_readable: Integer,
     #[serde(default = "default_public_grant_counts_feeding_sources")]
     pub feeding_sources: Vec<FeedingSource>,
     #[serde(default = "default_public_grant_counts_feeding_sources_truncated")]
     pub feeding_sources_truncated: bool,
+    pub rows_readable: Integer,
     #[serde(default = "default_public_grant_counts_lapsed_withheld")]
     pub lapsed_withheld: Vec<WithheldTarget>,
     #[serde(default = "default_public_grant_counts_lapsed_withheld_truncated")]

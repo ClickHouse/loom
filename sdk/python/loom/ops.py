@@ -17828,9 +17828,9 @@ class GrantsCreateOutput(TypedDict, total=False):
 
 class PublicGrantPreview(TypedDict, total=False):
     items_readable: Required[int]
-    rows_readable: Required[int]
     feeding_sources: NotRequired[list["FeedingSource"]]
     feeding_sources_truncated: NotRequired[bool]
+    rows_readable: Required[int]
     lapsed_withheld: NotRequired[list["WithheldTarget"]]
     lapsed_withheld_truncated: NotRequired[bool]
     shadow_rows_withheld: Required[int]
@@ -17854,10 +17854,9 @@ class WithheldTarget(TypedDict, total=False):
 
 
 class PublicGrantOpened(TypedDict, total=False):
-    "What a grant of a collection to `public` opens."
+    "What a grant of a collection to `public` opens, as any reader of it may be told."
 
     items_readable: Required[int]
-    rows_readable: Required[int]
     feeding_sources: NotRequired[list["FeedingSource"]]
     feeding_sources_truncated: NotRequired[bool]
 
@@ -17866,9 +17865,9 @@ class PublicGrantCounts(TypedDict, total=False):
     "What a grant of a collection to `public` opens, and what stays withheld from it."
 
     items_readable: Required[int]
-    rows_readable: Required[int]
     feeding_sources: NotRequired[list["FeedingSource"]]
     feeding_sources_truncated: NotRequired[bool]
+    rows_readable: Required[int]
     lapsed_withheld: NotRequired[list["WithheldTarget"]]
     lapsed_withheld_truncated: NotRequired[bool]
     shadow_rows_withheld: Required[int]

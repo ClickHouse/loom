@@ -6666,9 +6666,9 @@ export interface GrantsCreateInput {
 
 export interface PublicGrantPreview {
   items_readable: number;
-  rows_readable: number;
   feeding_sources?: FeedingSource[];
   feeding_sources_truncated?: boolean;
+  rows_readable: number;
   lapsed_withheld?: WithheldTarget[];
   lapsed_withheld_truncated?: boolean;
   shadow_rows_withheld: number;
@@ -6691,16 +6691,15 @@ export interface WithheldTarget {
 
 export interface PublicGrantOpened {
   items_readable: number;
-  rows_readable: number;
   feeding_sources?: FeedingSource[];
   feeding_sources_truncated?: boolean;
 }
 
 export interface PublicGrantCounts {
   items_readable: number;
-  rows_readable: number;
   feeding_sources?: FeedingSource[];
   feeding_sources_truncated?: boolean;
+  rows_readable: number;
   lapsed_withheld?: WithheldTarget[];
   lapsed_withheld_truncated?: boolean;
   shadow_rows_withheld: number;

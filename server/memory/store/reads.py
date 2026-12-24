@@ -2706,20 +2706,28 @@ async def live_tally(
 
 
 async def shadow_set_rows(
-    org: str, shadow: str, *, scope: ReadFilters, limit: int, ch: _CHClient | None = None
+    org: str,
+    shadow: str,
+    *,
+    scope: ReadFilters,
+    label: LabelScope,
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> dict[int, int]:
     """The served memory rows inside `scope` and the current documents, which carry no
     read scope, of the derived shadow `shadow`, by label set id, for the `limit` lowest ids
-    that hold one: one read of the shadow, whose caller sums the sets its label scope
-    admits."""
+    that hold one, less the rows the removal entries of `label` leave out
+    (`label_scope.removals_and`): one read of the shadow, whose caller sums the sets
+    `label` admits."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "shadow": shadow, "cap": limit}
+    removals = label_scope.removals_and(label, target_of(shadow), params)
     rows = await ch.query_all(
         "SELECT label_set_id, count() AS n FROM ("
         "SELECT label_set_id FROM loom.memory FINAL WHERE org = {org:String} "
-        f"AND namespace = {{shadow:String}} AND {SERVED_ROWS}{scope_and(scope, params)} "
+        f"AND namespace = {{shadow:String}} AND {SERVED_ROWS}{removals}{scope_and(scope, params)} "
         "UNION ALL SELECT label_set_id FROM loom.documents FINAL WHERE org = {org:String} "
-        "AND namespace = {shadow:String} AND superseded_at IS NULL"
+        f"AND namespace = {{shadow:String}} AND superseded_at IS NULL{removals}"
         ") GROUP BY label_set_id ORDER BY label_set_id LIMIT {cap:UInt64}",
         params,
     )

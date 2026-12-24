@@ -597,14 +597,16 @@ mapped source and the tracker feeds derive it so, and an edge end is the id over
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is
-written under it, no Loom token or `X-Loom-On-Behalf-Of` header carries it as its subject,
-and no self-signup, org claim or `namespace.register` gives a new account that login
-handle (422 `VALIDATION_FAILED`, reason `public_reserved`). An account whose login handle
-is already `public` signs in to nothing: its tokens are refused as a token for `everyone`
-is. A new grant to its verified email is refused, since it would be written under the
-handle, and the grants it holds keep serving its email, read through the directory as
-before. An instance import and a snapshot restore leave out a grant they would write under
-`public` and count it as `grants_public_reserved`. No migration is involved.
+written under it but a collection's confirmed public grant ([public
+grants](../features/namespaces-and-sharing.md#public-grants)), no Loom token or
+`X-Loom-On-Behalf-Of` header carries it as its subject, and no self-signup, org claim or
+`namespace.register` gives a new account that login handle (422 `VALIDATION_FAILED`,
+reason `public_reserved`). An account whose login handle is already `public` signs in to
+nothing: its tokens are refused as a token for `everyone` is. A new grant to its verified
+email is refused, since it would be written under the handle, and the grants it holds keep
+serving its email, read through the directory as before. An instance import and a
+snapshot restore leave out a grant they would write under `public` and count it as
+`grants_public_reserved`. No migration is involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an
 account under another handle with the grants the rows hold:
@@ -634,6 +636,16 @@ login handle is `public`, and would otherwise open its collection to every calle
 the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
 first, and give each such person an account under another handle with the grants the
 rows held. A rollback does not restore the revoked rows.
+
+A collection's confirmed public grant is stored under `public` too, and a build before
+migration 325 reads it as the grant of an account whose login handle is `public`, not as
+the public's. Before rolling back to such a build, list the live rows under `public` with
+the second statement in [the reserved subject `public`](#the-reserved-subject-public),
+and revoke each collection's grant:
+
+```bash
+loom call grants.revoke org=<org> namespace=<collection> subject=public
+```
 
 While a replica of the previous build serves, a read sent with `audience` may reach it:
 that build names the field in `ignored_args`, does not read the `X-Loom-Audience`

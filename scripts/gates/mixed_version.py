@@ -3313,7 +3313,12 @@ class Scenario:
         deadline = time.monotonic() + GRANT_WAIT_S
         while not (subjects := recorded()) and time.monotonic() < deadline:
             time.sleep(1)
-        reach = ("lapsed_withheld", "shadow_rows_withheld", confirm["preview_sha256"])
+        reach = (
+            "rows_readable",
+            "lapsed_withheld",
+            "shadow_rows_withheld",
+            confirm["preview_sha256"],
+        )
         told = [s for s in subjects if any(field in s for field in reach)]
         self.check(
             bool(subjects) and not told,

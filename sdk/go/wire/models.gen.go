@@ -20429,9 +20429,9 @@ type ProtectedPrefixOut struct {
 // PublicGrantCounts is a model used by Loom operations.
 type PublicGrantCounts struct {
 	ItemsReadable           int64             `json:"items_readable"`
-	RowsReadable            int64             `json:"rows_readable"`
 	FeedingSources          *[]FeedingSource  `json:"feeding_sources,omitempty"`
 	FeedingSourcesTruncated *bool             `json:"feeding_sources_truncated,omitempty"`
+	RowsReadable            int64             `json:"rows_readable"`
 	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
 	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
 	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
@@ -20440,7 +20440,6 @@ type PublicGrantCounts struct {
 // PublicGrantOpened is a model used by Loom operations.
 type PublicGrantOpened struct {
 	ItemsReadable           int64            `json:"items_readable"`
-	RowsReadable            int64            `json:"rows_readable"`
 	FeedingSources          *[]FeedingSource `json:"feeding_sources,omitempty"`
 	FeedingSourcesTruncated *bool            `json:"feeding_sources_truncated,omitempty"`
 }
@@ -20448,9 +20447,9 @@ type PublicGrantOpened struct {
 // PublicGrantPreview is a model used by Loom operations.
 type PublicGrantPreview struct {
 	ItemsReadable           int64             `json:"items_readable"`
-	RowsReadable            int64             `json:"rows_readable"`
 	FeedingSources          *[]FeedingSource  `json:"feeding_sources,omitempty"`
 	FeedingSourcesTruncated *bool             `json:"feeding_sources_truncated,omitempty"`
+	RowsReadable            int64             `json:"rows_readable"`
 	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
 	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
 	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`

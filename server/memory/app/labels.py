@@ -624,12 +624,14 @@ async def _grant_target_facts(org: str, target: str, names: Collection[str]) -> 
 async def shadow_rows_withheld(org: str, namespace: str) -> int:
     """The rows of `namespace`'s derived shadow that stay withheld from the public once
     `namespace` is granted to it: those whose label set names a person, or a namespace the
-    public does not reach then. Only the label sets the request's label scope admits, and
-    the memory rows inside its read scope, are counted, so no row the caller cannot read
-    is; past the label sets one read loads (`namespace_labels.SETS_READ_MAX`), the rest
-    are not, and the count is a lower bound."""
+    public does not reach then. Only the label sets the request's label scope admits, the
+    rows its removal entries do not leave out and the memory rows inside its read scope
+    are counted, so no row the caller cannot read is; past the label sets one read loads
+    (`namespace_labels.SETS_READ_MAX`), the rest are not, and the count is a lower
+    bound."""
     shadow = naming.shadow_of(namespace)
-    admitted = set((await label_scope.scope(org, [namespace])).shadows.get(shadow, ()))
+    label = await label_scope.scope(org, [namespace])
+    admitted = set(label.shadows.get(shadow, ()))
     if not admitted:
         return 0
     sets = [
@@ -650,7 +652,7 @@ async def shadow_rows_withheld(org: str, namespace: str) -> int:
     # One read of the shadow, counted by label set: it binds no id, and stops at the first
     # `SETS_READ_MAX` ids, as one read of the sets does.
     rows = await shadow_set_rows(
-        org, shadow, scope=request_scope(), limit=namespace_labels.SETS_READ_MAX
+        org, shadow, scope=request_scope(), label=label, limit=namespace_labels.SETS_READ_MAX
     )
     return sum(n for i, n in rows.items() if i in withheld)
 

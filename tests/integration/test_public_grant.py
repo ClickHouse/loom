@@ -296,9 +296,10 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     assert _recorded_hmacs(ch_client, org, case) == [audited["preview_hmac"]]
     assert audited["previewed"]["items_readable"] == n0
     assert audited["applied"]["items_readable"] == n0 + 1
-    # What stays withheld is answered to the caller and never stored.
-    assert "shadow_rows_withheld" in out["applied"]
-    assert "shadow_rows_withheld" not in audited["applied"]
+    # The rows counted inside the caller's read scope, and what stays withheld, are
+    # answered to the caller and never stored.
+    for field in ("rows_readable", "shadow_rows_withheld"):
+        assert field in out["applied"] and field not in audited["applied"], field
     _granted(org, ana, case.c)
     assert _served_to(org, ana, case) == {case.p, case.c}
 
@@ -492,7 +493,6 @@ def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
         for row in rows:
             assert set(json.loads(row["subject"])["counts"]) == {
                 "items_readable",
-                "rows_readable",
                 "feeding_sources",
                 "feeding_sources_truncated",
             }, row

@@ -15,6 +15,7 @@ import pytest
 
 from server.auth import authz, machines, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts, Withheld
+from server.core import grant_cache
 from server.core.ch import decision_reads_var, sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
@@ -24,7 +25,11 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import GrantChange
-from server.identity.api.models_grants import GrantsCreateInput, PublicGrantOpened
+from server.identity.api.models_grants import (
+    FEEDING_SOURCES_MAX,
+    GrantsCreateInput,
+    PublicGrantOpened,
+)
 from server.identity.api.ops_grants import _public_person_fields
 from server.identity.app import grants, namespace_classification, public_grant
 from server.identity.domain.read_scope import ReadFilters
@@ -73,6 +78,8 @@ class World:
         self.counted = 0
         # Each read of the collection's grants: (inside the claim, a decision read).
         self.grant_reads: list[tuple[bool, bool]] = []
+        # Each read of the entries the grant lapses alone, whether past the caches.
+        self.lapse_stored: list[bool] = []
 
 
 @pytest.fixture
@@ -108,6 +115,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def lapse_entries(org: str, change: GrantChange) -> list[tuple[str, str]]:
         w.lapse_reads += 1
+        w.lapse_stored.append(grant_cache._stored.get() is not None)
         return list(w.lapsing)
 
     async def lapse_decision(
@@ -263,7 +271,9 @@ async def test_a_confirm_grants_with_both_counts(world: World) -> None:
     """Fails when the confirm stores the grant other than as a public grant of viewer, or
     answers other than the counts its caller's dry run saw and those taken again, or
     reads the stored classification, or the grants its hash covers, outside its
-    collection's account claim or other than as a decision read."""
+    collection's account claim or other than as a decision read, or reads what the grant
+    lapses from this process's caches, which another replica's change reaches only at
+    the next watermark poll."""
     h = await _dry_run()
     world.items = 1003
     out = await grants.handle_grants_create(_ask(preview_sha256=h))
@@ -275,6 +285,7 @@ async def test_a_confirm_grants_with_both_counts(world: World) -> None:
     assert len(world.audit) == 1  # the confirm writes no record of its own
     assert (world.claims, world.classified) == ([(ORG, COL)], [(True, True)])
     assert world.grant_reads == [(False, False), (True, True)]
+    assert world.lapse_stored == [True]
 
 
 async def test_a_change_while_the_dry_run_counts_refuses_its_confirm(
@@ -517,10 +528,10 @@ async def test_the_op_audit_row_holds_both_counts(world: World) -> None:
 
 async def test_the_audit_rows_hold_nothing_the_caller_s_reach_decides(world: World) -> None:
     """Fails when the dry run's record or the confirm's op row names a place, holds a count
-    taken over the caller's whole reach, or holds the hash it answered unkeyed, which a
-    reader could test a guessed place's removal entry against: every build answers both
-    as stored to every reader of the collection. The confirm's caller is still answered
-    them."""
+    taken over the caller's whole reach or inside its read scope, or holds the hash it
+    answered unkeyed, which a reader could test a guessed place's removal entry against:
+    every build answers both as stored to every reader of the collection, one whose token
+    reads one end user's rows too. The confirm's caller is still answered them."""
     from server.erasure.domain.failure_reason import caller_audit_subject
 
     world.lapsing = [("col-w:col-launch#0", "everyone")]
@@ -529,14 +540,14 @@ async def test_the_audit_rows_hold_nothing_the_caller_s_reach_decides(world: Wor
     asked = _ask(preview_sha256=h)
     out = await grants.handle_grants_create(asked)
     assert out.previewed is not None and out.applied is not None
-    assert out.applied.shadow_rows_withheld == 7
+    assert (out.applied.shadow_rows_withheld, out.applied.rows_readable) == (7, 3)
     assert [t.namespace for t in out.applied.lapsed_withheld] == ["col-w"]
     op_row = grants.grants_create_audit_subject(asked, out.model_dump(mode="json"))
     assert op_row["previewed"] == op_row["applied"] == out.previewed.model_dump(mode="json")
     for event, subject in ((PREVIEW_EVENT, world.audit[0]["subject"]), ("grants.create", op_row)):
         stored = subject if isinstance(subject, str) else json.dumps(subject)
         assert caller_audit_subject(event, stored) == stored
-        for told in ("col-w", "lapsed_withheld", "shadow_rows_withheld", h):
+        for told in ("col-w", "lapsed_withheld", "shadow_rows_withheld", "rows_readable", h):
             assert told not in stored, (event, told)
 
 
@@ -564,7 +575,7 @@ def test_a_grant_to_public_over_mcp_names_the_cli_pair() -> None:
 async def test_feeding_sources_are_cut_at_their_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     syncs = [
         (f"s{i:03}", "web", KnowledgeSourceSync(status="ok", last_synced_at=""))
-        for i in range(public_grant.FEEDING_SOURCES_MAX + 1)
+        for i in range(FEEDING_SOURCES_MAX + 1)
     ]
     synced = KnowledgeSourceSync(status="ok", last_synced_at=GRANTED_AT.isoformat())
     syncs[0] = ("s000", "web", synced)
@@ -574,7 +585,7 @@ async def test_feeding_sources_are_cut_at_their_bound(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(public_grant, "source_syncs", source_syncs)
     listed, cut = await public_grant.feeding_sources(ORG, COL)
-    assert (len(listed), cut) == (public_grant.FEEDING_SOURCES_MAX, True)
+    assert (len(listed), cut) == (FEEDING_SOURCES_MAX, True)
     assert (listed[0].last_synced_at, listed[1].last_synced_at) == (GRANTED_AT, None)
     del syncs[-1]
     assert (await public_grant.feeding_sources(ORG, COL))[1] is False
@@ -653,8 +664,10 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
 
     shadow = naming.shadow_of(COL)
 
+    read = label_scope.LabelScope(targets=(COL,), shadows={shadow: (1, 2, 3, 5)})
+
     async def scope(org: str, names: Sequence[str]) -> Any:
-        return label_scope.LabelScope(targets=(COL,), shadows={shadow: (1, 2, 3, 5)})
+        return read
 
     async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, Any]:
         return {
@@ -671,9 +684,10 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
         return label_scope.Primitives(public_direct=frozenset({"wiki"}))
 
     async def shadow_set_rows(
-        org: str, at: str, *, scope: ReadFilters, limit: int
+        org: str, at: str, *, scope: ReadFilters, label: Any, limit: int
     ) -> dict[int, int]:
-        assert (at, scope, limit) == (shadow, OWN_USER, namespace_labels.SETS_READ_MAX)
+        # Read under the request's label scope, whose removal entries it applies.
+        assert (at, scope, label, limit) == (shadow, OWN_USER, read, namespace_labels.SETS_READ_MAX)
         return {1: 2, 2: 3, 3: 5, 4: 7, 5: 11}
 
     monkeypatch.setattr(label_scope, "scope", scope)
@@ -707,7 +721,7 @@ async def test_shadow_rows_withheld_reads_the_shadow_once(
         return label_scope.Primitives(public_direct=frozenset({"wiki"}))
 
     async def shadow_set_rows(
-        org: str, at: str, *, scope: ReadFilters, limit: int
+        org: str, at: str, *, scope: ReadFilters, label: Any, limit: int
     ) -> dict[int, int]:
         reads.append(at)
         # A set the scope does not admit counts nothing.
@@ -726,8 +740,11 @@ async def test_shadow_rows_withheld_reads_the_shadow_once(
 
 async def test_the_shadow_is_counted_by_label_set_in_one_statement() -> None:
     """Fails when the shadow's rows are read with a bound id list, or without the served
-    memory rows and current documents of the shadow, by label set, in id order; or when
-    its memory rows are read past the request's read scope."""
+    memory rows and current documents of the shadow, by label set, in id order; when its
+    memory rows are read past the request's read scope; or when a row the request's
+    removal entries leave out, a lapsed one it does not hold or, while the removals are
+    unread, one carrying an entry it does not hold, is counted."""
+    from server.core import label_scope
     from server.memory.store import reads
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -735,11 +752,20 @@ async def test_the_shadow_is_counted_by_label_set_in_one_statement() -> None:
 
     ch = RecordingCH().on("loom.memory", answer)
     shadow = "col-launch~derived"
-    found = await reads.shadow_set_rows(ORG, shadow, scope=OWN_USER, limit=50_000, ch=ch)  # type: ignore[arg-type]
+    label = label_scope.LabelScope(targets=(COL,))
+    found = await reads.shadow_set_rows(
+        ORG,
+        shadow,
+        scope=OWN_USER,
+        label=label,
+        limit=50_000,
+        ch=ch,  # type: ignore[arg-type]
+    )
     assert found == {7: 3, 2**63 + 1: 1}
     (read,) = ch.calls
     sql = " ".join(read.sql.split())
     assert read.params == {"org": ORG, "shadow": shadow, "cap": 50_000, "scope_uid": "ana"}
+    assert "reach_removed" not in sql  # no entry to leave out
     memory, documents = sql.split("UNION ALL")
     assert "user_id = {scope_uid:String}" in memory
     assert "user_id" not in documents  # a document carries no read scope
@@ -753,3 +779,13 @@ async def test_the_shadow_is_counted_by_label_set_in_one_statement() -> None:
     ):
         assert term in sql, term
     assert "Array(" not in sql
+    # The removal entries the request leaves out apply to both halves, as for its target.
+    unheld = label_scope.LabelScope(
+        targets=(COL,), unheld={COL: ("team#0",)}, summary_unread=True, allowed=frozenset({"x"})
+    )
+    await reads.shadow_set_rows(ORG, shadow, scope=OWN_USER, label=unheld, limit=9, ch=ch)  # type: ignore[arg-type]
+    read = ch.calls[-1]
+    assert (read.params["lr_u"], read.params["lr_a"]) == (["team#0"], ["x"])
+    for half in " ".join(read.sql.split()).split("UNION ALL"):
+        assert "NOT hasAny(reach_removed, {lr_u:Array(String)})" in half
+        assert "(empty(reach_removed) OR arrayAll(e -> has({lr_a:Array(String)}" in half
