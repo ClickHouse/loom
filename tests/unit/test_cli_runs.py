@@ -417,9 +417,9 @@ BLOCK = [
     "  grade           pass by human:ann at 2030-01-02T08:00:00Z",
     "  grade reason    the fix held",
     f"  grade ref       {REF}",
-    f"  relied on       22: {', '.join(f'k{n}' for n in range(20))} and 2 more",
+    f"  used            22: {', '.join(f'k{n}' for n in range(20))} and 2 more",
     "  wrote           2: w1, w2",
-    "  recalled        not recorded",
+    "  recall history  not recorded",
     "  observations    4",
     "  turns           7 (2 unpriced)",
     "  cost            $2.2500",
@@ -464,9 +464,9 @@ def test_show_prints_the_run_with_its_figures_grade_and_metadata(
         f"  started         {AT}",
         *EMPTY_SECTIONS,
         "  grade           not graded",
-        "  relied on       0",
+        "  used            0",
         "  wrote           0",
-        "  recalled        3",
+        "  recall history  3 keys",
         "  observations    0",
         "  turns           no session",
         "  elapsed         12 s",
@@ -633,8 +633,9 @@ def test_retract_credit_is_a_dry_run_until_apply(
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server([_row()]))
     server.retracted = {"used_retracted": 3, "evidence_retracted": 2, "harm_retracted": 1}
-    server.retracted["events_written"] = 6
+    server.retracted |= {"misled_retracted": 1, "likely_used_retracted": 4, "events_written": 11}
     counts = ["  used            3", "  evidence        2", "  harm            1"]
+    counts += ["  misled          1", "  likely used     4"]
     code, out, err = _run(capsys, "retract-credit", "r1")
     assert (code, err) == (0, "")
     retract = {**SCOPE, "run_id": "r1"}
@@ -646,12 +647,15 @@ def test_retract_credit_is_a_dry_run_until_apply(
     code, out, err = _run(capsys, "retract-credit", "r1", "--apply")
     assert (code, err) == (0, "")
     assert server.calls[-1] == (RETRACT, {**retract, "dry_run": False})
-    written = "  events written  6"
+    written = "  events written  11"
     assert out.split("\n") == ["retracted the credit of run r1", *counts, written, ""]
     server.retracted["more"] = True
     code, out, _ = _run(capsys, "retract-credit", "r1")
     counted = "more credit is in scope than one call counts"
     assert code == 0 and out.split("\n") == [would, *counts, counted, cli_runs.DRY_RUN_HINT, ""]
+    server.retracted["private_retracted"] = 2
+    code, out, _ = _run(capsys, "retract-credit", "r1")
+    assert code == 0 and out.split("\n")[len(counts) + 1] == "  private notes   2"
     code, out, _ = _run(capsys, "retract-credit", "r1", "--apply")
     again = "more credit is in scope than one call covers: run the command again"
     assert code == 0 and out.split("\n")[-3:] == [written, again, ""]
@@ -660,7 +664,7 @@ def test_retract_credit_is_a_dry_run_until_apply(
     assert (code, err) == (0, cli_runs.DRY_RUN_HINT + "\n")
     assert json.loads(out) == server.answers[-1] and json.loads(out)["dry_run"] is True
     code, out, err = _run(capsys, "retract-credit", "r1", "--apply", "--json")
-    assert (code, err) == (0, "") and json.loads(out)["events_written"] == 6
+    assert (code, err) == (0, "") and json.loads(out)["events_written"] == 11
 
 
 def test_retract_credit_takes_a_run_or_a_window(

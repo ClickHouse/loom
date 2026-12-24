@@ -11,8 +11,9 @@ from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import search_pages
+from server.memory.app import search_pages, serve_line
 from server.memory.app.search import guidance
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.store import pg_memory, reads
 from server.memory.store.rows import IDENTITY_COLUMNS
 from tests.unit.memory_rows import CONTENT_KEY, sealed
@@ -33,6 +34,20 @@ def _hit(*, version: int = 42, user: str = "u") -> _MemorySearchHit:
     hit._row_identity = ("a", user, "s")
     hit._row_content_sha256 = "a" * 64
     return hit
+
+
+def _copy_hit() -> _MemorySearchHit:
+    """A decision's promoted copy, which holds no tags."""
+    hit = _hit()
+    hit.memory_type = "decision"
+    hit._row_identity, hit._row_tags = ("_shared", "-", "-"), ()
+    return hit
+
+
+def _pack_input() -> MemorySearchInput:
+    pack = _INPUT.model_copy()
+    pack._serve_line = ServeLine()
+    return pack
 
 
 def _head(**fields: Any) -> dict[str, Any]:
@@ -135,9 +150,13 @@ async def test_a_parked_hit_that_names_a_file_and_shows_no_link_reads_unlinked(
 @pytest.mark.asyncio
 async def test_search_guidance_classifies_the_served_quarantined_procedure(monkeypatch):
     async def heads(keys):
-        return {_KEY: _head(procedure_fields='{"quarantined": {}}')}
+        return {_KEY: _head()}
+
+    async def fields(versions):
+        return dict.fromkeys(versions, '{"quarantined": {}}')
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "procedure_fields", fields)
     hit = _hit()
     hit.memory_type = "procedural"
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
@@ -651,6 +670,156 @@ async def test_stage_from_the_head(monkeypatch: pytest.MonkeyPatch) -> None:
     hit.memory_type = "preference"
     await guidance.attach_search_guidance(_INPUT, [hit])
     assert (hit.said_by, hit.stage) == ("assistant", "decided")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("head", "stage"),
+    [
+        ({"memory_type": "semantic", "tags": ["decision:proposed"], "pinned": 1}, ""),
+        ({"memory_type": "semantic", "tags": ["decision:proposed"]}, "undecided"),
+        ({"memory_type": "preference", "tags": _ASSISTANT}, "decided"),
+        ({"memory_type": "preference", "tags": _ASSISTANT, "verified_by": ""}, "undecided"),
+    ],
+    ids=["pinned", "proposed", "attested-preference", "assistant-preference"],
+)
+async def test_a_passage_of_a_long_memory_takes_the_stage_of_its_row(
+    monkeypatch: pytest.MonkeyPatch, head: dict[str, Any], stage: str
+) -> None:
+    """Fails when a pack leaves out a pinned or attested long memory because the search
+    found it by a passage, or serves an undecided one under the passage's own type."""
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head(**{"pinned": 0, **head})}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    hit.memory_type = "episodic"
+    hit._chunk_typed = True
+    hit._row_content_sha256 = ""
+    hit._row_tags = tuple(head["tags"])
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.stage, hit.memory_type) == (stage, "episodic")
+    # The approval is the whole memory's: it says nothing of the passage.
+    assert hit.use_guidance is not None and hit.use_guidance.review != "human"
+    served, _ = serve_line.pack_hits([hit], [], ServeLine(), repo_tags=(), top_k=5)
+    assert served == ([] if stage == "undecided" else [hit])
+
+
+@pytest.mark.asyncio
+async def test_a_passage_whose_memory_could_not_be_read_reads_as_a_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pack serves an assistant's undecided preference, found by a passage, as
+    decided because the read of its row failed: the passage's own type is no rule's."""
+
+    async def failed(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        raise TimeoutError
+
+    monkeypatch.setattr(guidance, "guidance_heads", failed)
+    for tags, stage in ((_ASSISTANT, "undecided"), (["source_role:user", *_ASSISTANT], "decided")):
+        hit = _hit()
+        hit.memory_type = "episodic"
+        hit._chunk_typed = True
+        hit._row_tags = tuple(tags)
+        await guidance.attach_search_guidance(_INPUT, [hit])
+        assert hit.stage == stage
+        served, _ = serve_line.pack_hits([hit], [], ServeLine(), repo_tags=(), top_k=5)
+        assert served == ([] if stage == "undecided" else [hit])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "stage"),
+    [
+        ({"tags": ["decision:proposed"]}, "undecided"),
+        ({"tags": ["decision:proposed"], "pinned": 1}, "decided"),
+        ({"tags": ["decision:proposed"], "content_sha256": "b" * 64}, "decided"),
+        (None, "decided"),
+    ],
+    ids=["proposed", "pinned", "rewritten-since", "gone"],
+)
+@pytest.mark.parametrize("agent", ["a", "ci/bot"])
+async def test_a_promoted_copy_takes_the_stage_of_its_source_for_a_pack_alone(
+    monkeypatch: pytest.MonkeyPatch, source: dict[str, Any] | None, stage: str, agent: str
+) -> None:
+    """Fails when a pack is served the promoted copy of a decision nobody made, or loses one
+    whose source a person pinned or that the copy no longer repeats. The copy names its
+    source in one string, which a `/` in the agent leaves ambiguous."""
+    promoted = (*_KEY[:2], agent, *_KEY[3:])
+    asked: list[list[tuple[str, ...]]] = []
+
+    async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
+        head = {"version": 42, "content_sha256": "a" * 64, "promoted_from": ["/".join(promoted)]}
+        return dict.fromkeys(keys, head)
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        asked.append(keys)
+        row = {"memory_type": "decision", "verified_by": "", "pinned": 0}
+        return {} if source is None else {promoted: _head(**{**row, **source})}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    for request, served in ((_INPUT, "decided"), (_pack_input(), stage)):
+        hit = _copy_hit()
+        await guidance.attach_search_guidance(request, [hit])
+        assert hit.stage == served
+    [read] = [keys for keys in asked if keys]  # a search reads no source
+    assert promoted in read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entries", "stage"),
+    [
+        (["o/n/only-three/fields"], "undecided"),
+        (["elsewhere/n/a/u/s/k"], "undecided"),
+        ([], "decided"),
+    ],
+    ids=["malformed", "another-org", "none"],
+)
+async def test_a_pack_leaves_out_a_copy_whose_source_no_key_names(
+    monkeypatch: pytest.MonkeyPatch, entries: list[str], stage: str
+) -> None:
+    """Fails when a pack prints as decided a copy that names its source in a form no key can
+    be read from. A copy that names none was promoted from no memory."""
+
+    async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
+        head = {"version": 42, "content_sha256": "a" * 64, "promoted_from": entries}
+        return dict.fromkeys(keys, head)
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    for request, served in ((_INPUT, "decided"), (_pack_input(), stage)):
+        hit = _copy_hit()
+        await guidance.attach_search_guidance(request, [hit])
+        assert hit.stage == served
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unread", ["shared_guidance_heads", "guidance_heads"])
+async def test_a_pack_leaves_out_a_promoted_copy_it_could_not_judge(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when a pack prints a copy as decided because the read of its row, or of the
+    memory it was promoted from, failed."""
+
+    async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
+        head = {"version": 42, "content_sha256": "a" * 64, "promoted_from": ["/".join(_KEY)]}
+        return dict.fromkeys(keys, head)
+
+    async def failed(*_: Any) -> dict[Any, Any]:
+        raise TimeoutError
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    monkeypatch.setattr(guidance, unread, failed)
+    for request, served in ((_INPUT, "decided"), (_pack_input(), "undecided")):
+        hit = _copy_hit()
+        await guidance.attach_search_guidance(request, [hit])
+        assert hit.stage == served
 
 
 @pytest.mark.asyncio

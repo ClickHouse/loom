@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from server.auth import authz, machines
 from server.auth.authz import unwielded_note
@@ -63,6 +63,9 @@ from server.insights.app.admin_models import (
     PromptsEvaluateOutput,
     RatelimitSetInput,
     RatelimitSetOutput,
+    RequestAlert,
+    RequestAlertsInput,
+    RequestAlertsOutput,
     SchemaStatusOutput,
     SettingChange,
     SettingRow,
@@ -119,21 +122,42 @@ async def require_org_admin(request: Request) -> AuthInfo | None:
 
 async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
-    `ns_roles`) is not deployment or org authority and never passes."""
-    from server.auth.bearer import missing_bearer, verify_request_bearer
+    `ns_roles`) is not deployment or org authority and never passes. The gate
+    judges the identity the op transports run the call as
+    (`gateway.effective_auth`), and a call acting for another subject counts as
+    writer here, so it never passes either: an admin route acts and records under
+    the caller's own name. A verified caller refused a setting change is told the
+    setting it named is a platform setting."""
+    from server.auth.bearer import missing_bearer, refused_acting_for, verify_request_bearer
+    from server.auth.gateway import effective_auth
 
     info = await verify_request_bearer(request)
     if not settings.auth_actually_required():
         return None
     if info is None:
         raise missing_bearer()
+    try:
+        acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
+    except PermissionError as e:  # a subject no trusted caller may act for
+        raise refused_acting_for(e) from e
+    # effective_auth returns the bearer itself unless a trusted caller's header names a subject.
+    if acting is not info:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": f"this admin endpoint requires the {needed.name} role, and a call"
+                " acting for another subject counts as WRITER here",
+            },
+        )
     if info.has_ns_roles() or not info.has_role(needed):
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": unwielded_note(
-                    f"this admin endpoint requires the {needed.name} role",
+                    await _platform_setting_refusal(request, needed)
+                    or f"this admin endpoint requires the {needed.name} role",
                     authz.wielding_admits(info),
                     info,
                 ),
@@ -148,6 +172,24 @@ def _admin_actor(info: AuthInfo | None) -> str:
     from server.auth.single_user import single_user_subject
 
     return info.subject if info is not None else (single_user_subject() or "dev-admin")
+
+
+async def _platform_setting_refusal(request: Request, needed: Role) -> str:
+    """The refusal of a settings change (`admin_settings_set`, the endpoint the request
+    was routed to) that names a setting of this build: that setting, a platform
+    setting; '' for any other request, and for a body that names none. The body read
+    here is the one the handler reads: Starlette keeps it."""
+    from server.settings import Settings
+
+    if needed is not Role.PLATFORM_ADMIN or request.scope.get("endpoint") is not admin_settings_set:
+        return ""
+    try:
+        name = (await request.json()).get("name")
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(name, str) or name not in Settings.model_fields:
+        return ""
+    return f"{name} is a platform setting: changing it requires the PLATFORM_ADMIN role"
 
 
 # Router-level dependencies run the gate before every handler, so no admin
@@ -1749,6 +1791,50 @@ async def _audit_mint(
             "ns_roles": granted.ns_roles,
             "consumer": input.consumer,
         },
+    )
+
+
+@org_admin_router.post("/v1/admin/requests.alerts")
+async def admin_request_alerts(
+    request: Request, response: Response, input: RequestAlertsInput
+) -> RequestAlertsOutput:
+    """Current request alerts for a signed-in administrator's own organization.
+
+    The body confirms the dashboard's org. Even a platform administrator opening
+    a second org must never receive another tenant's notifications here.
+    """
+    from server.auth.context import process_caller, resolve_org_scope, set_current_auth
+    from server.identity.domain.read_scope import request_read_narrowed
+    from server.observability.store import request_health
+
+    response.headers["Cache-Control"] = "private, no-store"
+    info = await require_org_admin(request)
+    if (
+        info is None
+        or not info.subject
+        or info.org != input.org
+        or process_caller(info)
+        or not authz.org_reach(info, input.org)
+        or request_read_narrowed(info)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": "Request alerts require an administrator of the signed-in organization.",
+            },
+        )
+    set_current_auth(info)
+    set_query_tag("admin.requests.alerts")
+    await admit_org(info, info.org, "read request alerts for")
+    scope = await resolve_org_scope(info.org)
+    if not scope.accessible:
+        raise HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT"})
+    rows = await request_health.org_alerts(info.org, scope.where, scope.params)
+    return RequestAlertsOutput(
+        org=info.org,
+        alerts=[RequestAlert.model_validate(row) for row in rows[:20]],
+        truncated=len(rows) > 20,
     )
 
 

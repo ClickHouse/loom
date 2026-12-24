@@ -598,7 +598,7 @@ class _World:
                 raise world.run_links_error
             return world.run_links
 
-        mp.setattr(records, "decision_record_history", record_history)
+        mp.setattr(records, "held_decision_record_history", record_history)
         mp.setattr(records, "decision_keys_for_runs", keys_for_runs)
         mp.setattr(run_links, "for_prs", for_prs)
 
@@ -2327,8 +2327,9 @@ async def test_each_write_leaves_the_audit_row_the_transport_would(monkeypatch) 
     ]
     record_subject = next(s for e, _, s in world.audits if e == "decision.record")
     assert record_subject["agent"] == "loom-decisions"
-    # The decision's text is hashed, never stored: the audit log is not erased.
-    assert set(record_subject["scenario"]) == {"sha256", "chars"}
+    # The decision's text keeps its length alone, never the text or a hash of it: the audit
+    # log is not erased and a hash of a short text confirms a guess of it.
+    assert set(record_subject["scenario"]) == {"chars"}
     assert len(world.updates) == 1
 
 

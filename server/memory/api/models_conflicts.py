@@ -24,7 +24,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyResume
 
@@ -111,6 +111,8 @@ class ConflictsListOutput(AudienceEcho):
     # The version of the last row the page listed, in `rows` or left out: pass it as
     # `before_version` for the next page; null on the last page.
     next_before_version: int | None = None
+    # The same cursor as decimal text for readers whose JSON numbers lose precision.
+    next_version_cursor: str | None = None
     # The live conflicted rows of the namespace; set on a count_only call.
     total: int | None = None
     # The open conflicts in the same scope, as a person decides them: two conflicted rows
@@ -159,7 +161,7 @@ class ConflictsResolveInput(BaseModel):
     # Why; appended to the `source_trace` of the rows it supersedes or tombstones and
     # stored on allowlist rows (first 512 characters). Required for an allow of two
     # definitions and for a confirm.
-    reason: str = ""
+    reason: Annotated[str, LEDGER_WITHHELD] = ""
     # Who resolved it, recorded beside `reason` on a superseded or tombstoned row (first
     # 128 characters); not checked against the token. Unused by `allow` and `confirm`,
     # which record the token's actor, and then named in `ignored_args`.
@@ -234,6 +236,10 @@ class ConflictsBulkAcceptOutput(BaseModel):
     resolved: int
     stale: int
     failed: int
+    # The failed items that name a memory a person pinned or verified, which only a person's
+    # own call retires while the namespace's `memory_protection` is on (`reason`
+    # `memory_protected`).
+    skipped_protected: int = 0
 
 
 class ConflictsProposeRevisionInput(ReplyResume, PerItemInput, AudienceInput):

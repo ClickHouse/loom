@@ -66,6 +66,10 @@ the text of a version, and what this module scrubs:
     a `dropped` version with both blanked, and every older version that still holds
     either, a decided suggestion's earlier pending ones included, is deleted
     (`link_suggestions.scrub_redacted`), unless the live head holds the text too.
+  loom.memory_change_requests, what agents asked a person to change on the memory: a
+    request quotes or answers the memory's text, so every request and decision on the key
+    is deleted (`change_requests.purge_keys`), one on another version or an earlier or
+    later memory of the key too.
   The user's profiles built from the memory: a profile worker writes what a
     model made of the user's facts and names the facts it read in the row's
     trace (`profile.fold:<label>:<memory ids>`). Every version whose trace
@@ -113,7 +117,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -314,15 +318,20 @@ async def keys_redacted(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> bool:
     """Whether any of `keys` in `namespace` has a redacted version. Read sequentially:
-    a stamp another replica just wrote must be seen."""
+    a stamp another replica just wrote must be seen. A guard: every version of the
+    namespace's names counts, one the request may not read too."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    sql = await label_scope.filled(
+        "SELECT 1 AS hit FROM loom.memory_versions "
+        "WHERE org = {org:String} AND /*key*/ "
+        "AND memory_key IN {keys:Array(String)} AND redacted_at IS NOT NULL LIMIT 1",
+        params,
+        org=org,
+        targets=[namespace],
+    )
     with sequential_reads():
-        row = await ch.query_one(
-            "SELECT 1 AS hit FROM loom.memory_versions "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND memory_key IN {keys:Array(String)} AND redacted_at IS NOT NULL LIMIT 1",
-            params={"org": org, "ns": namespace, "keys": keys},
-        )
+        row = await ch.query_one(sql, params=params)
     return row is not None
 
 

@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import leases
+from server.core import label_scope, leases
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.ttl_cache import TtlCache
@@ -141,38 +141,46 @@ async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]
     types and the total, each row with a `kind` column."""
     from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 
-    sql = """
+    params: dict[str, Any] = {
+        "org": input.org,
+        "ntag": int(input.top_n_tags),
+        "nent": identity.RANKED_PER_LISTED * int(input.top_n_entities),
+        "sent": sorted(SENTINEL_ENTITIES),
+    }
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    sql = f"""
         SELECT 'tag' AS kind, value, total AS count FROM (
             SELECT arrayJoin(tags) AS value, count() AS total
             FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND {names}
               AND tombstoned_at IS NULL
               AND length(tags) > 0
             GROUP BY value
             ORDER BY total DESC
-            LIMIT {ntag:UInt32}
+            LIMIT {{ntag:UInt32}}
         )
         UNION ALL
         SELECT 'entity' AS kind, value, total AS count FROM (
             -- Write-path sentinels ("_none_", "_parse_failed_") are not
             -- entities; the graph page seeds its walk from this list.
-            SELECT arrayJoin(arrayFilter(x -> NOT has({sent:Array(String)}, x), entities)) AS value,
+            SELECT arrayJoin(arrayFilter(x -> NOT has({{sent:Array(String)}}, x), entities))
+                       AS value,
                    count() AS total
             FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND {names}
               AND tombstoned_at IS NULL
               AND length(entities) > 0
               -- a 'high' row's entities may be mined from its value
               AND sensitivity != 'high'
             GROUP BY value
             ORDER BY total DESC
-            LIMIT {nent:UInt32}
+            LIMIT {{nent:UInt32}}
         )
         UNION ALL
         SELECT 'type' AS kind, value, total AS count FROM (
             SELECT toString(memory_type) AS value, count() AS total
             FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND {names}
               AND tombstoned_at IS NULL
             GROUP BY value
             ORDER BY total DESC
@@ -180,19 +188,10 @@ async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]
         UNION ALL
         SELECT 'count' AS kind, '' AS value, count() AS total
         FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND {names}
           AND tombstoned_at IS NULL
     """
-    rows: list[dict[str, Any]] = await ch.query_all(
-        sql,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "ntag": int(input.top_n_tags),
-            "nent": identity.RANKED_PER_LISTED * int(input.top_n_entities),
-            "sent": sorted(SENTINEL_ENTITIES),
-        },
-    )
+    rows: list[dict[str, Any]] = await ch.query_all(sql, params=params)
     return rows
 
 

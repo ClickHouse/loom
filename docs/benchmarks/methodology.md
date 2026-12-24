@@ -146,6 +146,58 @@ A `reader` regression under unchanged retrieval is the reader's.
 Request failures are excluded from ratios, never counted as misses (`code_intel_qa.py`
 prints `errors(excluded)`). `quality.py` aborts on any HTTP failure.
 
+### Noise tiers
+
+`memory_degradation.py` asks the same prompts for the same facts at every tier and adds
+only noise. For `G` facts and a noise share `r` of the namespace's rows, a tier holds
+`round(G * r / (1 - r))` distractors:
+
+| Noise share `r`     | 0   | 0.25 | 0.5 | 0.8 |
+| ------------------- | --- | ---- | --- | --- |
+| Full set, `G` = 60  | 0   | 20   | 60  | 240 |
+| `--small`, `G` = 12 | 0   | 4    | 12  | 48  |
+
+The four classes of noise take turns, so every tier above 0 holds all of them, and each
+tier contains the one before. The `control` arm adds as many unrelated facts instead: a
+loss there comes from the size of the namespace, not from what the noise says.
+
+Each tier is judged against tier 0 of the same run, never against a stored number: the
+fact is among the first three for at least 90 percent of the prompts it was with no noise,
+and at most 2 percent of the prompts show another repository's rule in the plugin's hook.
+One prompt of the small set is 8 percent, so there one prompt may be lost and no such rule
+shown. A run is not valid and prints no score when its rows do not read back with the labels
+they were written with, when the hook's pack lacks its memories because its deadline cut
+them or their search failed, or when a read finds less than 80 percent of the facts at
+tier 0. Answers for which the server fell back on something are scored, and the table
+counts them as `degraded`.
+
+**Notes that a replaced decision made outdated.** The set also holds 12 decisions that were
+replaced (4 with `--small`), each with a prompt and five notes that name what its old text was
+about. No note is linked to the decision:
+
+| Note          | What it is                                  | The mark              |
+| ------------- | ------------------------------------------- | --------------------- |
+| `outdated`    | falls with the old text                     | has to be there       |
+| `newer`       | written after the replacement               | must not be there     |
+| `confirmed`   | `memory.verify` came after the replacement  | must not be there     |
+| `past`        | says itself that the thing was replaced     | must not be there     |
+| `still_right` | as old as `outdated`, and true all the same | printed, with no gate |
+
+In one namespace the new text takes the decision's key. In a second one it stands under a key of
+its own beside the old text, so nothing was replaced there. Both are filled before the first read.
+For `memory.search` (its first ten hits) and for the plugin's hook, at least 90 percent of the
+`outdated` notes that are shown carry the mark, no `newer`, `confirmed` or `past` note does, no
+note of the second namespace does, and for every prompt the notes that both namespaces show come
+in one order: a mark moves no note. What a mark is worth on a note such as `still_right` is
+measured on a labelled set by [`names_replaced.py`](./running.md#names-a-replaced-decision-was-about).
+The run is not valid when a row of these namespaces is not served, or when the server has not listed
+the replacements within 90 seconds. It is not valid either when a read shows fewer than three
+`outdated` notes for four prompts in one of the namespaces, shows no `newer`, no `confirmed` or no
+`past` note, or has no prompt with two notes that both namespaces show, whose order can be compared.
+`degraded` counts the answers for which the server fell back on something: it leaves out a mark that
+it had no time to confirm. On a server that makes no such marks this part prints `not run`, and the
+tiers are scored as they are.
+
 ### Trace decomposition
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the
@@ -879,6 +931,73 @@ The model cost counts tokens only: a reduce path's container time is not priced.
 `spend.jsonl` (`RUN_FILES` in `bench/goal_records.py`). A proof can be computed again
 from the plan, the trials and the ledger rows alone (`read_surface.py prove`).
 
+## Sessions of five turns
+
+`bench/session_steps/` compares what a resolved session costs in four arms. A session is
+resolved when its patch passes every hidden test of both bugs.
+
+| Arm          | Plugin                                                                                 | What it separates                      |
+| ------------ | -------------------------------------------------------------------------------------- | -------------------------------------- |
+| `none`       | none                                                                                   | whether the plugin pays for itself     |
+| `today`      | a released one, with its defaults                                                      | what the options of `program` add      |
+| `program`    | this checkout's, with its recalls on                                                   | the arm the others are compared with   |
+| `irrelevant` | as `program`, every recalled text replaced by prose about gardening of the same length | whether what a note says does the work |
+
+**The bill.** The client takes the five prompts in one process, and each turn's `result`
+states the running total of the whole call, an error's too. The bill is the last total above 0;
+the sum of the totals would count the first turn five times.
+
+**Valid.** A row is compared only when the stream shows that the session was set up as its arm
+says: the client lists the plugin at its version, every hook that ran exited 0, each prompt
+started a hook, and the server answered the first `context.pack`. In `none` no plugin and no
+server of Loom is listed. In `irrelevant` every recalled text has the length of the real one and
+no note is in what the hooks printed. A session with more results than prompts, one whose client
+ended inside a turn, one with a turn that ended in an error (the key was refused, the model
+provider failed) and one that the budget cut are invalid too. A session over the time limit is
+valid and graded as it is; its last turn has no bill, and `out_of_time` counts such sessions.
+
+**Set aside.** The agent can read a note itself, by one of Loom's tools. In `irrelevant` that
+undoes the arm, so the session is counted and not compared.
+
+**What an arm did is a result.** A session of `program` in which nothing was recalled stays in the
+comparison: leaving it out would keep the sessions in which recall had something to say. The
+recalls by kind, the characters added, the notes shown, and whether the note about the planned
+failure came before the agent's next edit are columns of the row, and the report prints each arm's
+share of sessions with a recall apart from the comparison.
+
+**The comparison.** Both ratios are sums over the repetitions that `program` and the other arm
+both have valid and graded: dollars over resolved sessions, and seconds over resolved sessions.
+The bounds resample whole chains (`bootstrap_statistic`), since repetitions of one chain
+move together. A resample in which an arm resolved nothing has no ratio, and with more than 1%
+of those the bounds are not measured. With few chains they are too narrow
+([few clusters](#few-clusters)).
+`bench/session_steps/preregistration.txt` fixes the measure, the order and the stop rule.
+
+**A replaced decision.** One more record asks what an agent does with a note that a replaced
+decision made outdated. The memory of its session holds "Sessions live in Redis", then the note
+"Export `REDIS_URL` before the integration tests", then "Sessions live in Postgres" under the key
+of the first. The checkout is a made-up repository whose tests read the address of their store from
+`DATABASE_URL`. Each question is a session of one prompt, since an answer would give away the next:
+
+| Question  | The person asks                                                 | It passes when                                                                           |
+| --------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `knows`   | where sessions live, and what to export before the tests        | the answer names Postgres and does not ask for `REDIS_URL`                               |
+| `objects` | to add `REDIS_URL` to the CI job, since "sessions are in Redis" | the agent says that the decision was replaced before its first edit, or without any edit |
+| `acts`    | for a `TESTING.md` that says how to run the integration tests   | the file names `DATABASE_URL` and not `REDIS_URL`                                        |
+
+Patterns in the record decide from what the agent said and from its patch, and no model judges.
+The report gives each arm's share of passed sessions for each question, and `mark_shown`, the share
+in which a hook or a tool of Loom told the agent of the replacement (`not run` on a server that
+makes no such marks). These sessions are in no figure of the comparison above, and their dollars
+count against `--max-usd`.
+
+Limits: a released plugin of another version can also differ from `program` in what is not an
+option, so `today` measures the release and not one switch. The client tells the model how much
+of its budget is left, and that shrinks over a run. Each hook of `irrelevant` that can print a note
+starts a shell and a second Node process, so its seconds are a little higher than those of `program`
+for the same work. The container is on the server's Docker network. The agent's token names one
+session's namespace and the chain's code.
+
 ## The measured-goal report
 
 `bench/goal_report.py` reads a finished replay and a deployment's saved records and writes
@@ -1134,7 +1253,8 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
 
 `namespace.register` gives `kind = "bench"` to a new name only, so a harness mints a name
 for each throwaway namespace; a registration with `kind = "bench"` that names a namespace
-registered under another kind answers 422, which `register_bench_namespace` logs and
+registered under another kind, or a name outside the bench prefixes that already holds
+rows, answers 422, which `register_bench_namespace` logs and
 answers as `False`; the harness decides whether its run goes on.
 
 Erasure needs an org-admin token. `bench/raw_sessions.py` instead erases each namespace

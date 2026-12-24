@@ -43,6 +43,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, register_exception_handler
+from server.core.label_scope import LabelScope
 from server.identity.app import policy_gate
 from server.identity.domain import policy_rules
 from server.identity.domain.read_scope import row_in_read_scope
@@ -67,7 +68,12 @@ from server.memory.store import key_write_lock
 from server.memory.store import past_time as past_time_store
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import budget, event_args, ledger
-from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, UNPLACED_ROW_KEYS
+from server.observability.event_args import (
+    IDENTIFIER_KEYS,
+    TEXT_KEYS,
+    UNPLACED_ROW_KEYS,
+    WITHHELD_KEY,
+)
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -211,6 +217,15 @@ def _name_entries(row: Any) -> list[str]:
     return sorted(IDENTIFIER_KEYS & set(row.args) - UNPLACED_ROW_KEYS)
 
 
+def _keeps_text(row: Any, text: str) -> bool:
+    """Whether the row keeps the call's text entry as the row of a namespace that is not
+    restricted keeps it: a `reason` as its digest and length, and an update's `value`,
+    which the ledger withholds whatever it holds, as its length under `_withheld`."""
+    if text == "value":
+        return row.args.get(WITHHELD_KEY) == f"value={len(_TEXT)}" and "value" not in row.args
+    return row.args[text].startswith("sha256:") and row.args[text].endswith(_DIGEST)
+
+
 _BY_ROW = [("by_id", _UPDATE, "value"), ("in_scope", _REDACT, "reason")]
 
 
@@ -239,7 +254,8 @@ def test_the_row_of_a_call_by_id_into_a_restricted_namespace_holds_no_text(
 ) -> None:
     """Fails when the row of a call by id into a restricted namespace holds a text-class
     entry (`value`, `reason`), or loses the id it names; or when the row of the same call
-    into a namespace that is not restricted loses the entry's digest and length."""
+    into a namespace that is not restricted loses the entry's length, and a `reason` its
+    digest (`_keeps_text`)."""
     op = getattr(env, probe_op)
     row = _serve(env, op, body, transport)
     assert _tenant(row) == ("o", "n")
@@ -248,7 +264,7 @@ def test_the_row_of_a_call_by_id_into_a_restricted_namespace_holds_no_text(
     monkeypatch.setattr(event_args, "directory", lambda: _Directory())
     row = _serve(env, op, body, transport)
     assert _tenant(row) == ("o", "n")
-    assert row.args[text].startswith("sha256:") and row.args[text].endswith(_DIGEST)
+    assert _keeps_text(row, text)
 
 
 def _is_unplaced(row: Any) -> None:
@@ -277,9 +293,9 @@ def test_a_call_by_id_whose_namespace_no_check_named_is_filed_as_admitted_withou
     # A keyed call is filed where its handler's check placed it, and its replay, which
     # runs no handler, where the check of the namespace the stored answer records did.
     first = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
-    assert _tenant(first) == ("o", "n") and first.args["value"].endswith(_DIGEST)
+    assert _tenant(first) == ("o", "n") and _keeps_text(first, "value")
     replay = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
-    assert _tenant(replay) == ("o", "n") and replay.args["value"] == first.args["value"]
+    assert _tenant(replay) == ("o", "n") and _keeps_text(replay, "value")
     rows.clear()
     refused = {**_UPDATE, "char_limit": "not-a-number"}
     if transport == "http":
@@ -379,7 +395,7 @@ def test_a_batch_entrys_noted_namespace_names_no_other_entrys_row(
     assert [(a["id"], a["result"]["isError"]) for a in answers] == [(1, False), (2, False)]
     noting, unplaced = env.rows
     assert (noting.operation, _tenant(noting)) == (env.by_id.name, ("o", "n"))
-    assert noting.args["value"].endswith(_DIGEST)
+    assert _keeps_text(noting, "value")
     assert unplaced.operation == env.unreached.name
     _is_unplaced(unplaced)
 
@@ -896,6 +912,7 @@ def _a_read_at_a_past_time(
             instants,
             window=None,
             fence=fence,
+            label=LabelScope(targets=(namespace,)),
             stated_dates_only=False,
             now=datetime(2030, 1, 1, tzinfo=UTC),
         )
@@ -1285,7 +1302,9 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
                 if_match_sha256=sha,
                 fields={"outcome": "as corrected"},
             )
-            written = decision_review._correct(review, head, [], "human:reviewer", sha, False)
+            written = decision_review._correct(
+                review, head, [], "human:reviewer", sha, False, mark=""
+            )
         else:
             mark = SimpleNamespace(review_id="r1")
             written = decision_review._write_reject(head, [], mark, sha, undo=False)
@@ -1756,6 +1775,7 @@ _FILED_UNDER_NO_NAMESPACE = {
     "code.repo_group.delete": _GROUP_MEMBERS,
     "code.repo_group.list": _GROUP_MEMBERS,
     "code.repo_group.set": _GROUP_MEMBERS,
+    "session.list": "the handler reads every namespace of the caller's sessions, not one",
     "tracker.source.set_audience": "the call writes the named tracker source's one "
     "registry row, which holds every namespace the source serves",
 }

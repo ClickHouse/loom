@@ -52,7 +52,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `author_kind` | `Literal['', 'bot', 'agent']` | `''` | Declare the text machine-written, `bot` or `agent`; '' lets Loom decide from the writer. |
-| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the text: `firsthand`, `reported` by someone else, or `inferred`; '' is unknown. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the text; left out, unchanged text keeps its class and new text has none; `firsthand` is seen or done, `reported` told by someone else, `inferred` concluded from other facts. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to knowledge_derived_from_max (50 by default) source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10 by default) addresses in this namespace, or knowledge:&lt;namespace>/&lt;source_uri> in another you can write. |
@@ -196,6 +196,99 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `verdict_counts` | `dict[str, int]` | How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. |
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
+
+## `knowledge.composite.approve`
+
+Approve a pending composite read by its digest: it serves to every reader of the namespace and its catalogue card is published.
+
+`POST /v1/knowledge.composite.approve` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required |  |
+| `digest` | `str` | required | The digest knowledge.composite.set answered. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `digest` | `str` |  |
+| `state` | `Literal['approved']` |  |
+| `changed` | `bool` | False when this digest was already approved. |
+| `superseded` | `str \| None` | The digest that served before; null when none did. |
+
+## `knowledge.composite.list`
+
+List the namespace's approved composite reads with their parameters and parts.
+
+`POST /v1/knowledge.composite.list` · MCP `loom_knowledge_composite_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str \| None` | `None` | One composite's versions only. |
+| `include_pending` | `bool` | `False` | Pending versions too, to a namespace admin; another caller is answered approved ones alone, and `applied` names the field. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `composites` | `list[CompositeEntry]` |  |
+
+## `knowledge.composite.remove`
+
+Discard a pending version of a composite read by its digest, which leaves the approved one serving; or, without a digest, retire the name and its card.
+
+`POST /v1/knowledge.composite.remove` · MCP `loom_knowledge_composite_remove` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required |  |
+| `digest` | `str \| None` | `None` | A pending version to discard; left out, the name and its card are retired. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `removed` | `list[str]` | The digests set to removed. |
+
+## `knowledge.composite.set`
+
+Declare a composite read of the namespace, or check one with `dry_run`.
+
+`POST /v1/knowledge.composite.set` · MCP `loom_knowledge_composite_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The composite's name: one path segment, called as `<namespace>/composite/<name>`. |
+| `description` | `str` | required | What it answers, as its catalogue card shows it. |
+| `params` | `list[ParamIn]` | *(computed)* | The parameters a call sends. |
+| `parts` | `list[PartIn]` | required | The reads, in order; at most knowledge_composite_max_parts. |
+| `dry_run` | `bool` | `False` | Check each part and answer its errors, storing nothing; default false. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `digest` | `str` | The version's digest: its description and declaration, without the name. |
+| `state` | `Literal['pending', 'approved', 'superseded', 'removed'] \| None` | pending or approved for a stored version; null on a dry run. |
+| `stored` | `bool` | Whether this call wrote it: false on a dry run and when the digest was already pending or approved. |
+| `parts` | `list[PartCheck]` | Each part's check against its op's input. |
+| `waves` | `list[list[str]]` | The part ids by dependency depth: a wave runs once the waves before it answered. |
+| `lint` | `list[LintView]` | The card lint's findings on the texts the card shows: the description, and each parameter's description and default; approval refuses a refusing one. |
 
 ## `knowledge.corrections.apply`
 
@@ -614,7 +707,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | `''` | The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as `registration/<live source>`. |
-| `items` | `list[FetchItem] \| None` | `None` | Several documents in one call, answered in `items` in this order, each read as current and whole or by its own `lines` or `chars`, at most `knowledge_fetch_max_items` (reason `limit_exceeded`). |
+| `items` | `list[FetchItem] \| None` | `None` | Several documents in one call, answered in `items` in this order, each read as current and whole or by its own `lines` or `chars`, at most `knowledge_fetch_max_items` (reason `limit_exceeded`); with `links`, at most… |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
@@ -629,7 +722,8 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `machine_authored` | `Literal['demote', 'include', 'exclude']` | `'demote'` | Text bots or agents wrote: `exclude` leaves out a meeting or chat document's turns they wrote, and the text of a document one of them wrote, at the current revision only; `demote` (the default) and `include` serve the whole document. |
 | `draft` | `Literal['mine'] \| None` | `None` | `mine`: also serve your open draft of this document with its text. |
 | `draft_id` | `str \| None` | `None` | Read this draft of the document with its text: a writer of the namespace, its author, or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the trunk. |
-| `links` | `LinksRequest \| None` | `None` | Linked items: relations, direction, depth, limit per item and cursor; strong links unless authority says otherwise. |
+| `links` | `LinksRequest \| None` | `None` | Linked items, hop by hop: relations, direction, depth, limit per node and cursor; strong links unless authority says otherwise. |
+| `explain` | `Literal['facets'] \| None` | `None` | `facets`: each of the item's facet values also names its rule and where it came from (a metadata path, the title or the text with its span, a map entry, a template generation or the facets it was derived from), in `facet_explain`. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -667,7 +761,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `created_at` | `str \| None` | When the item was created at its source, ISO UTC, as a search hit of it says; null when the source does not say, and on an `identified` answer. |
 | `authority` | `Literal['primary', 'authoritative', 'corroborating', 'unrated']` | How far readers may rely on the document's source, as its namespace's admin graded it and a search hit of it says; `unrated` for a source with no grade, a document no source wrote, a deleted one and a read with `known_as_of` or `revision`. |
 | `synced_from` | `SyncedFrom \| None` | For a live document a source wrote, where the copy came from, as a search hit of it says: the source and its kind, the document's id at the host, how old the copy's text is at most and who uploaded it. |
-| `properties` | `dict[str, str] \| None` | The scalar values of the document's YAML frontmatter, as text, by key: up to 32 keys of 64 characters, values of up to 256. |
+| `properties` | `dict[str, str] \| None` | The scalar values of the document's YAML frontmatter, as text, by key: up to knowledge_frontmatter_properties_max keys (32 by default) of 64 characters, values of up to 256. |
 | `text_owner` | `TextOwner \| None` | Where the document's text is changed. |
 | `write_note` | `str \| None` | One line on how to change this document: the revision to send as expected_revision, or where its text is owned. |
 | `stale_sections` | `list[MarkOut] \| None` | Every open mark of the document, the document level first, then by section order: empty when it has none, null when its marks could not be read (`degraded` names `marks_unread`). |
@@ -703,10 +797,12 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `set_changed` | `bool \| None` | True when the text a continuation read is not the text its first page read (the document changed): the pages do not join, and `complete` is false. |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only Whether a legal hold preserves the document: it can't be deleted or moved. |
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
-| `items` | `list[FetchItemOut] \| None` | With `items`: each document in the order the call named it, its `namespace` the one it was read in; the answer then holds `found` (true when any item was found), `source_uri` '', `truncated`, `cut`, `audience` and `ignored_args` alone. |
-| `graph` | `Graph \| None` | Links, answered to a request that sent `links` The document's links the caller may read: the document and each linked item as nodes, each logical link once as an edge. |
-| `applied` | `list[Applied]` | The `links` fields served otherwise than sent: a deeper `depth` is read as 1. |
-| `ignored_args` | `list[str] \| None` | The request fields this answer did not apply: `links` on a read at a past time, of a catalogue card or of several documents, and `links.as_of` and `links.derived`, which this server does not serve. |
+| `facets` | `dict[str, list[str]] \| None` | The item's current facet values by field, each list sorted: the values its source's profile read of it, but none read from text the answer leaves out. |
+| `facet_explain` | `list[KnowledgeFacetExplain] \| None` | With `explain: "facets"`: one entry per facet value, naming its rule and where it came from. |
+| `items` | `list[FetchItemOut] \| None` | With `items`: each document in the order the call named it, its `namespace` the one it was read in; the answer then holds `found` (true when any item was found), `source_uri` '', `truncated`, `cut` and the `audience` sent, and with `links`… |
+| `graph` | `Graph \| None` | Links, answered to a request that sent `links` The links the caller may read, walked from the document or from every item: each item read and each item reached as nodes, each logical link once as an edge. |
+| `applied` | `list[Applied]` | The `links` fields served otherwise than sent: a `depth` past `knowledge_links_traverse_max_hops` is walked at that depth. |
+| `ignored_args` | `list[str] \| None` | The request fields this answer did not apply: `links` and `explain` on a read at a past time, `links` on a read of a catalogue card, and `links.derived`, which this server does not serve. |
 | `namespaces_unread_count` | `int \| None` | The caller's namespaces past the fan-out cap, whose links the graph does not read. |
 
 ## `knowledge.grep`
@@ -1035,6 +1131,47 @@ Add or remove a hold's targets, or change its matter.
 | `changed` | `bool` | False on a dry run and when nothing changed. |
 | `warnings` | `list[str]` | As on a place: one sentence per rolling source the hold names after the change. |
 
+## `knowledge.links.audit`
+
+Audit one extractor version of a source: read its label counts and Wilson interval (status), draw samples of its live links with their source span and both ends (sample), or label one sample (label).
+
+`POST /v1/knowledge.links.audit` · not served over MCP · role `admin` · write · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `action` | `Literal['status', 'sample', 'label']` | `'status'` | status reads the counts; sample also answers samples to label; label labels one sample. |
+| `source` | `str` | required | The source's name. |
+| `extractor` | `str` | required | The extractor's id in the source's profile. |
+| `version` | `int \| None` | `None` | The extractor's version. |
+| `count` | `int` | `20` | Samples to answer (sample). |
+| `sample_id` | `str \| None` | `None` | The sample to label (label). |
+| `label` | `Literal['correct', 'incorrect'] \| None` | `None` | The sample's label (label). |
+| `context_chars` | `int` | `200` | Characters of text shown either side of a span. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `source` | `str` |  |
+| `extractor` | `str` |  |
+| `version` | `int` |  |
+| `origin` | `Literal['default', 'deployment'] \| None` | default: a rule Loom ships; deployment: one the profile holds inline. |
+| `serving` | `Literal['strong', 'lead']` | What its links are read as: strong, or lead wherever links are read. |
+| `verdict` | `Literal['passing', 'undecided', 'below_floor']` |  |
+| `labels` | `int` |  |
+| `correct` | `int` |  |
+| `incorrect` | `int` |  |
+| `unlabelled` | `int` |  |
+| `lower_bound` | `float \| None` | The interval's bounds; null with no label yet. |
+| `upper_bound` | `float \| None` |  |
+| `floor` | `float` |  |
+| `min_labels` | `int` |  |
+| `labels_to_pass` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
+| `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
+
 ## `knowledge.list`
 
 Paginated listing of the documents of one namespace or several, for curation tools.
@@ -1178,7 +1315,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 | `rows` | `list[list[Any]]` | The result's rows; a decimal or an integer JSON cannot hold exactly is its text. |
 | `row_ids` | `list[list[int]]` | With no aggregates, each returned row's row id in each dataset, in the plan's dataset order. |
 | `truncated` | `bool` | True when more rows matched than `limit` returned. |
-| `complete` | `bool` | False when a dataset read is incomplete or rejected rows: the result may not cover the source. |
+| `complete` | `bool` | False when a dataset read is incomplete or rejected rows, or a facets dataset's count set left readable items out: the result may not cover the source. |
 | `incomplete` | `list[str]` | Why the result is not complete, one reason per dataset. |
 | `receipt` | `QueryReceipt` | What was read and how. |
 
@@ -1565,7 +1702,9 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `until` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `date` | `Literal['modified', 'created'] \| None` | `None` | The date `since` and `until` compare: unset, each document's own (a recording copy's meeting start, every other document's last change); modified, the source's last change, else the write time; created, when the document was created at its… |
 | `sources` | `list[str]` | *(computed)* | Keep only documents from these sources, by name, their mirrored copies included; a name the caller cannot read is refused (`unknown_source`). |
-| `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
+| `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`), or the chunks that hold a term of the query as a key (`<kind>:<term>`) of a key kind a source's extractor declares; with `sources`, both must hold. |
+| `linked_to` | `LinkedTo \| None` | `None` | Keep only documents with a visible link to the item at `address`, of `relations` (unset: any), `direction` read from the address's side (default both). |
+| `not_linked` | `NotLinked \| None` | `None` | Keep only documents with no visible link of `relations`, `direction` read from the document's side. |
 | `top_k` | `int` | `5` | At most this many hits are returned (1 to `search_top_k_max`, 100 by default). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only, and for a collection the collections inside it the caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the collection alone); "all_mine" → also the caller's own namespaces, up to the… |
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |
@@ -1606,6 +1745,9 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `machine_authored` | `Literal['demote', 'include', 'exclude']` | `'demote'` | Passages bots or agents wrote: `demote` (the default) ranks them after the rest, `include` ranks them as any other, `exclude` leaves them out. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 | `expand` | `ExpandRequest \| None` | `None` | What to add to each hit once the hits are ranked, which moves none: `links` adds the links of its document you may read under `linked`. |
+| `facets` | `dict[str, str \| int \| float \| bool \| list[str \| int \| float \| bool] \| FacetRange] \| None` | `None` | Only items whose facet matches: a value, a list of values (any), or {gte, lte}; every field must match. |
+| `facet_counts` | `list[str] \| None` | `None` | Facet fields to count over every readable item that passes the filters, not only the returned page. |
+| `facet_values` | `int \| None` | `None` | Values listed per counted field; default and ceiling knowledge_facet_count_max_values. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 Options this op takes and [`search.query`](search.md#searchquery) does not:
@@ -1629,7 +1771,7 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
 | `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate), `ivf` (a namespace's clusters, approximate), or more than one; empty when no vector leg ran. |
-| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` or `ivf` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when… |
+| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace ranked by brute force in place of its `hnsw` index, `ivf` clusters or complete copy, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`. |
 | `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
@@ -1643,6 +1785,7 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `columns` | `list[str] \| None` | With `format: "table"`, in place of `results`: the fields of each row of `rows`, in the order the hits first hold them, an object of scalars as one `<field>.<key>` column per key. |
 | `rows` | `list[list[Any]] \| None` | With `format: "table"`: one array per hit, in `results` order, a cell per column of `columns`, null where the hit lacks the field. |
 | `constants` | `dict[str, Any] \| None` | With `format: "table"`: the columns present and equal on every hit, by name, left out of `rows`; `{}` for a single hit. |
+| `facet_counts` | `dict[str, FacetFieldCounts] \| None` | With `facet_counts`: each field's values counted over every readable item that passes the request's filters and literal predicates, whatever the ranking (the count set); absent without `facet_counts`, or when the counts could not be read… |
 
 ## `knowledge.source.add`
 
@@ -1657,7 +1800,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `namespace` | `str` | required | The namespace or collection the documents live in; a person's own (personal-…, single sign-on u-&lt;name>-&lt;hash>, col-me-…, or one claimed at sign-up) is refused. |
 | `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. |
 | `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `github` (the issues of repositories a read-only GitHub App installation reads), `linear` (a project tracker's project documents, or its teams' issues with their comments, projects… |
-| `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive and github, for linear 1-20 projects, 1-100 teams or one workspace, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, recursive (default false… |
+| `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive and github, for linear 1-20 projects, 1-100 teams or one workspace, for notion 1-20 pages and databases or one workspace with up to 100 exclusions, and 1-50 for… |
 | `links` | `list[str] \| None` | `None` | Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK). |
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default docs, slides, pdf, pptx). |
@@ -1681,6 +1824,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only: the source's declared upstream rate; refused for a crawl source. |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; default false. |
+| `profile` | `SourceProfile \| None` | `None` | Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the container rule bare references resolve in, trusted origins, facet rules that read… |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1705,6 +1849,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `notice` | `str` | The notice to give before members_notified (slack) or participants_notified (recording read by scope) is sent: for slack, posted in each channel, it says what Loom reads, who can see it, how long it is kept and how to exclude a thread; for… |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `card` | `SourceCardSummary \| None` | The card the add stores, with this call's lint advice; a dry run answers the card it would store. |
+| `profile` | `ProfileAnswer \| None` | The link profile stored with the source; left out when none was sent, when the call only probed, and when the source was stored but its profile could not be (`degraded` names profile_not_stored; knowledge.source.update applies it). |
 
 ## `knowledge.source.check`
 
@@ -1737,6 +1882,7 @@ Probe a registered document source with its stored credential or its owner's con
 | `missing_scope` | `str` | With `participants` `unavailable`: the scope the token lacks (Slack: the first of the two). |
 | `users` | `int \| None` | Recording source read by scope: the people whose meetings it reads, exclusions removed; null otherwise. |
 | `repositories` | `list[KnowledgeSourceRepository]` | github only: every repository item, with whether it is private and whether it is the installation's (named by the pages of the installation's list the probe read, or private); [] for other kinds. |
+| `checks` | `list[KnowledgeSourceCheck]` | The check's lines, in order, those it reached when it failed included; [] for a kind that states none (every kind but github). |
 
 ## `knowledge.source.exclude`
 
@@ -1911,6 +2057,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
 | `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and left out when the count could not be read. |
 | `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. |
+| `profile` | `SourceProfile \| None` | The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a worker source, and when a stored profile could not be read (`degraded` names… |
+| `profile_version` | `int \| None` | The stored link profile's version, 0 while none is stored; absent with `profile`. |
+| `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
 
 ## `knowledge.source.list`
 
@@ -1927,18 +2076,23 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
+| `unresolved` | `bool` | `False` | Add each source's unresolved-reference report (`unresolved`): links whose target no document or entity you can read holds, by relation, scheme and container, with sample addresses, and links to schemes the source declares unresolvable… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
+| `applied` | `list[Applied]` | Request fields this answer did not apply, each with why. |
 | `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespace with none. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
 | `slack_private_channels` | `bool` | Whether this deployment lets a slack source read private channels (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here; False otherwise. |
 | `revoked_sources` | `list[KnowledgeSourceRevoked]` | The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconnected, by name, 100 at most: an assigned source's to every reader of the… |
+| `extractor_defaults` | `list[ExtractorDefault] \| None` | The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. |
+| `facet_fields` | `list[FacetFieldDeclared] \| None` | The facets the namespace's active sources declare, by field, each with the value types they declare it as; empty when none does, null when they could not be read. |
+| `facet_count_fields_max` | `int \| None` | The most fields one facet_counts request may count: the setting knowledge_facet_count_max_fields. |
 
 ## `knowledge.source.list_org`
 
@@ -2290,10 +2444,12 @@ Add items to a registered document source or remove them, change a gdrive source
 | `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. [] clears them; null leaves them as… |
 | `exclude_authors` | `list[str] \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but the secret policy fields: the member and bot ids whose messages the source leaves out of its copies, and `answer_app` for posts marked `loom_answer` (the default). []… |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null leaves it as stored. |
+| `profile` | `SourceProfile \| None` | `None` | Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the container rule bare references resolve in, trusted origins, facet rules that read… |
 | `reads_as` | `dict[str, list[str]] \| None` | `None` | Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name (user:&lt;email> or group:&lt;name>), so a bot that declares a label reads, on its… |
-| `dry_run` | `bool` | `False` | With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping, and write nothing. |
+| `dry_run` | `bool` | `False` | With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping; with profile: preview the change over up to 200 stored items. |
 | `preview_sha256` | `str` | `''` | With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. |
 | `recheck_after_s` | `int \| None` | `None` | Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read past which it is rechecked live before it is served, and withheld when the source… |
+| `derivation` | `Literal['cancel', 'resume'] \| None` | `None` | Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2328,6 +2484,9 @@ Add items to a registered document source or remove them, change a gdrive source
 | `labels_without_bot` | `list[str] \| None` | The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. |
 | `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label's targets with the source's copies whose access list names each (null when its mirror is too large to count); a user target that admits nothing has items 0 and refused reads_as_person (Loom knows it as a… |
 | `preview_sha256` | `str` | A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. |
+| `profile` | `ProfileAnswer \| None` | The link profile after an applied profile change; left out otherwise. |
+| `preview` | `ProfilePreview \| None` | With profile and dry_run: what the change would do to the source's stored items; left out otherwise. |
+| `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. |
 
 ## `knowledge.source.worker.claim`
 
@@ -3006,7 +3165,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | Named user whose synthesis spend is checked; a token's user pin takes precedence. |
 | `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing. |
-| `datasets` | `list[QueryDataset]` | *(computed)* | Datasets to calculate over (up to 4, as knowledge.query takes them); one plan is proposed for the task, checked against their schemas and run over every row. |
+| `datasets` | `list[QueryDataset]` | *(computed)* | Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets dataset refused); one plan is proposed for the task, checked against their schemas and run over every row. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
 | `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |
@@ -3087,7 +3246,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 
 ## `knowledge.upsert`
 
-Same fields as knowledge.add.
+The fields of knowledge.add, and what the write declares it came from beside what its run recorded.
 
 `POST /v1/knowledge.upsert` · MCP `loom_knowledge_upsert` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 
@@ -3111,13 +3270,16 @@ Same fields as knowledge.add.
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `author_kind` | `Literal['', 'bot', 'agent']` | `''` | Declare the text machine-written, `bot` or `agent`; '' lets Loom decide from the writer. |
-| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the text: `firsthand`, `reported` by someone else, or `inferred`; '' is unknown. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the text; left out, unchanged text keeps its class and new text has none; `firsthand` is seen or done, `reported` told by someone else, `inferred` concluded from other facts. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to knowledge_derived_from_max (50 by default) source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10 by default) addresses in this namespace, or knowledge:&lt;namespace>/&lt;source_uri> in another you can write. |
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:&lt;16 hex> (this namespace), &lt;namespace>/decision:&lt;16 hex> or memory:&lt;namespace>/decision:&lt;16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -3134,6 +3296,8 @@ Same fields as knowledge.add.
 | `draft_id` | `str` | With `draft`: the draft that holds this write; with a conflict over your open draft, that draft. '' otherwise. |
 | `content_sha256` | `str` | That draft's content_sha256: send it as expected_draft_sha256 on your next write of this document. |
 | `last_decision` | `LastDecisionOut \| None` | Under Agent drafts: what became of your last draft of this document within 30 days (published, rejected with the person's note, or outdated); null for none. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |
@@ -3150,7 +3314,7 @@ Same fields as knowledge.add.
 
 ## `knowledge.vector_search_set`
 
-Set a namespace's document vector search method.
+Set the vector search method of one class and scope of a namespace.
 
 `POST /v1/knowledge.vector_search_set` · MCP `loom_knowledge_vector_search_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -3158,40 +3322,23 @@ Set a namespace's document vector search method.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `method` | `Literal['brute_force', 'hnsw']` | required | 'brute_force' is never refused. 'hnsw' is refused, with the sentence in the error, while the status answers `eligible: false`. |
-| `dry_run` | `bool` | `False` | True changes nothing and answers the status, with the estimate, the reference figures and the refusal a real call would get. |
+| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other']` | `'documents'` | The class whose method is set. |
+| `scope` | `str` | `''` | '' for the whole namespace; agent:&lt;agent> for one agent's conversations. |
+| `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default']` | required | exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default to clear the scope's override, so it follows the class default. |
+| `dry_run` | `bool` | `False` | True states what the change costs and writes nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `method` | `Literal['brute_force', 'hnsw']` | What knowledge.vector_search_set chose; 'brute_force' for a namespace that never set it, and for one whose method row says 'ivf', which that op does not write: its `ivf` block holds that method's state. |
-| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
-| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
-| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
-| `embedding_model` | `str` | The embedding model the build is of, or would be. |
-| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
-| `chunks_live` | `int` | The namespace's live chunks of that model. |
-| `chunks_indexed` | `int` | The rows the index holds. |
-| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
-| `parts` | `int` | The parts the index is stored in. |
-| `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
-| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
-| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
-| `index_bytes` | `int` | The index's bytes on disk. |
-| `memory_bytes` | `int` | The bytes the index's graphs take in ClickHouse's vector index cache once loaded, as the build last counted them, or the block model of their parts where it has not. |
-| `memory_counted_by` | `Literal['observed', 'block_capacity']` | How memory_bytes was counted: 'observed' (the cache's growth when the build loaded the graphs) or 'block_capacity' (the allocator's block model of their parts). |
-| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight or vector_index_builds_in_flight_per_org; '' when none does. |
-| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
-| `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
-| `eligible` | `bool` | Whether 'hnsw' may be set now. |
-| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
-| `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
-| `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
+| `classes` | `list[ClassStatus]` | The status after the call: every vector class, as the status answers it; a dry run answers its own class alone. |
+| `can_change_defaults` | `bool` | Whether the caller may change the class defaults: a platform admin. |
+| `org_budget` | `OrgBudget \| None` | The org's use of the budgets, for a namespace admin; null for a viewer, and when the budget could not be read. |
+| `dry_run` | `DryRun` | What the change costs, answered by every call: a dry run and an apply alike. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
+| `applied` | `list[Applied]` | How brute_force or default was served: the method it resolved to. |
 
 ## `knowledge.vector_search_status`
 
-Read a namespace's document vector search method and the status of its index.
+Read a namespace's vector search method of every class and scope.
 
 `POST /v1/knowledge.vector_search_status` · MCP `loom_knowledge_vector_search_status` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -3203,32 +3350,12 @@ Read a namespace's document vector search method and the status of its index.
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
+| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other'] \| None` | `None` | One class alone, listed with its scopes whatever the namespace holds; null for every class, each listed with its scopes only where the namespace holds its vectors. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `method` | `Literal['brute_force', 'hnsw']` | What knowledge.vector_search_set chose; 'brute_force' for a namespace that never set it, and for one whose method row says 'ivf', which that op does not write: its `ivf` block holds that method's state. |
-| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
-| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
-| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
-| `embedding_model` | `str` | The embedding model the build is of, or would be. |
-| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
-| `chunks_live` | `int` | The namespace's live chunks of that model. |
-| `chunks_indexed` | `int` | The rows the index holds. |
-| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
-| `parts` | `int` | The parts the index is stored in. |
-| `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
-| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
-| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
-| `index_bytes` | `int` | The index's bytes on disk. |
-| `memory_bytes` | `int` | The bytes the index's graphs take in ClickHouse's vector index cache once loaded, as the build last counted them, or the block model of their parts where it has not. |
-| `memory_counted_by` | `Literal['observed', 'block_capacity']` | How memory_bytes was counted: 'observed' (the cache's growth when the build loaded the graphs) or 'block_capacity' (the allocator's block model of their parts). |
-| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight or vector_index_builds_in_flight_per_org; '' when none does. |
-| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
-| `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
-| `eligible` | `bool` | Whether 'hnsw' may be set now. |
-| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
-| `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
-| `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
+| `classes` | `list[ClassStatus]` | Every vector class, in the order documents, memory, code, conversations, entities, tracker, other; the one class the input names in `vector_class`, when it names one. |
+| `can_change_defaults` | `bool` | Whether the caller may change the class defaults: a platform admin. |
+| `org_budget` | `OrgBudget \| None` | The org's use of the budgets, for a namespace admin; null for a viewer, and when the budget could not be read. |
 
 <!-- prettier-ignore-end -->

@@ -8,6 +8,9 @@ An identifier character is an ASCII letter, a digit, `_` or `-`, and also `.` or
 when a letter or digit follows it. A literal matched as a whole identifier does not
 continue into one on either side: `x-ab-12` is whole in `see (x-ab-12).` and not in
 `x-ab-123`, `xx-ab-12` or `x-ab-12.5`.
+
+Its facets keep the items holding a live facet value that matches each condition: one of
+a set of canonical values, a typed value within a range, or any value (`facet_sql`).
 """
 
 from __future__ import annotations
@@ -15,9 +18,11 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
+from typing import Any, Final, Literal
 
 from server.core import bm25
+from server.knowledge.domain.item_links import FACET_TABLE
 from server.knowledge.domain.search_match import inner_tokens
 
 
@@ -58,15 +63,42 @@ _RIGHT_AFTER_WORD = r"(?:$|[^a-z0-9_.:-]|[.:](?:$|[^a-z0-9]))"
 _RIGHT_AFTER_DOT = r"(?:$|[^a-z0-9])"
 
 
+# The typed column a facet range compares: '' for an equality or set condition.
+RangeColumn = Literal["", "value_number", "value_time", "value_version"]
+# A range bound in its column's type: seconds or a number, a UTC instant, version parts.
+FacetBound = float | datetime | tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class FacetPredicate:
+    """One facet condition: the items holding a live value of `field` among `values`
+    (canonical texts), or, for a range, one whose typed `column` lies within `lo` and `hi`;
+    with neither, any live value of `field`. A value's type is among `types` when it names
+    any (a range always does). With `negate`, the items holding no such value."""
+
+    field: str
+    values: tuple[str, ...] = ()
+    column: RangeColumn = ""
+    types: tuple[str, ...] = ()
+    lo: FacetBound | None = None
+    hi: FacetBound | None = None
+    # `>` and `<` in place of `>=` and `<=`.
+    lo_strict: bool = False
+    hi_strict: bool = False
+    negate: bool = False
+
+
 @dataclass(frozen=True)
 class DocSetFilter:
-    """What a request keeps of its scope's chunks by their text."""
+    """What a request keeps of its scope's chunks by their text and facets."""
 
     # Only chunks whose text holds this string, in any case; None = no such filter.
     contains: str | None = None
     # With `contains`: only where the string does not continue into an identifier
     # character on either side. Without it, no effect.
     contains_whole: bool = False
+    # Only chunks of items every one of these facet conditions keeps; () = no such filter.
+    facets: tuple[FacetPredicate, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,10 +159,65 @@ def docset_sql(f: DocSetFilter) -> tuple[list[str], dict[str, Any]]:
     The inner-token guard comes first, so a part that has the text index is pruned and
     a part without it reads `content_lc` of the scope. The whole-identifier match comes
     after the position term, and is left out when neither edge of the needle can
-    continue, where it keeps what the position term keeps."""
-    if f.contains is None:
-        return [], {}
-    return _needle_terms(f.contains, inner_tokens(f.contains), whole=f.contains_whole)
+    continue, where it keeps what the position term keeps. The facet terms come last,
+    under the statement's `{org:String}` and `{nss:Array(String)}`."""
+    where: list[str] = []
+    params: dict[str, Any] = {}
+    if f.contains is not None:
+        where, params = _needle_terms(f.contains, inner_tokens(f.contains), whole=f.contains_whole)
+    terms, bound = facet_sql(f.facets)
+    return where + terms, params | bound
+
+
+# The ClickHouse type each range column's bounds are bound as.
+_RANGE_TYPE: Final = {
+    "value_number": "Float64",
+    "value_time": "DateTime64(3, 'UTC')",
+    "value_version": "Array(UInt32)",
+}
+
+
+def _bound_value(bound: FacetBound) -> Any:
+    # An instant keeps its milliseconds, which a bound datetime would lose.
+    if isinstance(bound, datetime):
+        return f"{bound:%Y-%m-%d %H:%M:%S}.{bound.microsecond // 1000:03d}"
+    return list(bound) if isinstance(bound, tuple) else float(bound)
+
+
+def facet_sql(preds: Sequence[FacetPredicate]) -> tuple[list[str], dict[str, Any]]:
+    """One term per predicate over the statement's `(namespace, source_uri)`: a key range
+    read of the live facet rows of the statement's `{org:String}` and
+    `{nss:Array(String)}`, which the statement binds. The predicates are numbered in field
+    order, so one request always binds the same parameter names (`fct<i>_*`)."""
+    where: list[str] = []
+    params: dict[str, Any] = {}
+    for i, p in enumerate(sorted(preds, key=lambda p: p.field)):
+        name = f"fct{i}_"
+        terms = [f"field = {{{name}f:String}}", "removed = 0"]
+        params[f"{name}f"] = p.field
+        if p.types:
+            # An Enum8 compared by its name.
+            terms.append(f"toString(value_type) IN {{{name}t:Array(String)}}")
+            params[f"{name}t"] = list(p.types)
+        if p.column:
+            typed = _RANGE_TYPE[p.column]
+            for bound, strict, side, op in (
+                (p.lo, p.lo_strict, "lo", ">"),
+                (p.hi, p.hi_strict, "hi", "<"),
+            ):
+                if bound is not None:
+                    terms.append(f"{p.column} {op}{'' if strict else '='} {{{name}{side}:{typed}}}")
+                    params[f"{name}{side}"] = _bound_value(bound)
+        elif p.values:
+            terms.append(f"value IN {{{name}v:Array(String)}}")
+            params[f"{name}v"] = list(p.values)
+        held = (
+            f"SELECT namespace, source_uri FROM {FACET_TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND "
+            + " AND ".join(terms)
+        )
+        where.append(f"(namespace, source_uri) {'NOT IN' if p.negate else 'IN'} ({held})")
+    return where, params
 
 
 def _needle_terms(

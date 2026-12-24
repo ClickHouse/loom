@@ -19,7 +19,6 @@ postings.
 
 from __future__ import annotations
 
-import re
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -32,7 +31,7 @@ from server.knowledge.store import chunk_terms
 from server.knowledge.store import retired_purge as store
 from server.knowledge.workers import retired_purge as worker
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import ddl
+from tests.unit.clickhouse_local import ddl, ddl_less_vector_codec
 from tests.unit.test_lexical_postings_rank import MODEL, _chunk, _db, _Kept, _q, _retire
 from tests.unit.test_retired_purge import NOW, _document, _keys, _Table
 
@@ -67,7 +66,7 @@ def _guide(tmp_path: Path, *, postings: bool = True) -> _Kept:
         ddl("documents"),
         ddl("discussion_turns"),
         # less its codec, which refuses the short vectors these rows carry
-        re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl("chunk_ivf")),
+        ddl_less_vector_codec("chunk_ivf"),
         "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, source_uri, chunk_idx, "
         f"doc_version, embedding) VALUES ('o', 'n', '{MODEL}', '{URI}', 0, {RETIRED}, [0.5]), "
         f"('o', 'n', '{MODEL}', '{URI}', 1, {RETIRED}, [0.5]), "

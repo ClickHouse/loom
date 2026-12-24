@@ -5,20 +5,23 @@ the op's other records keep only as a keyed hash.
 org, namespace or secret in it, and `erasure.export` hands those rows to a namespace admin
 and an org admin. A `grants.resolve` audit row keeps the addresses a call asked about only
 as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`), a
-suite's audit row its cases' text only as a keyed hash, and a crawl's proof its people
-only as keyed hashes. Were those values in the digest, a reader of the export would test
-a guessed value against every call offline. So the input marks each such field
-`LEDGER_HIDDEN`, and the map and its digest are built without it and without every
-argument the input does not declare (`event_args.read_args`). The digest still covers the
-call's other arguments, and the policy gate, a `policy.check` dry run and the stored row
-read it alike."""
+removal's row its requester's address bound to the namespace, an alias's rows its person
+and address and an SSO connection's row an address, each bound to the org, a suite's audit
+row its cases' text only as a keyed hash, and a crawl's proof its people only as keyed
+hashes. Were those values in the digest, a reader of the export would test a guessed value
+against every call offline. So the input marks each such field `LEDGER_HIDDEN`, and the
+map and its digest are built without it and without every argument the input does not
+declare (`event_args.read_args`). The digest still covers the call's other arguments, and
+the policy gate, a `policy.check` dry run and the stored row read it alike."""
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -42,6 +45,11 @@ _GUESS = ["ada@example.com"]
 
 _CASE = {"case_id": "c1", "kind": "expect", "prompt": "Who owns billing?", "expectation": "Ada"}
 _DRAFT = {"kind": "decline", "prompt": "What is Ada's salary?"}
+_RULE = {"kind": "document", "value": {"address": "https://drive/9"}, "reason": "privacy"}
+# Two addresses and two persons of an alias call, whose person and address are both
+# hidden: its row keeps the org alone, so it has no digest.
+_ADDRESSES = ("ada@example.com", "bob@example.com")
+_PERSONS = ("robin@example.com", "lee@example.com")
 _CRAWL = {
     "directory_subject": "reader@example.com",
     "subjects": [{"type": "person", "email": "ada@example.com"}],
@@ -51,6 +59,18 @@ _CRAWL = {
 # and two values of the field.
 _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
     ("grants.resolve", "subjects", _SCOPE, (_GUESS, ["bob@example.com", "eve@example.com"])),
+    ("person.alias_add", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
+    ("person.alias_remove", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
+    ("person.alias_add", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
+    ("person.alias_remove", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
+    ("knowledge.source.remove", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
+    ("knowledge.source.exclude", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
+    (
+        "knowledge.source.set_rules",
+        "add",
+        {**_SCOPE, "name": "people"},
+        ([{**_RULE, "requester": "ada@example.com"}], [{**_RULE, "requester": "bob@example.com"}]),
+    ),
     (
         "knowledge.source.add",
         "crawl_options",
@@ -119,10 +139,21 @@ def _without_identity(body: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in body.items() if key not in IDENTITY_KEYS}
 
 
+def _leaf_strings(value: Any) -> list[str]:
+    """Every string `value` holds, a key of a mapping included, at any depth."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in (*_leaf_strings(k), *_leaf_strings(v))]
+    if isinstance(value, (list, tuple)):
+        return [s for v in value for s in _leaf_strings(v)]
+    return []
+
+
 def _says_of(args: dict[str, str], field: str, value: Any) -> list[str]:
     """The entries of `args` that say something of `value`, sent in `field`: one under the
     field's name, or one that holds an address or a text the value holds."""
-    words = [w for w in json.dumps(value).split('"') if "@" in w or " " in w]
+    words = [w for w in _leaf_strings(value) if "@" in w or " " in w]
     return [k for k, v in args.items() if k == field or any(w in v for w in words)]
 
 
@@ -151,6 +182,125 @@ def test_every_field_an_input_marks_ledger_hidden_is_listed() -> None:
     assert marked == sorted((op_name, field) for op_name, field, _, _ in _HIDDEN)
 
 
+_ROOT = Path(__file__).resolve().parents[2]
+# The keyed hashes an audit row or a proof holds a caller's value as.
+_KEYED_HASHES = frozenset(
+    {
+        "server.observability.audit.keyed",
+        "server.knowledge.app.suites.keyed_hash",
+        "server.knowledge.app.crawl_sources.audit_hash",
+    }
+)
+# Each function that calls one of `_KEYED_HASHES`: the arguments, as (op, field), whose
+# value it hashes, or why it hashes none a caller sends.
+_KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
+    "server.identity.app.grants:resolve_spelling_hmac": [("grants.resolve", "subjects")],
+    "server.identity.app.person_aliases:address_hmac": [
+        ("person.alias_add", "address"),
+        ("person.alias_remove", "address"),
+    ],
+    "server.identity.app.person_aliases:person_hmac": [
+        ("person.alias_add", "person"),
+        ("person.alias_remove", "person"),
+    ],
+    "server.knowledge.app.removal_audit:requester_hmac": [
+        ("knowledge.source.remove", "requester"),
+        ("knowledge.source.exclude", "requester"),
+        ("knowledge.source.set_rules", "add"),
+    ],
+    "server.knowledge.app.suites:publish_audit_subject": [("knowledge.suites.publish", "cases")],
+    "server.knowledge.app.suite_drafts:add_draft_audit_subject": [
+        ("knowledge.suites.add_draft", "case")
+    ],
+    "server.knowledge.app.crawl_sources:_proof": [
+        ("knowledge.source.add", "crawl_options"),
+        ("knowledge.source.update", "crawl_options"),
+    ],
+    "server.auth.scim:_flag_collateral": "the subject a SCIM deprovisioning revoked, which "
+    "the server resolved; a SCIM route writes no ledger row",
+    "server.auth.scim:_audit": "the subjects of a SCIM user row, which the server resolved; "
+    "a SCIM route writes no ledger row",
+}
+
+# Each function that keys an argument of an op whose ledger row keeps no argument at all
+# (`Operation.retains_no_payload`), so the argument needs no mark: the op.
+_KEYED_PAYLOAD_FREE = {"server.identity.app.org_sso:entry_hmac": "org.sso.set"}
+
+
+def _imported_names(tree: ast.Module, module: str) -> dict[str, str]:
+    """Each name `tree`, the source of `module`, binds by an import, with the dotted name
+    it stands for."""
+    names: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base = module.split(".")[: -node.level] if node.level else []
+            source = ".".join([*base, *([node.module] if node.module else [])])
+            for alias in node.names:
+                names[alias.asname or alias.name] = f"{source}.{alias.name}"
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    names[alias.asname] = alias.name
+    return names
+
+
+def _called(func: ast.expr, names: dict[str, str], module: str) -> str:
+    """The dotted name a call's `func` stands for, '' when it is no plain name."""
+    if isinstance(func, ast.Name):
+        return names.get(func.id, f"{module}.{func.id}")
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        owner = names.get(func.value.id, func.value.id)
+        return f"{owner}.{func.attr}"
+    return ""
+
+
+def _units(tree: ast.Module) -> Iterator[tuple[str, ast.AST]]:
+    """Each function of `tree` by its name, a method as `Class.method`, and each other
+    statement of the module or of a class under the name of the module or the class."""
+    for top in tree.body:
+        if isinstance(top, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield top.name, top
+        elif isinstance(top, ast.ClassDef):
+            for node in top.body:
+                fn = isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+                yield (f"{top.name}.{node.name}" if fn else top.name), node
+        else:
+            yield "<module>", top
+
+
+def _keyed_hash_callers() -> Iterator[str]:
+    """`module:function` of each function under `server/` that calls one of
+    `_KEYED_HASHES`, a nested one under its outermost."""
+    for path in sorted((_ROOT / "server").rglob("*.py")):
+        module = ".".join(path.relative_to(_ROOT).with_suffix("").parts)
+        if module.endswith(".__init__"):
+            module = module.removesuffix(".__init__")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = _imported_names(tree, module)
+        callers = {
+            name
+            for name, unit in _units(tree)
+            for node in ast.walk(unit)
+            if isinstance(node, ast.Call) and _called(node.func, names, module) in _KEYED_HASHES
+        }
+        yield from (f"{module}:{name}" for name in sorted(callers))
+
+
+def test_every_argument_an_audit_row_keys_is_ledger_hidden() -> None:
+    """Fails when a function under `server/` calls `audit.keyed`, `suites.keyed_hash` or
+    `crawl_sources.audit_hash` and this file does not say whose argument it hashes, when
+    such an argument is not marked `LEDGER_HIDDEN`, or when an op whose argument is keyed
+    unmarked writes a ledger row that keeps arguments: the ledger row of the call would
+    hold an unkeyed digest of the value the audit row keys."""
+    assert sorted(_keyed_hash_callers()) == sorted({**_KEYED_CALLERS, **_KEYED_PAYLOAD_FREE})
+    for op_name in _KEYED_PAYLOAD_FREE.values():
+        assert OPERATIONS_BY_NAME[op_name].retains_no_payload, op_name
+    for fields in _KEYED_CALLERS.values():
+        for op_name, field in fields if isinstance(fields, list) else ():
+            info = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field]
+            assert any(m is LEDGER_HIDDEN for m in info.metadata), (op_name, field)
+
+
 @pytest.mark.parametrize(("op_name", "field", "rest", "values"), _HIDDEN, ids=_HIDDEN_IDS)
 def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     stored: Callable[[str, dict[str, Any]], dict[str, str]],
@@ -161,8 +311,9 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
 ) -> None:
     """Fails when the map of the row, its digest included, changes with the value or the
     presence of a `LEDGER_HIDDEN` field, when a value of it is the digest an outsider
-    computes of the call, when an entry says something of the field, or when the digest
-    stays the same though another argument of the call changed."""
+    computes of the call, when an entry says something of the field, when the digest stays
+    the same though another argument of the call changed, or when a call with no other
+    argument keeps a digest."""
     first, second, none = (
         stored(op_name, {**rest, **sent}) for sent in ({field: values[0]}, {field: values[1]}, {})
     )
@@ -172,21 +323,30 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     assert _says_of(first, field, values[0]) == []
     last = next(reversed(rest))
     if last in IDENTITY_KEYS:
+        # Nothing of the call is left to digest beside its identity.
+        assert "_sha256" not in first
         return
     other = stored(op_name, {**rest, last: f"{rest[last]}-2", field: values[0]})
     assert "_sha256" in first and other["_sha256"] != first["_sha256"]
 
 
-@pytest.mark.parametrize("op_name", ["grants.resolve", "knowledge.suites.publish"])
+@pytest.mark.parametrize(
+    ("op_name", "own"),
+    [
+        ("grants.resolve", _SCOPE),
+        ("knowledge.suites.publish", {**_SCOPE, "suite": "core"}),
+        ("knowledge.source.remove", {**_SCOPE, "name": "people"}),
+        ("knowledge.source.set_rules", {**_SCOPE, "name": "people"}),
+    ],
+)
 def test_an_argument_the_input_does_not_declare_is_left_out(
-    stored: Callable[[str, dict[str, Any]], dict[str, str]], op_name: str
+    stored: Callable[[str, dict[str, Any]], dict[str, str]], op_name: str, own: dict[str, Any]
 ) -> None:
     """Fails when the row of a call of an op with a `LEDGER_HIDDEN` field changes with an
     argument the op does not declare, where a value of that field sent under another name
     lands, or loses a key the transports read."""
-    own = {**_SCOPE, "suite": "core"} if op_name != "grants.resolve" else _SCOPE
     plain = stored(op_name, own)
-    for key in ("emails", "subject", "case_text"):
+    for key in ("emails", "subject", "case_text", "requested_by"):
         assert stored(op_name, {**own, key: _GUESS}) == plain
     with_consumer = stored(op_name, {**own, "consumer": "sdk"})
     assert with_consumer["consumer"] == "sdk"

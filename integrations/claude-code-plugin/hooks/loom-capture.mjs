@@ -50,6 +50,7 @@ import {
   inferActionType,
   planeEnabled,
   postFireAndForget,
+  promptRecallMode,
   readStdinJson,
   redactHead,
   redactTail,
@@ -61,6 +62,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
+import { likelyUsedLib } from "../lib/recall-gate.mjs";
 import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
@@ -427,17 +429,21 @@ async function main() {
       /* the spool stays for the idle sweep */
     }
   }
-  // Which store a call saved to, for the run's close. Codex starts this script
-  // itself after a tool call; under Claude Code loom-record counts the call.
-  if (
+  // Codex starts this script itself after a tool call; under Claude Code loom-record
+  // does all of these.
+  const inCodex =
     resolvedEvent === "PostToolUse" &&
     hookClient() === "codex" &&
-    path.basename(process.argv[1] || "") === "loom-capture.mjs" &&
-    planeEnabled("ledger") &&
-    runLedgerEnabled()
-  ) {
+    path.basename(process.argv[1] || "") === "loom-capture.mjs";
+  // Which store a call saved to, for the run's close.
+  if (inCodex && planeEnabled("ledger") && runLedgerEnabled()) {
     (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
   }
+  // The files the call read or edited, for the topic gate at the next prompts.
+  if (inCodex && planeEnabled("memory") && promptRecallMode() === "topic") {
+    (await import("../lib/session-paths.mjs")).notePaths(payload);
+  }
+  if (inCodex) (await likelyUsedLib())?.noteAgentCall(payload);
 
   const token = resolveToken();
   const serverUrl = resolveServerUrl();

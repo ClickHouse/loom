@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -73,7 +74,7 @@ _FIELD_TYPES = {"string", "number", "integer", "boolean"}
 def _validate_schema_fields(fields: list[SchemaFieldInput]) -> None:
     seen: set[str] = set()
     for field in fields:
-        if not FIELD_RE.match(field.name):
+        if not FIELD_RE.fullmatch(field.name):
             raise HTTPException(
                 status_code=400,
                 detail={
@@ -129,15 +130,17 @@ def _stamped_author(body_value: str) -> str:
 async def handle_memory_schema_register(
     input: MemorySchemaRegisterInput,
 ) -> MemorySchemaRegisterOutput:
-    schema, field_rows = _schema_rows(input)
+    schema, field_rows = await _schema_rows(input)
     await record_schemas.register(schema, field_rows)
     return _registered(input, schema)
 
 
-def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
+async def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
     """The schema's `loom.memory_schemas` row under a new schema id, and its field rows;
-    400 on a field it cannot have."""
-    _validate_schema_fields(input.fields)
+    400 on a field it cannot have. The fields are checked on a worker thread: the
+    patterns of one declaration can take seconds to compile, and the event loop serves
+    other requests between two of them."""
+    await asyncio.to_thread(_validate_schema_fields, input.fields)
     now = naive_utc_now()
     schema_id = str(uuid.uuid4())
     version = next_version()
@@ -1190,29 +1193,34 @@ async def _records_by_ids(
     # alias SHADOWS the column, so `record_id IN {ids:Array(UUID)}` would
     # compare the String alias against UUIDs and match nothing, so every hydration would
     # return [] (see server/code/store/index/edges.py live_edges_for_path).
+    # The label condition applies to each served row: after FINAL, or to each version of
+    # the history, so a hidden version is absent from it. The field rows are looked up for
+    # the served records alone, by the namespace's names.
+    params: dict[str, Any] = {"org": org, "ids": record_ids}
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     rec_rows = await get_client().query_all(
         f"""
         SELECT toString(record_id) AS rid, memory_key,
                toString(memory_id) AS mid, record_json, status, valid_at, valid_to
         FROM {source}
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND record_id IN {{ids:Array(UUID)}}
           {visible}
         {order}
         """,
-        params={"org": org, "ns": namespace, "ids": record_ids},
+        params=params,
     )
     field_rows = await get_client().query_all(
         f"""
         SELECT toString(record_id) AS rid, field_name, value_state
         FROM loom.memory_record_fields {final}
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {key}
           AND record_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
         """,
-        params={"org": org, "ns": namespace, "ids": record_ids},
+        params=params,
     )
     states: dict[str, dict[str, str]] = {}
     for row in field_rows:
@@ -1224,19 +1232,28 @@ async def _records_by_ids(
 # The records with no key among ids no head holds: one version each, which nothing
 # supersedes or folds and an erasure deletes, so no FINAL; the sort-key prefix (org,
 # namespace, schema_name, '') bounds the read.
+# `/*key*/` names the namespace alone before each record's newest row is taken, and
+# `/*label*/`, the whole label condition, applies to that row, whose label columns the
+# inner read selects while the condition reads them (`/*label_columns*/`):
+# `label_scope.fill` renders all three.
 _ANONYMOUS_RECORDS = """
-SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
-       status, valid_at, valid_to, updated_at
-FROM loom.memory_records
-WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
-  AND memory_key = '' AND record_id IN {ids:Array(UUID)}
-  AND status = 'active' AND tombstoned_at IS NULL
-ORDER BY updated_at DESC
-LIMIT 1 BY record_id"""
+SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at
+FROM (
+    SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
+           status, valid_at, valid_to, updated_at, namespace/*label_columns*/
+    FROM loom.memory_records
+    WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
+      AND memory_key = '' AND record_id IN {ids:Array(UUID)}
+      AND status = 'active' AND tombstoned_at IS NULL
+    ORDER BY updated_at DESC
+    LIMIT 1 BY record_id
+)
+WHERE /*label*/
+ORDER BY updated_at DESC"""
 _ANONYMOUS_FIELD_STATES = """
 SELECT toString(record_id) AS rid, field_name, value_state
 FROM loom.memory_record_fields
-WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
   AND record_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL
 LIMIT 1 BY record_id, field_name"""
 
@@ -1245,19 +1262,24 @@ async def _heads_by_ids(
     org: str, namespace: str, record_ids: list[str], schema_name: str
 ) -> list[MemoryRecordRow]:
     """Under Postgres, the active records of `record_ids`: their heads, and the records of
-    the schema with no key, which have none and are read from ClickHouse. An id the scan
-    found active that Postgres has since superseded has no head and is left out, as the
-    next scan leaves it out."""
+    the schema with no key, which have none and are read from ClickHouse under the
+    request's label scope (a Postgres head holds no label column). An id the scan found
+    active that Postgres has since superseded has no head and is left out, as the next
+    scan leaves it out."""
     heads, states = await pg_records.heads_by_ids(org, namespace, record_ids)
     held = {str(h["rid"]) for h in heads}
     missing = sorted({r for r in record_ids if r not in held})
     rows: list[dict[str, Any]] = [{**h, "status": "active"} for h in heads]
     if missing and schema_name:
-        params = {"org": org, "ns": namespace, "schema": schema_name, "ids": missing}
-        anonymous = await get_client().query_all(_ANONYMOUS_RECORDS, params=params)
+        params: dict[str, Any] = {"org": org, "schema": schema_name, "ids": missing}
+        label = await label_scope.scope(org, [namespace])
+        anonymous = await get_client().query_all(
+            label_scope.fill(_ANONYMOUS_RECORDS, label, params), params=params
+        )
         if anonymous:
             params["ids"] = [str(r["rid"]) for r in anonymous]
-            for f in await get_client().query_all(_ANONYMOUS_FIELD_STATES, params=params):
+            states_sql = label_scope.fill(_ANONYMOUS_FIELD_STATES, label, params)
+            for f in await get_client().query_all(states_sql, params=params):
                 states.setdefault(str(f["rid"]), {})[str(f["field_name"])] = str(f["value_state"])
             rows = sorted([*rows, *anonymous], key=lambda r: r["updated_at"], reverse=True)
     return [_record_out(r, states) for r in rows]
@@ -1287,7 +1309,7 @@ async def handle_memory_record_query(
     instants = resolve_instants(known_as_of=input.known_as_of, as_of=input.as_of, now=utc_now())
     if instants is not None:
         return await query_at(input, instants)
-    sql, params = _build_record_query(input)
+    sql, params = _build_record_query(input, await label_scope.scope(input.org, [input.namespace]))
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with caller_shaped():
         rows = await get_client().query_all(sql, params=params)

@@ -81,8 +81,10 @@ READS: dict[str, frozenset[str]] = {
             "head_columns",
             "head_facts",
             "head_labels",
+            "head_reach",
             "heads_owed_at",
             "heads_owed_in",
+            "highest_number",
             "holds_protected",
             "known_uris",
             "label_hidden",
@@ -151,6 +153,7 @@ READS: dict[str, frozenset[str]] = {
             "first_written_s",
             "list_for_doc",
             "live_inputs",
+            "live_keys_by_uri",
             "live_versions_by_uri",
             "revision_chunks",
             "vectors_by_input",
@@ -207,12 +210,14 @@ NOT_READS: dict[str, frozenset[str]] = {
             "new_source",
             "not_replaced_sql",
             "path_after_sql",
+            "prefix_term",
             "prefixes_sql",
             "property_equals_sql",
             "protected_term",  # a term over the protection columns, no statement
             "publish",
             "row_of",
             "serves_original",
+            "source_homes_term",
             "version_of",
             "version_past",
         }
@@ -286,12 +291,14 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.handle_knowledge_outline",
         "knowledge.app.document_reads.known_documents",
         "knowledge.app.document_reads.ordinary_source_uris",
+        "knowledge.app.document_reads.readable_heads",
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
         "knowledge.app.drafts.get_reads",
+        "knowledge.app.facet_dictionaries.served_catalogs",
         "knowledge.app.grep.run_grep",
         "knowledge.app.held_items._admitted_item",
         "knowledge.app.held_items._listable",
@@ -307,8 +314,15 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
+        "knowledge.app.link_audits._read",
+        "knowledge.app.link_audits._readable",
+        "knowledge.app.link_filters._holding",
+        "knowledge.app.link_filters._holding_among",
+        "knowledge.app.link_filters._not_linked",
         "knowledge.app.link_targets._not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
@@ -329,10 +343,15 @@ APPLIES = frozenset(
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
+        "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile.preview",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
+        "knowledge.app.vector_index_read._left_to_scan",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "memory.app.entity_address_decide.dry_run_mentions",
+        "memory.app.entity_suggestions._examples",
     }
 )
 
@@ -377,6 +396,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # a facet count's check that the committed head of one copy of each admitted access
+    # list still carries that list, read in the list's mirror
+    "knowledge.app.facet_reads._committed": "mirror",
     # a docs check plans a mirror's writes over the heads they would replace, in the
     # repository's code namespace, and answers only the texts sent
     "knowledge.app.document_checks._parsed": "mirror",
@@ -400,6 +422,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
     "knowledge.app.document_reads.shared_document_count": "count",
+    "knowledge.app.source_profile.known_numbers": "count",
+    # the texts of the items `_readable` served the preview
+    "knowledge.app.source_profile._texts": ("inner", "knowledge.app.source_profile.preview"),
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
@@ -437,15 +462,39 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     ),
     # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
     # and lose every link, explicit ones too
-    "knowledge.app.item_links_write._caught_up": "writer",
-    # the heads a links read resolves an end or an owner to, each then checked by `visible`
-    "knowledge.app.item_links_read._heads": ("inner", "knowledge.app.item_links_read.resolve"),
+    "knowledge.app.item_links_write.catch_up_wave": "writer",
+    # a source's re-derivation reads its own stored copies to write each one again over
+    # the version it read: a withheld copy is derived as the sync derives it
+    "knowledge.app.item_derive._Page._keyed": "retirement and sync",
+    # a sync's catch-up strips its source's stored copies again, each written over the
+    # version it read: a withheld copy is stripped as the sync strips it
+    "knowledge.app.boilerplate.restrip": "retirement and sync",
+    # a move reads the old address's identity columns, of a retired head too, for the
+    # aliases it writes under the new one
+    "knowledge.app.item_links_write.record_move": "writer",
+    # the heads a links read finds the items it starts from at, or resolves an end or an
+    # owner to, those a search's expansion places each hit's item by, those of the
+    # documents a later page of a link-filtered search serves again, those of the sample
+    # a source profile preview draws, those of a link audit's sampled owners, and those
+    # of the items an entity suggestion's example or an address decision's dry run
+    # names a mention by, each then checked by `visible`
+    "knowledge.app.item_links_read.head_rows": (
+        "inner",
+        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read.seed_refs",
+        "knowledge.app.item_links_read.resolve",
+        "knowledge.app.link_audits._readable",
+        "knowledge.app.link_filters._holding_among",
+        "knowledge.app.source_profile._readable",
+        "memory.app.entity_address_decide.dry_run_mentions",
+        "memory.app.entity_suggestions._examples",
+    ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
     # the heads a write or the links leg observes a page's sources against, and the live
     # documents an erasure's focus names
     "knowledge.app.link_targets.document_heads": "writer",
-    "knowledge.app.links_read.titles": (
+    "knowledge.app.links_read.titled": (
         "inner",
         "knowledge.app.drafts._replaced",
         "knowledge.app.links_read._dependants",
@@ -544,6 +593,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 # that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
     "server/cli/authority_mover.py": "offline",
+    # A restore's note of the settings that shape a table's definition names the table.
+    "server/cli/backup.py": "text",
+    # The vector copy line of `loom doctor` names the table a search rescores from.
+    "server/cli/doctor.py": "text",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
@@ -560,6 +613,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",
+    # The statement that counts each namespace's live chunk rows of a model: the copy
+    # back-fill's list of namespaces and `loom doctor`'s vector copy line.
+    "server/core/vectors/index/domain.py": "count",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
     # A speaker erasure's residue names the tables as its census keys; it reads documents
@@ -600,6 +656,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/source_controls.py": "text",
     "server/knowledge/app/search.py": "listed",
     "server/knowledge/app/speaker_documents.py": "text",
+    # The copy back-fill's statements are `vector_copy`'s; its text names the table a
+    # search rescores from until a namespace's copy is complete.
+    "server/knowledge/app/vector_copy_backfill.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
@@ -607,6 +666,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/chunk_metadata.py": "text",
     "server/knowledge/domain/chunk_terms.py": "text",
     "server/knowledge/domain/docset.py": "text",
+    # `item_key_sql`'s text names the chunk rows it keys; it holds no statement.
+    "server/knowledge/domain/facet_counts.py": "text",
     "server/knowledge/domain/legal_holds.py": "hold",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
@@ -635,6 +696,14 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     # A draft's state reads the live revision of the draft's own document.
     "server/knowledge/store/document_drafts.py": "writer",
+    # A search's facet counts, a facets dataset's presence and the mirror groups read the
+    # chunks under the count set's terms, which `facet_reads.count_set` takes from a
+    # search's scope; the groups and the admission term read the mirrors' copies, each
+    # judged by its access list.
+    "server/knowledge/store/document_facets.py": "through: knowledge.app.search._where, mirror",
+    # A source's re-derivation pages its own copies' keys and counts them, and the alias
+    # pass pages every item's key: no text, and a withheld copy is derived as any other.
+    "server/knowledge/store/item_derive.py": "retirement and sync, count",
     # A removed document's purge deletes every version and copy, a withheld one too, and
     # its residue check counts what is left.
     "server/knowledge/store/document_purge.py": "retirement and sync, count",
@@ -644,7 +713,11 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
+    # A facets dataset's statement reads the chunks under the count set's terms, which
+    # `facet_reads.count_set` takes from a search's scope.
+    "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
     "server/knowledge/store/inspect.py": "store",
+    "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
     "server/knowledge/store/near_duplicates.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/legal_holds.py": "hold",
@@ -680,8 +753,10 @@ TABLE_MODULES: dict[str, str] = {
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
-    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks.
-    "server/knowledge/store/vector_copy.py": "writer",
+    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks,
+    # and the back-fill's statements: the rows it fills, a namespace's counts of chunk
+    # rows and of rows its copy lacks, and the repair check of a complete copy.
+    "server/knowledge/store/vector_copy.py": "writer, count",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",

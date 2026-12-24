@@ -1593,6 +1593,36 @@ def test_a_read_that_fails_with_a_driver_error_names_its_type_alone(
     assert detail.endswith(": ValueError") and "'se'" not in detail
 
 
+def test_a_probe_statement_quoted_in_the_doctors_line_shows_no_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SQL surface's probe sets a drawn password on its user: a syntax error that quotes
+    the statement reaches the doctor's line with the password cut out."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.core import pg
+    from server.insights.app import sql_surface_pg
+    from tests.unit.ch_fake import server_error
+
+    statement = "CREATE USER `probe` IDENTIFIED WITH sha256_password BY 'Aa1-5ec4e7'"
+
+    async def fails(*_a: Any, **_k: Any) -> Any:
+        raise server_error(f"Syntax error: failed at position 1 (CREATE): {statement}", 62)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor, "connect_declared", nothing)
+    monkeypatch.setattr(doctor, "disconnect", nothing)
+    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+    monkeypatch.setattr(sql_surface_pg, "doctor_checks", fails)
+    [(name, grade, detail)] = doctor._sql_surface_checks()
+    assert (name, grade) == ("sql_surface", doctor.WARN)
+    assert "DatabaseError: " in detail and "Code: 62." in detail
+    assert "sha256_password BY '…'" in detail and "Aa1-" not in detail
+
+
 REQUIRED = "audit_reads_required"
 
 
@@ -1815,3 +1845,106 @@ def test_a_configuration_sealed_under_the_key_managers_root_is_graded_once_it_un
     grade, detail = lines["problem:embedder_key_missing"]
     assert grade == doctor.FAIL
     assert "neither that configuration nor the environment holds one" in detail
+
+
+@pytest.fixture
+def copy_census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The read `vector_copy` makes, stubbed: the counts the census answers (`counts`,
+    or an exception to raise), the model and connect keywords it was asked with, and
+    whether a cut read would stop in ClickHouse (`cut`). The environment's settings
+    serve until a test sets `served` (`_doctor_models_served`)."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.knowledge.app import vector_copy_backfill
+
+    world: dict[str, Any] = {
+        "counts": {},
+        "models": [],
+        "connected": [],
+        "cut": [],
+        "served": doctor._Served(True),
+    }
+
+    async def connect(*_a: Any, **kw: Any) -> None:
+        world["connected"].append(kw)
+
+    async def disconnect(*_a: Any) -> None:
+        return None
+
+    async def census(model: str, **_k: Any) -> dict[str, int]:
+        world["models"].append(model)
+        world["cut"].append(ch_module._stops_when_cut_var.get())
+        if isinstance(world["counts"], BaseException):
+            raise world["counts"]
+        return dict(world["counts"])
+
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(doctor, "disconnect", disconnect)
+    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+    monkeypatch.setattr(vector_copy_backfill, "census", census)
+    monkeypatch.setattr(doctor, "_doctor_models_served", lambda: world["served"])
+    return world
+
+
+def test_the_vector_copy_line_warns_until_every_namespaces_copy_is_ready(
+    copy_census: dict[str, Any],
+) -> None:
+    """Fails when a back-fill still running grades as a pass or a failure, when the line
+    is another count than the census's, when the read skips the deployment check, or
+    when a read the doctor's bound cuts runs on in ClickHouse."""
+    from server.cli import doctor
+    from server.settings import settings
+
+    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 1, "ready": 2}
+    name, grade, detail = doctor._doctor_vector_copy_check(settings)
+    assert (name, grade) == ("vector_copy", doctor.WARN)
+    assert detail.startswith("2 of 3 namespaces ready (backfilling 1). ")
+    assert copy_census["connected"][0]["check_authority"] is True
+    assert copy_census["cut"] == [True]
+    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 0, "ready": 3}
+    assert doctor._doctor_vector_copy_check(settings) == (
+        "vector_copy",
+        doctor.PASS,
+        "3 of 3 namespaces ready",
+    )
+    copy_census["counts"] = {}
+    assert doctor._doctor_vector_copy_check(settings)[:2] == ("vector_copy", doctor.PASS)
+    copy_census["counts"] = RuntimeError("no answer")
+    name, grade, detail = doctor._doctor_vector_copy_check(settings)
+    assert (grade, detail) == (doctor.WARN, "not checked: RuntimeError")
+
+
+@_SERVED_KINDS
+def test_the_vector_copy_line_counts_the_copies_of_the_embedder_that_serves(
+    copy_census: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Fails when the line counts the environment's model while a saved configuration
+    serves another, which every search reads instead: once that model's copies are
+    rebuilt no copy of the environment's is left, and the line would pass with every
+    copy searches read still to fill. Where the saved configuration does not open, or
+    which serves cannot be read, no copy is counted and the line says why."""
+    from server.cli import doctor
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    copy_census["served"] = _served_as(kind, "text-embedding-3-small", None)
+    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 0, "ready": 3}
+
+    name, grade, detail = doctor._doctor_vector_copy_check(settings)
+
+    counted = {
+        "environment": ["text-embedding-3-large"],
+        "saved-embeds": ["text-embedding-3-small"],
+        "saved-cannot-embed": ["text-embedding-3-small"],
+    }
+    assert copy_census["models"] == counted.get(kind, [])
+    if kind in counted:
+        assert (name, grade, detail) == ("vector_copy", doctor.PASS, "3 of 3 namespaces ready")
+        return
+    assert (name, grade) == ("vector_copy", doctor.WARN)
+    assert detail.startswith("not checked: ")
+    if kind == "unread":
+        assert detail.endswith(f"could not be read: {_UNREAD}")
+    else:
+        assert "does not open with LOOM_SEALING_SECRET" in detail

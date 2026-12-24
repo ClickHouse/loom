@@ -173,17 +173,37 @@ version; a code citation needs a returned path and line span; a document citatio
 a returned source and section; a help citation requires text from `help.get` for the
 page or section. An outline from a truncated or continuation read supplies no evidence
 for unread sections.
-A SQL block must match a successful `insights.query` statement
-([citing a document-set statement](#citing-a-document-set-statement)). A citation no receipt
-verifies does not withhold the answer: it ends with that citation marked `verified: false`
-and the reason, as the whole answer and `assistant.ask` return it and as the stream's last
-event sends it, and the answer's support is `unsupported` unless another citation verified.
-An operation or setting name the build neither serves nor documents is listed in
-`unknown_names` and makes the answer `unsupported`. Arbitrary result text cannot supply
-source identifiers for verification. A verified citation proves that evidence was
-returned, not that every sentence is entailed by it. Each citation check records
-whether that source was returned to this answer. Support for an uncited answer derives
-from its tool receipts.
+A SQL block must match the statement a successful `insights.query` returned or a
+`knowledge.query` plan ran ([citing a document-set statement](#citing-a-document-set-statement)).
+A citation no receipt verifies does not withhold the answer: it ends with that citation
+marked `verified: false` and the reason, as the whole answer and `assistant.ask` return it
+and as the stream's last event sends it, and the answer's support is `unsupported` unless
+another citation verified. An operation or setting name the build neither serves nor
+documents is listed in `unknown_names` and makes the answer `unsupported`, unless a result
+of one of the answer's own reads that answered holds it verbatim: in the same case, not
+inside a longer name (`mycontext.go` holds no `context.go`), so a file or setting name a
+document writes can be quoted (`names.quoted` in `server/assistant/domain/names.py`). A
+refused call, a repeat and the caller's history are no read, so none of them makes a name
+known. Neither does a read that found nothing, by the rule support reads its calls with
+(`found` false, an empty found list or an abstention): a fetch that missed echoes the
+`source_uri` it was sent, and a code search that abstains names the identifier it was
+sent in its reason. Nor does an item of a read of several that found nothing (`found`
+false, or null when left unread), nor a field that echoes the call rather than what it
+read: `applied` and `cut` at any depth of a result (each section of a `search.query`
+result carries its own, whose next call repeats the query), the `statement`, `columns`
+and `doc_sets` of `insights.query` (ClickHouse names an unnamed column by its expression)
+and the `columns` and `receipt` of `knowledge.query` (`server/assistant/app/citations.py`).
+A returned row does, even one that holds a literal the statement selected: a row is what
+the read returned, and the answer's step shows the statement that selected it. Arbitrary result
+text cannot supply source identifiers for verification. A verified citation proves that
+evidence was returned, not that every sentence is entailed by it. Each citation check
+records whether that source was returned to this answer. Support for an uncited answer
+derives from its tool receipts, except an abstention's, which is `none` whatever its calls
+found: an answer that holds either "Nothing stored in Loom answers this." or "The
+indexed sources do not answer this." (`server/assistant/domain/support.py`). The corpus
+block asks a corpus answer to name the sources it searched and end with the second; the
+check looks for the sentence alone, anywhere in the text, in any case, with or without
+its period or Markdown emphasis.
 
 On a route that sends search results (`anthropic`), each document a `knowledge.search`,
 a `search.query` (its `knowledge` hits) or a `knowledge.get` read returned with text
@@ -305,8 +325,8 @@ same fields.
 | `namespace`                 | The namespace the read found it in.                           |
 | `tags`                      | Its tags, at most 20.                                         |
 | `snippet`                   | The cited passage, else its start, at most 200 characters.    |
-| `sql_digest`                | For `sql`: the digest of the statement the read ran.          |
-| `doc_sets`                  | For `sql`: each document set the statement read (below).      |
+| `sql_digest`                | For an `insights.query` statement: its digest.                |
+| `doc_sets`                  | For an `insights.query` statement: each document set it read. |
 
 A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
 reported, by name, in name order. Each entry has the set's `name` and every filter as the
@@ -347,16 +367,29 @@ that ran:
    and its reason says the SQL ran more than once with different document sets and to
    cite the statement the result returned.
 
+A facet count cites the same way. A `knowledge.query` result returns the statement its
+plan compiled to as `receipt.sql`, and a block whose text is it binds to that call under
+rule 1. That statement writes every value as a parameter (`{fq0:String}`): the org and
+namespace, each facet field it reads, each filter value and the row limit, which the
+result returns as `receipt.params`. Runs of one plan shape with different values return the
+same text, so the block binds only when every call that returned it ran with the same
+parameters. Otherwise it is unverified, bound to no run, and its reason says the
+statement ran more than once with different parameters. A plan sends no SQL, so rule 2
+never binds one, and a result whose statement could not be read binds no block. Its
+citation's `sql_digest` is '' and its `doc_sets` empty: the result returns no digest, and
+a plan reads no document set. The step of a facet count shows that statement too.
+
 Texts compare exactly once their outer whitespace is stripped: a statement with a comment
 line reordered or rewritten, or with only some of its comment lines dropped, matches no
 call, since two runs with different sets differ only there. One with every comment line
 dropped is the SQL the call sent, under rule 2. A text no call returned or sent is
 unverified as unread. The check reads only the answer's own receipts, in process, and runs
 no statement. The assistant reads `statement`, `sql_digest`, `columns`, `rows` and
-`truncated` from an `insights.query` result, and the op keeps those fields' names and
-meaning (`tests/unit/test_insights_query_fields.py`). Ask AI shows each statement under
-its step ([steps](#steps)) and has no control that runs `insights.query`: the op stays out
-of the dashboard (`server/operations/dashboard.py`).
+`truncated` from an `insights.query` result and `rows`, `truncated`, `receipt.sql` and
+`receipt.params` from a `knowledge.query` result, and both ops keep those fields' names
+and meaning (`tests/unit/test_insights_query_fields.py`). Ask AI shows each statement
+under its step ([steps](#steps)) and has no control that runs `insights.query`: the op
+stays out of the dashboard (`server/operations/dashboard.py`).
 
 ### What an answer searched
 
@@ -501,12 +534,17 @@ model can correct among the calls sent together, listing the steps of all of the
 once more just before the first text chunk that is not blank, with the `answering` step
 ("Writing the answer") last: a model turn that goes on to call tools may stream blank text
 first. `loom.citations` carries the same list as the last `loom.step`. A whole answer
-carries no steps. An `insights.query` step also carries `statement`, the statement the
-call ran as its result returned it (the SQL itself for a call with no document set, and
-none for a failed call, such as one the tool refused), so a person can read what a count
-counted; it never carries the result's rows, and no other step carries the field. A
-statement is at most the SQL's 20,000 characters and one comment line per set, and like
-the rest of a step it is neither logged nor stored by the server.
+carries no steps. An `insights.query` or `knowledge.query` step also carries
+`statement`, the statement the call ran as its result returned it: for `insights.query`
+the SQL headed by one comment line per document set, or the SQL itself for a call with
+none; for `knowledge.query` the `receipt.sql` its plan compiled to; none for a failed
+call, such as one the tool refused. A person can read how a count was made: an
+`insights.query` statement holds its values, and a `knowledge.query` statement holds what
+its plan grouped and counted, with each value a parameter its text does not show. The
+step never carries the result's rows, and no other step carries the field. An
+`insights.query` statement is at most the SQL's 20,000 characters and one comment line
+per set, and like the rest of a step a statement is neither logged nor stored by the
+server.
 
 The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
 `wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
@@ -854,32 +892,55 @@ setting. A greeting, a thanks or a question with no word to search for (`?`), wh
 `search.query` refuses, plans nothing. The answer is offered the same tools whatever it
 asks: `search.query` as `loom_search` and `knowledge.get` as `loom_fetch`, the analysis
 catalog and SQL tool, Loom's documentation, `memory.get` and `memory.history`, the
-namespace's inventory and worklist, which the instructions name, and the code tools. The
-plane searches, `knowledge.list` and `knowledge.grep` are left out: one search reads
-memory and documents ranked together. The tool list leads the prompt prefix the provider
-caches, so it never follows the question. Outside corpus mode an answer is offered every
-described tool but `search.query`. After the instructions, the system block tells a
-corpus answer to search an identifier as `contains` with `contains_whole: true` and
-never cite a hit whose only match is a longer identifier, to search the latest mention
-with `order: "recent"`, to read a document on with the `next` arguments while a read
-returns `complete: false`, and to cite only the hits and reads of this answer. It also
-tells the answer to choose sources, kinds and tags from the catalogue that follows, and
-to turn a relative date ("last week", "since Monday") into `since` and `until` from the
-current time, with `date: "created"` when the question asks when something was written.
+namespace's inventory and worklist, which the instructions name, and the code tools. When
+the active sources of the answer's namespace declare facet fields, it is also offered
+`knowledge.query` as `loom_knowledge_query`, which counts documents by facet value with a
+typed plan and is sent a `limit` of 50 rows whatever the model names. The fields are read
+for the answer's own namespace alone (`facet_reads.declared`): rules an admin wrote, the
+same for every reader, so each process keeps them for 60 seconds by org and namespace,
+under `assistant.facets` (256 entries by default). A read that fails is not kept: the
+answer is not offered `knowledge.query`, and its catalogue says the facet fields could not
+be read. The plane searches, `knowledge.list` and `knowledge.grep` are left out: one
+search reads memory and documents ranked together. The tool list leads the prompt prefix
+the provider caches, so it never follows the question. Outside corpus mode an answer is
+offered every described tool but `search.query` and `knowledge.query`. After the
+instructions, the system block tells a corpus answer to search an identifier as `contains`
+with `contains_whole: true` and never cite a hit whose only match is a longer identifier,
+to search the latest mention with `order: "recent"`, to read a document on with the `next`
+arguments while a read returns `complete: false`, and to cite only the hits and reads of
+this answer. It also tells the answer to choose sources, kinds and tags from the catalogue
+that follows, and to turn a relative date ("last week", "since Monday") into `since` and
+`until` from the current time, with `date: "created"` when the question asks when
+something was written. It names each counting tool the answer is offered: the SQL tool
+with `doc_sets` to count documents by what their text holds, and the facet tool to break
+them down by facet value. It tells the answer to cite the statement each result returns in
+a fenced `sql` block. When the SQL tool is offered, it tells the answer to give a count as
+a lower bound ("at least N") when a document set reports `truncated`, since the set holds
+fewer documents than matched; and with either tool, to say more rows matched than a result
+lists when the result reports `truncated`, since each count it lists stays exact. The
+block holds no statement of its own: the model writes each from the catalogues it reads.
+When the indexed sources do not answer, it tells the answer to name the sources it
+searched and end with "The indexed sources do not answer this.", an abstention.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
 `collapse_documents`, `bodies`, `literal` and `uri_prefix`. `loom_fetch` offers
-`source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside
-corpus mode also reads a long document a page at a time and the revision a citation
-names. An option the read surface lists that the op does not take is not offered. The
-model is never offered a namespace, the reply budget, a live read (`loom_search`'s
+`source_uri`, `chars`, `lines`, `revision` and `links`, in both modes, so an answer
+outside corpus mode also reads a long document a page at a time, the revision a
+citation names and the items linked to a document. `links` is offered without the
+nested options the MCP listing hides (`authority`, `as_of`, `derived`), which a call may
+still name. The walk reads under the answer's token, so its graph holds only what the
+asker may read. A graph node verifies no citation: the answer reads the item to cite it.
+The `next` of a cut graph or node is accepted as the server built it, its `fields`
+included, and a read that names `fields`, the graph alone, verifies no citation of its
+document. An option the read surface lists that the op does not take is not offered.
+The model is never offered a namespace, the reply budget, a live read (`loom_search`'s
 `live`, `loom_fetch`'s `fresh`), `fields`, `format` or `snippet_chars` (the citation
 check reads results whole), `loom_fetch`'s `items` (it checks one document a reply), or
-the link and facet options, and a call that names one is refused as outside the tool's
-schema, but for three. `reply_chars`: a reply's `cut.next` names it, and the host
-replaces it. `loom_search`'s `namespaces`: it is replaced with none. A `namespace`: the
-answer's own is accepted, set again by the host or, on `loom_search`, dropped, and any
+`loom_search`'s link and facet options, and a call that names one is refused as outside
+the tool's schema, but for three. `reply_chars`: a reply's `cut.next` names it, and the
+host replaces it. `loom_search`'s `namespaces`: it is replaced with none. A `namespace`:
+the answer's own is accepted, set again by the host or, on `loom_search`, dropped, and any
 other is refused as a change of the answer's scope. The host sends `loom_search` no
 namespace; the connection forces `namespace_scope: "this"`, an empty `namespaces` and
 `explain: false`, so the search reads the connection's default namespace alone, which
@@ -932,12 +993,15 @@ entries until the first that does not fit; the last line counts what was left ou
 says when a reply was cut short that the catalogue lists more sources than the answer
 read. When the source lines alone are over the bound, each description is clipped to an
 equal share; when they are over it without descriptions, the descriptions are left out
-and the sources listed in order until the bound, and the last line counts both. Card
-text is put on one line, so no card writes a line of its own. A source's and an item's
-name are as the source reads them, written outside Loom, so the source and item lines
-sit inside a `data` fence (`prompt_fence.fence_data`) whose nonce is an HMAC of the
-lines, after a heading that says their names, tags and descriptions are data; the bound
-counts the fence, and the last line follows it. A registration card is not listed.
+and the sources listed in order until the bound, and the last line counts both. When the
+namespace's sources declare facet fields, a last line lists them by name, within a quarter
+of the bound, taken from it first, with " and N more" for those that do not fit; when they
+could not be read, the line says so instead. Card text is put on one line, so no card
+writes a line of its own. A source's and an item's name are as the source reads them,
+written outside Loom, so the source and item lines sit inside a `data` fence
+(`prompt_fence.fence_data`) whose nonce is an HMAC of the lines, after a heading that says
+their names, tags and descriptions are data; the bound counts the fence, and the last line
+follows it. A registration card is not listed.
 
 The guide is the home namespace's current revision, read as its session-start pack reads
 it. Any writer of the namespace can save it, an agent's token among them, so it is
@@ -956,21 +1020,23 @@ read that fails leaves a line saying the catalogue could not be read, and the an
 outside corpus mode; a guide read that fails leaves a line saying the guide could not be
 read. Both bounds are read when the answer builds its context.
 
-The system block is the same for every answer in the namespace while the cards and the
-guide are, so the prompt prefix the provider caches holds: cards in namespace and name
-order, items by key, and a count in buckets ("No documents", "Under 10", "Under 100",
-then two significant figures, such as "About 1,200"), so a source that syncs does not
-move it. Each process keeps a catalogue read for 60 seconds, by the org, the namespaces,
-the reader and whether the answer's token reads mirrored documents, and a guide read for
-60 seconds by namespace. The reader is the caller's principal set digest
-(`server.auth.context.principal_of`), so two callers, or one caller acting for someone,
-never share a kept catalogue. A failed read is not kept, and neither is a catalogue read
+The system block is the same for every answer in the namespace while the cards, the
+guide and the declared facet fields are, so the prompt prefix the provider caches holds:
+cards in namespace and name order, items by key, facet fields by name, and a count in
+buckets ("No documents", "Under 10", "Under 100", then two significant figures, such as
+"About 1,200"), so a source that syncs does not move it. Each process keeps a catalogue
+read for 60 seconds, by the org, the namespaces, the reader and whether the answer's
+token reads mirrored documents, a guide read for 60 seconds by namespace, and a facet
+fields read for 60 seconds by org and namespaces. The reader is the caller's principal
+set digest (`server.auth.context.principal_of`), so two callers, or one caller acting for
+someone, never share a kept catalogue. A failed read is not kept, and neither is a catalogue read
 whose coverage left a part of a namespace unread for a cause that passes: a card, source
 or document set read that failed, reach not verified, or document sets not counted yet.
 Such a read serves its own answer, and the next answer reads again; a stats read cut at
-its bound would be cut again, so a read cut only that way is kept. An edit of a card or
-the guide shows in answers within a minute; `process_cache_entries` bounds the two
-caches under `assistant.catalogue` and `assistant.guide`, 256 entries each by default.
+its bound would be cut again, so a read cut only that way is kept. An edit of a card, the
+guide or a source's facet rules shows in answers within a minute; `process_cache_entries`
+bounds the three caches under `assistant.catalogue`, `assistant.guide` and
+`assistant.facets`, 256 entries each by default.
 A kept catalogue is one reader's copy, so the kept catalogues also weigh at most 16 MB of
 the replies they were read from.
 
@@ -999,6 +1065,63 @@ organization and namespace before returning rows. Their definer reads the physic
 event tables and the analyst holds column grants on the views. Both physical tables
 and their storage metadata are outside those grants. The projections, signed
 predicates and definer clauses are included in the entity version digest.
+
+Four event columns answer, per call, what it returned, why it failed, which bot made it
+and whether it was marked. The views compute the first two from the row's argument map,
+which they do not grant (`_DERIVED` in `server/insights/domain/analysis.py`):
+
+| Column           | What it holds                                                                                                                                                                                                                                                                     |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `returned_items` | How many items the reply to a served read carried; NULL where no count is recorded (below).                                                                                                                                                                                       |
+| `error_class`    | The class of the exception a failed call ended with, such as `NotFoundError`; '' on success, on a marked row, for a failure recorded without its exception, and for a failed call of an op whose row keeps no argument (`retains_no_payload`). The exception's message stays out. |
+| `bot`            | The bot behind the call, by its name, from the caller's token; '' for none.                                                                                                                                                                                                       |
+| `mirror_marked`  | 1 for a call that ran a private source's leg, 0 otherwise; always 0 in `analysis_ordinary_agent_events`.                                                                                                                                                                          |
+
+`returned_items` reads what the ledger records of the answer (`event_args.project_result`),
+first match wins:
+
+1. `out_served_n`, the items the reply carried, an abstaining search's evidence included: of
+   a reply cut to its budget, or a page that continues one, only the items it holds any of
+   (`reply_budget.Fitted.carried`), so an item clipped across pages counts on each page that
+   carries part of it; of an MCP `code.search` only the places it lists; and of an assistant
+   connection's `namespace.worklist` only the rows the tool result bound keeps
+   (`lean_results.fit_worklist`). The ledger writes it for the list reads
+   `event_args.SERVED_LISTS` names: the ops `ASSISTANT_FOUND_FIELD` names, such as
+   `memory.list` and `code.search`, each counting its finds (a `code.symbol` answer of
+   candidates or `absent` verdicts alone reads 0); `memory.search`, the hits of the
+   namespaces a `taken_up` search reads included; `knowledge.search`, its live sources' hits
+   included; a `knowledge.get` of several documents (those found); `namespace.worklist`, the
+   rows it lists (`items` and `entries`, so a call that names no kind or asks `count_only`
+   reads 0, whatever waits); `namespace.validate` and `namespace.audit`, the findings that
+   flagged a row (`count` above 0, so a clean report reads 0); `namespace.taxonomy`, its
+   tags and entities; and `search.query`, every record list of its sections: the memory,
+   knowledge, conversations, profile and catalogue hits, the tracker's records with its
+   closest and nearest ones, and the live sources' hits and rows. `namespace.summary`
+   answers counts and records none. Every other list of those answers, and of the sections a
+   counted list is in, is named with its reason in `event_args.UNSERVED_LISTS`, such as the
+   namespaces a search read, a section's table form, a worklist's per-kind totals or the
+   tracker's signals, and a unit test holds the two maps to the lists the answers' models
+   declare. Which rows of a list are finds is keyed by op and list
+   (`event_args.SERVED_FINDS`); the support label's `out_hits` keeps its own rules
+   (`event_args.HIT_FINDS`).
+2. `out_found_n`, a bulk read's found keys.
+3. `out_found`, 1 or 0 for a read of one item.
+
+0 only ever means that the read was served and carried no find. The column reads NULL
+where no count is recorded: a failed call, a marked row, a served row whose answer the
+ledger did not record (an idempotent replay), a read whose op records no list count (such
+as `conversation.search`, `memory.timeline` or `facts.list`), and a call whose `slo_class`
+is `write` or `admin`, since such an op's `found` says that its target existed. A row an
+older build wrote holds no `out_served_n` and stays for the ledger's retention: its list
+read reads NULL, and its `knowledge.get` of several documents reads 1 or 0 from
+`out_found`.
+
+A marked row reads `returned_items` NULL and `error_class` '' with its other outcome
+fields, and `mirror_marked` tells it from a failed call. It keeps its `bot`, as it keeps
+its agent and subject: a call's bot comes from its token, never from what a mirror held.
+The mark says only that the call ran a private source's leg, which every such call is
+marked for whether or not anything was admitted
+([the mirror](document-sources.md#the-mirror)).
 
 ### The boundary is the database user
 
@@ -1045,9 +1168,19 @@ reads nothing. A statement can read its own scope with `getSetting`, but the pol
 signs the query id Loom sends with the statement (`initialQueryID()`, the same on every
 server the statement fans out to), so a signature lifted from one statement reads
 nothing when sent with another, by the same caller or any other. The policy reads every
-setting through `toString`, so a statement that sets one to a number or an array cannot
-make the policy raise an error, whose message would quote the policy and its key; and
-Loom never passes on a ClickHouse message that names the scope settings.
+setting through `toString`, so a statement that sets one to a number or an array reads
+nothing, as any other changed scope does, rather than making the policy raise an error
+that quotes it; and Loom never answers with a ClickHouse message that names one of
+Loom's analysis settings (any `<prefix>loom_` setting, the scope settings and the
+profiles' stamps among them). Where an `insights.query` answer, the probe's server log
+lines or `loom ch-setup`'s analyst line quote a ClickHouse message, Loom first cuts out
+every `unhex('…')` literal, the form a policy holds its key in, and the start of one
+where ClickHouse's own quote of a statement ends (a syntax error quotes 160 characters),
+and only then cuts the message to length, so no part of a literal is left. ClickHouse
+quotes the statement in its messages, so a scope setting's name or a hex literal in a
+message does not show what went wrong: Loom answers that a statement must not set Loom's
+analysis settings only when ClickHouse refused a setting change that names a scope
+setting or a profile's stamp.
 
 **The settings prefix.** ClickHouse takes a custom setting only under a prefix its
 `custom_settings_prefixes` names: `SQL_` in ClickHouse's default configuration,
@@ -1110,7 +1243,15 @@ changes it. It keeps the secrets out of what is logged instead:
   `system.opentelemetry_span_log` (Cloud traces a share of statements), as only the
   number of characters it removed, and writes no `formatted_query`, which the cut does
   not reach. The printed SQL sets both first, for the session it runs in.
-- ClickHouse itself leaves the password out of a logged `IDENTIFIED BY`.
+- ClickHouse itself leaves the password out of a logged `IDENTIFIED BY` it parsed. A
+  statement it cannot parse is quoted as sent in its syntax error, which
+  `system.query_log`'s `exception` column and the server log keep whatever
+  `log_queries_cut_to_length` says. A line that quotes such a message through
+  `error_line` (`server/core/ch_errors.py`), as `loom ch-setup`, `loom sql-access`, the
+  client's replica-bound retry log and the analysis probe do, carries no password: it
+  cuts out every `BY '<password>'` after an `IDENTIFIED` or after a password
+  authentication type such as `sha256_password`, and the value of a named collection's
+  `password` key.
 - With `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` on, `log_comment` carries a statement's
   shape and first 200 characters; a statement that carries a secret, or one run as the
   analyst, carries the literal-masked shape alone.
@@ -1120,8 +1261,8 @@ changes it. It keeps the secrets out of what is logged instead:
   the HMAC, are written in the policy as `decrypt(encrypt(pad, key), key)` (AES-256-ECB),
   which ClickHouse evaluates to the pad and prints as `decrypt('aes-256-ecb', '[HIDDEN]')`
   in an error message, in `SHOW CREATE ROW POLICY` and, from ClickHouse 26.12, in
-  `system.row_policies`. The HMAC is the same, so a build N-1, which wrote the pads in
-  clear, signs statements these policies accept.
+  `system.row_policies`. `decrypt` gives back the pad, so the policy computes the same
+  HMAC-SHA256 that Loom signs a scope with (`sign_scope`).
 
 The key is in ClickHouse's own access storage (on disk, or in Keeper when access is
 replicated), in a backup of the access entities, in the distributed DDL queue of a
@@ -1181,11 +1322,11 @@ keeps:
   loosens N's policies. N-1 keeps answering on N's entities: its statements that name a
   column N dropped are refused until the roll forward.
 - **The order of a write.** The version is the last of the entities. The main
-  profile's pins come after every policy, the canary's included: on an upgrade the older
-  profile's `log_queries = 0` stays in force until no policy holds the pads in clear.
-  They come before every grant, so a new pin is in force before the grant it guards. A
-  first draw by a boot or `loom ch-setup`, made while no analyst user exists, stores the
-  secrets row before it creates the user. A rotation, by the CLI or the printed SQL
+  profile's pins come after every policy, the canary's included, so a pin this build
+  drops holds until no older policy is left, and before every grant, so a new pin is in
+  force before the grant it guards. A first draw by a boot or
+  `loom ch-setup`, made while no analyst user exists, stores the secrets row before it
+  creates the user. A rotation, by the CLI or the printed SQL
   (both with [analysis key rotation](#analysis-key-rotation-limits)), is a short maintenance step that keeps analysis
   unavailable while it runs:
 
@@ -1375,7 +1516,8 @@ one probe long.
 The allowlist covers metadata, not content: the identity tuple, keys, kinds, versions,
 timestamps, counts, statuses, op names and latencies, from the memory, conflict, usage,
 document and request-ledger tables. Memory values, document text, chunks, prompts,
-search queries and ledger arguments are left out; a question about content goes through
+search queries and ledger arguments are left out, a call's result count and exception
+class aside ([the event columns](#the-analysis-op)); a question about content goes through
 `memory.search`, `memory.ask` or `knowledge.search`, which apply their own scope and
 sensitivity rules. A document's row carries its `tags`, `source_link` and `dated_at`, so
 a statement counts a namespace's documents per tag, per source link or per month; its

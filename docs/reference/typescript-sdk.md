@@ -145,7 +145,7 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
   session's options or the tools' scope) carries it in the body and in the
   `X-Loom-Run-Id` header, so the server records the call under the run also when
-  the op's input has no `run_id`. To report the version a run relied on, send
+  the op's input has no `run_id`. To report the version a run used, send
   `run.complete`'s `used_versions` as the decimal text `memory.ask` answers in
   `memory_key_versions`: a memory's version is above 2^53, so the numeric `version` of
   a hit is rounded once it is parsed

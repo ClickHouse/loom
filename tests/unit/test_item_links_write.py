@@ -43,6 +43,8 @@ from server.knowledge.app.item_links_write import links_open as gate_of_the_buil
 from server.knowledge.app.item_links_write import may_hold_rows as rows_of_the_build
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.addresses import key
+from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.facets import LiveFacet
 from server.knowledge.domain.item_links import (
     _SOURCE_KINDS,
     FAILED_ALONE,
@@ -63,6 +65,7 @@ from server.knowledge.domain.item_links import (
     asserter_kind,
     owns,
 )
+from server.knowledge.domain.source_profile import STRIPPED_BY_KEY
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     REMOVAL_MARK,
@@ -73,7 +76,9 @@ from server.knowledge.domain.sources import (
     removal_mark,
     turn_lease_name,
 )
+from server.knowledge.store import document_facets as facets_store
 from server.knowledge.store import item_links as store
+from server.knowledge.store import source_rules as source_rules_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import DerivationRecord
 from server.settings import settings
@@ -93,12 +98,21 @@ class Store:
     def __init__(self) -> None:
         self.links: list[dict[str, Any]] = []
         self.aliases: list[dict[str, Any]] = []
+        self.facets: list[dict[str, Any]] = []
+        self.facet_reads = 0
         self.records: list[dict[str, Any]] = []
         self.calls: list[tuple[str, list[dict[str, Any]]]] = []
         self.fail: dict[str, int] = {}
         # (namespace, source key, bound) of each read of pending items
         self.pending_reads: list[tuple[str, str, int]] = []
         self.tags: list[str] = []
+        # the live profile rows of every source, and each read's (namespace, names)
+        self.profiles: list[dict[str, Any]] = []
+        self.profile_reads: list[tuple[str, list[str]]] = []
+        # the id each (namespace, source name) is registered under, as the registry holds it
+        self.registered: dict[tuple[str, str], str] = {}
+        # the (namespace, source name) keys of each read of the registry by name
+        self.kind_reads: list[list[tuple[str, str]]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Store:
         for name in (
@@ -114,6 +128,10 @@ class Store:
             "insert_derivations",
         ):
             monkeypatch.setattr(store, name, self._tagged(getattr(self, name)))
+        for name in ("live_facets", "insert_facets"):
+            monkeypatch.setattr(facets_store, name, self._tagged(getattr(self, name)))
+        monkeypatch.setattr(source_rules_store, "profile_rows", self.profile_rows)
+        monkeypatch.setattr(item_links_write.sources_store, "source_kinds", self.source_kinds)
         return self
 
     def _tagged(self, call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -122,6 +140,26 @@ class Store:
             return await call(*args, **kwargs)
 
         return tagged
+
+    async def source_kinds(
+        self, org: str, names: Sequence[tuple[str, str]], ids: Sequence[str], **_: Any
+    ) -> list[tuple[str, str, str, str]]:
+        self.kind_reads.append(list(names))
+        return [
+            (ns, n, self.registered[(ns, n)], "gdrive")
+            for ns, n in names
+            if (ns, n) in self.registered
+        ]
+
+    async def profile_rows(
+        self, org: str, namespace: str, names: Sequence[str], kinds: Sequence[str], **_: Any
+    ) -> list[dict[str, Any]]:
+        self.profile_reads.append((namespace, sorted(names)))
+        return [
+            r
+            for r in self.profiles
+            if r["namespace"] == namespace and r["source_name"] in names and r["kind"] in kinds
+        ]
 
     def _insert(self, table: str, into: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
         if table in self.fail:
@@ -136,6 +174,9 @@ class Store:
 
     async def insert_aliases(self, rows: list[dict[str, Any]], **_: Any) -> None:
         self._insert("aliases", self.aliases, rows)
+
+    async def insert_facets(self, rows: list[dict[str, Any]], **_: Any) -> None:
+        self._insert("facets", self.facets, rows)
 
     async def insert_derivations(self, rows: list[dict[str, Any]], **_: Any) -> None:
         self._insert("records", self.records, rows)
@@ -175,6 +216,12 @@ class Store:
             ),
         )
 
+    def newest_facets(self) -> dict[Any, dict[str, Any]]:
+        return self._newest(
+            self.facets,
+            lambda r: (r["org"], r["namespace"], r["source_uri"], r["field"], r["value"]),
+        )
+
     def newest_records(self) -> dict[Any, dict[str, Any]]:
         return self._newest(self.records, lambda r: (r["org"], r["namespace"], r["source_uri"]))
 
@@ -192,6 +239,16 @@ class Store:
             if (r["org"], r["namespace"]) == (org, namespace) and r["owner_uri"] in owners:
                 row = LiveAlias(**{f: r[f] for f in LiveAlias._fields})
                 out.setdefault(r["owner_uri"], {})[row.key] = row
+        return out
+
+    async def live_facets(self, org: str, namespace: str, owners: Sequence[str], **_: Any):
+        self.facet_reads += 1
+        out: dict[str, dict[Any, LiveFacet]] = {}
+        for r in self.newest_facets().values():
+            if (r["org"], r["namespace"]) == (org, namespace) and r["source_uri"] in owners:
+                fields = {f: r[f] for f in LiveFacet._fields}
+                row = LiveFacet(**{**fields, "value_version": tuple(r["value_version"])})
+                out.setdefault(r["source_uri"], {})[row.key] = row
         return out
 
     @staticmethod
@@ -273,6 +330,16 @@ class Store:
                 and not r["removed"]
             ]
 
+        def facets() -> list[dict[str, Any]]:
+            held = self._source_records(*scope, "pending", "current")
+            return [
+                gone(r)
+                for r in self.newest_facets().values()
+                if (r["org"], r["namespace"]) == (org, namespace)
+                and r["source_uri"] in held
+                and not r["removed"]
+            ]
+
         statements = (
             (
                 "records",
@@ -281,6 +348,7 @@ class Store:
             ),
             ("links", self.links, links),
             ("aliases", self.aliases, aliases),
+            ("facets", self.facets, facets),
             (
                 "records",
                 self.records,
@@ -310,7 +378,7 @@ class Store:
         source_name: str,
         *,
         limit: int,
-        failed_since: int,
+        failed_since: int | None = None,
         **_: Any,
     ) -> list[str]:
         self.pending_reads.append((namespace, source_name, limit))
@@ -318,7 +386,7 @@ class Store:
         return sorted(
             uri
             for uri, r in pending.items()
-            if not (self.failed_alone(r) and r["version"] >= failed_since)
+            if failed_since is None or not (self.failed_alone(r) and r["version"] >= failed_since)
         )[:limit]
 
     async def holds_items(self, org: str, namespace: str, source_name: str, **_: Any) -> bool:
@@ -333,6 +401,14 @@ class Store:
             for r in self.newest_links().values()
             if (r["namespace"], r["owner_uri"]) == (namespace, owner) and not r["removed"]
         }
+
+    def live_facet_values(self, owner: str, namespace: str = NS) -> dict[str, list[str]]:
+        """The owner's live facets: field -> its values, sorted."""
+        out: dict[str, list[str]] = {}
+        for r in sorted(self.newest_facets().values(), key=lambda r: (r["field"], r["value"])):
+            if (r["namespace"], r["source_uri"]) == (namespace, owner) and not r["removed"]:
+                out.setdefault(r["field"], []).append(r["value"])
+        return out
 
     def live_alias_reasons(self, owner: str, namespace: str = NS) -> dict[str, str]:
         """The owner's live aliases: alias address -> reason."""
@@ -428,7 +504,7 @@ def refs_of(i: DeriveInput) -> Contribution:
     )
 
 
-REFS = Contributor(("field:",), refs_of)
+REFS = Contributor("links", ("field:",), refs_of)
 
 
 @pytest.fixture
@@ -905,7 +981,9 @@ async def test_contributors_run_off_the_loop_past_the_threshold(
         ran_on.append(threading.get_ident())
         return Contribution()
 
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), step),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), step),)
+    )
     await on_wave([stored(doc("kb://docs/big.md", content="x" * 20_000))])
     await on_wave([stored(doc("kb://docs/small.md", content="x" * 1_000))])
     loop_thread = threading.get_ident()
@@ -920,7 +998,7 @@ async def test_off_loop_moves_a_long_text_step_to_a_thread() -> None:
 
 async def test_parse_uses_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.app.document_rules import NamespaceAnchorRules
-    from server.knowledge.domain.anchor_grammar import AnchorRules
+    from server.knowledge.domain.anchor_grammar import AnchorRules, RepoScope
     from server.knowledge.domain.frontmatter import read_frontmatter
 
     ran_on: list[int] = []
@@ -935,7 +1013,9 @@ async def test_parse_uses_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     for chars in (20_000, 1_000):
         row = doc("kb://docs/p.md", actor="agent:bot", tags=(), content="# Title\n" + "x" * chars)
         fm = read_frontmatter(row.content)
-        await anchoring._parse(row, fm, inputs, AnchorRules(), None, None)
+        scope = RepoScope((), "none", "")
+        setting = anchoring._Setting(None, fm, (), inputs, scope, {}, AnchorRules(), {})
+        await anchoring._parse(row, setting, None, None)
     loop_thread = threading.get_ident()
     assert ran_on[0] != loop_thread and ran_on[1] == loop_thread
 
@@ -949,10 +1029,27 @@ async def test_pushed_documents_are_not_derived(
         called.append(i.item.owner_uri)
         return Contribution()
 
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), spy),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), spy),)
+    )
     await on_wave([stored(doc("kb://docs/p.md", actor="agent:bot"))])
     await on_wave([stored(doc("kb://docs/q.md", tags=()))])
     assert called == []
+
+
+async def test_a_worker_copy_derives_no_link_of_its_text(links: Store) -> None:
+    """A worker source takes no profile and its items are its worker's: its copy's text
+    states no link, where a synced item's does under the defaults, and the copy still
+    takes its current record."""
+    text = "The guide is at https://docs.example.com/guide."
+    synced = doc("kb://docs/n.md", content=text)
+    copy = doc(assigned_uri(SID, "doc-1"), content=text, tags=("source:helper",))
+    await on_wave([stored(synced), stored(copy)])
+    assert list(links.live(synced.source_uri)) == [
+        ("stated:text", "references", "https://docs.example.com/guide")
+    ]
+    assert links.live(copy.source_uri) == {}
+    assert links.record(copy.source_uri)["state"] == "current"
 
 
 MIRRORED = f"kb://docs/m.md#{SID}"
@@ -1219,7 +1316,7 @@ async def test_a_failed_removal_leaves_its_items_to_derive_again(
     await item_links_write.behind(_source(), copies)
     assert copies[0].get("links_behind") == "1"
     heads[row.source_uri] = row
-    assert await catch_up(_source(), [row.source_uri], lambda: False) == 1
+    assert (await catch_up(_source(), [row.source_uri], lambda: False)).derived == 1
     assert list(links.live(row.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
     assert links.record(row.source_uri)["state"] == "current"
 
@@ -1335,7 +1432,7 @@ async def test_a_refused_removal_leaves_a_racing_waves_item_to_derive_again(
     await item_links_write.behind(_source(), copies)
     assert copies[0].get("links_behind") == "1"
     heads[uri] = row
-    assert await catch_up(_source(), [uri], lambda: False) == 1
+    assert (await catch_up(_source(), [uri], lambda: False)).derived == 1
     assert list(links.live(uri)) == [("field:refs", "references", "kb://docs/x.md")]
     assert links.live_alias_reasons(uri) == {uri: "lookup_form"}
     assert links.record(uri)["state"] == "current"
@@ -1416,7 +1513,7 @@ async def test_catch_up_derives_live_copies_and_retracts_a_gone_head(
     )
     heads.update({live.source_uri: live, gone.source_uri: doc(gone.source_uri, deleted=True)})
     src = _source()
-    assert await catch_up(src, [live.source_uri, gone.source_uri], lambda: False) == 1
+    assert (await catch_up(src, [live.source_uri, gone.source_uri], lambda: False)).derived == 1
     assert links.record(live.source_uri)["state"] == "current"
     assert (links.live(gone.source_uri), links.record(gone.source_uri)["state"]) == (
         {},
@@ -1441,7 +1538,7 @@ async def test_a_catch_ups_cut_late_retraction_runs_after_its_gone_heads(
     heads.update({live.source_uri: live, gone.source_uri: doc(gone.source_uri, deleted=True)})
     async with asyncio.timeout(5):  # the claim's block
         with rmt_carry.under_lease(time.monotonic() + 5):
-            assert await catch_up(_source(), list(heads), lambda: False) == 0
+            assert (await catch_up(_source(), list(heads), lambda: False)).derived == 0
     assert links.live(gone.source_uri) == {}
     # as a failed document wave's, every copy's record reads pending
     assert {links.record(r.source_uri)["state"] for r in (live, gone)} == {"pending"}
@@ -1453,7 +1550,26 @@ async def test_catch_up_stops_once_the_pass_is_spent(
 ) -> None:
     heads.update({f"kb://docs/{n}.md": doc(f"kb://docs/{n}.md") for n in range(150)})
     # the pass is spent once the first wave has written its copies' records
-    assert await catch_up(_source(), list(heads), lambda: bool(links.records)) == 100
+    done = await catch_up(_source(), list(heads), lambda: bool(links.records))
+    assert done == (100, list(heads)[100:], [])
+
+
+@pytest.mark.parametrize("why", ["gate_closed", "no_home"])
+async def test_catch_up_that_runs_no_wave_answers_every_copy_unreached(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """A gate that reads closed, as on a failed fleet read, or a source whose copies have
+    no home, derives nothing and names every copy asked, once, as not reached, so a
+    caller that walked past them keeps them for a later pass."""
+    heads.update({f"kb://docs/{n}.md": doc(f"kb://docs/{n}.md") for n in range(3)})
+
+    async def closed(*_: Any) -> Any:
+        return "" if why == "no_home" else False
+
+    monkeypatch.setattr(item_links_write, "home_of" if why == "no_home" else "links_open", closed)
+    done = await catch_up(_source(), [*heads, "kb://docs/0.md"], lambda: False)
+    assert done == (0, list(heads), [])
+    assert links.calls == []
 
 
 async def test_catch_up_leaves_the_copies_past_its_waves_to_a_later_turn(
@@ -1461,9 +1577,10 @@ async def test_catch_up_leaves_the_copies_past_its_waves_to_a_later_turn(
 ) -> None:
     monkeypatch.setattr(item_links_write, "CATCH_UP_WAVES", 2)
     heads.update({f"kb://docs/{n}.md": doc(f"kb://docs/{n}.md") for n in range(250)})
-    assert await catch_up(_source(), list(heads), lambda: False) == 200
+    done = await catch_up(_source(), list(heads), lambda: False)
+    assert done == (200, list(heads)[200:], [])
     assert links.record("kb://docs/249.md") is None
-    assert await catch_up(_source(), list(heads)[200:], lambda: False) == 50
+    assert (await catch_up(_source(), list(heads)[200:], lambda: False)).derived == 50
 
 
 async def test_a_wave_that_fails_defers_its_copies_and_keeps_the_ones_before_it(
@@ -1471,7 +1588,8 @@ async def test_a_wave_that_fails_defers_its_copies_and_keeps_the_ones_before_it(
 ) -> None:
     """The copies a wave derived before a later one failed are answered, and only the
     failed wave's copies and those after it are counted deferred: not the first wave's
-    copy whose head was deleted, which it retracted."""
+    copy whose head was deleted, which it retracted. The answer names the failure and the
+    failed wave's copies apart from those after it."""
     heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
     heads["kb://docs/000.md"] = doc("kb://docs/000.md", deleted=True)
     deferred: list[int] = []
@@ -1487,8 +1605,11 @@ async def test_a_wave_that_fails_defers_its_copies_and_keeps_the_ones_before_it(
 
     monkeypatch.setattr(item_links_write, "record_links_deferred", deferred.append)
     monkeypatch.setattr(item_links_write.documents_store, "get_many_by_uris", second_fails)
-    assert await catch_up(_source(), list(heads), lambda: False) == 99
-    assert deferred == [150]
+    done = await catch_up(_source(), list(heads), lambda: False)
+    assert done.derived == 99 and deferred == [150]
+    [(wave, error)] = done.failed
+    assert (wave, done.left) == (list(heads)[100:200], list(heads)[200:])
+    assert isinstance(error, ConnectionError)
 
 
 def _fails_on(monkeypatch: pytest.MonkeyPatch, failing: Callable[[str], bool]) -> list[int]:
@@ -1502,7 +1623,9 @@ def _fails_on(monkeypatch: pytest.MonkeyPatch, failing: Callable[[str], bool]) -
 
     deferred: list[int] = []
     monkeypatch.setattr(item_links_write, "record_links_deferred", deferred.append)
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), contribute),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), contribute),)
+    )
     return deferred
 
 
@@ -1512,11 +1635,14 @@ async def test_a_wave_no_retry_would_pass_is_split_until_the_failing_copy_is_alo
     """A contributor that fails on one item's text fails its wave the same way at every
     turn: the wave is split in halves until that copy is alone, so it alone reads pending,
     counts the derive that failed alone and is counted deferred, and its wave's other
-    copies and the waves after it are derived."""
+    copies and the waves after it are derived. The answer names that copy's wave of one
+    with its failure."""
     heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
     deferred = _fails_on(monkeypatch, lambda uri: uri == "kb://docs/042.md")
-    assert await catch_up(_source(), list(heads), lambda: False) == 249
-    assert deferred == [1]
+    done = await catch_up(_source(), list(heads), lambda: False)
+    assert (done.derived, done.left, deferred) == (249, [], [1])
+    [(wave, error)] = done.failed
+    assert wave == ["kb://docs/042.md"] and isinstance(error, ValueError)
     states = {uri: links.record(uri)["state"] for uri in heads}
     assert {uri for uri, state in states.items() if state != "current"} == {"kb://docs/042.md"}
     assert states["kb://docs/042.md"] == "pending"
@@ -1529,7 +1655,9 @@ async def test_a_split_waves_halves_count_against_the_turns_waves(
     """Each half of a split wave is a wave of the turn's CATCH_UP_WAVES, run before the
     next wave, so a failure on every item costs a turn no more than its waves: the first
     wave's copies read pending, those its halves left alone are set aside, the halves left
-    without a wave are counted deferred, and the waves after it wait for a later turn."""
+    without a wave are counted deferred, and the waves after it wait for a later turn. The
+    answer names each copy set aside as a failed wave of one, and every other copy as not
+    reached, in address order."""
     heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
     deferred = _fails_on(monkeypatch, lambda uri: True)
     read, attempts = item_links_write.documents_store.get_many_by_uris, 0
@@ -1540,9 +1668,11 @@ async def test_a_split_waves_halves_count_against_the_turns_waves(
         return await read(*a, **kw)
 
     monkeypatch.setattr(item_links_write.documents_store, "get_many_by_uris", counted)
-    assert await catch_up(_source(), list(heads), lambda: False) == 0
+    done = await catch_up(_source(), list(heads), lambda: False)
     assert (attempts, sum(deferred)) == (item_links_write.CATCH_UP_WAVES, 100)
     first, rest = list(heads)[:100], list(heads)[100:]
+    assert (done.derived, done.left) == (0, first[8:] + rest)
+    assert [wave for wave, _e in done.failed] == [[uri] for uri in first[:8]]
     assert {links.record(uri)["state"] for uri in first} == {"pending"}
     assert {uri for uri in first if Store.failed_alone(links.record(uri))} == set(first[:8])
     assert all(links.record(uri) is None for uri in rest)
@@ -1554,7 +1684,7 @@ async def _sync_turn(heads: dict[str, DocumentRow]) -> int:
     copies = [{"source_uri": uri, "revision": str(r.revision)} for uri, r in heads.items()]
     await item_links_write.behind(_source(), copies)
     listed = [c["source_uri"] for c in copies if c.get("links_behind")]
-    return await catch_up(_source(), listed, lambda: False)
+    return (await catch_up(_source(), listed, lambda: False)).derived
 
 
 async def test_copies_that_always_fail_are_set_aside_and_the_next_turn_derives_the_rest(
@@ -1592,7 +1722,7 @@ async def test_a_backlog_with_a_failing_copy_in_every_wave_is_derived_past_them(
     heads.update({r.source_uri: r for r in rows})
     failing = {rows[n].source_uri for n in range(50, 2000, 100)}
     _fails_on(monkeypatch, failing.__contains__)
-    derived = [await catch_up(_source(), [], lambda: False) for _ in range(17)]
+    derived = [(await catch_up(_source(), [], lambda: False)).derived for _ in range(17)]
     assert all(derived[:-1]) and derived[-1] == 0 and sum(derived) == 2480
     left = {uri: r for (_, _, uri), r in links.newest_records().items() if r["state"] != "current"}
     assert left.keys() == failing
@@ -1615,7 +1745,7 @@ async def test_a_listed_waves_halves_run_before_the_pending_items_are_read(
     _fails_on(monkeypatch, lambda uri: uri == "kb://docs/001.md")
     listed = [r.source_uri for r in rows[:4]]
     # the listed wave, its two halves, the halves of the failing one, then one pending wave
-    assert await catch_up(_source(), listed, lambda: False) == 103
+    assert (await catch_up(_source(), listed, lambda: False)).derived == 103
     assert links.pending_reads == [(NS, "docs", 104)]
     states = [links.record(r.source_uri)["state"] for r in rows[:4] + rows[100:]]
     assert states[:4] == ["current", "pending", "current", "current"]
@@ -1632,7 +1762,7 @@ async def test_a_copy_set_aside_is_tried_again_once_its_retry_time_has_passed(
     heads[row.source_uri] = row
     failing = {row.source_uri}
     _fails_on(monkeypatch, failing.__contains__)
-    assert await catch_up(_source(), [row.source_uri], lambda: False) == 0
+    assert (await catch_up(_source(), [row.source_uri], lambda: False)).derived == 0
     assert Store.failed_alone(links.record(row.source_uri))
     copies = [
         {"source_uri": row.source_uri, "revision": "1"},
@@ -1641,14 +1771,14 @@ async def test_a_copy_set_aside_is_tried_again_once_its_retry_time_has_passed(
     await item_links_write.behind(_source(), copies)
     assert [c.get("links_behind", "") for c in copies] == ["", "1"]
     mark = links.mark()
-    assert await catch_up(_source(), [], lambda: False) == 0
+    assert (await catch_up(_source(), [], lambda: False)).derived == 0
     assert links.since(mark) == []
     failing.clear()
     monkeypatch.setattr(item_links_write, "FAILED_RETRY_S", 0)
     copies = [{"source_uri": row.source_uri, "revision": "1"}]
     await item_links_write.behind(_source(), copies)
     assert copies[0].get("links_behind") == "1"
-    assert await catch_up(_source(), [], lambda: False) == 1
+    assert (await catch_up(_source(), [], lambda: False)).derived == 1
     record = links.record(row.source_uri)
     assert (record["state"], Store.failed_alone(record)) == ("current", False)
 
@@ -1664,8 +1794,55 @@ async def test_a_failed_catch_up_defers_each_copy_once(
     monkeypatch.setattr(item_links_write, "record_links_deferred", deferred.append)
     monkeypatch.setattr(item_links_write.documents_store, "get_many_by_uris", down)
     uris = ["kb://docs/d.md", "kb://docs/d.md", "kb://docs/e.md"]
-    assert await catch_up(_source(), uris, lambda: False) == 0
+    assert (await catch_up(_source(), uris, lambda: False)).derived == 0
     assert deferred == [2]
+
+
+async def test_catch_up_names_a_copy_only_a_fetch_makes_whole_from_its_waves_heads(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a strip rule the profile no longer holds stripped lacks text only the
+    upstream holds: its wave names it for a fetch from the heads it read and derives it,
+    and a profile without strip rules reads no copy's metadata besides."""
+    stripped = doc("kb://docs/d.md").model_copy(
+        update={"metadata": json.dumps({STRIPPED_BY_KEY: ["footer@0123abcd"]})}
+    )
+    heads.update({r.source_uri: r for r in (stripped, doc("kb://docs/e.md"))})
+    metadata_reads: list[list[str]] = []
+
+    async def head_columns(org: str, ns: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        metadata_reads.append(uris)
+        return {}
+
+    monkeypatch.setattr(item_links_write.documents_store, "head_columns", head_columns)
+    refetch: list[str] = []
+    done = await catch_up(_source(), list(heads), lambda: False, refetch=refetch)
+    assert done.derived == 2
+    assert refetch == [stripped.source_uri] and metadata_reads == []
+
+
+async def test_a_failed_wave_names_no_copy_for_a_fetch(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy only a fetch makes whole is named once its wave is derived: a wave that
+    fails answers it among its failures, and the turn that derives it names it."""
+    stripped = doc("kb://docs/d.md").model_copy(
+        update={"metadata": json.dumps({STRIPPED_BY_KEY: ["footer@0123abcd"]})}
+    )
+    heads[stripped.source_uri] = stripped
+
+    def fails(i: DeriveInput) -> Contribution:
+        raise ValueError("a text this step cannot read")
+
+    monkeypatch.setattr(item_links_write, "record_links_deferred", lambda _: None)
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), fails),)
+    )
+    refetch: list[str] = []
+    done = await catch_up(_source(), list(heads), lambda: False, refetch=refetch)
+    assert done.derived == 0 and refetch == []
+    [(wave, error)] = done.failed
+    assert wave == [stripped.source_uri] and isinstance(error, ValueError)
 
 
 async def test_behind_marks_copies_whose_record_is_not_current(
@@ -1695,7 +1872,7 @@ async def test_catch_up_retracts_a_copy_deleted_in_a_failed_wave_by_its_record(
     assert list(links.live(row.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
     assert links.record(row.source_uri)["state"] == "pending"
     heads[row.source_uri] = doc(row.source_uri, deleted=True)
-    assert await catch_up(_source(), [], lambda: False) == 0
+    assert (await catch_up(_source(), [], lambda: False)).derived == 0
     assert (links.live(row.source_uri), links.live_alias_reasons(row.source_uri)) == ({}, {})
     assert links.record(row.source_uri)["state"] == "retracted"
     mark = links.mark()
@@ -1716,12 +1893,12 @@ async def test_catch_up_takes_pending_items_after_the_listed_copies_within_its_w
         links.records.append({**record, "state": "pending", "version": record["version"] + 1})
     heads.update({r.source_uri: r for r in rows})
     # one listed copy takes the first wave; the second holds 100 pending items besides it
-    assert await catch_up(_source(), [rows[-1].source_uri], lambda: False) == 101
+    assert (await catch_up(_source(), [rows[-1].source_uri], lambda: False)).derived == 101
     assert links.pending_reads == [(NS, "docs", 101)]
     states = [links.record(r.source_uri)["state"] for r in rows]
     assert states[-1] == "current"
     assert states[:100] == ["current"] * 100 and set(states[100:-1]) == {"pending"}
-    assert await catch_up(_source(), [], lambda: False) == 149
+    assert (await catch_up(_source(), [], lambda: False)).derived == 149
     assert links.pending_reads[1:] == [(NS, "docs", 200)]
     assert {links.record(r.source_uri)["state"] for r in rows} == {"current"}
 
@@ -1729,24 +1906,28 @@ async def test_catch_up_takes_pending_items_after_the_listed_copies_within_its_w
 async def test_the_listed_copies_are_derived_whatever_the_pending_read_does(
     links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The listed copies' waves run first: a spent pass or waves with no room leave the
-    pending items unread, and a pending read that fails defers nothing already derived."""
+    """The listed copies' waves run first: a spent pass, waves with no room or a caller
+    that reads them itself (`pending=False`) leave the pending items unread, and a pending
+    read that fails defers nothing already derived."""
     rows = [doc(f"kb://docs/{n:03}.md") for n in range(3)]
     heads.update({r.source_uri: r for r in rows})
     deferred: list[int] = []
     monkeypatch.setattr(item_links_write, "record_links_deferred", deferred.append)
     # the pass is spent once the listed copy's wave has written its record
-    assert await catch_up(_source(), [rows[0].source_uri], lambda: bool(links.records)) == 1
+    done = await catch_up(_source(), [rows[0].source_uri], lambda: bool(links.records))
+    assert done.derived == 1
     monkeypatch.setattr(item_links_write, "CATCH_UP_WAVES", 1)
-    assert await catch_up(_source(), [rows[1].source_uri], lambda: False) == 1
+    assert (await catch_up(_source(), [rows[1].source_uri], lambda: False)).derived == 1
     assert links.pending_reads == []
 
     async def down(*_: Any, **__: Any) -> list[str]:
         raise ConnectionError("store unavailable")
 
     monkeypatch.setattr(item_links_write, "CATCH_UP_WAVES", 20)
+    done = await catch_up(_source(), [rows[2].source_uri], lambda: False, pending=False)
+    assert done == (1, [], []) and links.pending_reads == []
     monkeypatch.setattr(store, "pending_items", down)
-    assert await catch_up(_source(), [rows[2].source_uri], lambda: False) == 1
+    assert (await catch_up(_source(), [rows[2].source_uri], lambda: False)).derived == 1
     assert {links.record(r.source_uri)["state"] for r in rows} == {"current"}
     assert deferred == []
 
@@ -1767,7 +1948,7 @@ async def test_a_mirrored_sources_catch_up_reads_its_pending_items_by_id_in_its_
     await on_wave([deleted(row)])
     assert links.record(MIRRORED, "acl-1")["state"] == "pending"
     heads[MIRRORED] = copy_of(MIRRORED, SID, "drive", deleted=True)
-    assert await catch_up(MIRROR_SOURCE, [], lambda: False) == 0
+    assert (await catch_up(MIRROR_SOURCE, [], lambda: False)).derived == 0
     assert links.pending_reads == [("acl-1", SID, 2000)]
     assert (links.live(MIRRORED, "acl-1"), links.live_alias_reasons(MIRRORED, "acl-1")) == (
         {},

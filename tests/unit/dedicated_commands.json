@@ -343,7 +343,15 @@
   {
     "cli": "sdk",
     "words": ["parity", "run"],
-    "ops": ["/v1/whoami", "knowledge.get", "knowledge.search"],
+    "ops": [
+      "/v1/whoami",
+      "knowledge.get",
+      "knowledge.search",
+      "ops.capabilities",
+      "knowledge.query",
+      "entity.history",
+      "live.query"
+    ],
     "json": true,
     "refusal_exit": 1,
     "example": [
@@ -484,6 +492,60 @@
         "items": [],
         "served_recorded": true,
         "served_covers": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "update"],
+    "ops": ["knowledge.source.update"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "update",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--name",
+      "tickets",
+      "--profile-file",
+      "tests/fixtures/links/profile_samples/links/fixed_by.json",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.update": {
+        "name": "tickets",
+        "preview": {
+          "sampled": 2,
+          "items": [
+            {
+              "source_uri": "https://tracker.example.com/acme/41",
+              "title": "Login fails",
+              "added": [
+                {
+                  "relation": "fixes",
+                  "from": "https://code.example.com/acme/app/changes/9",
+                  "to": "https://tracker.example.com/acme/41",
+                  "basis": "declared",
+                  "authority": "strong",
+                  "authority_rule": "own_fields",
+                  "asserter": "field:fixed_by"
+                }
+              ],
+              "changed": [],
+              "removed": [],
+              "unchanged": 0
+            }
+          ],
+          "totals": { "items_changed": 1, "added": 1, "changed": 0, "removed": 0, "unchanged": 0 },
+          "rules": {
+            "links": { "added": ["fixed_by", "parent"] },
+            "trust": { "added": ["own_fields"] }
+          }
+        }
       }
     }
   }

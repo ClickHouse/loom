@@ -60,6 +60,16 @@ def test_the_namespace_limit_decides_first_then_the_sample_then_the_states() -> 
     assert (whole.state, whole.reason, whole.hits, whole.lexical) == ("searched", None, 0, None)
 
 
+def test_the_documents_leg_names_how_its_vector_reads_were_served() -> None:
+    assert knowledge_leg(None, [], sources_unread=False, tier="cold").tier == "cold"
+    assert knowledge_leg("capped", [], sources_unread=False, tier="warm").tier == "warm"
+    assert knowledge_leg(None, [], sources_unread=False).tier is None
+    output = _output()
+    output._tier = "cold"
+    [leg] = _covered(_input(), _sourced(output, []), None).legs
+    assert leg.tier == "cold"
+
+
 def test_the_answer_lists_its_sources_and_the_copies_it_withheld() -> None:
     output = _sourced(_output("exhaustive"), [BEHIND, CURRENT])
     with coverage_tally.collect():

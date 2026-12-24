@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installApi, posted } from "./fixtures";
+import { installApi, NAMESPACE, posted } from "./fixtures";
 
 // How many memories rest on a key, said before a person changes it: in the drawer's edit
 // Alert and Delete confirm and under each side of a conflict. Each count is memory.backlinks
@@ -48,6 +48,7 @@ async function answerConflict(page: Page) {
       json: {
         found: true,
         memory_id: "m-db-old",
+        namespace: NAMESPACE,
         memory_key: "decisions/db-old",
         value: "We move to MySQL.",
         version: 2,
@@ -75,7 +76,7 @@ async function editThenDelete(page: Page, said: { edit: string; remove: string }
   await editor.getByRole("button", { name: "Cancel" }).click();
   await drawer.getByRole("button", { name: "Delete", exact: true }).click();
   const confirm = page.getByRole("dialog", { name: `Delete ${ROW}?` });
-  await expect(confirm).toContainText("The row gets tombstoned");
+  await expect(confirm).toContainText("Deleting it refuses its text for good: it cannot be restored");
   if (said) await expect(confirm).toContainText(said.remove);
   else await expect(confirm).not.toContainText("rest on this");
   await confirm.getByRole("button", { name: "Cancel" }).click();

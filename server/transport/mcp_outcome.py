@@ -8,7 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from server.code.domain.units import reply_chars
@@ -127,10 +127,10 @@ def found_nothing_usable(answer: Any) -> bool:
     result shows the request id of the call: a report with no target names that id
     (`knowledge.reports.submit`, `search`), and an MCP client reads no response header.
 
-    Neither the memory section (no hit, or it abstains) nor the knowledge section holds a
-    usable hit; or the memory section's retrieval risk is high; or the answer is
-    degraded. An answer whose shape is not the search's is false: a result with usable
-    hits pays no token for it."""
+    Neither the memory section (no hit, or it abstains, and no private note) nor the
+    knowledge section holds a usable hit; or the memory section's retrieval risk is high;
+    or the answer is degraded. An answer whose shape is not the search's is false: a result
+    with usable hits pays no token for it."""
     if not isinstance(answer, dict):
         return False
     memory = answer.get("memory")
@@ -140,7 +140,8 @@ def found_nothing_usable(answer: Any) -> bool:
     degraded = answer.get("degraded")
     if memory.get("retrieval_risk") == "high" or (isinstance(degraded, list) and degraded):
         return True
-    return (not memory_hits or memory.get("abstain") is True) and not knowledge_hits
+    used = memory_hits and memory.get("abstain") is not True
+    return not (used or memory.get("private_results") or knowledge_hits)
 
 
 # The code a search answers a page handle with that is unknown, expired, of a version
@@ -337,6 +338,22 @@ def _search_blocks(
     return text, structured
 
 
+def _answer_kept(
+    kept: dict[str, tuple[int, int, int]], shortened: Mapping[str, tuple[int, int, int]]
+) -> dict[str, tuple[int, int, int]]:
+    """The fit's `kept`, of the reply's lists, as the answer's, for its read receipts: a
+    list the transport shortened before the fit (`shortened`, as (first, end, held):
+    `request_work.note_reply_carried`, MCP's `code.search` places or an assistant
+    connection's `namespace.worklist` rows) holds the items of what that cut left that the
+    fit kept, of every item the answer's list held, so an item the cut left out has no
+    receipt either."""
+    out = dict(kept)
+    for path, (start, stop, held) in shortened.items():
+        first, end, _ = kept.get(path, (0, stop - start, stop - start))
+        out[path] = (start + first, start + end, held)
+    return out
+
+
 def _kept_hits(
     full: dict[str, Any], fitted: dict[str, Any], shape: ReplyShape | None
 ) -> tuple[dict[str, Any], mcp_tools.SearchCut | None]:
@@ -349,9 +366,18 @@ def _kept_hits(
     own lines and no excerpt of a hit the reply does not carry, and so is a continuation
     the reply left out for the cut's `next` (`ReplyShape.replaced_by_next`). The text
     names the notes the reply does (`degraded`), the cut's own among them. An answer the
-    fit did not cut is `full` as it is."""
+    fit did not cut is `full`, less what of its spare list (`ReplyShape.spare`) the reply
+    had no room for."""
+    if shape is None:
+        return full, None
+    for path, held in lists_at(full, shape.spare):
+        served = value_at(fitted, path) or []
+        if len(served) < len(held):
+            full = with_values(full, {path: held[: len(served)]})
+            if "degraded" in fitted:
+                full["degraded"] = fitted["degraded"]
     cut = fitted.get("cut")
-    if shape is None or not isinstance(cut, dict):
+    if not isinstance(cut, dict):
         return full, None
     kept: dict[str, list[Any]] = {}
     left_out: dict[str, int] = {}
@@ -434,7 +460,8 @@ async def _success_response(
         return request_work.flag_response(_ok(req_id, await _search_answer(call, result)))
 
     # content[0].text is raw JSON — some clients parse it for display — except that
-    # an answer about another time starts with its coverage sentence (`tool_text`).
+    # an answer about another time starts with its coverage sentence, and a read that
+    # found nothing with where it looked (`tool_text`).
     # structuredContent mirrors the JSON for clients that prefer typed access. Both carry the
     # lean shape (hits and content, not ranking) unless the call said
     # explain=true; the ledger and idempotency store above keep the full one.
@@ -461,6 +488,9 @@ async def _success_response(
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
         lean_dict = with_source(lean_dict, call.source)
     lean_dict = fit_for_assistant(op.name, lean_dict)
+    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
+    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
+    shortened = request_work.reply_carried(op.name)
 
     # The text is the structured content as sent.
     sent = _SentText(
@@ -483,7 +513,8 @@ async def _success_response(
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     # The receipts follow each kept hit whole, never the form it is sent as.
-    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
+    kept = _answer_kept(fitted.kept, shortened)
+    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
     text, lean_dict = sent.blocks(fitted.payload)
     return request_work.flag_response(
         _ok(

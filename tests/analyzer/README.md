@@ -27,7 +27,8 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py
                      checked sources: mirror access reads, chunk and search-candidate
-                     statements, document reads and discovery, source history
+                     statements, document reads and discovery, source history,
+                     item link end and alias reads
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
                      admin readers, boot reads
   tracker.py         tracker links, daily roll-up, backport report and record-vector readers
@@ -101,7 +102,7 @@ python -m server.cli migrate
 pytest tests/analyzer -q                              # what CI runs
 python -m tests.analyzer.corpus --report              # coverage table, no ClickHouse
 python -m tests.analyzer.corpus --check               # every shape through the analyzer
-python -m tests.analyzer.corpus --write               # regenerate shapes.txt (review the diff)
+LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # regenerate shapes.txt (review the diff)
 python -m tests.analyzer.corpus --case erasure --errors   # one plane, with drive errors
 ```
 
@@ -139,8 +140,9 @@ Add an `async def drive(ch, combo)` and a `Case(...)` to the plane's module
 (or a new module listed in `cases/__init__.py`). Import the server modules
 the drive needs at module scope or inside the drive — but a *handler* module
 must be imported before any drive runs (see `planes._handler_drive`), or its
-`from server.core.ch import get_client` binds the stub. Then `--write`, review
-the new lines in `shapes.txt`, and commit both.
+`from server.core.ch import get_client` binds the stub. Then
+`LOOM_ENV_FILE= python -m tests.analyzer.corpus --write`, review the new lines in
+`shapes.txt`, and commit both.
 
 ## What is not here
 

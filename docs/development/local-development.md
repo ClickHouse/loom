@@ -5,15 +5,19 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
 ## Prerequisites
 
 - **Python 3.12** for the server (the SDK supports 3.11 and later).
-- **A C compiler and Python headers.** The `dev` extra pulls in `lemmagen3` (the lexical
-  leg's lemmatizer), which has no wheel and compiles against `Python.h`:
-  `sudo apt-get install -y build-essential python3-dev` on Debian/Ubuntu,
-  `xcode-select --install` on macOS. A plain `pip install -e .` needs neither.
+- **A compiler and Python headers where `lemmagen3` has no wheel.** The `dev` extra
+  pulls in `lemmagen3` (the lexical leg's lemmatizer). The lockfile ships wheels for
+  Python 3.12 through 3.14 on macOS (arm64 and x86_64), Linux x86_64 (manylinux and
+  musllinux) and Windows. On a platform with no wheel, such as Linux arm64, install
+  `build-essential` and `python3-dev`
+  (`sudo apt-get install -y build-essential python3-dev` on Debian/Ubuntu). A plain
+  `pip install -e .` needs neither.
 - **JPEG and zlib headers** for `uv sync --locked --extra local-embedder`.
   Use this command for the local embedder while its Pillow release is unavailable
-  on PyPI. The lockfile builds Pillow from source, with the C compiler and Python
-  headers of the entry above. Install `libjpeg-dev zlib1g-dev` on Debian/Ubuntu or
-  `jpeg-turbo` with Homebrew on macOS.
+  on PyPI. The lockfile builds Pillow from source, so that install needs a C compiler
+  and Python headers (`build-essential` and `python3-dev` on Debian/Ubuntu,
+  `xcode-select --install` on macOS) plus `libjpeg-dev` and `zlib1g-dev` on
+  Debian/Ubuntu, or `jpeg-turbo` with Homebrew on macOS.
 - **Docker** with Compose 2.34 or later (the dev compose file pulls ClickHouse daily),
   for ClickHouse and the stacks.
 - **Node 22** (the version CI uses) for the dashboard and the TypeScript SDK; building the SDK
@@ -51,7 +55,8 @@ python3.12 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev,code,local-embedder]"
 ```
 
-`make install` runs `pip install -e ".[dev,local-embedder]"` into the active interpreter.
+`make install` runs `pip install -e ".[dev,local-embedder]"` into the active interpreter, so it
+leaves out the `code` extra. The `uv sync` command above is the locked install CI uses.
 
 | Extra            | Adds                                                                              |
 | ---------------- | --------------------------------------------------------------------------------- |
@@ -101,7 +106,7 @@ make server     # uvicorn server.main:app on :7777 with --reload
 
 `loom serve [--host] [--port] [--reload]` does the same through the CLI.
 
-**Running from a worktree or a second checkout.** uvicorn imports `server.main` from its `--app-dir`, which defaults to the current directory and wins over `PYTHONPATH`. A server started in one checkout with another's path on `PYTHONPATH` serves the first checkout's code. Start it from the checkout you mean, or pass `--app-dir`, with its own port and label:
+**Running from a worktree or a second checkout.** uvicorn imports `server.main` from its `--app-dir`, which defaults to the current directory and wins over `PYTHONPATH`. A server started in one checkout with another's path on `PYTHONPATH` serves the first checkout's code. The workers child and Loom Lite's children do not put the directory they start in on their module path. They import `server` from `PYTHONPATH` when it names a checkout, else from the environment's install; Lite's extractor child is given no `PYTHONPATH` and imports from the install alone. Give each checkout [its own environment](#python-environment) and keep other checkouts off `PYTHONPATH`. Start the server from the checkout you mean, or pass `--app-dir`, with its own port and label:
 
 ```bash
 LOOM_INSTANCE_LABEL=dev:$USER:7790 .venv/bin/uvicorn server.main:app \

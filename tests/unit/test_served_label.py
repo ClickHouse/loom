@@ -62,7 +62,7 @@ def test_legend_has_no_bare_separator() -> None:
         assert "; " not in p.writer_clause and not p.writer_clause.endswith(".")
         # A part with several markers (`unconfirmed meeting`, `unconfirmed chat`) names one.
         markers = p.marker if isinstance(p.marker, tuple) else (p.marker,)
-        assert any(m.strip("( ").split("=")[0] in p.sentence for m in markers), p.marker
+        assert any(m.strip("(`; ").split("=")[0] in p.sentence for m in markers), p.marker
 
 
 def test_out_of_date_part_and_clause(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,30 +108,6 @@ def test_legend_once_dedupes_out_of_date_clause(monkeypatch: pytest.MonkeyPatch)
         f"{served_label.UNDECIDED_PART}; {served_label.SAID_PART}{served_label.WRITER_CLAUSE}; "
         f"{served_label.RULE_PART}.",
     ]
-
-
-def test_an_unverified_pr_authors_undecided_row_says_so() -> None:
-    unverified = "(undecided, from an unverified PR author)"
-    unverified_label = partial(served_label.label, not_current="", unverified_pr=True)
-    assert unverified_label("undecided", "") == unverified
-    assert unverified_label("undecided", "", scope="(branch x only)") == (
-        "(undecided, from an unverified PR author, branch x only)"
-    )
-    assert unverified_label("decided", "") == ""
-    legend = served_label.legend([unverified, UNDECIDED])
-    parts = legend[:-1].split("; ")
-    assert parts == [
-        served_label.UNDECIDED_PART,
-        served_label.UNVERIFIED_PR_PART,
-        served_label.RULE_PART,
-    ]
-    said = served_label.legend([SAID, unverified])[:-1].split("; ")
-    assert said.index(served_label.SAID_PART) + 1 == said.index(served_label.UNVERIFIED_PR_PART)
-    assert said.index(served_label.UNVERIFIED_PR_PART) + 1 == said.index(served_label.RULE_PART)
-    first, second = f"{legend}\n- a line", f"{legend}\n- another line"
-    kept = served_label.legend_once([first, second])
-    assert kept == [first, "- another line"]
-    assert sum(k.count(served_label.UNVERIFIED_PR_PART) for k in kept) == 1
 
 
 def test_writer_clause() -> None:
@@ -249,7 +225,10 @@ def test_text_serves_json_excerpts() -> None:
     # memory.set stores a string as JSON text; a search excerpt adds the key after it
     hedged = json.dumps("Pin exact versions — floated by the assistant") + " (#pin)"
     assert served_label.text(hedged, "decided", json_text=True) == '"Pin exact versions" (#pin)'
-    assert served_label.text(hedged, "undecided", "preference", json_text=True) == hedged
+    # an undecided preference keeps its hedge, with its characters read back from escapes
+    assert served_label.text(hedged, "undecided", "preference", json_text=True) == (
+        '"Pin exact versions — floated by the assistant" (#pin)'
+    )
     proposed = json.dumps("Proposed postgres because it is there.") + " (#store)"
     assert served_label.text(proposed, "undecided", "decision", json_text=True) == (
         '"Postgres because it is there." (#store)'

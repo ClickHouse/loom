@@ -38,7 +38,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import chain
 from typing import Any, Final, Literal
 
@@ -83,17 +83,27 @@ BODY_PAGE_IDS: Final = 200
 # its SHA-256 and length (`text_field`).
 # not a setting: as BODY_MAX_BYTES, which it keeps a body under
 TEXT_RECORD_MAX: Final = 4096
+# The kinds whose body may pass BODY_MAX_BYTES, in bytes: an erasure's request keeps its
+# scope whole up to this bound less BODY_MAX_BYTES (`text_field`), since a replay after a
+# restore runs the erasure again from it. A speaker scope selecting one label in a
+# document takes the document's address and 76 bytes, so 5,000 such documents fit while
+# their addresses average up to 130 characters.
+# not a setting: as BODY_MAX_BYTES
+BODY_BOUNDS: Final[Mapping[str, int]] = {"erasure.request": 1_048_576}
 # Keys that would carry memory or document text, refused at any depth of a body.
 CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
 # Keys whose values name a person, sealed at any depth of a record under the month key of
 # its append once the journal takes it (`governance_journal_store`): ids, the governance
-# tables' columns that name who made, holds or owns a row, an erasure's scope, a blacklist
-# pattern, and the person columns of a keep-out entry's row record. A person hash is salted
-# by the org alone, so a guessed email would reverse it; sealed, it reads only while its
-# month key exists.
+# tables' columns that name who made, holds or owns a row, a requester (an erasure's, a
+# source rule's) and the digest a long one is named by (`text_field`), an erasure's scope,
+# a blacklist pattern, and the person columns of a keep-out entry's row record. A person
+# hash is salted by the org alone, so a guessed email would reverse it; sealed, it reads
+# only while its month key exists.
 SEALED_KEYS: Final = frozenset(
     {
         "actor",
+        "requester",
+        "requester_sha256",
         "user_id",
         "subject",
         "subjects",
@@ -136,9 +146,15 @@ SEALED_KEYS: Final = frozenset(
 PLAIN_ADDRESS_KEYS: Final = frozenset(
     {"retitled_sha256", "kept_titles", "added_sha256", "unit_sha256"}
 )
-# The namespace of the deterministic record ids: a widening change's, a removal's that may
-# be recorded again, and an evidence record's (`stable_record_id`).
+# The namespace of the deterministic record ids: a removal's that may be recorded again
+# and an evidence record's (`stable_record_id`), and the genesis, coverage and rotation
+# records' (`governance_journal_store.genesis_id`, `coverage_id`, `rotation_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
+# The body key of a governed write's records that names the write: one id each
+# `governed_write` call draws, which its restrictive and widening records share. The
+# request id cannot tell two writes apart: a caller may send one `X-Request-Id` on every
+# call.
+WRITE_ID: Final = "write_id"
 # The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
 # evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.
 # `evidence_change` builds each one `restrictive`, since it widens nothing, under a
@@ -162,10 +178,11 @@ class Change:
     body: Mapping[str, Any]
     change_id: str = ""  # '' -> the request id, else a fresh id
     actor: str = ""
+    config_generation: str = ""  # the configuration generation it applied ('' for none)
     agent: str = "-"
     user_id: str = "-"
     session_id: str = "-"
-    record_id: str = ""  # '' -> a fresh uuid4 (restrictive) or a uuid5 of the change (widening)
+    record_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
 @dataclass(frozen=True)
@@ -244,7 +261,7 @@ _AUTHORITY_COPY = frozenset(
 
 # What a purge below a floor deletes: every row and original of a document's versions
 # below it, their extractor audit samples, and the link, alias and facet keys the owner no
-# longer asserts.
+# longer asserts, with the target checks of those links.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
     "loom.blob_uploads",
@@ -254,6 +271,7 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.knowledge_held_items",
     "loom.item_links",
     "loom.item_link_ends",
+    "loom.link_target_checks",
     "loom.address_aliases",
     "loom.address_alias_owners",
     "loom.document_facets",
@@ -281,7 +299,7 @@ _PATHS: dict[str, PathRule] = {
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
     # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, and link suggestions.
+    # quote the key, link suggestions, and what agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
@@ -294,6 +312,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_conflicts",
                 "loom.decision_proposals",
                 "loom.memory_suggestions",
+                "loom.memory_change_requests",
                 "loom.code_answers",
                 "loom.llm_response_cache",
                 "loom.memory_ask_precedents",
@@ -397,6 +416,15 @@ _PATHS: dict[str, PathRule] = {
         "op",
         reason=(
             "the moved copy is the row a restore lacks; the source key stays live in a "
+            "restore, as the recovery point left it"
+        ),
+    ),
+    "memory.move_to_team": PathRule(
+        "replace",
+        _MEMORY_RETIRE,
+        "op",
+        reason=(
+            "the team's memory is the row a restore lacks; the private note stays live in a "
             "restore, as the recovery point left it"
         ),
     ),
@@ -662,6 +690,19 @@ _PATHS: dict[str, PathRule] = {
             "past it again"
         ),
     ),
+    # The upkeep of a clustered document copy (`vector_ivf_maintenance`), and the
+    # generations an erasure's re-centre leaves unserved.
+    "knowledge.vector_upkeep": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "moves coded-copy rows into another cluster, each deleted row's key held under "
+            "the cluster it moved to; drops a moved row whose source a purge took meanwhile, "
+            "the copies a stopped split made of rows still in place, and the centroid "
+            "generations no read routes by"
+        ),
+    ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
@@ -736,17 +777,20 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`): its rewrite's, and its prune's.
+    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's, and the
+    # copy back-fill's of the generations it trains
+    # (`server/knowledge/app/vector_copy_backfill.py`).
     "vector_index.ivf_build": PathRule(
         "housekeeping",
         frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
         "worker",
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
-            "cluster, which serve in their place, and the centroid generations below the one "
-            "the namespace serves, once no read routes by them; both are copies or means of "
-            "vectors loom.chunks holds, and a removal of chunk rows deletes their copy rows "
-            "on its own path"
+            "cluster, which serve in their place; the centroid generations below the one "
+            "the namespace serves, once no read routes by them; and a generation the copy "
+            "back-fill trained that failed its recall check or was named past an erasure's "
+            "wait, which no read routes by; all are copies or means of vectors loom.chunks "
+            "holds, and a removal of chunk rows deletes their copy rows on its own path"
         ),
     ),
     "conflict.unallow": PathRule(
@@ -838,6 +882,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_user_corrections",
             "loom.memory_suggestions",
             "loom.memory_suggestion_rejections",
+            "loom.memory_change_requests",
             "loom.procedure_runs",
             "loom.learnings_queue",
             "pg:loom.records",
@@ -897,14 +942,16 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.context_offloads",
                 "pg:loom.jobs",
                 "pg:loom.tasks",
+                "pg:loom.run_reads",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, finished jobs, expired replay keys, uploads and offload heads, and "
-            "conversation heads and ended tasks past their retention, which a restore brings "
-            "back past it again"
+            "deliveries, finished jobs, expired replay keys, uploads and offload heads, "
+            "run-read records past their expiry, which a reply writing their run key drops "
+            "too, and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
         ),
     ),
     "store.settled": PathRule(
@@ -1029,14 +1076,16 @@ def dumps(value: Any) -> str:
     return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
-def canonical(body: Mapping[str, Any]) -> str:
+def canonical(body: Mapping[str, Any], kind: str = "") -> str:
     """The body as stored: sorted keys, no spaces, UTF-8. Refuses a content key at any
-    depth, a list of more than BODY_MAX_IDS items and more than BODY_MAX_BYTES: a
-    ValueError, a caller's bug, since bodies are built from ids."""
+    depth, a list of more than BODY_MAX_IDS items and more bytes than the kind's bound
+    (`BODY_BOUNDS`, else BODY_MAX_BYTES): a ValueError, a caller's bug, since bodies are
+    built from ids."""
+    max_bytes = BODY_BOUNDS.get(kind, BODY_MAX_BYTES)
     _check_body(body)
     text = dumps(body)
-    if len(text.encode()) > BODY_MAX_BYTES:
-        raise ValueError(f"a governance record body is over {BODY_MAX_BYTES} bytes")
+    if len(text.encode()) > max_bytes:
+        raise ValueError(f"a governance record body is over {max_bytes} bytes")
     return text
 
 
@@ -1077,11 +1126,14 @@ def _pages(items: Sequence[Any], shell: Any) -> list[list[Any]]:
     return pages
 
 
-def text_field(key: str, value: str) -> dict[str, Any]:
+def text_field(key: str, value: str, kind: str = "") -> dict[str, Any]:
     """A free-text value of a body (an erasure's scope, a blacklist pattern): `{key: value}`,
-    or for one over TEXT_RECORD_MAX bytes as JSON, its SHA-256 and length in characters
-    under `<key>_sha256` and `<key>_length`. JSON, since a control character takes six."""
-    if len(dumps(value).encode()) <= TEXT_RECORD_MAX:
+    or for one over its bound as JSON, its SHA-256 and length in characters under
+    `<key>_sha256` and `<key>_length`. JSON, since a control character takes six. The bound
+    is TEXT_RECORD_MAX, and for a record of a `BODY_BOUNDS` kind its body's bound less
+    BODY_MAX_BYTES, which the rest of its body stays under."""
+    limit = BODY_BOUNDS[kind] - BODY_MAX_BYTES if kind in BODY_BOUNDS else TEXT_RECORD_MAX
+    if len(dumps(value).encode()) <= limit:
         return {key: value}
     digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
     return {f"{key}_sha256": digest, f"{key}_length": len(value)}
@@ -1095,6 +1147,12 @@ def stable_record_id(kind: str, key: str) -> str:
     return str(uuid.uuid5(OUTBOX_NS, f"{kind}:{key}"))
 
 
+def erasure_record_id(erasure_id: str) -> str:
+    """The record id the saga of erasure `erasure_id` writes its record under, and
+    `loom reconcile` finds that record by."""
+    return stable_record_id("erasure", erasure_id)
+
+
 # -- writing ------------------------------------------------------------------------------
 
 # Refused outbox writes by effect, and the records left unwritten after a failed removal
@@ -1102,17 +1160,56 @@ def stable_record_id(kind: str, key: str) -> str:
 FAILED: Counter[str] = Counter()
 # kind -> when its last refusal was logged (`time.monotonic()`).
 _WARNED: dict[str, float] = {}
+# The record id of the journalled change a reconcile is making again (`replaying`).
+_replaying: ContextVar[str] = ContextVar("governance_replaying", default="")
+# Whether a restore drill is running (`drilling`).
+_drilling: ContextVar[bool] = ContextVar("governance_drilling", default=False)
+# The (actor, generation) of the deployment configuration a block applies (`configuration`).
+_configured: ContextVar[tuple[str, str] | None] = ContextVar("governance_configured", default=None)
 
 
-def _row(change: Change, n: int) -> dict[str, Any]:
+@contextmanager
+def replaying(record_id: str) -> Iterator[None]:
+    """Inside the block `loom reconcile` makes the journalled change `record_id` again:
+    `record` writes no outbox row and answers that id, since the replay is that change and
+    the journal holds it already."""
+    token = _replaying.set(record_id)
+    try:
+        yield
+    finally:
+        _replaying.reset(token)
+
+
+@contextmanager
+def drilling() -> Iterator[None]:
+    """Inside the block a restore drill (`loom reconcile --journal-read-only`) runs over
+    restored copies of the stores: `record` writes no outbox row and answers the ids it
+    would have written, so nothing the drill changes reaches, through a drainer of its
+    outbox, the journal it reads."""
+    token = _drilling.set(True)
+    try:
+        yield
+    finally:
+        _drilling.reset(token)
+
+
+@contextmanager
+def configuration(actor: str, generation: int) -> Iterator[None]:
+    """Inside the block the governed writes apply the deployment's configuration at
+    `generation`: their records name `actor` and carry the generation. The configuration
+    writes such a change again at the next start, so a restore that lacks it reports it as
+    re-applied from configuration and lists nothing to make again."""
+    token = _configured.set((actor, str(generation)))
+    try:
+        yield
+    finally:
+        _configured.reset(token)
+
+
+def _row(change: Change) -> dict[str, Any]:
     change_id = change.change_id or request_id_var.get() or uuid.uuid4().hex
-    record_id = change.record_id or (
-        str(uuid.uuid5(OUTBOX_NS, f"{change_id}:{change.kind}:{n}"))
-        if change.effect == "widening"
-        else str(uuid.uuid4())
-    )
     return {
-        "record_id": record_id,
+        "record_id": change.record_id,
         "org": change.org,
         "namespace": change.namespace,
         "kind": change.kind,
@@ -1120,7 +1217,8 @@ def _row(change: Change, n: int) -> dict[str, Any]:
         "filed_on": change.filed_on,
         "change_id": change_id,
         "actor": change.actor,
-        "body": canonical(change.body),
+        "config_generation": change.config_generation,
+        "body": canonical(change.body, change.kind),
         "agent": change.agent,
         "user_id": change.user_id,
         "session_id": change.session_id,
@@ -1136,9 +1234,11 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
     if where is None:
         return []
     batch = [changes] if isinstance(changes, Change) else list(changes)
-    rows = [_row(c, n) for n, c in enumerate(batch)]
-    if not rows:
-        return []
+    if replayed := _replaying.get():
+        return [replayed] * len(batch)
+    rows = [_row(c) for c in batch]
+    if not rows or _drilling.get():
+        return [r["record_id"] for r in rows]
     try:
         if where == "postgres":
             await outbox.insert_pg(rows, conn=pg_conn)
@@ -1170,8 +1270,9 @@ def removal_change(
     filed_on: FiledOn = "namespace",
     record_id: str = "",
 ) -> Change:
-    """The restrictive record of a removal on `path`."""
-    return Change(
+    """The restrictive record of a removal on `path`, under `record_id` when the removal may
+    be recorded again (`stable_record_id`)."""
+    change = Change(
         _rule(path, recording=True).kind,
         "restrictive",
         org,
@@ -1182,8 +1283,8 @@ def removal_change(
         agent=agent,
         user_id=user_id,
         session_id=session_id,
-        record_id=record_id or str(uuid.uuid4()),
     )
+    return replace(change, record_id=record_id) if record_id else change
 
 
 def evidence_change(
@@ -1400,13 +1501,29 @@ def _kind(table: str) -> str:
     return table.removeprefix("loom.")
 
 
-async def _stored(
-    table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any
+def refuse_keyed_apart(table: str) -> None:
+    """Under the Postgres authority, refuse the table's own stored-row read of a table whose
+    head keys its rows apart from the ClickHouse table (in `PG_GOVERNANCE_TABLES`, not
+    `in_postgres`): its caller passes the head's rows (`governed_write`'s `stored`). Its
+    ClickHouse rows are not the head: a narrowing compared with them could be read as no
+    change, and its restrictive record never written. The unit suite's stand-in for the
+    read refuses by this too (`tests/unit/conftest.py`)."""
+    if pg.enabled() and table in PG_GOVERNANCE_TABLES and not TABLE_KEYS[table].in_postgres:
+        raise RuntimeError(
+            f"{table}'s Postgres head keys its rows apart from its ClickHouse table: "
+            "pass the head's rows as the governed write's stored rows"
+        )
+
+
+async def stored_rows(
+    table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any = None, *, client: Any = None
 ) -> Sequence[Mapping[str, Any]]:
     """The stored rows of the keys `rows` name, read from the table's store at sequential
     consistency, never a cache: a Postgres head on the caller's connection when there is
-    one, else ClickHouse's newest version."""
+    one, else ClickHouse's newest version, through `client` when given. Refused under the
+    Postgres authority for a head keyed apart (`refuse_keyed_apart`)."""
     spec = TABLE_KEYS[table]
+    refuse_keyed_apart(table)
     keys = list(rows_by_key(table, rows))
     if not keys:
         return []
@@ -1427,7 +1544,7 @@ async def _stored(
         where = f"({', '.join(names)}) IN {{keys:Array(Tuple({', '.join(types)}))}}"
         param = [tuple(k) for k in keys]
     with ch.sequential_reads():
-        return await ch.get_client().query_all(
+        return await (client or ch.get_client()).query_all(
             f"SELECT * FROM {table} FINAL WHERE {where}", params={"keys": param}
         )
 
@@ -1464,10 +1581,13 @@ def _storable(value: Any) -> bool:
     return True
 
 
-def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _entries(
+    key: Mapping[str, Any], fields: Mapping[str, Any], rest: Mapping[str, Any]
+) -> list[dict[str, Any]]:
     """One row's change as the entries of its records: whole when it fits one body, else
     each set difference's member list (the only list a field's fragment holds) in pages
-    of entries of their own, each naming the key, after an entry of its other fields."""
+    of entries of their own, each naming the key, after an entry of its other fields. A
+    body holds `rest` beside its entries."""
     fields = {name: _fitted(fragment) for name, fragment in fields.items()}
     whole = {"key": key, "fields": fields}
     lists = [
@@ -1477,14 +1597,14 @@ def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str
         for side, members in fragment.items()
         if side in ("added", "removed")
     ]
-    fits = len(dumps({"rows": [whole]}).encode()) <= BODY_MAX_BYTES
+    fits = len(dumps({**rest, "rows": [whole]}).encode()) <= BODY_MAX_BYTES
     if fits and all(len(members) <= BODY_PAGE_IDS for *_, members in lists):
         return [whole]
     paged_names = {name for name, *_ in lists}
-    rest = {name: f for name, f in fields.items() if name not in paged_names}
-    out = [{"key": key, "fields": rest}] if rest else []
+    unpaged = {name: f for name, f in fields.items() if name not in paged_names}
+    out = [{"key": key, "fields": unpaged}] if unpaged else []
     for name, side, members in lists:
-        shell = {"rows": [{"key": key, "fields": {name: {side: []}}}]}
+        shell = {**rest, "rows": [{"key": key, "fields": {name: {side: []}}}]}
         out += [{"key": key, "fields": {name: {side: page}}} for page in _pages(members, shell)]
     return out
 
@@ -1498,7 +1618,8 @@ def _changes(
 ) -> tuple[list[Change], list[Change]]:
     """The restrictive and the widening records of a write: one per effect and filing
     place, each naming the keys it changed and every changed field of each, paged to fit
-    a record body."""
+    a record body, and the write's id (`WRITE_ID`)."""
+    write = {WRITE_ID: str(uuid.uuid4())}
     by: dict[tuple[Effect, FiledOn, str, str], list[dict[str, Any]]] = {}
     for old, new in pairs:
         found = classify(table, old, new, default=default)
@@ -1511,13 +1632,12 @@ def _changes(
             if fields:
                 filed = found.filed_on[effect]  # type: ignore[index]
                 place = (effect, filed, *record_place(table, row, filed))
-                by.setdefault(place, []).extend(_entries(record_key(table, row), fields))  # type: ignore[arg-type]
+                by.setdefault(place, []).extend(_entries(record_key(table, row), fields, write))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
+    recorded_actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
-        for body in paged("rows", entries):
-            digest = hashlib.sha256(dumps(body).encode()).hexdigest()
-            widening_id = f"{change_id}:{_kind(table)}:widening:{digest}"
+        for body in paged("rows", entries, **write):
             out[effect].append(
                 Change(
                     _kind(table),
@@ -1527,10 +1647,8 @@ def _changes(
                     filed,
                     body,
                     change_id=change_id,
-                    actor=actor,
-                    record_id=str(uuid.uuid5(OUTBOX_NS, widening_id))
-                    if effect == "widening"
-                    else "",
+                    actor=recorded_actor,
+                    config_generation=generation,
                 )
             )
     return out["restrictive"], out["widening"]
@@ -1547,7 +1665,7 @@ async def _held(
     """The stored rows a governed write compares: the caller's, its reader's, else the
     table's own read."""
     if stored is None:
-        return await _stored(table, keyed, pg_conn)
+        return await stored_rows(table, keyed, pg_conn)
     return await stored() if callable(stored) else stored
 
 
@@ -1590,13 +1708,13 @@ async def governed_write[T](
     none to change: one that did not records no widening.
     Each key's stored row is compared with its committed one (`governance_fields.classify`):
     `stored` when the caller holds the rows a sequential read just returned, or the reader
-    `stored` names for a table whose Postgres head keys its rows otherwise, else read from
-    the table's store; and only when a journal store is configured, since nothing else
-    reads them. A restrictive record is written before the write, as quorum writes (a
-    refused one is GovernanceOutboxUnavailable, and nothing changed); a widening one after
-    it returns, or inside `pg_conn`'s transaction under a savepoint. A failed widening
-    record leaves the change in place: the record it misses is a restore's audit event of
-    a widening. The records name the writing principal (`install`).
+    `stored` names for a table whose Postgres head keys its rows apart from its ClickHouse
+    table, else read from the table's store; and only when a journal store is configured,
+    since nothing else reads them. A restrictive record is written before the write, as
+    quorum writes (a refused one is GovernanceOutboxUnavailable, and nothing changed); a
+    widening one after it returns, or inside `pg_conn`'s transaction under a savepoint. A
+    failed widening record leaves the change in place: the record it misses is a restore's
+    audit event of a widening. The records name the writing principal (`install`).
 
     A field the inventory does not classify, or a value its `per_value` rule does not list
     (which records nothing), is counted with the guard's bypasses; under STRICT it raises

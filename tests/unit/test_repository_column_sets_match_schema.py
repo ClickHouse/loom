@@ -38,8 +38,10 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.document_facets", "COLUMNS", "loom.document_facets", frozenset()),
     ("server.insights.store.compliance", "_COLUMNS", "loom.compliance_exports", frozenset()),
     ("server.knowledge.store.link_audits", "COLUMNS", "loom.link_audit_labels", frozenset()),
+    ("server.knowledge.store.link_checks", "COLUMNS", "loom.link_target_checks", frozenset()),
     ("server.identity.store.ontology", "ROW_COLUMNS", "loom.namespace_ontology", frozenset()),
     ("server.memory.store.entity_records", "COLUMNS", "loom.entity_records", frozenset()),
+    ("server.memory.store.entity_pairs", "COLUMNS", "loom.entity_pairs", frozenset()),
     ("server.knowledge.store.document_drafts", "COLUMNS", "loom.document_drafts", frozenset()),
     ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
     ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
@@ -166,6 +168,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "server.code.store.index.rows",
         "CODE_CONTRACT_FACETS_COLS",
         "loom.code_contract_facets",
+        frozenset(),
+    ),
+    (
+        "server.code.store.index.rows",
+        "CODE_REGISTRATIONS_COLS",
+        "loom.code_registrations",
         frozenset(),
     ),
     (

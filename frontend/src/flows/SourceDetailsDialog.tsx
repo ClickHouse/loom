@@ -14,6 +14,7 @@ import {
   letInLabel,
   SIGN_IN_TO_EXCLUDE,
   waitingChannels,
+  type ExtractorListing,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
@@ -63,7 +64,8 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  Every reader of its place sees Overview (its settings, last sync and the documents it
  *  wrote) and Coverage (how much of it Loom has read); the place's administrator also sees
  *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
- *  (the files a required regression suite holds, with the cases of their text) and Jobs.
+ *  (the files a required regression suite holds, with the cases of their text) and Jobs
+ *  (the backfill a profile change started, which it cancels and resumes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
  *  subject that assigned it, a platform administrator). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
@@ -84,10 +86,14 @@ export function SourceDetailsDialog({
   focusChannels = false,
   focusWaiting = false,
   siblings = [],
+  listed,
 }: {
   org: string;
   namespace: string;
   name: string;
+  /** The page's list answer for the source's reference extractors; absent where the page
+   *  holds none, and Content reads it. */
+  listed?: ExtractorListing;
   /** The names of the place's other sources, offered as the source's replacements. */
   siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
@@ -103,7 +109,8 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention, its recording links, its card or a data set's mode. */
+   *  retention, its recording links, its card, a data set's mode, its link profile or its
+   *  backfill. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -375,8 +382,21 @@ export function SourceDetailsDialog({
                   }}
                 />
               )}
-              {section === "content" && <Content org={org} namespace={namespace} detail={detail} />}
-              {section === "jobs" && <Jobs />}
+              {section === "content" && (
+                <Content org={org} namespace={namespace} detail={detail} listed={listed} onChanged={onChanged} />
+              )}
+              {section === "jobs" && (
+                <Jobs
+                  org={org}
+                  namespace={namespace}
+                  name={name}
+                  derivation={detail.derivation}
+                  onChanged={(derivation) => {
+                    setDetail((d) => (d ? { ...d, derivation } : d));
+                    onChanged();
+                  }}
+                />
+              )}
             </DetailSection>
           ))}
         </div>

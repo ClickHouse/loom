@@ -19,7 +19,12 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.insights.api.models_compliance import PACK_PATH, ComplianceExportInput
+from server.insights.api.models_compliance import (
+    PACK_PATH,
+    ComplianceExportInput,
+    CompliancePackBody,
+)
+from server.insights.app import audit_signing
 from server.insights.app import compliance as pack
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
@@ -142,11 +147,17 @@ async def test_the_plan_names_the_stream_route_and_its_body(ready, monkeypatch) 
     assert out.stream.path == PACK_PATH
     assert out.stream.body["until"] == "2026-06-01T12:00:00.000Z"
     assert out.stream.body["sections"] == ["erasures", "audit"]
-    # The body the route takes is a valid input.
-    ComplianceExportInput.model_validate(out.stream.body)
+    # The body is one the route takes.
+    CompliancePackBody.model_validate(out.stream.body)
     # A default plan sends no sections: a replica of an older build streams its own default.
     default = await pack.handle_compliance_export(_input())
     assert "sections" not in default.stream.body and "read_rows" not in default.stream.body
+    # Nor does it hold a key the op did not read: what a client adds to every op's body.
+    added = {"consumer": "loom-ui", "namespace": "team", "unread": 1}
+    sent = ComplianceExportInput.model_validate({**_input().model_dump(mode="json"), **added})
+    stamped = await pack.handle_compliance_export(sent)
+    assert not set(added) & set(stamped.stream.body)
+    CompliancePackBody.model_validate(stamped.stream.body)
 
 
 async def test_an_export_running_refuses_the_plan(ready, monkeypatch) -> None:
@@ -238,6 +249,23 @@ async def test_no_audit_key_refuses_the_plan(ready, monkeypatch) -> None:
     with pytest.raises(BackendUnavailableError) as down:
         await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
     assert down.value.to_detail()["reason"] == "evidence_unavailable"
+    assert down.value.message == pack.KEY_TEXT
+
+
+async def test_a_key_the_journal_history_does_not_list_refuses_the_plan_naming_it(
+    ready, monkeypatch
+) -> None:
+    """With a governance journal store, the key signs only once its history lists it, or
+    is read at all: the refusal names the history, not the key."""
+
+    async def unlisted() -> str:
+        raise audit_signing.KeyNotInHistory("the key history does not list ak-2 yet")
+
+    monkeypatch.setattr(audit_signing, "current_kid", unlisted)
+    with pytest.raises(BackendUnavailableError) as down:
+        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+    assert down.value.to_detail()["reason"] == "evidence_unavailable"
+    assert down.value.message == pack.HISTORY_TEXT
 
 
 async def test_a_fleet_short_of_the_table_refuses_with_a_wait(ready, monkeypatch) -> None:

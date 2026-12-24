@@ -224,7 +224,7 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `.claude/skills/loom-file-issue`                                  | 4              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-code`                | 33             | 0             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-memory`              | 52             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-memory`              | 54             | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-mentor`              | 85             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-runs`                | 4              | 0             | 0      | 0          |
@@ -232,12 +232,12 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `integrations/claude-code-plugin/skills/loom-source-spec`         | 2              | 2             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-status`              | 1              | 0             | 0      | 0          |
 | `server/transport/served_skills/loom-code`                        | 34             | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-memory`                      | 52             | 1             | 0      | 0          |
+| `server/transport/served_skills/loom-memory`                      | 54             | 1             | 0      | 0          |
 | `skills/loom`                                                     | 134            | 0             | 0      | 0          |
 | `skills/loom-code`                                                | 35             | 0             | 0      | 0          |
-| `skills/loom-memory`                                              | 53             | 1             | 0      | 0          |
+| `skills/loom-memory`                                              | 55             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 517            | 6             | 0      | 0          |
+| Total                                                             | 523            | 6             | 0      | 0          |
 
 31 skill texts are measured; 13 of them name no operation and have no row. 12 more folders are copies that answer the same names as a text above and are counted once.
 
@@ -440,7 +440,7 @@ A repeat of a publish that landed writes nothing and skips the rule when `approv
 
 **What the rule does not cover.** It compares accounts, not people: two accounts of one person that the org's directory does not tie as aliases are independent of each other. A draft that only service accounts saved, with no person behind their tokens, is published by one administrator. A save records the token's subject and the principal that made the token, so an administrator never publishes what a token they minted, or a token minted from that one, saved, also after the token is revoked. The contributors are those of the unpublished text: a draft saved over a published revision carries its own savers alone. The approved hash covers which files were read, not what they do: the reviewer reads the text. Rejecting and archiving need `admin` and no person, because neither serves text. Where the rule is `off`, the server cannot tell a person's CLI or SDK call from one an agent sends with that person's own token, as a coding agent's shell can when the person's `loom login` token is on its machine: such a publish is self-published. A save answered over an agent's tool connection, or on a token that is not the person's own, tells its caller to leave the publish to the person; a namespace that must keep agents from publishing their own text sets `independent`. A server without sign-in cannot turn `independent` on, so there an administrator's token publishes its own drafts unless the namespace kept an `independent` rule stored while sign-in was on.
 
-**The audit row** holds `name`, `revision`, `content_sha256`, `decision`, the revision's `author` and `contributors`, the note as `note_sha256` and `note_chars`, and `self_published: true` for a publish by one of the contributors. The note's text stays on the row in `loom.skills`, which an erasure removes.
+**The audit row** holds `name`, `revision`, `content_sha256`, `decision`, the revision's `author` and `contributors`, the note as `note_chars`, its length alone, and `self_published: true` for a publish by one of the contributors. The note's text stays on the row in `loom.skills`, which an erasure removes.
 
 ### Reading team skills
 

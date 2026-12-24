@@ -4,13 +4,14 @@
 import type { MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { parseChTime } from "./chTime";
+import { codeMark } from "./codeState";
 import { eventPhrase, utcDate } from "./eventPhrase";
+import { andList } from "./format";
 import { actorName } from "./grantSubject";
 
 // ===== The Memory inspector =====
 
 export const STILL_TRUE_TITLE = "Mark as still true, signed as you?";
-export const STILL_TRUE_DONE = "Marked still true; the out-of-date label is cleared.";
 /** Still true where sign-in is off and no single user exists (a container stack): a
  *  verify there must name an actor, which only the agent's keep does. */
 export const NO_PERSON_HERE =
@@ -31,16 +32,52 @@ export function outOfDateLines(detail: MemoryDetail): { events: string[]; verifi
   return { events, verifiedBefore };
 }
 
-/** The Still true confirm's message. `writer` is the actor of the memory's current
- *  version and `attester` the actor the attestation records. The second sentence follows
- *  the server's rule for "verified by another person" (a person's attestation whose actor
- *  is not the writer's), so the signer knows the memory will pass that filter. */
-export function stillTrueMessage(writer: string, attester: string): string {
-  const signs = "This signs the memory as checked by you after the event.";
+/** The marks that stand on a memory and that Still true clears. */
+export interface StandingMarks {
+  /** A PR or issue it calls unfinished merged or closed. */
+  event: boolean;
+  /** Its linked code changed, or code that its linked code relies on did. */
+  code: boolean;
+  /** It names something a decision was about that was replaced or set aside since. */
+  replaced: boolean;
+}
+
+export function standingMarks(detail: MemoryDetail): StandingMarks {
+  return {
+    event: outOfDateLines(detail).events.length > 0,
+    code: codeMark(detail) !== null,
+    replaced: (detail.names_replaced ?? []).length > 0,
+  };
+}
+
+/** The Still true confirm's message for a memory with a mark. `writer` is the actor of the
+ *  memory's current version and `attester` the actor the attestation records. The second
+ *  sentence follows the server's rule for "verified by another person" (a person's
+ *  attestation whose actor is not the writer's), so the signer knows the memory will pass
+ *  that filter. */
+export function stillTrueMessage(writer: string, attester: string, marks: StandingMarks): string {
+  const against = [
+    marks.event && "after the event",
+    marks.code && "against the code as it is now",
+    marks.replaced && "after the decision it names something from was replaced or set aside",
+  ].filter((said) => said !== false);
+  const signs = `This signs the memory as checked by you ${andList(against)}.`;
   if (!writer) return `${signs} Because no writer is recorded on it, it will count as verified by another person.`;
   if (writer !== attester)
     return `${signs} Because ${actorName(writer)} wrote it, it will count as verified by another person.`;
   return signs;
+}
+
+/** What Still true cleared, for its done line: "the out-of-date label and the code mark are
+ *  cleared"; "" when no mark stood. */
+export function clearedMarks(marks: StandingMarks): string {
+  const cleared = [
+    marks.event && "the out-of-date label",
+    marks.code && "the code mark",
+    marks.replaced && "the note about a replaced decision",
+  ].filter((said) => said !== false);
+  if (cleared.length === 0) return "";
+  return `${andList(cleared)} ${cleared.length > 1 ? "are" : "is"} cleared`;
 }
 
 // ===== The Memories page's chip =====

@@ -32,10 +32,13 @@ NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
 
 
-def session_pred(column: str) -> str:
-    """One session's rows of a table that keys the session by `column`
-    (`scopes.SESSION_TABLES`)."""
-    return f"{NS_EQ} AND {column} = {{sid:String}}"
+def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
+    """One session's rows of a table that names the session in one of `columns`
+    (`scopes.session_columns`), in the namespace `namespace_column` names
+    (`scopes.SESSION_NAMESPACE_COLUMNS`)."""
+    named = " OR ".join(f"{column} = {{sid:String}}" for column in columns)
+    match = named if len(columns) == 1 else f"({named})"
+    return f"{namespace_column} = {{ns:String}} AND {match}"
 
 
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
@@ -366,6 +369,10 @@ SUGGESTION_PERSON = "(user_id = {uid:String} OR target_user_id = {uid:String})"
 # a team row (a plugin capture names no user) no other column names them.
 SUGGESTION_ACTOR = f"({names_user('decided_by')} OR arrayExists(o -> {names_user('o')}, owners))"
 SUGGESTION_ERASED = f"({SUGGESTION_PERSON} OR {SUGGESTION_ACTOR})"
+# A change request on the user's memory or that they made, under any of their spellings.
+CHANGE_REQUEST_PERSON = f"(user_id = {{uid:String}} OR {names_user('asked_by')})"
+# A decision of the user's on a request about another's memory.
+CHANGE_REQUEST_DECIDED = names_user("decided_by")
 # Every version of the suggestions a step read, by namespace and fingerprint: a mutation
 # takes no subquery.
 SUGGESTION_FPS = "(namespace, fingerprint) IN {pairs:Array(Tuple(String, FixedString(64)))}"
@@ -457,6 +464,13 @@ RECEIPT_READER = (
 # erasure's to delete, so a re-verify of the completed erasure runs the step up to that
 # second.
 RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A run read by the user: as end user, token subject, run family or one of the request's
+# principals, each stamped lower-cased into `subjects` when the row is written, so
+# `user_bloom` serves the step and the census.
+RUN_READ_READER = "hasAny(subjects, {spellings:Array(String)})"
+# What a census counts of them: the reads recorded up to the second the erasure was
+# recorded in, as for `RECEIPT_READER_UP_TO`.
+RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND first_read_at <= {{recorded_at:DateTime}})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.

@@ -170,6 +170,18 @@ def register_bot_cli(sub: Any) -> None:
         "principals it maps to there and how many of the source's copies each list names",
     )
     p_create.add_argument(
+        "--companion-writer",
+        default="",
+        metavar="NAME",
+        help="The bot of the same org that writes what this bot reads: a read-only bot's "
+        "reads are then recorded, so the companion's writes can be labelled from them",
+    )
+    p_create.add_argument(
+        "--declares-derivation",
+        action="store_true",
+        help="The bot declares what each of its writes derives from",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -229,6 +241,8 @@ def _bot_from_args(args: argparse.Namespace) -> tuple[bytes, Machine]:
         redirect_uris=args.redirect_uri,
         reads_as=args.reads_as,
         audience_groups=args.audience_groups,
+        companion_writer=args.companion_writer,
+        declares_derivation=args.declares_derivation,
     )
     return private, bot
 
@@ -275,7 +289,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
 def _create(args: argparse.Namespace) -> int:
     from server.auth import revocation
     from server.auth.grant_claims import NotClaimed
-    from server.core.errors import GrantBusyError
+    from server.core.errors import GrantBusyError, OverloadedError
     from server.identity.app import account_admin
 
     try:
@@ -309,7 +323,7 @@ def _create(args: argparse.Namespace) -> int:
             kept = f"; its key stays in {args.generate_key}" if args.generate_key else ""
             return _fail(f"{e}{kept}: run this again with {again}", 3)  # not a refusal's 2
         # Anything else came before the save: the key is worth nothing.
-        except (ValueError, GrantBusyError, NotClaimed) as e:
+        except (ValueError, GrantBusyError, NotClaimed, OverloadedError) as e:
             _drop(args.generate_key)
             return _fail(str(e))
         except Exception:

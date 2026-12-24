@@ -53,7 +53,10 @@ vi.mock("../../api", async (importOriginal) => {
       created_at: null,
       sensitivity: "",
     })),
-    resolveMemoryDuplicate: vi.fn(async () => ({})),
+    resolveMemoryDuplicate: vi.fn(async (_scope, _group, _id, decision) => ({
+      canonical_tombstoned: decision === "keep_duplicate",
+      duplicate_tombstoned: decision === "keep_canonical",
+    })),
     retireDocumentDuplicate: vi.fn(async () => ({})),
     collapseMemoryDuplicates: vi.fn(async (_id: unknown, dry: boolean) => ({
       mirror_stale: 2,
@@ -107,6 +110,141 @@ afterEach(() => {
 });
 
 describe("DuplicatesPanel", () => {
+  const datedGroup = {
+    bulk_revision: "before",
+    canonical_id: "c",
+    canonical_agent: "bot",
+    canonical_key: "original",
+    canonical_created_at: "2026-01-01",
+    dup_count: 2,
+    duplicates: [
+      { memory_id: "new", memory_key: "latest", agent: "bot", created_at: "2026-01-03" },
+      { memory_id: "old", memory_key: "middle", agent: "bot", created_at: "2026-01-02" },
+    ],
+  };
+  it("focuses the first new copy when showing the final groups removes the button", async () => {
+    const clusters = Array.from({ length: 7 }, (_, i) => ({
+      ...datedGroup,
+      canonical_id: `c-${i}`,
+      dup_count: 1,
+      duplicates: [{ ...datedGroup.duplicates[0], memory_id: `d-${i}`, memory_key: `copy-${i}` }],
+    }));
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: /Show more groups/ }));
+    expect(screen.getByRole("button", { name: "copy-5" })).toHaveFocus();
+  });
+
+  it("deletes only the checked groups in a multi-group preview", async () => {
+    const other = {
+      ...datedGroup,
+      canonical_id: "other",
+      canonical_key: "second",
+      duplicates: datedGroup.duplicates.map((d) => ({ ...d, memory_id: `other-${d.memory_id}` })),
+    };
+    const clusters = [datedGroup, other];
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters }).mockResolvedValueOnce({ clusters });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Include group for second" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
+    await waitFor(() => expect(api.resolveMemoryDuplicate).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.resolveMemoryDuplicate).mock.calls.map(([, group]) => group.canonical_id)).toEqual(["c", "c"]);
+  });
+
+  it("deletes the older copies before replacing a group’s original with its newest memory", async () => {
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [datedGroup] })
+      .mockResolvedValueOnce({ clusters: [{ ...datedGroup, duplicates: [...datedGroup.duplicates].reverse() }] });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
+    expect(await screen.findByText("Keep latest")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
+    await waitFor(() => expect(api.resolveMemoryDuplicate).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.resolveMemoryDuplicate).mock.calls.map(([, , id, decision]) => [id, decision])).toEqual([
+      ["old", "keep_canonical"],
+      ["new", "keep_duplicate"],
+    ]);
+  });
+
+  it("stops before deleting the original when a sibling cannot be removed", async () => {
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [datedGroup] })
+      .mockResolvedValueOnce({ clusters: [{ ...datedGroup, duplicates: [...datedGroup.duplicates].reverse() }] });
+    vi.mocked(api.resolveMemoryDuplicate).mockRejectedValueOnce(new Error("changed"));
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining("1 group left for review"), "error"),
+    );
+    expect(api.resolveMemoryDuplicate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ dup_count: 3 }, { bulk_revision: "edited" }, { bulk_revision: "" }])(
+    "skips a group that changed during review (%o)",
+    async (change) => {
+      vi.mocked(api.listMemoryDuplicates)
+        .mockResolvedValueOnce({ clusters: [datedGroup] })
+        .mockResolvedValueOnce({ clusters: [{ ...datedGroup, ...change }] });
+      render(<DuplicatesPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+      await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(expect.stringContaining("1 group left for review"), "error"),
+      );
+      expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the original by default and excludes tied groups from newest", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [{ ...datedGroup, canonical_created_at: "2026-01-03" }],
+    });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    expect(screen.getByText("Keep original")).toBeVisible();
+    await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
+    expect(screen.getByRole("button", { name: "Delete 0 copies" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
+  it("lets an overdue duplicate read time out even while the tab is open", async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(api, "boundedSignal").mockReturnValue(deadline.signal);
+    try {
+      vi.mocked(api.listMemoryDuplicates).mockImplementationOnce(
+        (_scope, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+          }),
+      );
+      render(<DuplicatesPanel />);
+      await waitFor(() => expect(api.listMemoryDuplicates).toHaveBeenCalled());
+      act(() => deadline.abort());
+      await userEvent.click(await screen.findByRole("button", { name: /Retry/ }));
+      expect(await screen.findByRole("button", { name: "user_city" })).toBeVisible();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("leaves protected and incomplete groups out of bulk review", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [
+        { ...datedGroup, bulk_revision: "" },
+        { ...datedGroup, canonical_id: "other", dup_count: 9 },
+      ],
+    });
+    render(<DuplicatesPanel />);
+    expect(await screen.findAllByText("original")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
+  });
+
   it("settles a memory pair with the canonical named again", async () => {
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Keep both: user_city" }));

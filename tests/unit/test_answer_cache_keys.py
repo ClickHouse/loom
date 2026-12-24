@@ -23,6 +23,7 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
     resolve_read_filters,
 )
+from server.identity.domain.relation_map import IDENTITY
 from server.llm import client as llm_client
 from server.llm.client import LLMResult
 from server.memory import store as memory_repo
@@ -94,7 +95,7 @@ def walks(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     async def marks(org: str, ns: str) -> LastWrite:
         return LastWrite(written=None, started=datetime.now(UTC))
 
-    async def walk(input: FactsTraverseInput, *, follow: Any) -> FactsTraverseOutput:
+    async def walk(input: FactsTraverseInput, *, follow: Any, rmap: Any) -> FactsTraverseOutput:
         made.append(input.seed_entity)
         return FactsTraverseOutput(seed=input.seed_entity, nodes=[])
 
@@ -167,9 +168,11 @@ async def test_a_list_count_key_is_as_long_for_a_long_text_as_for_a_short_one(
 
 
 def test_a_walk_key_is_as_long_for_a_long_seed_as_for_a_short_one() -> None:
-    long = facts._traverse_key(_walk(seed_entity="a" * LONG, relations=["r" * LONG]), follow=None)
+    long = facts._traverse_key(
+        _walk(seed_entity="a" * LONG, relations=["r" * LONG]), follow=None, rmap=IDENTITY
+    )
     short = facts._traverse_key(
-        _walk(seed_entity="a" * SHORT, relations=["r" * SHORT]), follow=None
+        _walk(seed_entity="a" * SHORT, relations=["r" * SHORT]), follow=None, rmap=IDENTITY
     )
     assert long != short and len(repr(long)) == len(repr(short))
 
@@ -287,11 +290,13 @@ _WALK_CHANGES: list[dict[str, Any]] = [
 async def test_two_walks_that_differ_in_one_member_keep_separate_entries(
     walks: list[str],
 ) -> None:
-    await facts._remembered_walk(_walk(), follow=None)
-    await facts._remembered_walk(_walk(seed_entity="  Alice "), follow=None)  # the key folds it
+    await facts._remembered_walk(_walk(), follow=None, rmap=IDENTITY)
+    await facts._remembered_walk(
+        _walk(seed_entity="  Alice "), follow=None, rmap=IDENTITY
+    )  # the key folds it
     assert len(facts._walks) == 1 and walks == ["alice"]
     for n, change in enumerate(_WALK_CHANGES, 2):
-        await facts._remembered_walk(_walk(**change), follow=None)
+        await facts._remembered_walk(_walk(**change), follow=None, rmap=IDENTITY)
         assert len(facts._walks) == n, change
     assert len(walks) == 1 + len(_WALK_CHANGES)
 
@@ -302,11 +307,13 @@ async def test_a_walk_from_a_seed_that_is_no_entity_is_not_remembered(walks: lis
     seed that is an entity is walked once and remembered."""
     no_entity = "a" * (MAX_ENTITY_CHARS + 1)
     for _ in range(2):
-        walked = await facts._remembered_walk(_walk(seed_entity=no_entity), follow=None)
+        walked = await facts._remembered_walk(
+            _walk(seed_entity=no_entity), follow=None, rmap=IDENTITY
+        )
         assert walked.seed == no_entity
     assert len(facts._walks) == 0 and walks == [no_entity] * 2
     for _ in range(2):
-        assert (await facts._remembered_walk(_walk(), follow=None)).seed == "alice"
+        assert (await facts._remembered_walk(_walk(), follow=None, rmap=IDENTITY)).seed == "alice"
     assert len(facts._walks) == 1 and walks == [no_entity] * 2 + ["alice"]
 
 
@@ -330,7 +337,7 @@ async def test_a_key_names_its_org_and_namespace_as_text(
     org, namespace, digest, version, day = count_key
     assert (org, namespace, version) == ("acme", "team", "4200")
     assert len(digest) == 32 and date.fromisoformat(day)
-    walk_key = facts._traverse_key(_walk(), follow=None)
+    walk_key = facts._traverse_key(_walk(), follow=None, rmap=IDENTITY)
     assert walk_key[:2] == ("acme", "team")
     # the triples are kept per org: the org leads the key
     await search_llm.extract_query_triples_llm("where did alice visit")
@@ -341,4 +348,4 @@ async def test_a_key_names_its_org_and_namespace_as_text(
     await _counted(_list(**(_LIST_BASE | {"namespace": "other"})))
     assert len(query._list_counts_cache) == 3
     others: tuple[dict[str, Any], ...] = ({}, {"org": "beta"}, {"namespace": "other"})
-    assert len({facts._traverse_key(_walk(**kw), follow=None) for kw in others}) == 3
+    assert len({facts._traverse_key(_walk(**kw), follow=None, rmap=IDENTITY) for kw in others}) == 3

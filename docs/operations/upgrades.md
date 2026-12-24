@@ -110,7 +110,8 @@ checkout.
 
 Loom runs on ClickHouse 26.8.66.20 or later: the 26.8 line from that patch, and any later
 line from its first patch ([ClickHouse requirements](./deployment.md#clickhouse-requirements)).
-Upgrade ClickHouse on every replica first, then roll Loom. While any replica is below the
+Upgrade ClickHouse on every replica first ([upgrading ClickHouse](#upgrading-clickhouse)),
+then roll Loom. While any replica is below the
 floor, a server refuses to start and `loom migrate` and `loom ch-setup` refuse to run, each
 naming the version and the floor; the build already running keeps serving meanwhile.
 `loom doctor` compares the oldest replica's version with the floor on its
@@ -715,6 +716,60 @@ token when the endpoint reads it only from the path. Add an endpoint live
 older one does not adopt the override and refuses the name
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
 
+## Credentials in a repository remote
+
+An entry of `LOOM_CODE_REPOS_JSON` whose `git_remote` holds a user name under
+`https://`, or a password under `https://` or `ssh://`, is not read. Neither is the
+scalar entry when `LOOM_CODE_GIT_REMOTE` holds one, nor an entry that inherits it. The
+server logs the reason once, naming the entry and never the URL, and counts the entry in
+`loom.code.repos_config_errors`. The scalar entry does not stand in for an entry of the
+array skipped this way, and a `loom code` command that reads the entry, run for its
+namespace, passed or the default, exits with the reason. On a cell the org of a skipped
+entry stays among the cell's configured orgs, so the upgraded replicas match the cell's
+row with no `loom cell update --config`. In the rollout that deploys this release:
+
+1. Take the user info out of the URL. A URL copied from a forge's clone dialog can hold
+   a user name alone, as `https://<user>@bitbucket.org/<workspace>/<repo>.git`: it is
+   refused as well, since under `https://` a user name cannot be told from a token.
+2. Put an HTTPS token in the entry's `github_token`, or in `LOOM_CODE_GITHUB_TOKEN` for
+   the scalar entry: git receives it as a header, under the user name `x-access-token`
+   for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2` for any other
+   host. A credential the host accepts only under a user name of its own has no place
+   there: issue a token the host accepts under the user name Loom sends, or use an SSH
+   remote, which authenticates with a key.
+3. Replace the token. The URL was stored in the entry's index state, returned to the
+   viewers of its namespace by `code.index_status` and `code.repos`, written to the
+   server log and kept in the `config` file of each mirror cloned from it. Where a
+   maintainer set the entry's access or retired it, the entry's row of `loom.code_repos`
+   holds the URL too, and `loom instance export` lists the remote of a row that sets the
+   entry's access in its bundle.
+
+An older replica keeps reading the entry, the credential in the URL included, until it
+is replaced. While an entry is not read its index stays stored and no mirror is swept,
+and the entry is served again once its URL holds no credential. A stored remote is
+returned, and printed by `loom code stats`, without the user info of its URL, whichever
+build stored it
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 731).
+
+## The entry a `loom code` command runs
+
+A `loom code` command that reads an entry, as `init`, `backfill`, `scip-full` and
+`backfill-prs` do, runs the entry of the org and namespace it addresses, passed or the
+defaults `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and exits with an error when no
+configured entry holds them. The exit gives the reason the configuration holds no such
+entry, or the flags of the entries the command can mean. An older build ran the first
+configured entry, where it was the org's, for a default namespace the org had no entry
+for, and its `init`, `backfill` and `scip-full` wrote that repository's index under the
+default namespace.
+
+Where `LOOM_CODE_NAMESPACE` names a namespace the org has no entry for, a script that
+runs such a command with no `--namespace` exits with that error after the upgrade: pass
+`--namespace` with the entry's namespace. `loom code stats` with no `--namespace`
+prints the state keys and the live row count of each table under the default namespace;
+rows there are the first entry's repository where an older command wrote them. An
+erasure of that namespace removes them with everything else stored under it
+([erase an index](code-index-operations.md#rollout-and-shutdown)).
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,
@@ -845,8 +900,9 @@ is already `public` signs in to nothing: a password sign-in answers 403
 `AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
 page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
 tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
-revocable by name (`loom revoke-token --subject public`, `POST /v1/admin/revoke_subject`),
-which ends the tokens a replica of the previous release still serves. A new grant to its
+revocable by name in each org (`loom revoke-token --subject public --org <org>`,
+`POST /v1/admin/revoke_subject`), which ends the tokens a replica of the previous release
+still serves. A new grant to its
 verified email is refused, since it would be written under the handle, and so is that
 person's `namespace.join` where it would write over a row the handle holds; the grants it
 holds keep serving its email, read through the directory as before. An instance import and
@@ -1012,6 +1068,71 @@ equal generation another value applies only what both values allow, and the
 `code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
 older configuration during the rollout writes nothing over a newer one.
 
+## The document vector copy back-fill
+
+This release copies every document vector stored before the coded copy existed into
+`loom.chunk_ivf`, once every server of every deployment runs it. The
+`knowledge_vector_index` worker runs the back-fill after its index and cluster builds,
+inside the same pass budget:
+
+- The namespaces searched most over the last week go first, then the largest; the
+  order is read once a day.
+- Each namespace's copy takes a build slot (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
+  `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`) from its start until it is ready, and
+  the index and cluster builds count it among theirs; the others wait `queued`.
+- A batch copies at most 1,000 documents' rows inside ClickHouse, at the `background`
+  traffic class of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`, as do the back-fill's reads. A
+  namespace with centroids reads batches of at most 4,096 rows into the process, fewer
+  for vectors wider than 1,024 dimensions (1,365 at 3,072), gives each row its cluster
+  and inserts it.
+- A namespace whose method row says `hnsw`, with at least
+  `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains its centroids first, so
+  each of its vectors is written once.
+
+The copy holds each vector at full precision with its Quantized codes, about 2 bytes per
+dimension a row before compression (6 KiB a row at 3,072 dimensions), so plan for about
+as many bytes as the chunks' own vector column. Until a namespace's copy is ready its
+searches read `loom.chunks`; once it is, a search that ranks it by brute force
+reads its vectors from the copy and only the hits' rows from `loom.chunks`, for as many
+namespaces as hold no more rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`.
+
+Watch the back-fill with `loom doctor`'s `vector_copy` line, `N of M namespaces ready
+(backfilling x, queued y)`, which warns until every copy is ready, with the gauge
+`loom.vector_index.copy_namespaces{state}`, or per namespace with
+`loom knowledge vector-search status --namespace <ns>` (its `Vector copy:` line) and the
+dashboard's namespace settings, which print the same progress figure. A ready copy is
+checked hourly for a chunk row written since without its copy row; one found reads
+`backfilling` again with `reason` `copy_rows_missing` and fills what is missing. With
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0 the copies still fill, and no centroids are
+trained.
+
+## Run reads
+
+Migration 373 creates `loom.run_reads`, a run's record of the namespaces it read
+([run reads](../features/runs.md#run-reads-and-parent-runs)), and adds the
+`companion_writer` and `declares_derivation` bot columns; Postgres migration 155 adds their
+Postgres twins. Nothing is recorded, and no read is refused, until every live replica runs
+migration 373: an older replica's erasure has no step for the table. From then on, a bot
+that can write is served only reads whose record was stored. Should an older build serve
+again, every content call of such a bot, a write such as `memory.set` included, and its
+`run.begin` answer 503 `OVERLOADED`, reason `rollout_incomplete`, before they run, until
+the rollout finishes, and a person's calls are served with nothing recorded and no run
+marked incomplete, as the older build serves them. `bots.create` refuses `companion_writer` and
+`declares_derivation` the same way until every replica runs the migration. An older build
+names `run.begin`'s `parent_run` in `ignored_args`. Under ClickHouse, a bot row an older
+build saves again loses both flags, which reads as no companion and no declared
+derivation: set them again once the upgrade is done. Under the Postgres authority its save
+keeps them, unless it moves the bot to another org. Both flags travel in the bot's tokens,
+which an older build cannot read: after a rollback, it refuses each token this release
+minted for a bot with either flag, 503 `AUTH_UNAVAILABLE` with reason `bot_flags_pending`,
+until the token expires, and the tokens it mints itself carry neither flag.
+
+On two ClickHouse replicas the record's quorum insert needs both, so one replica down
+refuses the reads of every bot that can write, and every `run.begin` whose run is
+recorded, a person's too, since its begin row is that insert; `loom doctor` and
+`/v1/health` say so (`run_reads_durability`). Configure the Postgres authority, or add a
+third replica.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -1132,6 +1253,57 @@ create-if-absent write (`If-None-Match: *`), cannot hold the journal. Under the 
 authority, set `governance_journal_store: postgres` to keep it in Postgres. With ClickHouse
 alone there is no other store for it: the alert keeps firing, and the outbox keeps every
 row, until the originals move to a bucket that can hold it.
+
+## Memory search text in any script
+
+From this release a memory's search document holds each non-ASCII character of its value
+as itself: its excerpt, the text its vector embeds, the excerpt columns' text indexes and
+the term frequencies read a Chinese, Thai or Cyrillic word as written. A document an
+earlier release wrote holds each such character as its JSON escape (`\u4ed6` for `他`):
+its vector embeds the escapes and its terms are words like `u4ed6`, so a search in that
+script misses it. No migration rewrites a row, and the stored value, its version and its
+`content_sha256` stay as they are. A replica of an earlier release that still serves
+writes cuts escaped documents
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 732), so once every
+replica runs this release, for each namespace that holds such values:
+
+1. Re-embed the documents that hold an escape, passing each answer's `next_cursor` back
+   as `cursor` until it comes back null:
+
+   ```bash
+   loom call memory.reindex --org <org> --namespace <ns> [cursor=<next_cursor>]
+   ```
+
+   Without `force` the walk reads the memories with no vector of the configured model,
+   then the namespace's memories and shared copies whose vector embeds such an escape.
+   It writes search documents, never a memory version
+   ([maintenance](./maintenance.md)).
+
+2. Count the namespace's memory terms again: the term frequencies and the spelling counts
+   keep the terms of the documents the reindex replaced.
+
+   ```bash
+   loom lexical-stats-rebuild --org <org> --namespace <ns> --no-knowledge --no-sessions
+   ```
+
+A profile section's vector is embedded again by the first read that finds it, with no
+step, and a memory restored with an escaped document gets a stub that the embedding worker
+fills.
+
+On a paid embedder the reindex costs one embedding of each document it reads: its excerpt,
+at most 1,200 characters, and a memory's key words. 100,000 such documents of 1,500
+tokens each are 150 million tokens, which a provider that bills 0.02 USD per million
+tokens charges 3 USD for. This query counts, per namespace, an upper bound of the
+documents the reindex reads for this change (every excerpt that holds a `\u`):
+
+```sql
+SELECT namespace, count() AS escaped
+FROM loom.memory_embeddings FINAL
+WHERE org = '<org>' AND tombstoned_at IS NULL
+  AND embedding_dim > 0 AND position(content_excerpt, '\\u') > 0
+GROUP BY namespace
+ORDER BY escaped DESC
+```
 
 ## Upgrade procedure
 
@@ -1688,6 +1860,142 @@ While a migration applies, the old build keeps serving: every migration is addit
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
 
+### Upgrading ClickHouse
+
+ClickHouse upgrades go forward only. For 24 hours after the last replica runs a new
+release, a binary downgrade loses nothing while the settings profile Loom's user reads pins
+`compatibility` to the older release line; after that, a downgrade is a restore of the
+native backups ([rollback](#rollback)). On a self-hosted ClickHouse, Loom checks an upgrade
+before it starts and keeps that window:
+
+1. On staging, run `loom upgrade soak-record --record soak.json` every hour against
+   staging's own ClickHouse. Each run appends every replica's release and uptime to the
+   file, naming each replica by a hash of its host name, and prints how long the release
+   all of them run has soaked. The file is yours: Loom keeps no copy of it, and the command
+   refuses a file another deployment wrote. It names the deployment by the id its
+   ClickHouse records at the first boot, which a restore of the governance backup brings
+   along: a staging seeded from production's backups records production's id, and the
+   check below refuses its record as production's own. Boot staging from an empty
+   ClickHouse, so it records an id of its own. A CronJob does it on Kubernetes. The chart
+   sets the ClickHouse address, login and cluster from its values, not in its Secret, so
+   the job sets them as staging's pods do; without `LOOM_CH_CLUSTER` it reads the replica
+   it connects to alone. Under the Postgres memory authority (`postgres.host` set) the
+   command refuses a configuration whose authority differs from the one ClickHouse
+   records, so the job also sets the authority, the DSN, the password and the CA mount
+   as the chart sets them on its pods; under the ClickHouse authority, leave out the
+   lines marked for Postgres:
+
+   ```yaml
+   apiVersion: batch/v1
+   kind: CronJob
+   metadata:
+     name: loom-soak-record
+   spec:
+     schedule: "0 * * * *"
+     concurrencyPolicy: Forbid
+     jobTemplate:
+       spec:
+         backoffLimit: 0
+         template:
+           spec:
+             restartPolicy: Never
+             containers:
+               - name: soak-record
+                 image: <staging's Loom image>
+                 command: [loom, upgrade, soak-record, --record, /soak/soak.json]
+                 env:
+                   - name: LOOM_INSTANCE_LABEL
+                     value: cron:soak-record
+                   - name: LOOM_CH_HOST
+                     value: <clickhouse.host>
+                   - name: LOOM_CH_PORT
+                     value: "<clickhouse.port>"
+                   - name: LOOM_CH_SECURE
+                     value: "<clickhouse.secure>"
+                   - name: LOOM_CH_USER
+                     value: <clickhouse.user>
+                   - name: LOOM_CH_CLUSTER
+                     value: <clickhouse.cluster>
+                   # Postgres: the next three variables.
+                   - name: LOOM_STORAGE_AUTHORITY
+                     value: postgres
+                   - name: LOOM_PG_DSN
+                     value: postgres://<postgres.user>@<postgres.host>:<postgres.port>/<postgres.database>?sslmode=verify-full&sslrootcert=/etc/loom/pg-ca/<postgres.caSecret.key>
+                   - name: PGPASSWORD
+                     valueFrom:
+                       secretKeyRef:
+                         name: <postgres.passwordSecret.name>
+                         key: <postgres.passwordSecret.key>
+                 envFrom:
+                   - secretRef:
+                       name: <staging's secret>
+                 volumeMounts:
+                   - name: soak
+                     mountPath: /soak
+                   # Postgres: the CA the DSN names.
+                   - name: pg-ca
+                     mountPath: /etc/loom/pg-ca
+                     readOnly: true
+             volumes:
+               - name: soak
+                 persistentVolumeClaim:
+                   claimName: loom-soak-record
+               # Postgres
+               - name: pg-ca
+                 secret:
+                   secretName: <postgres.caSecret.name>
+                   items:
+                     - key: <postgres.caSecret.key>
+                       path: <postgres.caSecret.key>
+   ```
+
+2. On production, before the upgrade, with a copy of the soak record:
+
+   ```bash
+   loom upgrade check --target <release> --soak-record soak.json
+   ```
+
+   `<release>` is the four numbers `version()` prints, as `soak-record` prints them. It
+   prints `soak period: 7 days` (`--soak-days N` sets another), then one `ok` or `FAILED`
+   line for each check, and exits 0 when every line is ok, 1 when one failed and 2 for a bad
+   argument or a record it cannot read:
+   - the target is at or above [the ClickHouse floor](#the-clickhouse-floor);
+   - no replica runs a newer release than the target: a downgrade is a restore. When every
+     replica already runs the target it answers `already running` and exits 0;
+   - every table group has a completed backup no more than 24 hours old, all at the one
+     migration head a restore takes ([native backups](./backup-and-recovery.md#native-backups)).
+     A failed or missing backup does not count; run `loom backup run --group <group>` for
+     each group it names;
+   - the soak record is another deployment's, and shows the target on every staging replica
+     for at least the soak period, from the start of the last replica to start, with no two
+     observations more than 25 hours apart.
+
+   On success it prints the `compatibility` value to pin: the line of the oldest release
+   the replicas run, such as `26.8`, and that release, which `loom upgrade window --from`
+   takes.
+
+3. Set `compatibility` to that line in the settings profile of the user Loom connects as,
+   or in a profile it inherits, on every replica, before the first one restarts on the new
+   release. Set it in a profile, not per query: `loom upgrade window` reads each replica's
+   stored profiles.
+4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
+   fails for each replica whose profile lacks the pin. Parts written during the roll stay
+   readable by both releases.
+5. Keep the pin for 24 hours after the last replica restarted:
+   `loom upgrade window --from <release rolled from>` answers
+   `keep compatibility = '<line>' until <time>`, and fails if the pin was lifted, or raised
+   past the line rolled from, inside the window, after which a rollback is a restore. Once
+   it answers `lift compatibility now`, remove the setting from the profile. A replica
+   restarted on the same release only moves the end of the window later. Without `--from`,
+   a pin at the running line is not taken for a kept one: it keeps a downgrade within that
+   line, as after a patch upgrade, and none to an older line, so the command says so
+   rather than calling a downgrade safe. It exits 0 when the pin is as it should be, 1 when
+   it is missing or was lifted early, and 2 for a bad argument.
+
+On a managed ClickHouse service the provider sets the release, and none of these commands
+applies. Where the provider offers an earlier release channel, put staging on it, so staging
+meets each release before production does.
+
 ## The full stop from 1.4
 
 Upgrading from 1.4 to the first release after it stops every process of the old build before
@@ -1943,22 +2251,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    change with a later upgrade, once the new build serves ([the root
    secret](./deployment.md#identity-and-authentication)).
 
-   Under the Postgres authority, an administrator creates the `pg_repack` extension in the
-   database before the first process starts ([requirements](./postgres.md#requirements)):
-   the first boot seals every stored memory row, knowledge document row and replay answer
-   under its content key and rewrites the six tables that hold them before it serves, which
-   lengthens that boot by the time a `VACUUM FULL` of them takes
-   ([content keys](../architecture/storage-authority.md#content-keys)). Raise the startup
-   probe's budget (`probes.startup.failureThreshold`) to cover it where that may pass 15
-   minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite over.
-   The volume needs room for it: the seal writes each row again beside the old row it leaves
-   dead, at about the same size (the sealed fields are compressed before they are
+   Under the Postgres authority, the first boot seals every stored memory row, knowledge
+   document row and replay answer under its content key and rewrites the six tables that
+   hold them before it serves, which lengthens that boot by the time a `VACUUM FULL` of them
+   takes ([content keys](../architecture/storage-authority.md#content-keys)). Raise the
+   startup probe's budget (`probes.startup.failureThreshold`) to cover it where that may
+   pass 15 minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite
+   over. The volume needs room for it: the seal writes each row again beside the old row it
+   leaves dead, at about the same size (the sealed fields are compressed before they are
    encrypted), and `VACUUM FULL` then writes each of `loom.memory_current`,
    `loom.memory_journal`, `loom.shared_current`, `loom.knowledge_heads`,
    `loom.knowledge_deliveries` and `loom.idempotency` anew, with its indexes, before it
    drops its old files. Plan free space of a little over twice the largest of the six tables
    with its indexes, plus the size of the other five; a volume that runs out fails the boot
-   mid-`VACUUM FULL`. Before `VACUUM FULL` the boot waits, with no time limit, for every
+   mid-`VACUUM FULL`. Migration 154, which runs before the seal, copies every content key,
+   wrapped, into a new `loom.content_keys` whose pages it fills to half, then drops the old
+   table: add room for the new table at about twice the old one's size, and the copy's time
+   to the startup budget. Before `VACUUM FULL` the boot waits, with no time limit, for every
    session of the database and every standby whose snapshot is older than its seal, every
    replication slot whose xmin is older, and every transaction of any database, prepared
    ones included, that holds an older xid, and logs each holder every 30 s: end the
@@ -2350,14 +2659,86 @@ check. That writer claims only its own namespace and could register the same bra
 twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 
 Before rolling back to a build without the coded copy of document vectors, stop every
-process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure the older
-build runs does not reach the copy's rows
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 694).
+process of the newer build, empty the copy and delete the state rows that describe it:
+each namespace's `copy/documents` row, which a search reads the copy by once it says
+`ready`, its `generation` row, which names clusters of the copy's rows, and its
+`maintenance` and `recentre` rows, which name them too. An erasure
+the older build runs does not reach the copy's rows, and a `ready` row kept over the
+emptied copy would have the newer build, once upgraded to again, read the namespace from
+a copy that lacks its rows
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 694):
+
+```sql
+TRUNCATE TABLE loom.chunk_ivf;
+DELETE FROM loom.chunk_vector_state
+WHERE slot IN ('copy/documents', 'generation', 'maintenance', 'recentre');
+```
+
+Under the Postgres authority the document index's state is in Postgres: run the `DELETE`
+there. The newer build then copies every namespace again and trains its clusters again.
 
 Before rolling back to a build without the copy's clusters, stop every process of the
 newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older build
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
+
+Before rolling back to a build whose index builds drop a graph only for a `method` row
+that says `brute_force`, wait until the first query below answers no row. Each namespace
+it lists was set to a scan or cleared to its class default, and only the newer build
+drops its graph. One still listed after the rollback keeps its graph, and an erasure the
+older build runs waits for a drop that never comes: write `brute_force` over its
+`method` row with the second statement
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). That turns a
+cleared override (`method` `default`) into a `brute_force` override, which stays after
+the roll forward: note those namespaces from the first query, and once the newer build
+serves again clear each with
+`loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
+for a row of `loom.memory_vector_state`).
+
+Run the ClickHouse statements on `loom.memory_vector_state`, which is in ClickHouse
+under either authority, and on `loom.chunk_vector_state`:
+
+```sql
+SELECT org, namespace, anyIf(value, slot = 'method') AS method
+FROM loom.chunk_vector_state FINAL
+WHERE slot IN ('method', 'build')
+GROUP BY org, namespace
+HAVING method IN ('exact', 'codes_first', 'default')
+   AND anyIf(value, slot = 'build') != 'off';
+
+INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'brute_force', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.chunk_vector_state FINAL
+WHERE slot IN ('method', 'build')
+GROUP BY org, namespace
+HAVING anyIf(value, slot = 'method') IN ('exact', 'codes_first', 'default')
+   AND anyIf(value, slot = 'build') != 'off';
+```
+
+Under the Postgres authority the document index's state is in Postgres, one row per
+slot updated in place: run these there in place of the ClickHouse statements on
+`loom.chunk_vector_state`:
+
+```sql
+SELECT m.org, m.namespace, m.value AS method
+FROM loom.chunk_vector_state m
+LEFT JOIN loom.chunk_vector_state b
+  ON b.org = m.org AND b.namespace = m.namespace AND b.slot = 'build'
+WHERE m.slot = 'method' AND m.value IN ('exact', 'codes_first', 'default')
+  AND coalesce(b.value, '') <> 'off';
+
+UPDATE loom.chunk_vector_state m
+SET value = 'brute_force', detail = '{}', actor = 'operator',
+    written_at = greatest(date_trunc('milliseconds', clock_timestamp()),
+                          m.written_at + interval '1 millisecond')
+WHERE m.slot = 'method' AND m.value IN ('exact', 'codes_first', 'default')
+  AND NOT EXISTS (
+    SELECT 1 FROM loom.chunk_vector_state b
+    WHERE b.org = m.org AND b.namespace = m.namespace AND b.slot = 'build'
+      AND b.value = 'off'
+  );
+```
 
 Before rolling back to a build whose Python tier indexes every delta over the whole
 tree, stop every process of the newer build and delete from each Python tier checkout a
@@ -2365,6 +2746,15 @@ tree, stop every process of the newer build and delete from each Python tier che
 `// written by run_python_delta.sh for one window and removed when the pass ends`: a
 pass killed by its timeout leaves one, and the older build reads it and indexes only
 that pass's window ([rolling upgrades](../architecture/rolling-upgrades.md), rule 715).
+
+A ClickHouse release rolls back by binary only inside its compatibility window: until 24
+hours after the last replica ran it, while the profile Loom's user reads pins
+`compatibility` to the older line (`loom upgrade window` says which). Restart each replica
+on the older release, and keep the pin until every replica runs it. Past the
+window, or after the pin was lifted, parts may use what the older release cannot read: a
+rollback is a restore of the native backups into a ClickHouse on the older release
+([restoring native backups](./backup-and-recovery.md#restoring-native-backups)), which
+`loom upgrade check` made sure exist from the day before the upgrade.
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
@@ -2470,9 +2860,10 @@ An erasure the previous build completes once entity types exist leaves the type 
 its scope, which hold entity names from the erased memories; once the newer build serves
 again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
 (rule 206).
-The knowledge gaps, read receipts, knowledge reports and corrections steps below delete
-a table's rows twice: before the rollback, and again once every process of the newer
-build has exited and the send bound has passed since the last one exited. Removing a
+The knowledge gaps, read receipts, knowledge reports, corrections and link target
+checks steps below delete a table's rows twice: before the rollback, and again once
+every process of the newer build has exited and the send bound has passed since the last
+one exited. Removing a
 replica from the load balancer alone does not stop its background workers, and a
 process leaves the list of live replicas before its shutdown drains send their last
 rows, so record when the last newer process exits. The send bound is 15 s plus the
@@ -2526,6 +2917,18 @@ Before rolling back to a build without corrections, do the same for `loom.correc
 ([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). The deletes
 are permanent: once the newer build serves again, every org's reports and corrections
 are gone, open reports and plans awaiting review included.
+Before rolling back to a build without link target checks (one before
+`381_link_target_checks.sql`), run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.link_target_checks SETTINGS max_table_size_to_drop = 0`,
+then run it again once every process of the newer build has exited, the send bound (80 s
+by default) has passed since the last one exited and the check above finds no insert into
+the table, for the rows written in between: that build's erasure has no step for the
+table, so an erasure it completes leaves the erased user's or namespace's check rows,
+which hold the links' target addresses, and reports no residue. With the second
+truncate, delete the check worker's cursors
+(`DELETE FROM <LOOM_CH_DATABASE>.code_index_state WHERE org = '' AND namespace = 'link_target_check'`),
+so that the newer build checks every namespace's links again once it serves
+([links](../architecture/links.md#target-checks), rule 751).
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it
@@ -2559,6 +2962,47 @@ label: an older build rewrites such rows without the columns and serves the name
 ([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
+While any row carries a `reach_removed` entry, do not roll back past the build whose every
+read that serves rows of a labelled table (conversations, records, session briefs, skills,
+reports, working memory, past-time reads, the change feed, the snapshot and evidence exports
+among them) takes its namespace condition from `label_scope`: an older build reads some of
+those tables with the plain namespace filter and serves a row whose removal lapsed to a
+reader who does not hold the removed namespace
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
+This release writes no removal; each statement answers 0 while no row of its table carries
+one:
+
+```sql
+SELECT count() FROM loom.documents WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_versions WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_records WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_record_versions WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_record_fields WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.conversations WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.conversation_embeddings WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.session_briefs WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.session_brief_revisions WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.skills WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.knowledge_reports WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.working_memory WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.chunks WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.chunk_ivf WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_embeddings WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_chunks WHERE notEmpty(reach_removed);
+```
+
+Under the Postgres memory authority, check the Postgres heads as well; each statement
+answers 0 while no head carries one:
+
+```sql
+SELECT count(*) FROM loom.memory_current
+WHERE coalesce(jsonb_array_length(row->'reach_removed'), 0) > 0;
+SELECT count(*) FROM loom.knowledge_heads
+WHERE coalesce(jsonb_array_length(row->'reach_removed'), 0) > 0;
+SELECT count(*) FROM loom.working_memory WHERE cardinality(reach_removed) > 0;
+```
+
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

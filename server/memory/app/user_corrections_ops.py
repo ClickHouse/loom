@@ -17,6 +17,7 @@ from typing import Any, Literal, NamedTuple
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import LoomServerError, wire_code
@@ -52,7 +53,7 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.store import reads
 from server.memory.store import user_corrections as store
 from server.memory.store.rows import MemoryRow, version_time
-from server.observability import audit, degradations
+from server.observability import degradations
 from server.operations.base import Role
 from server.tasks.app.run import run_goals
 
@@ -305,12 +306,13 @@ async def handle_user_corrections_undecline(
 
 def undecline_audit_subject(input: UserCorrectionsUndeclineInput, response: Any) -> dict[str, Any]:
     """What an undecline's audit row records: an offer id as sent, and a subject, model
-    output from the user's session text, only as its digest, because `loom.audit_log`
-    outlives an erasure of the events."""
+    output from the user's session text, only as its length, because `loom.audit_log`
+    outlives an erasure of the events and any viewer of the namespace tests a guess of a
+    text this short against its hash."""
     named = (
         {"offer_id": input.subject}
         if re.fullmatch(OFFER_ID_PATTERN, input.subject)
-        else {"subject": audit.digest(input.subject)}
+        else {"subject": {"chars": len(input.subject)}}
     )
     return {**named, "undeclined": response.get("undeclined", 0)}
 
@@ -531,7 +533,9 @@ async def _write_team(
     dates = ", ".join(s.at.isoformat() for s in offer.sessions)
     value = f"{offer.instruction} (the user corrected this in {offer.n} sessions: {dates})"
     async with pg_validation.published_reads(input.org, [input.namespace]):
-        rows = await reads.rows_at_keys(input.org, input.namespace, [key])
+        rows = await reads.rows_at_keys(
+            input.org, input.namespace, [key], label=label_scope.every_row(input.namespace)
+        )
     held = [r for r in rows if r["tombstoned_at"] is None]
     if any(r["content_sha256"] != served_content_sha256(value) for r in held) or (
         held and held[0]["status"] not in _RETRIED

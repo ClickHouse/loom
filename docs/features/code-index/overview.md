@@ -196,6 +196,31 @@ holds `.java`, `.kt` or `.kts` files then re-reads those files too ("After upgra
 below). Adding a language:
 [adding language support](../../development/adding-language-support.md).
 
+Of the programming languages, only Python and TypeScript / JavaScript have `reads` edges to
+a constant, and not for every read:
+
+- In Python a module's constant has one only where a function reads an attribute through
+  it, in a file that imports it by name: `settings.max_rows` after
+  `from config import settings`. Read by its bare name, through its module (`limits.MAX`),
+  by a method call (`LIMITS.get(key)`) or in the file that defines it, it has none. Neither
+  has a class constant read through its class (`Color.RED`).
+- In TypeScript and JavaScript a constant has one where its name is passed, returned,
+  assigned or put in an object or array, and where it is read through its module
+  (`limits.MAX`). Many other reads of its bare name have none, such as one inside an
+  operation (`n > MAX`) or a template string, by an index (`LIMITS[key]`), in a loop
+  header (`for (const r of RULES)`), as the result of an arrow function (`() => MAX`) or
+  before a method call (`RULES.map(...)`). A read of one key (`LIMITS.max`) has an edge to
+  that key where the key's value is written as a string, a number or a boolean, and none
+  where it is an expression (`60 * 1000`), an object or an array. A constant that no
+  `export` of its file names, such as `const MAX = 10` used in its own file or listed in
+  `module.exports`, has no edge at all, and neither have its keys, unless its value is an
+  object, an array, a call, a `new` or a template string written over several lines.
+
+In C, C++, Go, Rust, Java, Kotlin, Scala, C#, Ruby, PHP, Swift, Lua and shell no read of a
+constant has one. A memory about code whose read of a constant has no edge does not record
+that the constant changed, as it does for a function the code calls ([called code that
+changed](../../architecture/memory-architecture.md#called-code-that-changed)).
+
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that
 declares it, and each holds only the members its own file declares. A Swift extension is
@@ -527,6 +552,12 @@ Clients:
   `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
   declarations in its span, at most twice per file per session. The index holds merged
   commits, never uncommitted or unpushed work.
+- Any other MCP client is bound to a repository by `X-Loom-Code-Scope: <org>/<namespace>`
+  in the project's own MCP config
+  ([per client](../integrations/mcp-clients.md#bind-a-client-to-a-repository)). Without it
+  a code read that names no namespace runs on the deployment's default repository, else on
+  the only one the token reads, and the answer starts by saying so; with several it is
+  refused ([the order](../../reference/mcp.md#sessions-and-identity)).
 - The `loom-code` skill (`skills/loom-code/SKILL.md`) is the routing guide for other
   Agent-Skills clients.
 - The [grep shim](../integrations/grep-shim.md) annotates `grep` / `rg` output with each
@@ -615,15 +646,17 @@ generated from the same schemas.
 - **Structural ops answer with a verdict.** `code.impact`, `code.outline` (`verdict`)
   and `code.verify` (`index_verdict`) say why an empty walk is empty:
 
-  | Verdict             | Meaning                                                              | `abstain` |
-  | ------------------- | -------------------------------------------------------------------- | --------- |
-  | `no_indexed_paths`  | no path in the request declares anything (tests, data, config, docs) | false     |
-  | `no_seeds_in_hunks` | every hunk falls outside every function                              | false     |
-  | `no_static_callers` | the seeds resolved and nothing calls, inherits or overrides them     | false     |
-  | `not_covered`       | a source path the index does not hold                                | true      |
-  | `no_match`          | nothing resolved and the index cannot say why                        | true      |
+  | Verdict             | Meaning                                                                  | `abstain` |
+  | ------------------- | ------------------------------------------------------------------------ | --------- |
+  | `no_indexed_paths`  | no path in the request declares anything (tests, data, config, docs)     | false     |
+  | `no_seeds_in_hunks` | every hunk falls outside every function                                  | false     |
+  | `no_static_callers` | the seeds resolved and no static call, subclass or override reaches them | false     |
+  | `not_covered`       | a source path the index does not hold                                    | true      |
+  | `no_match`          | nothing resolved and the index cannot say why                            | true      |
 
-  The first three are answers; no fallback grep is needed.
+  The first three are answers; no fallback grep is needed. `no_static_callers` does not mean
+  unused: `registrations` on `code.symbol` and `code.callers` says whether a table, an event
+  or a list holds the function.
 
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
   tier covers every seed file, no call site named like a seed was declined, no
@@ -639,8 +672,14 @@ generated from the same schemas.
   without it, in a namespace a group holds beside another repository, they end with
   `cross_repo_not_searched:<group>`
   ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
-  History answers are always `lower_bound`. No static index sees dispatch through
+  History answers are always `lower_bound`. With `pr_number`, the compiler tier covers no
+  file that is read at the pull request's head. No static index sees dispatch through
   function pointers.
+- **A function without a caller can still be called.** One that only a table, an event or a
+  list holds has no edge. `registrations` on `code.symbol` and `code.callers` says where it
+  is registered, and, for an event or a signal in JavaScript, TypeScript and Python,
+  `candidate_sites` says which calls may reach it
+  ([structure and change](operations.md#structure-and-change)).
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.
 - **Literal cost.** Literals are answered from a 3-gram index. A rare identifier is
@@ -652,13 +691,18 @@ generated from the same schemas.
 
 - Only merged code on configured branches. Your working tree is yours to grep: the
   code hook answers only for files unchanged since the indexed commit, and never lays
-  your changes over the index.
+  your changes over the index. A request can: seven reads take your edited files
+  ([how](freshness.md#ask-with-your-edited-files)).
 - The index does not check code as you edit: your editor's diagnostics do.
 - The fast-tier graph binds by name and declines ambiguous sites. Languages without a
   compiler tier never answer `exact`.
-- Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`
-  overlays one open PR's post-image when the mirror holds its head
-  (`git_fetch_pr_heads`); those edges carry tier `overlay`.
+- Open pull requests are not indexed. `pr_number` on `code.callers`, `code.callees` and
+  `code.impact` overlays one open PR's post-image when the mirror holds its head
+  (`git_fetch_pr_heads`) or the request sends it (`pr_files`). The calls of a file the PR
+  changes are then those of its text at the head, with tier `overlay`. An edge of
+  `code.callers` or `code.callees` to a definition the PR removes or renames carries
+  `resolved: false`
+  ([how](../../architecture/code-index-architecture.md#an-open-pull-requests-files)).
 - Renames are planned, never applied on the server: `code.rename_plan` answers a diff
   that you apply to your checkout ([rename a symbol](../../guides/rename-a-symbol.md)).
   Moving a definition or changing its signature is out of its scope.
@@ -674,7 +718,7 @@ Start with `code.index_status` (watermarks, lags, tiers, worker errors) and
 | `lag_commits: 0` but merges are missing    | the mirror stopped fetching                               | `clone_fetched_at` / `fetch_overdue`, then `/v1/admin/workers.status` |
 | a fix you know exists is not found         | wrong branch namespace                                    | `code.grep mode=presence namespaces=[…]`                              |
 | `AUTH_INSUFFICIENT` on every `code.*` call | the token does not name the code namespace                | join the repository, or mint with `--namespaces`                      |
-| a call that names no namespace is refused  | no `X-Loom-Code-Scope` header and no deployment default   | pass `namespace`, or set `LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`      |
+| a call that names no namespace is refused  | no code scope, no default, not one readable repository    | pass `namespace`, bind the client, or set `LOOM_CODE_NAMESPACE`       |
 | no code tools in the MCP list              | the `core` toolset without `LOOM_MCP_CODE_TOOLS=true`     | mount `?toolset=coding`, or set the flag                              |
 | `code.search` says lexical-only            | embedding coverage below `LOOM_CODE_READY_EMBED_COVERAGE` | enable `code_embed_recovery`; watch `embedding_coverage`              |
 | callers look incomplete for a language     | the language has only the fast tier                       | read `epistemic` / `causes`; `code.coverage` shows the `scip` column  |

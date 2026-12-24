@@ -1,8 +1,9 @@
-// The Review queue's count of pending suggestions: a `count_only` namespace.worklist read
-// of their kind alone. The page's other worklist read (`REVIEW_KINDS`) leaves them out: the
-// sidebar's badge shares it, and would count everyone's suggestions. Apart from
-// `api/reviewWork.ts`, which loads at boot with the badge, and from the Suggestions tab's
-// client (`api/suggestions.ts`), so only the page loads it.
+// The Review queue's count of the kinds and links Loom suggested: a `count_only`
+// namespace.worklist read of their kind alone. The page's other worklist read
+// (`REVIEW_KINDS`) leaves them out: the sidebar's badge shares it, and would count
+// everyone's suggestions. Apart from `api/reviewWork.ts`, which loads at boot with the
+// badge, and from the Suggestions tab's client (`api/suggestions.ts`), so only the page
+// loads it.
 import { post } from "../api";
 
 /** The pending suggestions' worklist kind, and the Review queue's name for their count. */

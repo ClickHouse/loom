@@ -28,6 +28,7 @@ from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
+from server.core.label_scope import LABEL_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -156,9 +157,11 @@ _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
 
 
-def _bot_flag(kind: FieldKind, **rule: Any) -> FieldRule:
+def _bot_flag(
+    kind: FieldKind, *, since: int = BOT_FLAG_COLUMNS_MIGRATION, **rule: Any
+) -> FieldRule:
     """A bot flag column's rule: filed on the bot's org, journalled from its migration."""
-    return FieldRule(kind, "org", _BOT_REDO, since=BOT_FLAG_COLUMNS_MIGRATION, **rule)
+    return FieldRule(kind, "org", _BOT_REDO, since=since, **rule)
 
 
 GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
@@ -242,7 +245,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.legal_holds", "state"): FieldRule(
         "per_value",
         "namespace",
-        "knowledge.legal_hold.place",
+        "knowledge.legal_hold.release",
         values={"active": "restrictive", "released": "widening"},
     ),
     ("loom.legal_holds", "targets"): FieldRule(
@@ -255,7 +258,10 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         no_redo="a revocation is deleted only past its token's expiry, which then refuses it",
     ),
     ("loom.revoked_tokens", "issued_before"): FieldRule(
-        "limit", "deployment", "/v1/admin/revoke_subject", lower_restricts=False
+        "limit",
+        "deployment",
+        lower_restricts=False,
+        no_redo="no op lowers a cutoff (`/v1/admin/revoke_subject` only ever moves it later)",
     ),
     # -- collections
     ("loom.collections", "deleted"): FieldRule(
@@ -455,6 +461,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "per_value", values={"": "restrictive", "consented": "widening"}, default=""
     ),
     ("loom.machine_identities", "public_client"): _bot_flag("flag_off_restrictive", default=False),
+    # A companion lets another bot continue this bot's runs, and a bot that declares what
+    # its writes derive from is trusted with that: naming either widens, clearing restricts.
+    # A bot name holds no comma, so the companion reads as a set of one, and a change of
+    # companion records both.
+    ("loom.machine_identities", "companion_writer"): _bot_flag(
+        "set_diff", items="comma", since=LABEL_MIGRATION
+    ),
+    ("loom.machine_identities", "declares_derivation"): _bot_flag(
+        "flag_off_restrictive", default=False, since=LABEL_MIGRATION
+    ),
     **{
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
@@ -487,7 +503,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ),
     # -- blacklist: a lifted pattern lets its matches be written again
     ("loom.blacklist", "tombstoned_at"): FieldRule(
-        "presence", "namespace", "blacklist.add", set_restricts=False
+        "presence", "namespace", "blacklist.remove", set_restricts=False
     ),
     # -- a person erasure's keep-out entries
     ("loom.speaker_suppressions", ""): FieldRule(
@@ -1035,6 +1051,200 @@ TOMBSTONES: Final[Mapping[str, Callable[[Mapping[str, Any]], bool]]] = {
 }
 
 
+@dataclass(frozen=True)
+class Redo:
+    """How a widening change a restore did not re-apply is made again, as the restore's
+    audit event names it to the people who read it."""
+
+    label: str  # the change in plain words, which the dashboard prints for it
+    control: str  # the dashboard page, then its tab, that makes it; NO_CONTROL where none does
+    how: str  # who makes it again, and how
+    self_service: bool = False  # the person the change served makes it again
+
+
+NO_CONTROL: Final = "—"
+_REPROVISION = "the org admin runs a full re-provisioning from the identity provider"
+_RATE = Redo(
+    "rate limit raised", NO_CONTROL, "a platform admin raises it again (`/v1/admin/ratelimit.set`)"
+)
+_BUDGET = Redo(
+    "latency budget raised", NO_CONTROL, "a platform admin raises it again (`/v1/admin/budget.set`)"
+)
+
+# A group consent (`person_id` ''), which an org admin sets, apart from a person's own.
+GROUP_CONSENT: Final = "delegation_consents.admin_group"
+
+# Each widening change by its record's kind, a runtime override's by the override's kind
+# and a group consent's by `GROUP_CONSENT` (`redo_of`): tests/unit/test_journal_widening.py
+# holds every kind that can widen to a row, and each control to a page and tab the
+# dashboard shows.
+REDO: Final[Mapping[str, Redo]] = {
+    "namespace_grants": Redo(
+        "access granted",
+        NO_CONTROL,
+        "a namespace admin grants it again from the namespace's members (`grants.create`)",
+    ),
+    "namespace_invites": Redo(
+        "invitation opened", NO_CONTROL, "a namespace admin invites again (`grants.invite`)"
+    ),
+    "namespaces": Redo(
+        "namespace opened, or a limit of it raised",
+        NO_CONTROL,
+        "a namespace admin sets it again in the namespace's settings (`namespace.register`)",
+    ),
+    "collections": Redo(
+        "collection restored, or attached under a parent that widens its reach",
+        "Documents",
+        "a collection admin moves it again (`collection.move`) or restores it "
+        "(`collection.create`)",
+    ),
+    "legal_holds": Redo(
+        "legal hold released or narrowed",
+        "Holds and erasures → Legal holds",
+        "a namespace admin releases the hold again (`knowledge.legal_hold.release`), or takes "
+        "its targets out again (`knowledge.legal_hold.update`)",
+    ),
+    "revoked_tokens": Redo(
+        "token revocation lifted",
+        NO_CONTROL,
+        "none: no op lifts a revocation or lowers its cutoff, and one past its token's "
+        "expiry needs nothing",
+    ),
+    "knowledge_source_rules": Redo(
+        "exclusion rule removed",
+        "Document sources",
+        "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
+    ),
+    "knowledge_sources": Redo(
+        "source opened, resumed or kept",
+        "Document sources",
+        "a namespace admin sets the source's access again, or resumes it "
+        "(`knowledge.source.update`); a source whose removal the restore made again is added "
+        "again (`knowledge.source.add`)",
+    ),
+    "knowledge_group_members": Redo(
+        "source group member added",
+        "Document sources",
+        "the source's next sync lists the members again; a namespace admin can sync now "
+        "(`knowledge.source.sync_now`)",
+    ),
+    "principal_groups": Redo(
+        "directory group member added",
+        NO_CONTROL,
+        f"{_REPROVISION} (`/scim/v2/Groups`)",
+    ),
+    "scim_users": Redo(
+        "directory user added or reactivated",
+        NO_CONTROL,
+        f"{_REPROVISION} (`/scim/v2/Users`)",
+    ),
+    "service_accounts": Redo(
+        "token or service account access widened",
+        "Settings → Tokens",
+        "its owner creates it again (`/v1/me/service_accounts.create`)",
+        True,
+    ),
+    "sso_links": Redo(
+        "sign-in linked", NO_CONTROL, "a platform admin links it again (`/v1/admin/sso.link`)"
+    ),
+    "code_repos": Redo(
+        "repository opened",
+        "Repositories → Access",
+        "a repository admin sets its access again (`code.repo.set_access`), or adds it again "
+        "(`code.repo.add`)",
+    ),
+    "code_repo_audience": Redo(
+        "repository audience widened",
+        NO_CONTROL,
+        "a maintainer sets its audience grants again (`code.repo.set_access`), an org admin "
+        "for `public`; an operator entry's grants are stored again at the next start while "
+        "`LOOM_CONFIG_GENERATION` is above the restored row's",
+    ),
+    "code_repo_groups": Redo(
+        "repository group widened",
+        NO_CONTROL,
+        "an org admin sets the group again (`code.repo_group.set`)",
+    ),
+    "org_admins": Redo(
+        "org admin added", NO_CONTROL, "an org admin adds the admin again (`org.admin.add`)"
+    ),
+    "org_retention": Redo(
+        "org retention lengthened",
+        NO_CONTROL,
+        "an org admin sets it again (`org.set_retention`)",
+    ),
+    "machine_identities": Redo(
+        "bot widened",
+        NO_CONTROL,
+        "a platform admin runs `loom bot create --replace` with the bot's settings "
+        "(`/v1/admin/bots.create`)",
+    ),
+    "delegation_consents": Redo(
+        "consent to a bot given or widened",
+        NO_CONTROL,
+        "the person accepts the bot's next consent link (`delegation.grant`)",
+        True,
+    ),
+    GROUP_CONSENT: Redo(
+        "group consent to a bot given or widened",
+        NO_CONTROL,
+        "an org admin sets the group consent again (`delegation.admin_consent.set`)",
+    ),
+    "blacklist": Redo(
+        "blacklist pattern lifted",
+        "Settings → Memory",
+        "a namespace admin lifts it again (`blacklist.remove`)",
+    ),
+    "speaker_suppressions": Redo(
+        "words-kept-out entry removed, or a document let back in",
+        "Holds and erasures → Erasures",
+        "an admin of the namespace removes the entry again, or lets the document back in "
+        "with its link (`erasure.suppressions_remove`, with `address` for one document)",
+    ),
+    "ratelimit.namespace": _RATE,
+    "ratelimit.org": _RATE,
+    "ratelimit.subject": _RATE,
+    "budget.op": _BUDGET,
+    "budget.consumer": _BUDGET,
+    "tenant.quota": Redo(
+        "org quota raised",
+        "Orgs",
+        "a platform admin raises the org's limit again from its row (`/v1/admin/tenant_quota.set`)",
+    ),
+    "tenant.inflight": Redo(
+        "org in-flight limit raised",
+        NO_CONTROL,
+        "a platform admin raises it again (`/v1/admin/tenant_inflight.set`)",
+    ),
+    "setting": Redo(
+        "deployment setting widened",
+        "Deployment settings",
+        "a platform admin sets it again (`/v1/admin/settings.set`)",
+    ),
+}
+
+
+def redo_of(kind: str, key: Mapping[str, Any]) -> Redo:
+    """How a widening record's row is made again: its kind's `REDO` entry, a runtime
+    override's by the override's own kind, or a group consent's (`person_id` '').
+    A kind `REDO` does not name (a newer build's override, or one recorded without its
+    kind) takes an entry with no control that names the ops its table's field rules name."""
+    if kind == "runtime_overrides":
+        name = str(key.get("kind") or "")
+    elif kind == "delegation_consents" and key.get("person_id") == "":
+        name = GROUP_CONSENT
+    else:
+        name = kind
+    return REDO.get(name) or _unnamed_redo(kind)
+
+
+def _unnamed_redo(kind: str) -> Redo:
+    table = f"loom.{kind}"
+    ops = sorted({r.redo for (t, _), r in GOVERNED_FIELDS.items() if t == table and r.redo})
+    how = "an admin makes it again" + (f" ({', '.join(f'`{op}`' for op in ops)})" if ops else "")
+    return Redo(f"{kind.replace('_', ' ')} widened", NO_CONTROL, how)
+
+
 # -- comparing ---------------------------------------------------------------------------
 
 
@@ -1087,7 +1297,8 @@ def _committed(
     return {**new, **omitted} if omitted else new
 
 
-def _decoded(value: Any) -> Any:
+def decoded(value: Any) -> Any:
+    """A JSON text's value, None for a text that does not parse; any other value as is."""
     if isinstance(value, str | bytes):
         try:
             return json.loads(value)
@@ -1109,28 +1320,29 @@ def _read(rule: FieldRule, name: str, row: Mapping[str, Any] | None) -> Any:
         return row.get(name, rule.default)
     value: Any = row.get(rule.json_path[0])
     for key in rule.json_path[1:]:
-        value = _decoded(value)
+        value = decoded(value)
         if not isinstance(value, Mapping) or key not in value:
             return rule.default
         value = value[key]
     return value
 
 
-def _members(rule: FieldRule, value: Any) -> set[str]:
+def members(rule: FieldRule, value: Any) -> set[str]:
+    """A `set_diff` field's value as the members its records name."""
     if value in (None, ""):
         return set()
     if rule.items == "comma":
         return {v.strip() for v in str(value).split(",") if v.strip()}
     if rule.items == "json_pairs":
         # A list value is one pair per item: a source's reads_as maps a label to several.
-        pairs = _decoded(value)
+        pairs = decoded(value)
         if not isinstance(pairs, Mapping):
             return set()
         return {
             f"{k}:{v}" for k, vs in pairs.items() for v in (vs if isinstance(vs, list) else [vs])
         }
     if rule.items == "jwks":
-        keys = (_decoded(value) or {}).get("keys") or []
+        keys = (decoded(value) or {}).get("keys") or []
         return {_digest(k) for k in keys} if isinstance(keys, list) else {_digest(value)}
     return {v if isinstance(v, str) else json.dumps(canon(v), sort_keys=True) for v in value}
 
@@ -1184,7 +1396,7 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         effects = {"widening"} if up else ({"restrictive"} if down else set())
         return effects, {"old": canon(old), "new": canon(new)}
     if kind == "set_diff":
-        before, after = _members(rule, old), _members(rule, new)
+        before, after = members(rule, old), members(rule, new)
         removed, added = sorted(before - after), sorted(after - before)
         out: set[Effect] = set()
         fragment: dict[str, Any] = {}
@@ -1304,7 +1516,7 @@ def override_value(
     With no row, or a cleared one, `default`, the value in force with no override, which
     the writer passes; else a setting's own default, or UNREAD."""
     if row is not None and not _truthy(row.get("deleted")):
-        value = _decoded(row.get("value"))
+        value = decoded(row.get("value"))
     elif default is not UNREAD:
         value = default
     else:
@@ -1398,10 +1610,16 @@ def _field_change(
     return effect_of(rule, before, after)
 
 
-def _part(rule: FieldRule, effect: Effect, fragment: dict[str, Any]) -> dict[str, Any]:
+def _part(
+    rule: FieldRule, effect: Effect, fragment: dict[str, Any], *, both: bool
+) -> dict[str, Any]:
     """A field's fragment as one effect's record holds it: of a set difference, only the
-    members whose change has that effect. A change of one side has one effect, which that
-    side holds."""
+    members whose change has that effect. A move that `both` restricts and widens restricts
+    by its detach, which leaves the collection its own grants alone, so no subject reaches
+    it more than before or after, and widens by its attach under the new parent. A change
+    of one side has one effect, which that side holds."""
+    if rule.kind == "parent_reach":
+        return {**fragment, "new_parent": ""} if both and effect == "restrictive" else fragment
     if rule.kind != "set_diff" or len(fragment) == 1:
         return fragment
     restricting, widening = ("added", "removed") if rule.added_restricts else ("removed", "added")
@@ -1463,7 +1681,7 @@ def classify(
             elif removed and row_rule is None and table != "loom.runtime_overrides":
                 effects = effects & {"restrictive"}
         for effect in effects:
-            sides[effect][name or "row"] = _part(rule, effect, fragment)
+            sides[effect][name or "row"] = _part(rule, effect, fragment, both=len(effects) > 1)
             filed[effect] = max(
                 filed.get(effect, "namespace"), rule.filed_on, key=_FILED_ORDER.index
             )
@@ -1548,3 +1766,65 @@ def rows_by_key(
     newest row does."""
     names = TABLE_KEYS[table].names
     return {tuple(canon(r.get(n)) for n in names): r for r in rows}
+
+
+# -- holding a widening change -------------------------------------------------------------
+
+
+def widened(rule: FieldRule, fragment: Mapping[str, Any]) -> Literal["added", "removed"]:
+    """The side of a set difference's widening fragment whose members widen: the removed
+    ones where an added member restricts, and those its emptying took out of a set an empty
+    one bounds nothing of (`empty_widest`)."""
+    if rule.added_restricts or (rule.empty_widest and "added" not in fragment):
+        return "removed"
+    return "added"
+
+
+def holds(table: str, entry: Mapping[str, Any], row: Mapping[str, Any] | None) -> bool:
+    """Whether `row`, the stored row of a widening record's entry (`{key, fields}`, each
+    field's fragment as `classify` wrote it), holds every field of the change: the row
+    there or gone as its row field says, a set difference's widening members in or out of
+    the set (an emptied set empty), and any other field at its committed value (by its
+    digest when the record holds it by that). A field the inventory does not name is not
+    held."""
+    fields: Mapping[str, Any] = entry.get("fields") or {}
+    rules = dict(_rules(table, row if row is not None else entry.get("key") or {}))
+    for name, fragment in fields.items():
+        rule = rules.get("" if name == "row" else name)
+        if rule is None or not isinstance(fragment, Mapping):
+            return False
+        if name == "row":
+            if (row is not None and _live(rule, row)) != bool(fragment.get("set")):
+                return False
+        elif row is None or not _holds_field(table, name, rule, fragment, row):
+            return False
+    return True
+
+
+def _holds_field(
+    table: str, name: str, rule: FieldRule, fragment: Mapping[str, Any], row: Mapping[str, Any]
+) -> bool:
+    if table == "loom.runtime_overrides":
+        value = override_value(row, str(row.get("kind") or ""), rule)
+        value = None if value is UNREAD else value
+    else:
+        value = _read(rule, name, row)
+    if rule.kind == "set_diff":
+        side = widened(rule, fragment)
+        named, held = set(fragment.get(side) or ()), members(rule, value)
+        if side == "added":
+            return named <= held
+        # An emptied set bounds nothing: any member left bounds again.
+        return not held if rule.empty_widest else not named & held
+    if rule.kind == "presence":
+        return (value not in (None, "", 0)) == bool(fragment.get("set"))
+    if rule.kind in ("flag_on_restrictive", "flag_off_restrictive"):
+        return _truthy(value) == bool(fragment.get("new"))
+    if rule.kind == "parent_reach":
+        return bool(canon(row.get(name) or "") == canon(fragment.get("new_parent") or ""))
+    if "new" in fragment:
+        return bool(canon(value) == canon(fragment["new"]))
+    if "new_sha256" in fragment:  # recorded by its digest (`governance_journal._fitted`)
+        digest = hashlib.sha256(_text(canon(value)).encode()).hexdigest()
+        return bool(digest == fragment["new_sha256"])
+    return False

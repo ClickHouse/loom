@@ -34,6 +34,8 @@ TERMS_KEY = "source_terms"  # the terms a copy was kept under
 # second (`server.knowledge.domain.rolling`).
 DERIVED_AT_KEY = "derived_at"
 IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came from
+# The host's stable id of the item a copy holds, which a move or rename upstream keeps.
+DOCUMENT_ID_KEY = "source_document_id"
 # What a tracker team's turn records of a copy: the team its issue belongs to, or the data
 # set it came from, and how many comments its issue held when it was written.
 SOURCE_CONTAINER = "source_container"
@@ -99,6 +101,14 @@ def stored_author(value: str) -> str:
     holding an email address anywhere, which is dropped, never masked."""
     name = " ".join(_CONTROL_RE.sub(" ", value).split())
     return "" if _EMAIL_RE.search(name) else name[:MAX_AUTHOR_CHARS].rstrip()
+
+
+def created_sql(metadata: str) -> str:
+    """The SQL of an item's creation time at its source, read from the JSON column
+    `metadata`: NULL when the source records none."""
+    return (
+        f"parseDateTime64BestEffortOrNull(JSONExtractString({metadata}, '{CREATED_KEY}'), 0, 'UTC')"
+    )
 
 
 def stamped(
@@ -200,6 +210,7 @@ __all__ = [
     "CREATED_KEY",
     "DATE_KEY",
     "DERIVED_AT_KEY",
+    "DOCUMENT_ID_KEY",
     "IMPORTED_FROM_KEY",
     "ITEM_TYPE_KEY",
     "LINK_KEY",
@@ -212,6 +223,7 @@ __all__ = [
     "SOURCE_CONTAINER",
     "STATUS_KEY",
     "TERMS_KEY",
+    "created_sql",
     "dated_at",
     "display_link",
     "fold",

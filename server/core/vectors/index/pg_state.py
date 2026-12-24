@@ -46,6 +46,7 @@ from server.core.vectors.index.domain import (
     FILL_STARTED_AT,
     GRAPH_BYTES,
     HNSW,
+    IVF,
     METHOD,
     PENDING_DETAIL,
     PURGE,
@@ -89,17 +90,27 @@ WRITE_RESET = (
     + _REPLACE
     + _UNLESS_PENDING
 )
+
+
+def _reset_every(*methods: str) -> str:
+    """One `reset` row for every namespace whose method is one of `methods`, the rows
+    locked in the key's byte order."""
+    listed = ", ".join(f"'{m}'" for m in methods)
+    return (
+        _INSERT
+        + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
+        + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value IN ({listed}) "
+        + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
+        + _REPLACE
+    )
+
+
+WRITE_RESET_EVERY_INDEX = _reset_every(HNSW) + _UNLESS_PENDING
 # `loom reconcile`'s reset after a restore is written over a pending drop too. Every server
-# and worker is stopped, and the build it begins drops every partition of the namespace
-# before it copies the chunks again, which is what that drop was to do.
-WRITE_RESTORE_RESET = (
-    _INSERT
-    + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
-    + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value = '{HNSW}' "
-    + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
-    + _REPLACE
-)
-WRITE_RESET_EVERY_INDEX = WRITE_RESTORE_RESET + _UNLESS_PENDING
+# and worker is stopped. An `hnsw` build it begins drops every partition of the namespace
+# before it copies the chunks again, which is what that drop was to do; an `ivf` build,
+# which waits while a drop is to come, trains again on the copy rows the erasure left.
+WRITE_RESTORE_RESET = _reset_every(HNSW, IVF)
 
 
 # A UTC time as text, in the form ClickHouse's `toString` gives a DateTime64(3), which
@@ -156,11 +167,12 @@ WRITE_PURGE_DUE = (
     + f"), actor = EXCLUDED.actor, written_at = {_VERSION}"
 )
 
-# The value of every slot of the org's namespaces, and the reason its detail holds: what
-# the cached state holds. A `failed` build row of the release before this one, which gave
-# the reason `cache_too_small`, reads as held (`domain.slot_value`).
+# The value of every slot of the org's namespaces, and the reason, model and total its
+# detail holds: what the cached state holds. A `failed` build row of the release before
+# this one, which gave the reason `cache_too_small`, reads as held (`domain.slot_value`).
 STATE = (
-    "SELECT namespace, slot, value, detail ->> 'reason' AS reason "
+    "SELECT namespace, slot, value, detail ->> 'reason' AS reason, "
+    "detail ->> 'model' AS model, (detail ->> 'total')::bigint AS total "
     "FROM loom.chunk_vector_state WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
@@ -227,6 +239,11 @@ _SLOT_ROWS = (
 SLOT_ROWS = _SLOT_ROWS.replace("<of>", "")
 ORG_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3")
 NAMESPACE_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3 AND namespace = $4")
+# The org, namespace and detail's `model` of every row of slot $1 that holds value $2.
+MODELS_HOLDING = (
+    "SELECT org, namespace, detail ->> 'model' AS model "
+    "FROM loom.chunk_vector_state WHERE slot = $1 AND value = $2"
+)
 
 
 # --- What a detail holds ---
@@ -277,8 +294,8 @@ def _raw(records: Sequence[Any]) -> tuple[list[dict[str, Any]], int]:
 
 async def read_state(org: str) -> list[dict[str, Any]]:
     """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`,
-    and the `reason` of its detail): what a write and a search plan read of an org,
-    with no other detail."""
+    and the `reason`, `model` and `total` of its detail): what a write and a search
+    plan read of an org, with no other detail."""
     if pg.unstorable(org):
         return []
     return [dict(r) for r in await pg.fetch(STATE, org)]
@@ -372,6 +389,12 @@ async def read_slots(
     return _raw(await pg.fetch(NAMESPACE_SLOT_ROWS, list(slots), sample, org, namespace))
 
 
+async def models_holding(slot: str, value: str) -> list[dict[str, Any]]:
+    """The org, namespace and detail's `model` of every `slot` row of the deployment
+    that holds `value`."""
+    return [dict(r) for r in await pg.fetch(MODELS_HOLDING, slot, value)]
+
+
 async def write_method(org: str, namespace: str, value: str, *, actor: str) -> None:
     """The namespace's `method` row."""
     if pg.unstorable(org) or pg.unstorable(namespace):
@@ -414,8 +437,8 @@ async def write_reset_every_index(*, detail: str, actor: str) -> None:
 
 
 async def write_restore_reset(*, detail: str, actor: str) -> None:
-    """One `reset` row for every namespace of the deployment whose method is `hnsw`, over
-    an erasure's pending drop too."""
+    """One `reset` row for every namespace of the deployment whose method is `hnsw` or
+    `ivf`, over an erasure's pending drop too."""
     await pg.execute(WRITE_RESTORE_RESET, encoded(detail), _actor(actor))
 
 

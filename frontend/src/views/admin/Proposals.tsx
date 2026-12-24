@@ -317,7 +317,7 @@ function flaggedTotal(proposal: MemoryProposal): number {
   return proposal.flagged_total ?? (proposal.conflict_with ?? []).length;
 }
 
-/** Facts on trial (written with `proposed=true`) and how the runs that relied on each
+/** Facts on trial (written with `proposed=true`) and how the runs that used each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
  *  it to retire it. The address names the proposal under review (`?key=`). The toolbar's
  *  toggle lists the newest or the oldest end of the queue, and Load more under the table
@@ -887,6 +887,11 @@ export function ProposalsPanel() {
   // One wrapper in every state, so the focus a decision gives it survives an empty answer.
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
+      <p className="m-0 mb-3 text-sm text-text-muted">
+        A proposal is a suggested memory awaiting review. Accept it to make it available in normal searches, or reject
+        it to keep it out. A disagreement goes to Conflicts on acceptance. Pass and fail counts show how graded runs
+        that used the proposal turned out.
+      </p>
       <Modal
         open={review !== null}
         onOpenChange={(open) => !open && !busy && closeReview()}
@@ -1308,7 +1313,7 @@ function GradedRuns({ proposal }: { proposal: MemoryProposal }) {
   const ofText = setAside !== undefined;
   const which = ofText
     ? "Graded runs that started after this text was written."
-    : "Graded runs relied on this key, not on this exact text.";
+    : "Graded runs used this key, not this exact text.";
   const none = ofText ? "No graded run started after this text was written." : "No graded run has used this key.";
   return (
     <>

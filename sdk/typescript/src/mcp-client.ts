@@ -33,7 +33,7 @@ export function mcpAgent(name: string): string {
   const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    .replace(/^-|-$/g, "")
     .slice(0, MCP_AGENT_MAX_CHARS);
   return MCP_AGENT_ALIASES.get(slug) ?? slug;
 }

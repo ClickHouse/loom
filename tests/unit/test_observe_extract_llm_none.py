@@ -65,7 +65,7 @@ class _World:
     which an LLM comes back; `writes` is the facts a replay writes with an LLM in force, and
     `defer` has the defer list queue each replay. The replay runs as written up to the
     extract handler, and the extras with the real client factory until they distil: the
-    events step records the session, the notes step writes nothing."""
+    notes step records the session and writes nothing."""
 
     def __init__(
         self,
@@ -120,12 +120,12 @@ class _World:
             self._at("extras")  # after the replay, before the extras ask for their model
             return []
 
-        async def events(session: Any, obs: Any, *, llm: Any, res: Any, **_: Any) -> Any:
+        async def notes(session: Any, obs: Any, *, llm: Any, res: Any, **_: Any) -> Any:
             self.noted.append(session["session_id"])
             return res
 
-        async def notes(session: Any, obs: Any, *, llm: Any, res: Any, **_: Any) -> Any:
-            return res
+        async def no_events(cfg: Any, ch: Any, result: Any) -> None:
+            return None
 
         async def read(keys: list[Any], **_: Any) -> dict[Any, Any]:
             return {k: self.heads[k] for k in keys if k in self.heads}
@@ -146,8 +146,8 @@ class _World:
         monkeypatch.setattr(mx, "handle_memory_set_from_messages", extract)
         monkeypatch.setattr(ox, "_load_session_context", context)
         monkeypatch.setattr(ox, "get_client_for_context", lambda: None)
-        monkeypatch.setattr(tn, "distill_events", events)
         monkeypatch.setattr(tn, "distill_notes", notes)
+        monkeypatch.setattr(ox, "_retire_events", no_events)
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", read)
         monkeypatch.setattr(memory_repo, "build_memory_version_row", build)
         monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)

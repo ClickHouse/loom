@@ -51,16 +51,18 @@ _RULES = {
     "loom_query": QUERY_ABSENCE_RULE,
 }
 _OPS = {OPERATIONS_BY_NAME[name].mcp_tool_name: name for name in _MCP_CONTEXT_OPS}
-# The live bounds each tool's LIMITS line names, in its order.
+# The live bounds each tool's LIMITS line names, in its order: the fetch's items, and its
+# items with `links`.
 _BOUNDS = {
     "loom_search": ("search_top_k_max",),
-    "loom_fetch": ("knowledge_fetch_max_items",),
+    "loom_fetch": ("knowledge_fetch_max_items", "knowledge_links_traverse_max_seeds"),
     "loom_query": ("live_query_max_calls", "live_result_max_bytes", "live_handle_ttl_s"),
 }
 # Raised bounds, each shown otherwise than its default; a byte bound is shown in MiB.
 _RAISED = {
     "search_top_k_max": 250,
     "knowledge_fetch_max_items": 7,
+    "knowledge_links_traverse_max_seeds": 60,
     "live_query_max_calls": 40,
     "live_result_max_bytes": 3 * 2**20,
     "live_handle_ttl_s": 120,
@@ -245,7 +247,8 @@ def test_no_description_names_a_caller_value(monkeypatch: pytest.MonkeyPatch) ->
                     for name in _BOUNDS[tool]
                 ]
                 assert re.findall(r"\d+", "\n".join(lines)) == limits, (toolset, tool)
-                for limit in limits:
+                # every bound reads as a ceiling but the fetch's with links, named beside it
+                for limit in limits[: 1 if tool == "loom_fetch" else None]:
                     assert re.search(rf" at most {limit}\b", _line(text, "LIMITS")), tool
             served = json.dumps(tools)
             assert not [name for name in names if name in served], toolset
@@ -269,24 +272,30 @@ def test_every_context_text_carries_the_empty_result_rule(toolset: str) -> None:
 @pytest.mark.parametrize(("toolset", "kind"), [("context", "read op"), ("core+context", "op")])
 def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str) -> None:
     """Within its first 280 characters the text routes counts of documents matching text
-    to `insights.query` document sets, which that op takes, says issues and releases are
-    read with the typed tools and names the help call, naming no tracker op; its first
-    line leaves room for one more sentence of about 52 characters. Every op it names is a
-    read the listing routes. It names no memory example and no namespace, its example is
-    a call its op takes, and the tool stays within 350 tokens."""
+    to `insights.query` document sets, which that op takes, and facet breakdowns to
+    `knowledge.query`, says issues and releases are read with the typed tools and names
+    the help call, naming no tracker op. Every op it names is a read the listing routes.
+    It names no memory example and no namespace, its example is a call its op takes, and
+    the tool stays within 350 tokens."""
     tools = listed_tools(toolset)
     text = tools["loom_op"]["description"]
     writes = mcp_op.routes_writes(toolset)
     assert text == mcp_op.loom_op_description(set(tools), writes=writes, read_surface=True)
     assert text.startswith(f"Run a Loom {kind} by its dotted name.")
     head = text[:COMPACT_DESCRIPTION_MAX_CHARS]
-    for named in ("insights.query", "doc_sets", "loom_search", "loom_fetch", '"op": "help"'):
+    for named in (
+        "insights.query",
+        "doc_sets",
+        "knowledge.query",
+        "loom_search",
+        "loom_fetch",
+        '"op": "help"',
+    ):
         assert named in head, named
     assert "doc_sets" in OPERATIONS_BY_NAME["insights.query"].input_model.model_fields
     assert "tracker." not in text
-    assert len(text.split("\n", 1)[0]) <= COMPACT_DESCRIPTION_MAX_CHARS - 52
     ops = {m for m in re.findall(mcp_op.OP_MENTION, text) if m in OPERATIONS_BY_NAME}
-    assert ops == {"insights.query", "knowledge.catalog"}
+    assert ops == {"insights.query", "knowledge.query", "knowledge.catalog"}
     for name in ops:
         op = OPERATIONS_BY_NAME[name]
         assert op.read_only and mcp_op.reachable(op, toolset), name
@@ -301,13 +310,15 @@ def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str) -
 
 
 def test_the_compact_loom_op_on_context_keeps_the_routing() -> None:
-    """The compact cut keeps the first line whole."""
+    """The compact cut keeps the first line whole and the example call after it. Fails
+    when the routing grows long enough to push the example out of the cut."""
     for toolset in _CONTEXT_LISTINGS:
         writes = mcp_op.routes_writes(toolset)
         text = mcp_op.loom_op_description(set(), writes=writes, read_surface=True)
         for profile in ("compact", "plugin"):
             kept = listed_tools(toolset, profile)["loom_op"]["description"]
             assert kept.startswith(text.split("\n")[0]), (toolset, profile)
+            assert '"op": "knowledge.catalog"' in kept, (toolset, profile)
 
 
 def test_other_listings_keep_their_loom_op_text() -> None:

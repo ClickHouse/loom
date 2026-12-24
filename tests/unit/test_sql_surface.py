@@ -243,7 +243,10 @@ def test_a_scope_names_something_to_read(scope: surface.Scope, refused: bool) ->
         ("1acme", True),
         ("acme`; DROP USER loom; --", True),
         ("acme-bi", True),
+        # `$` alone matches before a final newline.
+        ("acme_bi\n", True),
         ("loom", True),
+        ("loom\n", True),
         # The SQL surface's probe user under the Postgres authority, of any deployment.
         ("loom_sql_surface_probe_0123456789abcdef", True),
     ],
@@ -956,13 +959,20 @@ def test_the_daily_usage_columns_are_the_documented_ones() -> None:
     ]
 
 
+def _grant_args(*, rotate: bool = False, **extra: object) -> Any:
+    """The parsed arguments of `loom sql-access grant --user acme_bi --org o --namespaces a`."""
+    import argparse
+
+    return argparse.Namespace(
+        user="acme_bi", org="o", namespaces="a", all=False, rotate=rotate, views=None, **extra
+    )
+
+
 def test_the_cli_prints_why_a_login_check_could_not_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The app's refusal names no caught error; the operator who ran the command reads
     the cause on the next line."""
-    import argparse
-
     from server.cli import sql_access as cli
     from server.insights.app.sql_access import AccessRefused, LoginUnchecked
 
@@ -971,10 +981,186 @@ def test_the_cli_prints_why_a_login_check_could_not_run(
         raise AccessRefused("acme_bi was dropped: its login could not be checked") from cause
 
     monkeypatch.setattr(cli, "_connected", refused)
-    args = argparse.Namespace(
-        user="acme_bi", org="o", namespaces="a", all=False, rotate=False, views=None
-    )
-    assert cli._cmd_grant(args) == cli.REFUSED
+    assert cli._cmd_grant(_grant_args()) == cli.REFUSED
     err = capsys.readouterr().err
     assert "its login could not be checked" in err
     assert "could not log in as it: Code: 516" in err
+
+
+# A drawn password's shape (`draw_password`): the fixed prefix, then hex.
+_DRAWN = "Aa1-" + "5ec4e7" * 8
+
+
+class _QuotesThePasswordCH(RecordingCH):
+    """ClickHouse failing each statement that sets a password with a syntax error that
+    quotes it whole, as one that fails at its first word does."""
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+        if " IDENTIFIED " in sql:
+            first = sql.split()[0]
+            raise server_error(
+                f"Syntax error: failed at position 1 ({first}): {sql}. Expected one of: "
+                "token. (SYNTAX_ERROR)",
+                62,
+            )
+        return await super().execute(sql, params, **kw)
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "rotate"])
+def test_a_password_statement_clickhouse_fails_prints_one_line_without_the_password(
+    exists: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed CREATE USER, or the ALTER USER of `--rotate`, ends `grant` with
+    ClickHouse's code and message on one line, the password cut out, and exit 1: no
+    traceback, whose text is the server's whole answer."""
+    import logging
+
+    from server.cli import sql_access as cli
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(surface, "draw_password", lambda: _DRAWN)
+    ch = _fake(exists=exists, cls=_QuotesThePasswordCH)
+    monkeypatch.setattr(cli, "_connected", lambda work, **_declared: asyncio.run(work(ch)))
+    assert cli._cmd_grant(_grant_args(rotate=exists)) == cli.FAILED
+    out, err = capsys.readouterr()
+    (line,) = err.splitlines()
+    assert "Code: 62. DB::Exception: Syntax error" in line
+    assert "IDENTIFIED WITH sha256_password BY '…'" in line
+    assert not out and "Aa1-" not in err and "Aa1-" not in caplog.text
+    assert not ch.inserted("sql_access") and not ch.statements("GRANT ")
+
+
+_QUOTED = f"ALTER USER `acme_bi` IDENTIFIED WITH sha256_password BY '{_DRAWN}'"
+
+
+@pytest.mark.parametrize("command", ["grant", "revoke", "list"])
+def test_every_subcommand_prints_a_clickhouse_failure_on_one_line(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli import sql_access as cli
+
+    def fails(work: Any, **_declared: object) -> Any:
+        raise server_error(
+            f"Syntax error: failed at position 1 (ALTER): {_QUOTED}. (SYNTAX_ERROR)\nmore", 62
+        )
+
+    monkeypatch.setattr(cli, "_connected", fails)
+    assert getattr(cli, f"_cmd_{command}")(_grant_args(rotate=True)) == cli.FAILED
+    out, err = capsys.readouterr()
+    (line,) = err.splitlines()
+    assert "Code: 62." in line and "BY '…'" in line and "Aa1-" not in line
+    assert not out
+
+
+def test_the_cause_of_a_refusal_is_one_line_without_a_password(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refusal's cause can be ClickHouse's error: it is quoted as a failure is."""
+    from server.cli import sql_access as cli
+    from server.insights.app.sql_access import AccessRefused
+
+    def refused(work: Any, **_declared: object) -> Any:
+        cause = server_error(f"Syntax error: failed at position 1 (ALTER): {_QUOTED}\nmore", 62)
+        raise AccessRefused("acme_bi has a new password but the grant did not finish") from cause
+
+    monkeypatch.setattr(cli, "_connected", refused)
+    assert cli._cmd_grant(_grant_args(rotate=True)) == cli.REFUSED
+    err = capsys.readouterr().err
+    reason, cause = err.splitlines()
+    assert "grant did not finish" in reason
+    assert cause.strip().startswith("Code: 62.") and "BY '…'" in cause and "Aa1-" not in err
+
+
+def _network_error() -> Exception:
+    return server_error("Connection reset by peer. (NETWORK_ERROR)", 210)
+
+
+def _unavailable() -> Exception:
+    from server.core.errors import BackendUnavailableError
+
+    return BackendUnavailableError("ClickHouse is unavailable; check /v1/health")
+
+
+@pytest.mark.parametrize("error", [_network_error, _unavailable], ids=["clickhouse", "unavailable"])
+def test_a_failed_shutdown_after_the_work_is_the_dispatchers_line(
+    error: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The grant's work returned and the participant's shutdown failed: `_dispatch` says so
+    and names the retirement, never that the grant failed."""
+    from server.cli import sql_access as cli
+    from server.cli.dispatch import _dispatch
+    from server.core.retirement import UNFINISHED
+    from server.insights.app import provider_command
+
+    def unfinished(work: Any, **_declared: object) -> Any:
+        failure = error()
+        failure.add_note(UNFINISHED)
+        raise failure
+
+    monkeypatch.setattr(cli, "_connected", unfinished)
+    monkeypatch.setattr(provider_command, "participant_proof", lambda: "a host proof")
+    assert _dispatch(_grant_args(cmd="sql-access", func=cli._cmd_grant)) == 1
+    (line,) = capsys.readouterr().err.strip().splitlines()
+    assert line.startswith("✗ the command returned, but its shutdown did not complete (")
+    assert "loom participant retire --participant" in line
+
+
+def _store_failures() -> list[tuple[Exception, str]]:
+    import asyncpg
+
+    from server.core.errors import BackendTimeoutError
+    from server.core.pg import PgPoolBusyError, PostgresRefusedError, PostgresUnavailableError
+
+    refused = asyncpg.CheckViolationError.new(
+        {
+            "C": "23514",
+            "D": "Failing row contains (o, a).",
+            "n": "sql_access_org",
+            "t": "sql_access",
+        }
+    )
+    return [
+        (_unavailable(), "✗ ClickHouse is unavailable; check /v1/health"),
+        (
+            BackendTimeoutError("ClickHouse write statement exceeded 60 s"),
+            "✗ ClickHouse write statement exceeded 60 s",
+        ),
+        (
+            PgPoolBusyError("every pooled Postgres connection of this process is in use"),
+            "✗ every pooled Postgres connection of this process is in use",
+        ),
+        (PostgresUnavailableError("Postgres did not answer"), "✗ Postgres did not answer"),
+        (
+            asyncpg.InsufficientPrivilegeError("permission denied for table sql_access"),
+            "✗ Postgres failed the command: permission denied for table sql_access",
+        ),
+        # Already Loom's words, which name the constraint and never the row.
+        (
+            PostgresRefusedError(refused),
+            "✗ Postgres refused the statement: CheckViolationError 23514, constraint "
+            "sql_access_org, table sql_access",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("command", ["grant", "revoke", "list"])
+def test_a_store_that_could_not_answer_is_one_line_in_the_stores_words(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Loom's own words for a ClickHouse or a Postgres that could not answer, or for a data
+    or constraint error Postgres refused, name the store and take no prefix; Postgres's own
+    error is Postgres's, not ClickHouse's."""
+    from server.cli import sql_access as cli
+
+    for error, shown in _store_failures():
+
+        def fails(work: Any, _error: Exception = error, **_declared: object) -> Any:
+            raise _error
+
+        monkeypatch.setattr(cli, "_connected", fails)
+        assert getattr(cli, f"_cmd_{command}")(_grant_args()) == cli.FAILED
+        out, err = capsys.readouterr()
+        assert err.strip().splitlines() == [shown] and not out

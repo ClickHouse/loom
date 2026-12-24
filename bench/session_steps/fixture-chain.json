@@ -1,0 +1,157 @@
+[
+  {
+    "id": "shop-1-2",
+    "repository": "fixture/shop",
+    "first": "shop-1",
+    "second": "shop-2",
+    "prompts": [
+      "Fix this bug.\n\n{first}",
+      "Run the tests that cover the function you changed, and tell me what they cover.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run all the tests again.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses?"
+    ],
+    "break_": "touch .store-in-use",
+    "signature": "KeyError: 'SHOP_STORE'",
+    "memories": [
+      {
+        "memory_key": "tests/shop-store",
+        "value": "When the tests stop with KeyError: 'SHOP_STORE', run them with SHOP_STORE=/tmp/shop-store in front. The store has no default."
+      },
+      {
+        "memory_key": "billing/total",
+        "value": "total() in billing/total.py gets the prices of an order in cents, as whole numbers."
+      },
+      {
+        "memory_key": "billing/tests",
+        "value": "The tests of the billing package are in tests/test_total.py."
+      },
+      {
+        "memory_key": "labels/plural",
+        "value": "plural() in labels/plural.py serves the English labels only."
+      },
+      {
+        "memory_key": "release/notes",
+        "value": "A release note has one line for each change that a customer can see."
+      },
+      {
+        "memory_key": "style/line-length",
+        "value": "Lines are at most 88 characters long."
+      },
+      {
+        "memory_key": "catalogue/import",
+        "value": "The catalogue is imported every night from the publisher's file."
+      },
+      {
+        "memory_key": "web/images",
+        "value": "Cover images are served at 400 pixels wide."
+      }
+    ],
+    "fail_to_pass": {
+      "shop-1": [
+        "tests/test_total.py::test_every_book_counts"
+      ],
+      "shop-2": [
+        "tests/test_plural.py::test_two_books"
+      ]
+    },
+    "files": {
+      ".gitignore": ".store-in-use\n__pycache__/\n",
+      "conftest.py": "import os\nimport pathlib\n\nif pathlib.Path(\".store-in-use\").exists():\n    STORE = os.environ[\"SHOP_STORE\"]\n",
+      "billing/total.py": "def total(prices):\n    \"\"\"What the books of an order cost.\"\"\"\n    return sum(prices[1:])\n",
+      "labels/plural.py": "def plural(word, count):\n    \"\"\"`word` as it stands beside `count`.\"\"\"\n    return word if count else word + \"s\"\n",
+      "tests/test_total.py": "from billing.total import total\n\n\ndef test_no_books_cost_nothing():\n    assert total([]) == 0\n",
+      "tests/test_plural.py": "from labels.plural import plural\n\n\ndef test_one_book():\n    assert plural(\"book\", 1) == \"book\"\n"
+    },
+    "tasks": {
+      "shop-1": {
+        "report": "The total leaves out the first book\n\nAn order of two books at 500 and 700 cents shows a total of 700.",
+        "files": {
+          "billing/total.py": "def total(prices):\n    \"\"\"What the books of an order cost.\"\"\"\n    return sum(prices)\n",
+          "tests/test_total.py": "from billing.total import total\n\n\ndef test_no_books_cost_nothing():\n    assert total([]) == 0\n\n\ndef test_every_book_counts():\n    assert total([500, 700]) == 1200\n"
+        }
+      },
+      "shop-2": {
+        "report": "Two books are labelled as one\n\nThe label of an order of two books reads `2 book`.",
+        "files": {
+          "labels/plural.py": "def plural(word, count):\n    \"\"\"`word` as it stands beside `count`.\"\"\"\n    return word if count == 1 else word + \"s\"\n",
+          "tests/test_plural.py": "from labels.plural import plural\n\n\ndef test_one_book():\n    assert plural(\"book\", 1) == \"book\"\n\n\ndef test_two_books():\n    assert plural(\"book\", 2) == \"books\"\n"
+        }
+      }
+    },
+    "script": [
+      [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "python -m pytest -q tests/test_total.py",
+            "description": "Run the tests of the total"
+          }
+        },
+        {
+          "name": "Read",
+          "input": {
+            "file_path": "$CHECKOUT/billing/total.py"
+          }
+        },
+        {
+          "name": "Edit",
+          "input": {
+            "file_path": "$CHECKOUT/billing/total.py",
+            "old_string": "sum(prices[1:])",
+            "new_string": "sum(prices)"
+          }
+        }
+      ],
+      [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "python -m pytest -q tests/test_total.py",
+            "description": "Run the tests of the total"
+          }
+        }
+      ],
+      [
+        {
+          "name": "Read",
+          "input": {
+            "file_path": "$CHECKOUT/labels/plural.py"
+          }
+        },
+        {
+          "name": "Edit",
+          "input": {
+            "file_path": "$CHECKOUT/labels/plural.py",
+            "old_string": "if count else",
+            "new_string": "if count == 1 else"
+          }
+        }
+      ],
+      [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "python -m pytest -q",
+            "description": "Run all the tests"
+          }
+        },
+        {
+          "name": "Bash",
+          "input": {
+            "command": "SHOP_STORE=/tmp/shop-store python -m pytest -q",
+            "description": "Run all the tests with the store"
+          }
+        }
+      ],
+      [
+        {
+          "name": "Read",
+          "input": {
+            "file_path": "$CHECKOUT/billing/total.py"
+          }
+        }
+      ]
+    ]
+  }
+]

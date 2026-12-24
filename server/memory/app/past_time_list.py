@@ -134,11 +134,13 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             "count_only": input.count_only,
             "known_version": input.known_version is not None,
             "include_tombstoned": input.include_tombstoned,
+            "deleted_only": input.deleted_only,
             "contains": input.contains,
             # Today's instruction-file refs, and a marker search, which the dashboard runs on
             # today's list only.
             "instruction_state": input.instruction_state,
             "marker": input.marker,
+            "private_to": input.private_to,
             # The scope filter, which the dashboard's Status select sends on today's list.
             "applies": input.applies,
         },

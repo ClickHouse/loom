@@ -128,6 +128,7 @@ async def consolidated(
                 "agent": AGENT,
                 "uid": input.user_id,
                 "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+                "guarded": 0,
                 "ids": [],
                 "keys": [],
                 "limit": int(input.limit),

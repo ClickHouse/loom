@@ -106,6 +106,9 @@ BASELINE = {
     "server/core/caller_regex.py": 1,
     "server/core/ch.py": 1,
     "server/core/deployment_config.py": 1,
+    # plan: NotReplayable's Loom-written reason, which names a column type, field or table
+    # and quotes no value.
+    "server/core/governance_replay.py": 1,
     "server/core/runtime_files.py": 1,
     "server/core/schema/migrate.py": 5,
     "server/core/schema/table_rebuild.py": 3,
@@ -172,6 +175,9 @@ BASELINE = {
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
+    # a string check: `_target`'s ValueError is one of two Loom-written words, and the
+    # word only picks the counter a dropped value is counted under.
+    "server/knowledge/domain/declared_links.py": 1,
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
@@ -184,6 +190,12 @@ BASELINE = {
     "server/live/domain/promql.py": 2,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,
+    # MemoryProtectedError's `memory_key`: a key of the caller's own batch, added to the
+    # keys the next pass skips.
+    "server/memory/app/bulk_set.py": 1,
+    # A leg's failure in the pass's error list (`PassResult.failed`): the link worker and
+    # `code.refresh` only log the list, and the pass's outcome holds its length alone.
+    "server/memory/app/code_link_deps.py": 1,
     "server/memory/app/code_link_policy.py": 2,
     "server/memory/app/code_link_recheck.py": 1,
     "server/memory/app/code_links.py": 2,
@@ -206,6 +218,9 @@ BASELINE = {
     # around RE2's fragment of that pattern
     "server/memory/domain/entity_kinds.py": 1,
     "server/memory/domain/record_constraints.py": 1,
+    # MemoryProtectedError's `refused_action`: one of the action words Loom names a
+    # refused change by, as a metric's label.
+    "server/memory/store/protection_gate.py": 1,
     "server/memory/workers/code_links.py": 1,
     "server/memory/workers/conflict_resolver.py": 3,
     "server/memory/workers/embedding.py": 1,
@@ -231,6 +246,9 @@ BASELINE = {
     "server/tracker/workers/embed.py": 2,
     "server/tracker/workers/links.py": 2,
     "server/tracker/workers/test_daily.py": 2,
+    # IdentityIncompleteError's own message, Loom-written, raised again with the remedy
+    # and the code namespaces the token reads: the text the refusal answers anyway.
+    "server/transport/gates.py": 1,
     "server/transport/http.py": 1,
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.

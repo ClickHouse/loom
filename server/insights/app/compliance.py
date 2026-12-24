@@ -25,7 +25,7 @@ from typing import IO, Any, Final, Literal
 from server.auth import machines
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
-from server.core import audit_keys, leases
+from server.core import leases
 from server.core.ch import get_client, set_query_tag, stops_when_cut
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
@@ -41,6 +41,7 @@ from server.insights.api.models_compliance import (
     SectionEstimate,
     StreamPlan,
 )
+from server.insights.app import audit_signing
 from server.insights.app.compliance_sections import READERS, role_of
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
@@ -57,6 +58,10 @@ from server.observability.metrics import record_compliance_export
 from server.settings import settings
 
 KEY_TEXT: Final = "The audit key could not be opened; no pack was exported."
+HISTORY_TEXT: Final = (
+    "The governance journal's audit key history could not be read, or does not list the"
+    " signing key yet; no pack was exported."
+)
 SECTION_TEXT: Final = "The {section} section could not be read; no pack was exported."
 AUDIT_TEXT: Final = "The export could not be audited; no pack was exported."
 LEASE_TEXT: Final = "The export lease could not be read; no pack was exported."
@@ -130,11 +135,10 @@ async def plan_window(auth: AuthInfo | None, input: ComplianceExportInput, windo
     """The plan of the pack over `window`: the audit key, and each file's size estimate
     against `compliance_export_max_bytes`."""
     try:
-        key = await audit_keys.active()
-    except audit_keys.AuditKeyUnavailable as e:
-        raise BackendUnavailableError(
-            KEY_TEXT, reason="evidence_unavailable", retry_after_s=5
-        ) from e
+        kid = await audit_signing.current_kid()
+    except audit_signing.AuditKeyUnavailable as e:
+        text = HISTORY_TEXT if isinstance(e, audit_signing.KeyNotInHistory) else KEY_TEXT
+        raise BackendUnavailableError(text, reason="evidence_unavailable", retry_after_s=5) from e
     sections = files_of(input.sections, input.read_rows)
     # Each estimate is its own count over the window: run side by side, and the first
     # section that cannot be read cancels the others. Sent read-only, so a count that is
@@ -155,9 +159,7 @@ async def plan_window(auth: AuthInfo | None, input: ComplianceExportInput, windo
             sections=estimates,
             max_bytes=limit,
         )
-    return Plan(
-        input.org, window, sections, input.read_rows, role_of(auth), estimates, key.kid, limit
-    )
+    return Plan(input.org, window, sections, input.read_rows, role_of(auth), estimates, kid, limit)
 
 
 async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: datetime) -> Plan:

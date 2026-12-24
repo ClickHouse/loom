@@ -55,6 +55,7 @@ from server.operations.toolsets import (
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
 from server.transport.mcp_descriptions import EMPTY_RESULT_RULE, HELP_ONLY_ARGS, TOOL_DESCRIPTIONS
 from server.transport.mcp_ledger import emit_token_refusal
+from server.transport.mcp_runs import CLAIM_RUN_OPS
 
 LOOM_OP_TOOL_NAME = "loom_op"
 # The code for a name no op (or tool) answers to, direct or through loom_op.
@@ -94,21 +95,18 @@ def _purpose(op: Any) -> str:
     return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)
 
 
-def _required(op: Any) -> list[str]:
-    from server.transport.arg_feedback import required_args
-
-    return required_args(op)
-
-
 def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     """One catalog row: the op, its required AND optional args, and a line of purpose.
     The row names every arg the listed schema has, then the hidden ones
-    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
-    from server.transport.arg_feedback import optional_args, shaped
+    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help. A run id
+    the connection can claim (`CLAIM_RUN_OPS`) is optional, as in that schema."""
+    from server.transport.arg_feedback import optional_args, required_args, shaped
 
     model = op.input_model
-    row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
-    named = (*optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
+    claimed = ("run_id",) if op.name in CLAIM_RUN_OPS else ()
+    required = [shaped(model, n) for n in required_args(op) if n not in claimed]
+    row: dict[str, Any] = {"op": op.name, "required": required}
+    named = (*claimed, *optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
     optional = [shaped(model, n) for n in named]
     if optional:
         row["optional"] = optional
@@ -240,18 +238,19 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
     `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
-    the text routes counts of documents matching text to `insights.query` document sets,
-    says issues and releases are read with the typed tools, names the help call and gives
-    a catalogue read as its example, with no memory example and no namespace sentence; the
-    empty-result rule follows the example. It names no write op on either listing."""
+    the text routes counts of documents matching text to `insights.query` document sets
+    and facet breakdowns to `knowledge.query`, says issues and releases are read with the
+    typed tools, names the help call and gives a catalogue read as its example, with no
+    memory example and no namespace sentence; the empty-result rule follows the example.
+    It names no write op on either listing."""
     kind = "op" if writes else "read op"  # a read-only connection routes reads only
     if read_surface:
         # compact keeps about the first 280 characters: the routing, the help call and the
-        # example
+        # example, which a first line past 224 characters pushes out
         return (
-            f"Run a Loom {kind} by its dotted name. Count documents matching text with "
-            "insights.query doc_sets. Issues and releases are read with loom_search and "
-            'loom_fetch. Unsure? {"op": "help", "query": "<words>"} lists ops.\n'
+            f"Run a Loom {kind} by its dotted name. Count text matches with insights.query "
+            "doc_sets, facet values with knowledge.query. Read issues and releases with "
+            'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
             'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
             f"one fits. {EMPTY_RESULT_RULE}"
         )
@@ -355,13 +354,14 @@ def _names_no_op(command: str) -> str:
     return command
 
 
-def person_decision(place: str, command: str = "") -> str:
+def person_decision(place: str, command: str = "", *, shows: str = "") -> str:
     """The refusal of an op only a person decides: the dashboard place, then the command,
-    its dedicated one or "the CLI's `loom call` with this operation". No command for an op
-    only a page in the person's browser finishes."""
-    if not command:
-        return f"{PERSON_DECISION}: {place}. {_TELL_THE_USER}"
-    return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
+    its dedicated one or "the CLI's `loom call` with this operation", then `shows`, a
+    sentence on where its result is shown, if any. No command for an op only a page in
+    the person's browser finishes."""
+    where = f"{place}, or {_names_no_op(command)}" if command else place
+    shown = f" {shows}." if shows else ""
+    return f"{PERSON_DECISION}: {where}.{shown} {_TELL_THE_USER}"
 
 
 def operator_read(place: str, command: str) -> str:
@@ -568,6 +568,11 @@ _INSTEAD: dict[str, str] = {
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "knowledge.composite.approve": person_decision(
+        "on the dashboard's Library → Sources → Catalogue → Approve, which shows the "
+        "composite's parts, its lint findings and the digest first",
+        "the CLI's `loom call` with this operation, the composite's name and its digest",
+    ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
@@ -629,7 +634,7 @@ _INSTEAD: dict[str, str] = {
     "code.hook_events": "the code hook posts what it checked; nothing to call",
     "code.agent_use": "a person's report of how coding agents use the code index; nothing to call",
     "code.agent_sessions": (
-        "a person's list of the coding-agent sessions on the code index; nothing to call"
+        "a person's list of coding-agent sessions in the repositories they read; nothing to call"
     ),
     "code.session_timeline": "a person's replay of one coding-agent session; nothing to call",
     "code.coverage.watch": (
@@ -653,14 +658,35 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    "session.list": operator_read(
+        "over HTTP or an SDK, where a person reads their own coding sessions too",
+        "the CLI's `loom call` with this operation",
+    ),
+    "session.receipt": operator_read(
+        "on the session timeline a run opens on the dashboard's Runs page, where a person reads "
+        "their own coding sessions too",
+        "the CLI's `loom call` with this operation",
+    ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
+    ),
+    "entity.suggestions": operator_read(
+        "in the dashboard's Review queue (Entity suggestions tab)",
+        "the CLI's `loom call` with this operation",
     ),
     # The dashboard places, as the op's HTTP role refusal names them.
     "entity.decide": (
         f"this needs the user. {OPERATIONS_BY_NAME['entity.decide'].refused_instead} Tell "
         "the user which names and what you believe is wrong, such as 'not the same as …'. "
         f"{_NO_WORKAROUND}"
+    ),
+    # The op's own role refusal, so this answer and the HTTP one cannot drift, then the
+    # page that shows an extractor's serving state.
+    "knowledge.links.audit": person_decision(
+        OPERATIONS_BY_NAME["knowledge.links.audit"].refused_instead.removesuffix("."),
+        "the CLI's `loom call` with this operation",
+        shows="Each extractor's serving state shows under Library → Sources → a source's "
+        "details → Content",
     ),
 }
 

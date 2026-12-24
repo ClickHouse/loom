@@ -15,7 +15,7 @@ from server.auth import authz, bot_flags
 from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
-from server.code.app.source import resolve_code_source
+from server.code.app.source import resolve_code_source, unbound_connection
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
     ORG_REFUSED,
@@ -34,6 +34,7 @@ from server.memory.domain.request_repo import (
     set_request_client,
     set_request_lineage,
     set_request_repo,
+    set_request_repos,
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
@@ -284,12 +285,13 @@ async def _plane_namespace(
         # is offered the names near its own, else the connection's own repository, which
         # `names` leaves out where it is restricted or closed, for its members too.
         near = nr.suggest(ns, names, fill=not code_read)
-        if code_read and not near:
+        if code_read and not near and not unbound_connection():
             source = await resolve_code_source(org, "", auth)
             if source.basis == "scope" and source.namespace not in unchecked | kept:
                 near = [source.namespace]
-        answer = unknown_namespace if code_read else nr.unknown_result
-        return answer(ns, near), unverified
+        if code_read:
+            return unknown_namespace(ns, near), unverified
+        return nr.unknown_result(ns, near, org), unverified
 
     if ns in known:
         told, failed = await told_of(ns)
@@ -347,6 +349,8 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # And its line of work, which serves a session- or branch-scoped memory on it.
     set_request_lineage(request.headers.get("x-loom-lineage"))
     set_request_branch(request.headers.get("x-loom-branch"))
+    # Every repository the checkout answers to: another's memories are not served there.
+    set_request_repos(request.headers.get("x-loom-repo-ids"))
     # Whether the client asks for no tool schema loaded upfront (a plugin connection).
     set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token

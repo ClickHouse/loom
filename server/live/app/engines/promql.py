@@ -6,12 +6,12 @@ Before any request a template is read and every selector given the live source's
 (`promql.inject`), as an ad hoc query was when its call resolved, and the step, range,
 points and the query's own ranges are checked (`promql.precheck`): a refusal spends no
 budget and opens no connection. The request goes to the address `registrations.pin`
-vetted, with the registration's host as its Host header and TLS server name, never
-following a redirect, which could carry the credential to another host. Its body is read
-under `live_result_max_bytes`, each chunk counted against what the process may hold of
-results before the next is read, then parsed and built into rows off the event loop. An
-answered series a matcher contradicts is withheld (`promql.matches`), the rest are sorted
-by their labels and cut at `max_series`.
+vetted, in plain text only to a loopback one, with the registration's host as its Host
+header and TLS server name, never following a redirect, which could carry the credential
+to another host. Its body is read under `live_result_max_bytes`, each chunk counted
+against what the process may hold of results before the next is read, then parsed and
+built into rows off the event loop. An answered series a matcher contradicts is withheld
+(`promql.matches`), the rest are sorted by their labels and cut at `max_series`.
 
 The upstream's error text never reaches an answer or a log line, and neither do the
 query, its parameters, the credential or the tenant value: a log line names the
@@ -42,6 +42,7 @@ from server.core.datetimes import utc_now
 from server.core.hosts import egress_client
 from server.core.read_envelope import LegState
 from server.core.secrets_at_rest import unseal
+from server.core.ttl_cache import memo
 from server.live.api.models_sources import PromqlOptions
 from server.live.app import broker, checklist, registrations
 from server.live.app.checklist import Candidate
@@ -98,8 +99,24 @@ POINTS_CAP_MAX: Final = 1_000_000
 NO_MATCHERS: Final = "none: every series the credential reads is readable"
 
 
-def options_of(engine_json: str) -> PromqlOptions:
+@memo(maxsize=256)
+def _validated(engine_json: str) -> PromqlOptions:
+    """The options a stored text holds, validated once for the text: validating compiles
+    the pattern of each `=~` and `!~` matcher, and a leg, a check and an admin's view each
+    read their row's options. A body's validation keeps nothing, since it runs before its
+    caller is authorized; this text is a stored row's, or a registration's own options
+    once its handler runs behind the role gate (`Candidate.engine_json`), and an entry is
+    the text and its model, with no compiled pattern. Process-wide and holding tenants'
+    options, so bounded twice: 256 entries, each a text Loom dumped from a model of at
+    most 16 matchers of 1,024 characters. A text the model refuses is not kept, so it is
+    refused at every read."""
     return PromqlOptions.model_validate_json(engine_json or "{}")
+
+
+def options_of(engine_json: str) -> PromqlOptions:
+    """The options `engine_json` holds, as the caller's own copy: the model is not
+    frozen, and the validated one answers every reader of the text."""
+    return _validated(engine_json).model_copy(deep=True)
 
 
 def needs_secret(c: Candidate) -> bool:
@@ -192,7 +209,7 @@ def _target(
     if opts.tenant_header:
         headers[opts.tenant_header] = opts.tenant_value
     base = f"{scheme}://{_literal(pin.address)}:{port}{opts.path_prefix}"
-    return _Target(base, headers, pin)
+    return _Target(base=base, headers=headers, pin=pin)
 
 
 def _row_target(row: SourceRow, opts: PromqlOptions, pin: Pinned, secret: str) -> _Target:
@@ -880,14 +897,15 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     result type must be the declared shape, all until `deadline` (monotonic). It runs no
     leg: it draws no budget and holds no result bytes. A failure names the first
     operation by id that failed and its fixed code, an operation not answered by the
-    deadline reading `timeout`; a refused pin fails the host item and a credential no
-    root opens the credential item."""
+    deadline reading `timeout`; a refused pin fails its item (`Pinned.failed_item`: the
+    host, or TLS for a plain request to a host that resolves off loopback) and a credential
+    no root opens the credential item."""
     del principal
     with query_tag(_TAG):
         opts = options_of(row.engine_json)
         pin = await registrations.pin(row)
         if pin.refusal:
-            return _result("host", False, detail=pin.refusal)
+            return pin.failed_item("promql")
         try:
             secret = _secret(row, opts)
         except LegFailure:

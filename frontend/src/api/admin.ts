@@ -292,6 +292,9 @@ export interface NamespaceInfo {
   /** false: session captures here record no user correction; true or null/undefined: they
    *  do while the server's setting is on. */
   user_corrections?: boolean | null;
+  /** What the daily clean-up expires here; "" is off. A server a release behind sends no
+   *  field. */
+  clean_up_auto?: CleanUpAuto;
   /** The defaults (manual, 2 passed, 0 failed, never rejects) when none is stored. */
   proposal_policy?: ProposalPolicy;
   /** Whether the curator's scheduled pass reads the namespace: `off` when never set, else
@@ -301,6 +304,15 @@ export interface NamespaceInfo {
    *  never set, else the stored word, which reads as on and can be one a newer server
    *  stored. A server that does not serve the rule sends no field. */
   review_policy?: string | null;
+  /** Whether only a person may change a memory a person pinned or verified: `off` when never
+   *  set, else the stored word (`people`), which can be one a newer server stored. A server
+   *  that does not serve the rule sends no field. */
+  memory_protection?: string | null;
+  /** Whether every server keeps the rule, which a turn-on waits for. Absent from a server a
+   *  release behind. */
+  memory_protection_ready?: boolean;
+  /** How many memories `memory_protection` covers; null when they were not counted. */
+  protected_counts?: ProtectedCounts | null;
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
@@ -335,6 +347,14 @@ export interface NamespaceInfo {
   attribution_opt_out?: OptOutEntry[] | null;
   created_at: string;
   updated_at: string;
+}
+
+/** The memories a namespace's `memory_protection` covers, each counted once. */
+export interface ProtectedCounts {
+  /** Pinned, by no agent. */
+  pinned: number;
+  /** The others a person verified, unchanged since. */
+  verified: number;
 }
 
 /** A person on an attribution opt-out list, as an administrator recognizes them: the
@@ -379,13 +399,15 @@ const SHARED_SETTINGS = Object.keys({
   preview_sha256: 1,
 } satisfies Record<keyof SharedSettingsFields, 1>) as (keyof SharedSettingsFields)[];
 
+/** The namespace's settings, null for a name with none stored. `protectedCounts` also counts
+ *  the memories its protection covers, for an administrator. */
 export async function getNamespace(
   id: Pick<Identity, "org" | "namespace">,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { protectedCounts?: boolean } = {},
 ): Promise<NamespaceInfo | null> {
   const r = await post<{ found: boolean } & NamespaceInfo>(
     "/v1/namespace.get",
-    { org: id.org, namespace: id.namespace },
+    { org: id.org, namespace: id.namespace, ...(opts.protectedCounts && { protected_counts: true }) },
     opts.signal,
   );
   return r.found ? r : null;
@@ -429,6 +451,13 @@ export async function setConversationLogging(
   });
 }
 
+/** What a namespace's daily clean-up expires: nothing, the memories reported as misleading,
+ *  or those and the ones no agent reported using. */
+export type CleanUpAuto = "" | "misleading" | "misleading_and_unused";
+
+/** The protection rules `namespace.register` takes. */
+export type MemoryProtection = "off" | "people";
+
 /** The fields namespace.register writes. */
 export interface NamespaceRegisterFields extends SharedSettingsFields {
   owner_email: string;
@@ -453,12 +482,16 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
   coverage_sweep?: boolean | null;
   /** Omit to keep the stored switch. */
   user_corrections?: boolean;
+  /** Omit to keep the stored choice. */
+  clean_up_auto?: CleanUpAuto;
   /** Omit to keep the stored policy; it is written whole. */
   proposal_policy?: ProposalPolicy;
   /** Omit to keep the stored mode. */
   curator_mode?: CuratorMode;
   /** Omit to keep the stored rule. */
   review_policy?: "off" | "independent";
+  /** Omit to keep the stored rule. */
+  memory_protection?: MemoryProtection;
   /** The repository the namespace's documents describe when they name none; "" clears it.
    *  Omit to keep the stored one. */
   document_repo?: string;
@@ -532,6 +565,9 @@ export async function registerNamespace(
   if (opts.user_corrections !== undefined) {
     body["user_corrections"] = opts.user_corrections;
   }
+  if (opts.clean_up_auto !== undefined) {
+    body["clean_up_auto"] = opts.clean_up_auto;
+  }
   if (opts.proposal_policy !== undefined) {
     body["proposal_policy"] = opts.proposal_policy;
   }
@@ -540,6 +576,9 @@ export async function registerNamespace(
   }
   if (opts.review_policy !== undefined) {
     body["review_policy"] = opts.review_policy;
+  }
+  if (opts.memory_protection !== undefined) {
+    body["memory_protection"] = opts.memory_protection;
   }
   if (opts.document_repo !== undefined) {
     body["document_repo"] = opts.document_repo;
@@ -577,6 +616,25 @@ export async function reregisterNamespace(
     requires_approval: ns.requires_approval ?? false,
     capture_generation_io: ns.capture_generation_io,
     ...patch,
+  });
+}
+
+/** Set the namespace's protection rule and nothing else: the server keeps each setting a call
+ *  leaves out. One a release behind ignores the rule and, with ClickHouse as the memory
+ *  authority, resets each setting it does not know, so a call nobody is watching first reads
+ *  `memory_protection_ready`. `row`, the namespace as just read, gives the owner, which every
+ *  call names, and the tags, which a server a release behind clears when a call omits them. */
+export async function setMemoryProtection(
+  id: Pick<Identity, "org" | "namespace">,
+  row: Pick<NamespaceInfo, "owner_email" | "tags">,
+  memory_protection: MemoryProtection,
+): Promise<RegisterResult> {
+  return post("/v1/namespace.register", {
+    org: id.org,
+    namespace: id.namespace,
+    owner_email: row.owner_email,
+    tags: row.tags,
+    memory_protection,
   });
 }
 
@@ -743,6 +801,11 @@ export interface BotFlags {
   grants_only_max_role: string;
   acting_for: string;
   require_audience: boolean;
+  /** The bot that writes what this one reads ('' for none), which makes its reads recorded.
+   *  Absent from a server a release behind, as is `declares_derivation`. */
+  companion_writer?: string;
+  /** Whether the bot declares what each of its writes was derived from. */
+  declares_derivation?: boolean;
   /** Flags this build does not know, kept as saved. */
   unknown: string[];
   delegation?: string;
@@ -1077,8 +1140,9 @@ export interface MemoryClearResult {
   locked_skipped: number;
 }
 
-/** POST /v1/memory.clear: tombstones every memory one agent holds in the namespace
- *  (restorable for 14 days). The agent is sent again as the server's `confirm_subject`. */
+/** POST /v1/memory.clear: tombstones every memory one agent holds in the namespace and
+ *  refuses their text from then on, so no restore brings one back. The agent is sent again
+ *  as the server's `confirm_subject`. */
 export async function clearAgentMemories(
   id: Pick<Identity, "org" | "namespace">,
   agent: string,
@@ -1625,11 +1689,13 @@ export async function memoryHistory(
   memoryKey: string,
   limit: number = 10,
   period: { since?: string; until?: string; cursor?: string } = {},
+  opts: RequestOpts = {},
 ): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
   const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
   const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
     "/v1/memory.history",
     { ...id, memory_key: memoryKey, limit, ...sent },
+    opts.signal,
   );
   const ignored = (out.ignored_args ?? []).filter((name) => name in sent);
   if (ignored.length) throw new Error(`This server does not read ${ignored.join(", ")} on memory.history.`);
@@ -1861,4 +1927,22 @@ export interface AuditReadsOutput {
  *  sending the previous page's `next.arguments` as they are. */
 export async function auditReads(input: AuditReadsInput, opts: RequestOpts = {}): Promise<AuditReadsOutput> {
   return post("/v1/audit.reads", input, opts.signal);
+}
+
+export interface RequestAlertsResponse {
+  org: string;
+  alerts: Array<{
+    alert_namespace: string | null;
+    requests: number;
+    faults: number;
+    ok: number;
+    over_budget: number;
+    failing: boolean;
+    slow: boolean;
+  }>;
+  truncated: boolean;
+}
+
+export function getRequestAlerts(org: string, signal: AbortSignal): Promise<RequestAlertsResponse> {
+  return post("/v1/admin/requests.alerts", { org }, signal);
 }

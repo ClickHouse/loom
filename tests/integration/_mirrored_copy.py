@@ -102,6 +102,7 @@ async def document(
                 "embedding": vector,
                 "tags": list(tags),
                 "source_class": source_class,
+                "user_id": user_id,
             }
         ],
     )

@@ -486,7 +486,9 @@ async def test_memory_redact_scrubs_the_memory_from_a_job_in_its_transaction(dsn
         },
         now=now,
     )
-    await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
+    await pg_memory.commit_versions(
+        [row], [{}], writer="human:test", rules={}, protection=frozenset()
+    )
     mid = row["memory_id"]
     payload = {"memories": {"ns": {"u1": {mid: value}}}}
     job_id = await jobs.enqueue("o", KIND, payload, namespace="ns")

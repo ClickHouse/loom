@@ -11,6 +11,7 @@ from typing import TypedDict
 from pydantic import TypeAdapter
 
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
+from server.code.domain.index.remote import without_user_info
 from server.core.datetimes import as_aware_utc
 from server.core.errors import stored_caller_text
 
@@ -39,6 +40,8 @@ def written_at(entry: StateEntry | None) -> int:
 
 # The state key of an entry's bootstrap stage, whose detail is JSON.
 STAGE_KEY = "bootstrap_stage"
+# The state key of the remote an entry's mirror was cloned from (`gitrepo.shown_remote`).
+REMOTE_KEY = "repo_remote"
 # The state row a repair writes after it rewrites the name table at a fixed commit.
 NAME_TABLE_KEY = "name_table"
 # Where a namespace's calibration took its probes: `namespace`, or, for the fixed
@@ -131,9 +134,9 @@ UNCHECKED_NETWORK_REFUSAL = (
 )
 EGRESS_REFUSALS = (EGRESS_REMOTE_REFUSAL, EGRESS_PROXY_REFUSAL, UNCHECKED_NETWORK_REFUSAL)
 # Why a git job did not run for an entry's remote: a job starts for a network remote
-# `parse_remote` takes, the one `code.repo.add` stores, and for an `https://` URL it
-# refuses for its user info alone. A fixed sentence with no part of the remote: a clone's
-# stage, a fetch's error and a tier's record show it.
+# `parse_remote` takes, the one `code.repo.add` stores, and for no other. A fixed
+# sentence with no part of the remote: a clone's stage, a fetch's error and a tier's
+# record show it.
 UNREAD_REMOTE_REFUSAL = (
     "repository job refused: the entry's remote is not a path on the server or a remote "
     "code.repo.add takes"
@@ -260,13 +263,24 @@ def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
     )
 
 
+def shown_value(key: str, value: str) -> str:
+    """State row `key`'s value as `code.index_status` returns it to a viewer and
+    `loom code stats` prints it. The entry's remote (`REMOTE_KEY`) is shown without the
+    user info of its URL (`without_user_info`), which can be a credential: a row keeps
+    the remote an older build stored for an entry that is not read with one
+    (`repos._credential_in_remote`), and that check reads https and ssh URLs alone. Any
+    other value is as stored."""
+    return without_user_info(value) if key == REMOTE_KEY else value
+
+
 def shown_detail(key: str, detail: str) -> str:
     """State row `key`'s detail as `code.index_status` and `code.repos` return it to a
     viewer. The bootstrap stage's `{"reason": ...}` keeps a reason only in a shape the
-    mirror job writes (`shown_clone_reason`); a tier's `base unknown` detail drops the
-    harness output after it, which names this host's paths; a shipment's chain
-    (`SHIPMENT_CHAIN_KEY`) is the apply's own record, up to 200 commits, and is not
-    shown. Any other detail is as stored."""
+    mirror job writes (`shown_clone_reason`), and its `{"remote": ...}`, which the
+    `cloning` stage holds, is shown as `shown_value` shows the entry's remote; a tier's
+    `base unknown` detail drops the harness output after it, which names this host's
+    paths; a shipment's chain (`SHIPMENT_CHAIN_KEY`) is the apply's own record, up to
+    200 commits, and is not shown. Any other detail is as stored."""
     if key == SHIPMENT_CHAIN_KEY:
         return ""
     if detail.startswith(_BASE_UNKNOWN):
@@ -277,12 +291,14 @@ def shown_detail(key: str, detail: str) -> str:
         parsed = json.loads(detail)
     except ValueError:
         return detail
-    if not isinstance(parsed, dict) or "reason" not in parsed:
+    if not isinstance(parsed, dict):
         return detail
-    shown = shown_clone_reason(str(parsed["reason"]))
-    if shown == parsed["reason"]:
-        return detail
-    return json.dumps({**parsed, "reason": shown})
+    shown = dict(parsed)
+    if "reason" in parsed:
+        shown["reason"] = shown_clone_reason(str(parsed["reason"]))
+    if isinstance(parsed.get("remote"), str):
+        shown["remote"] = shown_value(REMOTE_KEY, parsed["remote"])
+    return detail if shown == parsed else json.dumps(shown)
 
 
 def shown_clone_reason(reason: str) -> str:

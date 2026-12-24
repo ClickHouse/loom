@@ -101,16 +101,56 @@ class _LedgerHidden:
         return "LEDGER_HIDDEN"
 
 
-# An input field whose value the op's other records hold only as a hash keyed by the root
-# secret: the addresses a `grants.resolve` call asks about, a suite's cases, a crawl's
-# people. The `args` of the call's ledger row and their digest (`_sha256`) are built
-# without it, and without every argument the input does not declare, where such a value
-# can be sent under another name (`server.observability.event_args.read_args`): the
-# digest is unkeyed and names no scope, so with the value in it a reader of the row tests
-# guesses of the value offline. Written `Annotated[T, LEDGER_HIDDEN]` on a field of the
-# input model itself, as `EXAMPLE_HIDDEN` is, and read by identity from the field's
-# metadata, so the mark changes neither validation nor the schema.
+# An input field whose value the call's ledger row keeps nothing of: the addresses a
+# `grants.resolve` call asks about, an alias's person and address, a removal's requester,
+# a rule change's rules, a suite's cases, a crawl's people. The op's audit row holds an
+# address or a text of such a field only as a hash keyed by the root secret; a principal
+# requester (`user:<id>`) it names in clear, as it names its actor. The ledger row has
+# other readers and a longer life than the records that hold the value: a
+# namespace admin reads it through `erasure.export` but cannot read a crawl source's
+# selectors, and an erasure keeps its digest (`_sha256`) after the value is gone. That
+# digest is unkeyed and names no scope, so with the value in it such a reader tests
+# guesses of the value offline. The `args` of the row and their digest are built without
+# the field, and without every argument the input does not declare, where such a value can
+# be sent under another name (`server.observability.event_args.read_args`). Written
+# `Annotated[T, LEDGER_HIDDEN]` on a field of the input model itself, as `EXAMPLE_HIDDEN`
+# is, and read by identity from the field's metadata, so the mark changes neither
+# validation nor the schema.
 LEDGER_HIDDEN = _LedgerHidden()
+
+
+@dataclass(frozen=True, eq=False)
+class LedgerWithheld:
+    """An input field whose text the op stores behind the secret screen or the `high`
+    sensitivity tier, or refuses when it reads as a secret: a document's text, a memory's
+    value, a conversation turn. An unkeyed digest of the text as sent lets every reader of
+    the ledger row test guesses of the text offline, and a viewer's `policy.check`, which
+    compares the digest of any text it is sent with the stored rows, online: ten thousand
+    PINs is a loop. When `when(value)` holds for the field's value, the row's `args` and
+    their digest (`_sha256`) are built without the field, and the row keeps only its length
+    (`server.observability.event_args.read_args`). An audit row built from the input keeps
+    no hash of the field, only lengths, whatever was sent
+    (`server.observability.audit.input_subject`). `when` is a pure function of the value,
+    so the policy gate, a `policy.check` dry run and the stored row agree; where the call
+    cannot tell what the store withholds (a document's screen, which reads the source's
+    settings; a write or a revision, whose tier can carry over from the stored row; a
+    record, whose tier reads a statement the server composes), it always holds. Written
+    `Annotated[T, mark]` on a field of the input model itself, as `LEDGER_HIDDEN` is."""
+
+    when: Callable[[Any], bool]
+
+
+def _always(value: Any) -> bool:
+    return True
+
+
+# not a setting: the characters of a marked text a mark's check reads, at the ledger row
+# and, with a policy on, at the gate, both on the event loop, where a check's time grows
+# with the text's length. A longer text is withheld unread.
+WITHHELD_READ_CHARS = 4 * 1024
+
+# The mark of a field the ledger row keeps only the length of, whatever it holds.
+LEDGER_WITHHELD = LedgerWithheld(_always)
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
@@ -189,6 +229,10 @@ class Operation:
     # says it for an op whose name is not one.
     destructive: bool = False
     session_content: bool = False
+    # Fields that hold session content on an op whose other calls hold none (the edited
+    # files of a checkout): a call that fills one is protected as `session_content` is, and
+    # one without them is answered as an ordinary read.
+    session_content_fields: frozenset[str] = frozenset()
     maturity: Maturity = "stable"
     # The op reference and `loom call <op> --help` print it beside the maturity.
     contract: int = 0
@@ -197,9 +241,9 @@ class Operation:
     # `loom_fetch`). A former name answers as any unknown tool does.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
-    # the input as `audit.input_subject` shapes it (naming fields as sent, other text
-    # hashed). `loom.audit_log` outlives erasures, so an op whose input carries a
-    # credential leaves it out.
+    # the input as `audit.input_subject` shapes it (naming fields as sent, other values
+    # as their length). `loom.audit_log` outlives erasures, so an op whose input carries
+    # a credential leaves it out.
     audit_subject: Callable[[Any, Any], dict[str, Any]] | None = None
     # The namespace an `audit=True` row is filed under, from the input and the
     # response, when the op picks it (a collection created from its title); None
@@ -238,6 +282,10 @@ class Operation:
     # now, the role an invitation's accepter holds now or a status that asks for a retry
     # (`overloaded`). A read-only op stores no answer whatever it declares.
     replays: bool = True
+    # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
+    # true. Such a call changes nothing and answers a read under the caller's access now,
+    # so a retry sent with its key runs it again; the op's other calls follow `replays`.
+    dry_run_replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an

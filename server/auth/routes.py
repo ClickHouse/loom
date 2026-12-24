@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,6 +28,18 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 auth_router = APIRouter()
+
+PrivateNotesCheck = Callable[[AuthInfo, str], Awaitable[dict[str, object]]]
+
+# Whether a caller can keep notes private in an org: the memory plane's answer
+# (`server.memory.app.private_notes.availability`), which this package may not import.
+_private_notes_check: PrivateNotesCheck | None = None
+
+
+def use_private_notes(check: PrivateNotesCheck) -> None:
+    """Hand in the check behind whoami's `private_notes` (`server.wiring.wire`)."""
+    global _private_notes_check
+    _private_notes_check = check
 
 
 @auth_router.get("/v1/.well-known/openid-configuration")
@@ -99,17 +112,19 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
 
     When the request carries a valid bearer token, returns the verified
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
-    flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
-    with a `platform_admin` the token does not wield counted as `writer`. A
-    token with `ns_roles` acts by those instead, and the answer lists them
-    (namespace -> role; the gate caps each at a grant the subject holds there).
+    flat roles the checks count (`AuthorizationClaims.wielded_roles`).
+    `wielded_roles` describes the call this request's headers make: a
+    `platform_admin` that call does not wield (on any call acting for a subject)
+    counts as `writer`. A token with `ns_roles` acts by those instead, and the
+    answer lists them (namespace -> role; the gate caps each at a grant the
+    subject holds there).
     `roles` and `ns_roles` are listed as minted, but at viewer for a token whose
     `bot_flags` claim sets `read_only` (`AuthorizationClaims.bot_flags`). `saves_to`:
     where a call that names no namespace saves, when the token records one.
     `delegated`: the token carries a `creator`, so it acts within that account's live
     grants.
-    `reads_org`: the gate admits it in its own org past the namespaces its claim names
-    and its grants.
+    `reads_org`: the gate admits that call in the token's own org past the namespaces
+    its claim names and its grants.
     `effective_subject` and `impersonated_by`: the subject a call sent with this
     request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
     header, and the trusted caller acting for it: `""` when the header is ignored, and
@@ -155,6 +170,10 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     admit the caller to read is left out, and one it does is never `open`. One grant read
     on each such call, and a read that fails answers 503. It describes the bearer's own
     ceiling, never the subject it acts for.
+    `private_notes`: whether the caller can keep a note private (`memory.set` or
+    `memory.pin` with `private: true`): `available`, and when it is false `why`
+    (`no_person`, `no_reach`, `no_sign_in` or `rollout`) and in `fix` what is missing and
+    the step; null when a read it needs fails.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -208,10 +227,11 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
         "org": info.org,
         "namespaces": list(info.namespaces),
         "roles": [r.name for r in info.roles],
-        "wielded_roles": [r.name for r in info.wielded_roles],
+        # Counted for the identity a call sent with this request's header runs as.
+        "wielded_roles": [r.name for r in acting.wielded_roles],
         "is_service_account": info.is_service_account,
         "delegated": bool(info.creator),
-        "reads_org": reads_past_claims(info),
+        "reads_org": reads_past_claims(acting),
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),
         "iat": unverified_claims.get("iat"),
@@ -229,6 +249,7 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
                 acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""
             )
         ).echo(),
+        "private_notes": await _private_notes(acting),
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
@@ -256,6 +277,18 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
         body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
         body["read_user_pinned"] = pinned
     return body
+
+
+async def _private_notes(acting: AuthInfo) -> dict[str, object] | None:
+    """Whether the caller can keep a note private; None when a read it needs fails."""
+    if _private_notes_check is None:
+        log.error("whoami: the private notes check is not wired; answered as unknown")
+        return None
+    try:
+        return await _private_notes_check(acting, acting.org)
+    except Exception as e:  # noqa: BLE001 — unknown is answered as unknown, never as available
+        log.warning("whoami: private notes were not judged (%s)", type(e).__name__)
+        return None
 
 
 async def _acted_for_active(acting: AuthInfo) -> bool:
