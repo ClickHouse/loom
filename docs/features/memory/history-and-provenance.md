@@ -303,18 +303,18 @@ live and offers no Restore for it.
 
 `memory.history` lists a revision, a delete aside, only where a read of that version
 would serve it or answer with its marker, and returns its text only where that read
-would. A key with no row today, a key an unfinished erasure may reach, a key
-past the namespace's retention window and a key labelled `high` in any version whose
-row is past its expiry list no revisions. Neither does a key whose newest write has not
-reached the version history yet: a read of one of its versions answers `pending` until
-it has. A key deleted and written again lists no revision of the earlier life once the
-retention window has removed that life. Every revision of a key an expiry anonymized is
-listed as its redaction marker, with no text or hash. The anonymized revision's
-`redaction_reason` is `expired:anonymize`, followed by `|<expire_reason>` when its write
-gave one; an earlier revision it redacts names `expired:anonymize` alone: the expiry
-reason may be text copied from outside Loom, and only the anonymized revision names the
-class it was written under. A revision whose text
-matches a deletion is listed with `withheld: "refused"` and no text.
+would. A key with no row today, a key an unfinished erasure may reach, a key past the
+namespace's retention window and a key labelled `high` in any version whose row is past
+its expiry list no revisions. Neither does a key whose newest write has not reached the
+version history yet: a read of one of its versions answers `pending` until it has. A key
+deleted and written again lists no revision of the earlier life once the retention
+window has removed that life. Every revision of a key an expiry anonymized is listed as
+its redaction marker, with no text or hash. The anonymized revision's `redaction_reason`
+is `expired:anonymize`, followed by `|<expire_reason>` when its write gave one; an
+earlier revision it redacts names `expired:anonymize` alone: the expiry reason may be
+text copied from outside Loom, and only the anonymized revision names the class it was
+written under. A revision whose text matches a deletion is listed with
+`withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
@@ -484,8 +484,11 @@ on every row from the token and the operation. The `source_class` values are in
 [memory concepts](../../concepts/memory.md). A request may only downgrade its class to
 `external`, `imported` or `derived`. `memory.history` and `memory.changes` name
 `imported` for a version that stores no class, written before rows stored one, or a
-class Loom does not know, so over MCP its `source_trace` is fenced as copied text
-([provenance](../provenance.md)).
+class Loom does not know, so over MCP such a version is fenced as copied text
+([provenance](../provenance.md)): its `source_trace` on both, and on `memory.history`
+its `value` (the keys of an object too), `tags`, `redaction_reason`, `rejection_reason`
+and `lock_reason` as well. The dashboard's comparison of two versions names the source
+of such a version `imported`.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's

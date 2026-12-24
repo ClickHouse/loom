@@ -296,17 +296,28 @@ def _utc(at: object) -> datetime:
     return datetime.fromisoformat(str(at)).replace(tzinfo=UTC)
 
 
-@pytest.mark.parametrize("expired_in", [NS, SHADOW])
+@pytest.mark.parametrize(
+    ("expired_in", "stamped", "judged"),
+    [
+        (NS, True, (V2, "serve")),
+        (SHADOW, True, (V2, "not_retained")),
+        (NS, False, (V3, "not_retained")),
+    ],
+    ids=["stamped_head_expired", "served_shadow_head_expired", "served_newer_head_expired"],
+)
 async def test_a_retention_window_judges_the_served_shadow_head(
-    expired_in: str, shadow_read: None
+    expired_in: str, stamped: bool, judged: tuple[int, str], shadow_read: None
 ) -> None:
-    """Under a retention window, the namespace's newest version is stamped deleted by an
-    erasure and the shadow holds the older live head a read by key serves, as above; one
-    of the two is past its own expiry. The change statement lists and counts the key when
-    the head check on the served head (`head_verdict`) serves it, so when the stamped
-    version expired, and leaves it out when the served head expired, which answers
-    `not_retained`. Fails when the window is judged by the history's newest version: the
-    key is then left out where a read by key serves it, or counted where it does not."""
+    """Under a retention window, the namespace holds the key's newest version and the
+    shadow an older live head, and one of the two is past its own expiry. The change
+    statement lists and counts the key when the head check on the head a read by key
+    serves (`head_verdict`) serves it, and leaves it out when that head answers
+    `not_retained`. Where an erasure stamped the namespace's head deleted, as above, the
+    shadow's head is served: the key is listed when the stamped version expired, and left
+    out when the shadow's did. Where the namespace's head is live, it is served, being
+    the newer: past its expiry, the key is left out. Fails when the window is judged by
+    the history's newest version, or below the pick of one head a key (`LIMIT 1 BY`),
+    which would pass over an expired head to the shadow's."""
     expired = "'2026-01-01 12:00:00'"
     in_ns, in_shadow = (expired, "NULL") if expired_in == NS else ("NULL", expired)
     history = (
@@ -314,7 +325,7 @@ async def test_a_retention_window_judges_the_served_shadow_head(
         _held(SHADOW, V2, "B", expires=in_shadow),
         _held(NS, V3, "C", expires=in_ns),
     )
-    heads = (*history[:2], _held(NS, V3, "C", deleted=True, expires=in_ns))
+    heads = (*history[:2], _held(NS, V3, "C", deleted=stamped, expires=in_ns))
     ch = _shadowed(history, heads)
     key = ("a", "-", "-", KEY)
     window = replace(_query(_between(V1, V2), V3 + 1), retention_days=30)
@@ -330,15 +341,15 @@ async def test_a_retention_window_judges_the_served_shadow_head(
     )
     now = datetime.fromtimestamp(window.now_s, UTC)
     verdict = head_verdict(head, bounds[key], Window(days=30, may_have_removed=False), now)
-    assert (head.version, verdict) == (V2, "serve" if expired_in == NS else "not_retained")
-    served = verdict == "serve"
+    assert (head.version, verdict) == judged
+    listed = verdict == "serve"
     page = await past_time.changed_keys(
         window, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
     )
     assert page is not None
-    assert [(c.key, c.kind) for c in page.keys] == ([(key, "revised")] if served else [])
+    assert [(c.key, c.kind) for c in page.keys] == ([(key, "revised")] if listed else [])
     counts = await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch)
-    assert counts == ({"revised": 1} if served else {})
+    assert counts == ({"revised": 1} if listed else {})
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:

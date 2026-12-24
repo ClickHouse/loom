@@ -767,7 +767,8 @@ def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() ->
 def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> None:
     """The aggregate reads past the lives begun by `until`, and the narrow pass keeps
     that bound. With a retention window in force the deadline is that of the head a read
-    by key serves, tested on the heads pass, and the aggregate tests the life of the
+    by key serves, tested in the outer `WHERE` after the join and not in the heads leg,
+    below its pick of one head a key, and the aggregate's `HAVING` tests the life of the
     version that counts at `until`. Fails when the head is read from the lives begun by
     `until`: a key written again later is then judged by a life that is not its head's."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -798,9 +799,13 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
     for sql in (plain, kept):
         aggregate, narrow_pass, heads_pass = sql.split(" IN (\n")
         assert bound not in aggregate and bound in narrow_pass and bound in heads_pass
-    assert "AND after_born + toIntervalDay({n:UInt32}) > " in narrow_pass
-    assert "AND head_created_at + toIntervalDay({n:UInt32}) > " in heads_pass
-    assert expiry in heads_pass
+    _, rest = kept.split("HAVING ")
+    having, rest = rest.split(") AS changed")
+    heads_leg, outer_where = rest.split(") AS heads USING")
+    assert "AND after_born + toIntervalDay({n:UInt32}) > " in having
+    assert "toIntervalDay" not in heads_leg
+    assert "AND head_created_at + toIntervalDay({n:UInt32}) > " in outer_where
+    assert expiry in outer_where
 
 
 async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> None:

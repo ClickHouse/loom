@@ -274,8 +274,8 @@ def _name_class(
     source_class: str,
 ) -> None:
     """Name `d` by its source's copied class when the source holds the copy's text
-    (`holds_text`), given `lapse`, what `source_lapse` answered for the two: the source
-    of a copy `source_lapse` passes holds it and a changed one's does not, so a copy's
+    (`holds_text`), given `lapse`, what `source_lapse` answered for the two: a copy
+    `source_lapse` passes is held by its source, and a changed copy is not, so a copy's
     text is hashed once, here only for a source another reason lapses."""
     if lapse is None or (lapse != "changed" and holds_text(d, source)):
         classes[d.memory_key] = copied_class(fenced_class(source_class))
