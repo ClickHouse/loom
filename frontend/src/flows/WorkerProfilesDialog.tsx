@@ -69,7 +69,9 @@ function approvalBadge(row: WorkerProfileChoice): { text: string; state: BadgeSt
 
 /** What a first approval of `modes` lets people do on the profile, as the server answers
  *  them: an account is connected only where the worker enrolls accounts, and a source is
- *  added, and read by other members, only while live reads is among the approved modes. */
+ *  added, and read by other members, only while live reads is among the approved modes.
+ *  Where the worker enrolls none, a writer and a reader each need an account connected
+ *  before. */
 function allows(row: WorkerProfileChoice, modes: string[], team: boolean): string {
   const enrolls = row.enrollment_configured;
   const account = enrolls
@@ -78,11 +80,14 @@ function allows(row: WorkerProfileChoice, modes: string[], team: boolean): strin
   if (!modes.includes("live"))
     return `${account}. No source can be added on it until the approval includes live reads.`;
   const adds = `can add sources that read through it, for ${modeWords(modes)}.`;
+  if (enrolls)
+    return (
+      `${account}, and its writers ${adds}` +
+      (team ? " Other members can read a live source through their own accounts." : "")
+    );
   return (
-    (enrolls
-      ? `${account}, and its writers ${adds}`
-      : `${account}. A writer whose account is already connected on it ${adds}`) +
-    (team ? " Other members can read a live source through their own accounts." : "")
+    `${account}. A writer whose account is already connected on it ${adds}` +
+    (team ? " Other members whose accounts are already connected can read a live source through them." : "")
   );
 }
 
@@ -180,7 +185,6 @@ export function WorkerProfilesDialog({
 
   const send = async (row: WorkerProfileChoice, modes: string[], team: boolean) => {
     if (!(await confirmAction({ ...confirmation(row, modes, team), signal: gone.current?.signal }))) return;
-    if (!mounted.current) return;
     const revoking = modes.length === 0;
     setBusy({ key: rowKey(row), revoking });
     setSaid("");

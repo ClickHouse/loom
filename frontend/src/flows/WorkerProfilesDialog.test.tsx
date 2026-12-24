@@ -349,20 +349,32 @@ describe("the Worker profiles dialog", () => {
   });
 
   // Fails when an approval on a worker that enrolls no account says that members can then
-  // connect theirs: the server answers neither an enrollment nor the start of a
-  // connection there.
+  // connect theirs, or that every other member reads a live source through an account of
+  // their own: the server answers neither an enrollment nor the start of a connection
+  // there, and links a reader only through that reader's connected account.
   it("an approval on a worker that cannot enroll accounts says that no account can be connected", async () => {
-    api.listWorkerProfiles.mockResolvedValue(page([profile("b2", { enrollment_configured: false })]));
+    api.listWorkerProfiles.mockResolvedValue(
+      page([profile("b2", { enrollment_configured: false, provisioned_team_access: true })]),
+    );
     open();
     expect(await row("b2")).toHaveTextContent("This worker cannot enroll accounts.");
     await userEvent.click(await box("b2", "Live reads"));
     await userEvent.click(await button("b2", "Save approval"));
     const withLive = await screen.findByRole("dialog", { name: "Approve this profile?" });
-    expect(withLive).toHaveTextContent(
-      `${named("b2")} ${NO_ENROLLMENT} A writer whose account is already connected on it can add sources that read through it, for live reads.`,
-    );
-    expect(withLive).not.toHaveTextContent("can then connect");
+    const writer = `${named("b2")} ${NO_ENROLLMENT} A writer whose account is already connected on it can add sources that read through it, for live reads.`;
+    expect(withLive).toHaveTextContent(writer);
+    for (const untrue of ["can then connect", "Other members"]) expect(withLive).not.toHaveTextContent(untrue);
     await userEvent.click(within(withLive).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Approve this profile?" })).toBeNull());
+    await userEvent.click(await box("b2", "Team reads"));
+    await userEvent.click(await button("b2", "Save approval"));
+    const withTeam = await screen.findByRole("dialog", { name: "Approve this profile?" });
+    expect(withTeam).toHaveTextContent(
+      `${writer} Other members whose accounts are already connected can read a live source through them.`,
+    );
+    for (const untrue of ["can then connect", "through their own accounts"])
+      expect(withTeam).not.toHaveTextContent(untrue);
+    await userEvent.click(within(withTeam).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Approve this profile?" })).toBeNull());
     await userEvent.click(await box("b2", "Live reads"));
     await userEvent.click(await box("b2", "Snapshots"));
