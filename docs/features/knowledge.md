@@ -384,6 +384,12 @@ operation.
   and `--no-rate-budget`; `loom call knowledge.source.update`. Its `rate` shows in the
   Library's Rate column, `loom knowledge source inspect` and `knowledge.catalog`
   ([a source's upstream rate](#a-sources-upstream-rate)).
+- A source's unresolvable schemes (`profile.unresolvable_schemes` on
+  `knowledge.source.add` and `update`): in the dashboard, a source's details → Content →
+  Link profile → **Unresolvable schemes**, for a namespace administrator;
+  `loom call knowledge.source.update` with `profile`; over MCP, an update through
+  `loom_op`. Links to those schemes are counted apart and never looked up
+  ([unresolvable schemes](../guides/source-profiles.md#unresolvable-schemes)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;

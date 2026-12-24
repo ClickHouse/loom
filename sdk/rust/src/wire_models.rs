@@ -69961,6 +69961,12 @@ pub struct SourceProfile {
         deserialize_with = "present_value"
     )]
     pub boilerplate: Option<Vec<BoilerplateRule>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub unresolvable_schemes: Option<Vec<String>>,
 }
 impl Default for SourceProfile {
     fn default() -> Self {
@@ -69979,6 +69985,7 @@ impl SourceProfile {
             facets: None,
             blocks: None,
             boilerplate: None,
+            unresolvable_schemes: None,
         }
     }
     pub fn link_edges(mut self, link_edges: bool) -> Self {
@@ -70019,6 +70026,14 @@ impl SourceProfile {
     }
     pub fn boilerplate(mut self, boilerplate: Vec<BoilerplateRule>) -> Self {
         self.boilerplate = Some(boilerplate);
+        self
+    }
+    pub fn unresolvable_schemes(
+        mut self,
+        unresolvable_schemes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.unresolvable_schemes =
+            Some(unresolvable_schemes.into_iter().map(Into::into).collect());
         self
     }
 }
@@ -72629,6 +72644,10 @@ pub struct KnowledgeSourceInspectOutputSourceProfile {
     pub blocks: Vec<KnowledgeSourceInspectOutputBlockRule>,
     #[serde(default = "default_knowledge_source_inspect_output_source_profile_boilerplate")]
     pub boilerplate: Vec<KnowledgeSourceInspectOutputBoilerplateRule>,
+    #[serde(
+        default = "default_knowledge_source_inspect_output_source_profile_unresolvable_schemes"
+    )]
+    pub unresolvable_schemes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160110,6 +160129,9 @@ fn default_knowledge_source_inspect_output_boilerplate_rule_pattern() -> Option<
 }
 fn default_knowledge_source_inspect_output_source_profile_boilerplate(
 ) -> Vec<KnowledgeSourceInspectOutputBoilerplateRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_unresolvable_schemes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_profile(

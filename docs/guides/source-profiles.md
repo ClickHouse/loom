@@ -15,17 +15,18 @@ worker's.
 
 ## What a profile holds
 
-| Key            | Default | What it does                                                                     |
-| -------------- | ------- | -------------------------------------------------------------------------------- |
-| `link_edges`   | `true`  | Off: the profile writes no link of the source's items, from fields or text       |
-| `person_edges` | `false` | On: a field rule with `to: "person"` links an item to the people the field names |
-| `links`        | `[]`    | Field rules: the metadata fields whose values are links                          |
-| `trust`        | `[]`    | Trust entries: the origins whose links are strong                                |
-| `extractors`   | `[]`    | Reference extractors: rules that find references in each item's title and body   |
-| `container`    | `null`  | How an item's own container and number are read from its address                 |
-| `facets`       | `[]`    | Facet rules: typed field values read of each item                                |
-| `blocks`       | `[]`    | Block rules: the machine blocks, such as a bot's verdict, read of each item      |
-| `boilerplate`  | `[]`    | Strip rules: template text removed from each item before it is stored            |
+| Key                    | Default | What it does                                                                     |
+| ---------------------- | ------- | -------------------------------------------------------------------------------- |
+| `link_edges`           | `true`  | Off: the profile writes no link of the source's items, from fields or text       |
+| `person_edges`         | `false` | On: a field rule with `to: "person"` links an item to the people the field names |
+| `links`                | `[]`    | Field rules: the metadata fields whose values are links                          |
+| `trust`                | `[]`    | Trust entries: the origins whose links are strong                                |
+| `extractors`           | `[]`    | Reference extractors: rules that find references in each item's title and body   |
+| `container`            | `null`  | How an item's own container and number are read from its address                 |
+| `facets`               | `[]`    | Facet rules: typed field values read of each item                                |
+| `blocks`               | `[]`    | Block rules: the machine blocks, such as a bot's verdict, read of each item      |
+| `boilerplate`          | `[]`    | Strip rules: template text removed from each item before it is stored            |
+| `unresolvable_schemes` | `[]`    | Schemes whose link targets are never looked up: counted apart, not as unresolved |
 
 A change is a patch. Each key sent replaces that part of the stored profile, a key left
 out keeps what is stored, and `[]` clears a list. So a change of one field rule sends
@@ -456,6 +457,32 @@ project's items strong. A relation the registry marks as a lead stays a lead wha
 the entry says. The preview names what made each link strong: the first entry that
 matched, or `relation:<name>`.
 
+## Unresolvable schemes
+
+Loom checks whether the target of each link a source's items assert resolves to a stored
+document or entity ([target checks](../architecture/links.md#target-checks)). A link to a
+system Loom never stores, such as a retired tracker, would count as unresolved forever.
+List its scheme in `unresolvable_schemes` and those links are stored `unresolvable`,
+counted apart, and never looked up:
+
+```json
+{ "unresolvable_schemes": ["legacy", "https://intranet.example.com"] }
+```
+
+A value is a scheme as an address spells it (`legacy` for `legacy://app/42` and for
+`legacy:42`) or a web site as `https://<host>`, which covers `http` and `https` links to
+that host; a bare `http` or `https` is refused, so web links are declared one site at a
+time. Values are stored lower-cased, without a trailing `:` or `://`, sorted and each
+once, 64 at most. A value that is neither answers 422 `bad_scheme` naming its path
+(`profile.unresolvable_schemes[<i>]`). While a replica runs a build that does not read
+the key, an add that declares schemes, or an update that changes them to a non-empty
+list, answers 503 `rollout_incomplete`; retry once the rollout ends. An update that
+leaves the stored schemes as they are, or removes them, applies.
+
+A change applies to the links already checked on the worker's next visit of the
+namespace: their rows become `unresolvable`, or are looked up again when a scheme is
+removed. It derives no item again.
+
 ## Preview, then apply
 
 A dry run checks the change and previews it on a stable sample of up to 200 of the
@@ -597,7 +624,8 @@ loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_
 
 Library → **Sources** → a source's details → **Content** holds **Link profile** for a
 namespace administrator: the two switches, the **Field rules**, **Trust**,
-**Extractors**, **Container** and **Facets** lists, and **Dry run** and **Apply**.
+**Extractors**, **Container** and **Facets** lists, the **Unresolvable schemes** input
+(one a line), and **Dry run** and **Apply**.
 **Add rule** opens the list's template as JSON, and a row's menu edits or removes the
 rule; in **Extractors** it also offers each rule Loom ships that the profile does not
 name, added by its id, and in **Facets** a template of each rule kind. **Container**

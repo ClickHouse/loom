@@ -17600,6 +17600,41 @@ in ClickHouse as before.
      current. `tests/unit/test_anchoring.py` checks N's side; the mixed-version gate does
      not check this rule.
 
+751. **Link target checks** (`381_link_target_checks.sql`: the table
+     `loom.link_target_checks`; `link_checks.LINK_CHECKS_MIGRATION`; the profile field
+     `unresolvable_schemes`; wire change): N's `link_target_check` worker keeps one row per
+     link a source's item asserts, and N's source profile takes the schemes a source never
+     resolves. N-1 knows neither: its erasure has no step for the table, its census does
+     not count it, and it refuses `profile.unresolvable_schemes` on `knowledge.source.add`
+     and `knowledge.source.update` with 422 `VALIDATION_FAILED`, naming the field. So N's
+     worker writes no row until `machines.fleet_at` says every live replica runs migration
+     381, and until then N answers an add of a profile that declares schemes, or an apply
+     that changes them to a non-empty list, 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30): no replica stores a declaration
+     another refuses. An apply that leaves the stored schemes as they are, or removes
+     them, goes through, so a declaration kept across a rollback does not hold back a
+     source's other edits. A profile that declares none is applied as before, and its row
+     and digest stay as they were. N writes the field into the `p_profile` row only when
+     it is set; N-1's decode keeps a key it does not know in the
+     row's `extra` and its apply writes it back, so a stored declaration survives an apply
+     N-1 serves, and N-1's sync skips the profile rows (rule 719). The worker keeps two
+     `loom.code_index_state` rows a namespace under the state namespace
+     `link_target_check`, keyed by the org and namespace as JSON: its cursor, which names
+     the key of the last row each step read, an item address among it, and its fence, the
+     keys of a page's rows, written before its first insert, until the turn ends. N's
+     namespace erasure deletes both rows of the namespace and its org deletion every one of
+     the org's; N-1's deletes none, and needs to delete none, since the worker writes
+     neither before every live replica runs 381. A rollback below 381 after rows were
+     written leaves them unread: an erasure N-1 completes leaves the erased user's or
+     namespace's check rows, which carry the link's identity tuple and target address, and
+     reports no residue. So the table is truncated before the rollback and again once the
+     last process of N has exited, with the worker's cursors, so N checks every namespace's
+     links again when it returns ([upgrades](../operations/upgrades.md)). An org deletion
+     N-1 runs reaches the table through its `org` column (`org_scope.org_tables`), and the
+     worker's rows go with the truncation. `tests/unit/test_link_checks_pass.py` and
+     `tests/unit/test_source_profile.py` check the gates; the mixed-version gate checks the
+     profile field (`link_target_checks_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -17882,6 +17917,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   reads it under the undeclared prompt `''`; the base build refuses `cost.agent_summary`
   grouped by `prompt_id` with a 422, and where it groups by it the turn keeps its id
   (`agent_turn_prompts_across`, rule 508);
+- a source profile that declares unresolvable schemes is refused by this build with a
+  503 `rollout_incomplete` and a 30-second retry while a base build without the link
+  target checks serves, where this build applies a profile that declares none, and by
+  the base build with a 422 naming `profile.unresolvable_schemes`; once the base build
+  stops, this build stores the schemes, and the base build, started again, reads the
+  source (`link_target_checks_across`, rule 751; skipped where the base build has the
+  table or applies no profile);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

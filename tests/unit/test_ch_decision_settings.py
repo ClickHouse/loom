@@ -123,6 +123,7 @@ from server.knowledge.store import (
     ingestions,
     item_links,
     legal_holds,
+    link_checks,
     revocation_queue,
     source_controls,
     source_governance,
@@ -1699,6 +1700,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "notes",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The link target check's erasure fence keeps a check row only while this read finds
+    # its link.
+    "link target check fence": lambda c: link_checks.linked_keys(
+        "acme",
+        "docs",
+        [("kb://acme/notes.md", "stated:text", "mentions", 1, 2)],
         ch=c,  # type: ignore[arg-type]
     ),
     # The owners of a kind's keys decide which records an origin may write.

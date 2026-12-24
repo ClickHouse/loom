@@ -1936,7 +1936,10 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
     `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
     a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
-    nothing was written); a
+    nothing was written); a `knowledge.source.add` whose profile declares
+    `unresolvable_schemes`, or a `.update` that changes them to a non-empty list, while a
+    live replica lacks the link target checks table (the same reason and retry; nothing
+    was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`

@@ -991,6 +991,11 @@ _WORKERS: tuple[_Worker, ...] = (
         # the pass stops starting pages at four fifths of it
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
+    # Records whether each source-asserted link's target resolves: the links written since
+    # its last visit of a namespace, a backfill on the first, and the unresolved rows again
+    # once they age; a link to a scheme its source declares unresolvable is never looked up.
+    # Idle until every replica runs the check table's migration.
+    _Worker("link_target_check", "server.knowledge.workers.link_target_check", None, 300),
     # Asks Zoom about the stored transcripts of a recording source whose store check runs
     # or which follows the store; spends the store's quota for an org. A pass that left
     # checking to do is followed by the next one after the behind interval.
@@ -1739,6 +1744,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
+    # the pick read takes `refused`; each namespace is checked with org_registry.takes_work
+    "link_target_check": _picks("server.knowledge.app.link_checks.run_pass"),
     # spends an org's store quota: the pick read takes `refused`, each source's slice is
     # checked with org_registry.takes_work
     "knowledge_store_check": _picks(

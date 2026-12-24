@@ -12372,6 +12372,7 @@ export interface SourceProfile {
   facets?: FacetRule[];
   blocks?: BlockRule[];
   boilerplate?: BoilerplateRule[];
+  unresolvable_schemes?: string[];
 }
 
 export interface LinkFieldRule {

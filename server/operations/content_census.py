@@ -1286,6 +1286,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.domain.source_profile:RuleChanges.added": "id",
     "server.knowledge.domain.source_profile:RuleChanges.changed": "id",
     "server.knowledge.domain.source_profile:RuleChanges.removed": "id",
+    "server.knowledge.domain.source_profile:SourceProfile.unresolvable_schemes": "config",
     "server.knowledge.domain.source_profile:TrustEntry.author": "id",
     "server.knowledge.domain.source_profile:TrustEntry.container": "address",
     "server.knowledge.domain.source_profile:TrustEntry.field": "config",

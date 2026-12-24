@@ -26560,6 +26560,7 @@ class SourceProfile(TypedDict, total=False):
     facets: NotRequired[list["FacetRule"]]
     blocks: NotRequired[list["BlockRule"]]
     boilerplate: NotRequired[list["BoilerplateRule"]]
+    unresolvable_schemes: NotRequired[list[str]]
 
 
 class LinkFieldRule(TypedDict, total=False):

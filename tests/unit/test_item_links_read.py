@@ -1432,3 +1432,53 @@ async def test_head_columns_reads_the_columns_asked(monkeypatch: pytest.MonkeyPa
     # `head_labels` is the same read over its own columns.
     assert set(await documents.head_labels(ORG, "pub", ["a", "b"])) == {"a"}
     assert seen[-1] == (False, documents._HEAD_LABELS)
+
+
+async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A target is held where a stored form of its address has a live head in the link's
+    namespace, where a live alias of its key names a head or an entity, and as a mirror in
+    a reserved namespace; a key nothing holds is absent."""
+    from server.knowledge.app import link_targets
+    from server.knowledge.app.item_links_read import TargetEnd, resolve_keys
+    from server.knowledge.domain.link_checks import Holder
+    from server.memory.app import entity_read
+
+    mirror = "acl-" + "0" * 24
+    plan, moved, gone = "https://example.com/plan?tab=1", "kb://old.md", "kb://none.md"
+    service, project = "entity:service/billing", "entity:project/apollo"
+    k = {a: key(ORG, a) for a in (plan, moved, gone, service, project)}
+    heads = {("pub", "https://example.com/plan"), (mirror, "https://example.com/plan")}
+    heads |= {("team", "kb://new.md")}
+    asked: list[Any] = []
+
+    async def alias_targets(org: str, keys: list[int]) -> list[tuple[int, str, str]]:
+        asked.append(sorted(keys))
+        return [
+            (k[plan], mirror, "https://example.com/plan"),
+            (k[moved], "team", "kb://new.md"),
+            (k[moved], "team", project),
+        ]
+
+    async def document_heads(org: str, targets: Any) -> dict[tuple[str, str], object]:
+        return {t: object() for t in targets if t in heads}
+
+    async def holders(org: str, addresses: Any) -> dict[str, tuple[str, ...]]:
+        asked.append(sorted(addresses))
+        return {service: ("ops",), project: ("eng", mirror)}
+
+    monkeypatch.setattr(store, "alias_targets", alias_targets)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(entity_read, "holders", holders)
+    got = await resolve_keys(
+        ORG,
+        [TargetEnd("pub", a, k[a]) for a in (plan, moved, gone, service)],
+    )
+    assert got == {
+        k[plan]: (Holder(mirror, True), Holder("pub", False)),
+        k[moved]: (Holder(mirror, True), Holder("eng", False), Holder("team", False)),
+        k[service]: (Holder("ops", False),),
+    }
+    # the alias read takes only item keys; the entity read the entities and aliased ones
+    assert asked == [sorted([k[plan], k[moved], k[gone]]), sorted([service, project])]
