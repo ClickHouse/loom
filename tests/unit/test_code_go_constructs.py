@@ -86,11 +86,14 @@ def test_scope_is_the_package_not_the_file(module: dict[str, Any]) -> None:
     assert {s.qualified_name.split("::")[0] for s in store.symbols} == {"store.store"}
     assert {s.qualified_name.split("::")[0] for s in other.symbols} == {"store.store"}
     assert {s.qualified_name.split("::")[0] for s in test.symbols} == {"store.store"}
-    assert go_scope("main.go", "main") == "root.main"
+    assert go_scope("main.go", "main") == "/.main"
+    assert go_scope("root/main.go", "main") == "root.main"
     assert go_scope("a/b.go", "b") == "a.b"
-    # the name gate classes a Go definition as script (dotted scope, no `/`)
+    # the name gate classes a Go definition as script (dotted scope, no `/` past the
+    # top level's name)
     assert qualified_name_class("store.store::Store::Get") == "script"
-    assert qualified_name_class("root.main::main") == "script"
+    assert qualified_name_class("/.main::main") == "script"
+    assert qualified_name_class("/.main::Server::Start") == "script"
 
 
 def test_every_declaration_kind_is_a_symbol(module: dict[str, Any]) -> None:

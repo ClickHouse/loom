@@ -251,7 +251,7 @@ class _GoHierRepo(_Repo):
         )
 
     async def symbols_by_name(self, org, ns, name, *, limit=50):
-        if name == "root.clickhouse::clickhouse":
+        if name == "/.clickhouse::clickhouse":
             return [
                 {
                     "symbol_id": "st1",
@@ -286,7 +286,7 @@ async def test_go_seed_keeps_the_hierarchy_walk_under_the_overrides_gate(
     seeds = [
         {
             "symbol_id": "ovr",
-            "qualified_name": "root.clickhouse::clickhouse::Query",
+            "qualified_name": "/.clickhouse::clickhouse::Query",
             "kind": "function",
             "signature": "(ctx context.Context) (rows driver.Rows, err error)",
             "path": "clickhouse.go",

@@ -8,11 +8,13 @@ from bench.go_scip_gold import compare, derive, fast_key, gold_key, report
 
 def test_keys_fold_the_package_clause_and_skip_libraries() -> None:
     assert fast_key("proto.proto::ColDate32::Row") == "proto::ColDate32::Row"
-    assert fast_key("root.ch::Client::Do") == "root::Client::Do"
+    assert fast_key("/.ch::Client::Do") == "/::Client::Do"  # the top level's package
+    assert fast_key("root.ch::Client::Do") == "root::Client::Do"  # a `root/` directory's
     assert (
         fast_key("proto.proto_test::helper") == "proto::helper"
     )  # the external test package folds
     assert gold_key("proto.proto::ColDate32::Row") == "proto::ColDate32::Row"
+    assert gold_key("/.ch::Client::Do") == "/::Client::Do"  # the repository's, not a library's
     assert gold_key("strconv::Itoa") is None  # stdlib
     assert gold_key("github.com/go-faster/errors::New") is None  # a dependency
     assert gold_key("sync::Mutex::Lock") is None
@@ -25,7 +27,7 @@ def test_compare_scores_exact_wrong_missed_and_extra() -> None:
             {
                 "path": "a.go",
                 "edges": [
-                    {"edge_kind": "calls", "line": 3, "to_qualified_name": "root.ch::Client::Do"},
+                    {"edge_kind": "calls", "line": 3, "to_qualified_name": "/.ch::Client::Do"},
                     {
                         "edge_kind": "calls",
                         "line": 4,
@@ -34,7 +36,7 @@ def test_compare_scores_exact_wrong_missed_and_extra() -> None:
                     {
                         "edge_kind": "calls",
                         "line": 5,
-                        "to_qualified_name": "root.ch::Client::Close",
+                        "to_qualified_name": "/.ch::Client::Close",
                     },
                     {
                         "edge_kind": "calls",
@@ -43,13 +45,13 @@ def test_compare_scores_exact_wrong_missed_and_extra() -> None:
                     },  # not in-repo
                     {
                         "edge_kind": "inherits",
-                        "from_qualified_name": "root.ch::Conn",
-                        "to_qualified_name": "root.ch::Base",
+                        "from_qualified_name": "/.ch::Conn",
+                        "to_qualified_name": "/.ch::Base",
                     },
                     {
                         "edge_kind": "inherits",
-                        "from_qualified_name": "root.ch::Other",
-                        "to_qualified_name": "root.ch::Base",
+                        "from_qualified_name": "/.ch::Other",
+                        "to_qualified_name": "/.ch::Base",
                     },
                 ],
                 "symbols": [
@@ -69,7 +71,7 @@ def test_compare_scores_exact_wrong_missed_and_extra() -> None:
                 "kind": "calls",
                 "path": "a.go",
                 "line": 3,
-                "to": "root.ch::Client::Do",
+                "to": "/.ch::Client::Do",
                 "conf": 0.9,
             },  # exact
             {
@@ -83,23 +85,23 @@ def test_compare_scores_exact_wrong_missed_and_extra() -> None:
                 "kind": "calls",
                 "path": "a.go",
                 "line": 7,
-                "to": "root.ch::Client::Ping",
+                "to": "/.ch::Client::Ping",
                 "conf": 0.6,
             },  # no gold
             {
                 "kind": "inherits",
                 "path": "a.go",
                 "line": 1,
-                "from": "root.ch::Conn",
-                "to": "root.ch::Base",
+                "from": "/.ch::Conn",
+                "to": "/.ch::Base",
                 "conf": 1.0,
             },
             {
                 "kind": "inherits",
                 "path": "a.go",
                 "line": 2,
-                "from": "root.ch::Conn",
-                "to": "root.ch::Nope",
+                "from": "/.ch::Conn",
+                "to": "/.ch::Nope",
                 "conf": 0.6,
             },
         ],

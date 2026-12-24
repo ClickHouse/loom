@@ -481,8 +481,8 @@ def go_clauses_of(
     name_table: dict[str, list[tuple[str, str, str]]],
 ) -> dict[str, str]:
     """{package clause: directory scope} for the repository directories a file imports,
-    read off the name table's qualified names (`root.ch::Client` → clause `ch` for
-    directory `root`). A clause equal to an existing alias adds nothing."""
+    read off the name table's qualified names (`/.ch::Client` → clause `ch` for the top
+    level `/`). A clause equal to an existing alias adds nothing."""
     dirs = {d for d in go_packages.values() if d}
     if not dirs:
         return {}

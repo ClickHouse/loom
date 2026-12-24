@@ -50,7 +50,7 @@ _HEADS = [
         "package a\n\nfunc Charge(card Card, amount int) int {\n\treturn pay(card, amount)\n}\n",
         "package a\n\nfunc Charge(card Card, amount int) int {\n\treturn pay(card, amount*2)\n}\n",
         "package a\n\nfunc Charge(card Card, amount int64) int {\n\treturn pay(card, amount)\n}\n",
-        "root.a::Charge",
+        "/.a::Charge",
     ),
     (
         "A.java",

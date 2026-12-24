@@ -496,7 +496,7 @@ def walk_ids(row: dict[str, Any]) -> list[str]:
 # directories use (`pages/[id]/index.ts`, `(admin)/`, `@scope/`).
 _PATH = r"(?P<path>[\w./+@()\[\]-]+\.[A-Za-z0-9]+)"
 # A name starts with a letter, `_`, `~` (a destructor) or `/`, the top level's name: HCL's
-# top-level module (`main.tf:/::var.region`) and a top-level file's scope in a lane that
-# scopes by file (`app.rb:/.app::run`).
+# top-level module (`main.tf:/::var.region`), a top-level file's scope in a lane that
+# scopes by file (`app.rb:/.app::run`) and a top-level Go package (`main.go:/.main::Run`).
 _FILE_SYMBOL = re.compile(rf"^{_PATH}:(?P<name>[A-Za-z_~/].*)$")
 _FILE_LINE = re.compile(rf"^{_PATH}:(?P<line>\d+)$")
