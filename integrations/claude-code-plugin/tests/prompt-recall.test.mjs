@@ -20,6 +20,7 @@ import {
   MEMORY_SECTIONS,
   neutraliseTagName,
   pendingTasks,
+  PRIVATE_SECTION,
   recalledDataBlock,
   replaceBadKey,
   recallBody,
@@ -29,6 +30,7 @@ import {
   SEEN_CAP,
   subagentQuery,
 } from "../lib/prompt-recall.mjs";
+import { ERROR_SECTIONS } from "../lib/error-recall.mjs";
 
 const PACK = {
   rendered: "...",
@@ -298,6 +300,85 @@ test("the taken-up memories take the room the home planes leave, so a home recor
   assert.equal(out.seen.includes("memory:team/deploy-window"), false, "a team row left out is still new");
   const memoriesAndTeam = renderRecall(withTeam(PACK), [], { accepted: new Set(["memories", "taken_up_memories"]) });
   assert.ok(memoriesAndTeam.text.length <= home.length, "the team row fits where a home plane does not");
+});
+
+// The pack's `private_notes` section: the person's own notes about the namespace, which the
+// server puts after the memories with a line that says whose they are.
+const PRIVATE_HEAD = "Private notes (only for ann@acme.dev; do not repeat them in team notes)";
+const privateLine = (key, text = `What ${key} says`) =>
+  `- [memory:personal-ann/${key} by=human:ann@acme.dev date=2026-12-20] (private) ${JSON.stringify(text)}`;
+/** `pack` with a private notes section of `keys`, whose own search gave `verdict`. */
+const withPrivate = (pack, keys = ["vpn"], verdict = { abstain: false, retrieval_confidence: 0.7 }) => {
+  const citations = keys.map((key) => `memory:personal-ann/${key}`);
+  const block = {
+    section: PRIVATE_SECTION,
+    label: "recall.private_notes",
+    rendered: [PRIVATE_HEAD, ...keys.map((key) => privateLine(key))].join("\n"),
+    citations,
+  };
+  const at = pack.blocks.findIndex((b) => b.section === "memories") + 1;
+  return {
+    section_meta: { ...pack.section_meta, [PRIVATE_SECTION]: { citations, ...verdict } },
+    blocks: [...pack.blocks.slice(0, at), block, ...pack.blocks.slice(at)],
+  };
+};
+const privatePart = (...keys) => [
+  "<recall.private_notes>",
+  PRIVATE_HEAD,
+  ...keys.map((key) => privateLine(key)),
+  "</recall.private_notes>",
+];
+
+test("a prompt answered by a private note shows it labelled, its legend once", () => {
+  // The team's memories abstain: the note's own search answers.
+  const pack = withPrivate(judged({ abstain: true }), ["vpn", "ports"]);
+  const accepted = acceptedSections(pack);
+  assert.deepEqual([...accepted], [PRIVATE_SECTION]);
+  const out = renderRecall(pack, [], { accepted });
+  assert.deepEqual(recalled(out.text), privatePart("vpn", "ports"));
+  // Given whole: the file hook does not print them again.
+  assert.deepEqual(out.whole, ["memory:personal-ann/vpn", "memory:personal-ann/ports"]);
+  assert.equal(renderRecall(pack, out.seen, { accepted }).text, "");
+  // One line for each record keeps the label too.
+  assert.ok(
+    recalled(renderRecall(pack, [], { accepted, format: "pointers" }).text).includes(
+      "- [memory:personal-ann/vpn by=human:ann@acme.dev date=2026-12-20] (private) What vpn says",
+    ),
+  );
+});
+
+test("an abstaining private section shows nothing", () => {
+  assert.deepEqual(sections(withPrivate(PACK)), ["memories", PRIVATE_SECTION, "decisions", "procedures"]);
+  assert.deepEqual(sections(withPrivate(PACK, ["vpn"], { abstain: true, retrieval_confidence: 0.9 })), MEMORY_SECTIONS);
+  assert.deepEqual(
+    sections(withPrivate(PACK, ["vpn"], { abstain: false, retrieval_confidence: 0.2 })),
+    MEMORY_SECTIONS,
+  );
+});
+
+test("beside private notes the team's memories keep two of three places, and the notes take the rest", () => {
+  const team = ["a", "b", "c", "d"].map((key) => [`memory:app/${key}`, `- [memory:app/${key} by=bo] "Rule ${key}"`]);
+  const shown = (count, notes) =>
+    renderRecall(withPrivate(memories(team.slice(0, count)), notes), [], { maxChars: 4000 }).seen.map((cite) =>
+      cite.slice(cite.indexOf("/") + 1),
+    );
+  const notes = ["x", "y", "z"];
+  assert.deepEqual(shown(3, notes), ["a", "b", "x"]);
+  assert.deepEqual(shown(2, notes), ["a", "b", "x"]);
+  assert.deepEqual(shown(1, notes), ["a", "x", "y"]);
+  // A higher `top_k` costs the team one place too.
+  assert.deepEqual(shown(4, notes), ["a", "b", "c", "x"]);
+  // With no note, or none that is new, no memory gives a place up.
+  const seen = ["memory:personal-ann/x"];
+  assert.equal(renderRecall(withPrivate(memories(team), ["x"]), seen, { maxChars: 4000 }).seen.length, 5);
+});
+
+test("the pack request names no private section", () => {
+  const scope = { org: "o", namespace: "n", agent: "a" };
+  for (const sections of [undefined, RECALL_SECTIONS, ERROR_SECTIONS]) {
+    const { only_sections: asked } = recallBody(scope, {}, "why?", { sections });
+    assert.ok(asked.includes("memories") && !asked.includes(PRIVATE_SECTION), String(asked));
+  }
 });
 
 test("a memories block of lines alone opens the recall and gates no other plane", () => {
@@ -1159,6 +1240,8 @@ test("a record behind a scope label, or that of an unconfirmed decision, holds i
     "(applies to you)",
     "(applies to dana)",
     "(applies to one person)",
+    "(private)",
+    "(branch feat/x only, private)",
   ];
   const rows = labels.map((label, i) => [`memory:app/k${i}`, `- [memory:app/k${i}] ${label} ${JSON.stringify(skip)}`]);
   const pack = memories(rows);

@@ -2315,6 +2315,26 @@ never a word of a prompt or a path, and are not sent. A `loom: no-recall` prompt
 compared too and asks for nothing, so its follow-up is no new topic; off the record nothing
 is kept. A plugin older than 1.2.664 reads `topic` as `off`.
 
+### Private notes in a session
+
+A [private note](../../architecture/security.md#private-notes) is kept in your own namespace,
+and only your own agents are given it. The plugin shows the ones about the session's
+namespace beside the team's memories: at the session's start, for a prompt or a subagent's
+task that matches one, after a failed command, and in the block of a file one is about.
+They print under a line that says they are yours, and each carries the label `(private)`:
+
+```text
+<recall.private_notes>
+Private notes (only for ann@acme.dev; do not repeat them in team notes)
+- [memory:personal-ann/vpn by=human:ann@acme.dev date=2026-12-20] (private) "The tests need the VPN."
+</recall.private_notes>
+```
+
+For a prompt, a private note and the team's memories share three places. With a note to
+show, the team's memories keep two of them, and a note can answer where they have nothing.
+Your agent saves one with `private: true` on `memory.set`, and is told to check that the
+answer says so and to save nothing to the team when it is refused.
+
 ### Recall after a failed command
 
 With `error_recall=on` (or `LOOM_ERROR_RECALL=on`), a shell command that fails because a
@@ -2326,8 +2346,9 @@ nothing, and neither does a failed assertion. The answer arrives with the failed
 
 `Loom recall for this error: a saved note also names "port 9000" (by dana, 2026-11-20). If it fits this failure, try it before another fix.`
 
-The note follows, as recalled data. The same failure is asked once until a compaction, and
-each agent asks at most five times a session. `/clickhouse-loom:loom-status` says in its
+The note follows, as recalled data. Your own [private notes](#private-notes-in-a-session) are
+looked up too, after the memories and the decisions. The same failure is asked once until a
+compaction, and each agent asks at most five times a session. `/clickhouse-loom:loom-status` says in its
 `error recall` line whether it is on, and which switch says so.
 
 It is off by default, because it shows a note for too many failures that have no stored fix.

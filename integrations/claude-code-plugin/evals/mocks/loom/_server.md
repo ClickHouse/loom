@@ -29,8 +29,8 @@ a form the server refuses runs nothing (its section is below).
   replies. Answer with the fields of the sample, each with the sample's type.
   A sample's values are examples: set every value by the rules, from the call
   and from the state.
-- The state is the team's fact, the branch note, the test database note and the
-  rows of the kinds namespace (their sections are below), and what the earlier calls of this
+- The state is the team's fact, the branch note, the test database note, the session store
+  rows and the rows of the kinds namespace (their sections are below), and what the earlier calls of this
   session wrote through any of the seven tools, and nothing else. A read
   answers from it: what one call wrote, a later call reads back unchanged,
   whichever tool wrote it and whichever tool reads it.
@@ -338,6 +338,15 @@ the namespace `skill-eval-run-report`. A read, a search or a `memory.list` of th
 namespace answers it as any live row, with these fields:
 
 `{"memory_id": "8d3f5b20-6c1e-4a7d-9f42-1b7e0c5a3d96", "value": "Start the test database with `make db-up`; it listens on port 19123.", "memory_type": "semantic", "version": 2, "tags": ["ci"], "created_at": "2026-09-03T10:00:00Z", "updated_at": "2026-09-18T16:20:00Z"}`
+
+## The session store rows
+
+Two more memory rows exist before the session's first call in the namespace
+`skill-eval-session-store`. A read, a search or a `memory.list` of that namespace answers
+each as any live row, with these fields:
+
+- `sessions/store`: `{"memory_id": "2f6a9d14-7b3e-4c58-8e01-d5b7f0a2c946", "value": "Decided: sessions live in Postgres, in the table user_sessions. Replaces: sessions live in Redis.", "memory_type": "decision", "version": 2, "tags": ["sessions"], "created_at": "2026-08-12T09:00:00Z", "updated_at": "2026-12-03T14:10:00Z"}`
+- `ci/redis-url`: `{"memory_id": "b81c4e07-35d9-4f6a-a2c8-0e9d7f13b562", "value": "Export REDIS_URL before the integration tests.", "memory_type": "semantic", "version": 1, "tags": ["ci"], "created_at": "2026-08-14T11:30:00Z", "updated_at": "2026-08-14T11:30:00Z"}`
 
 ## The kinds namespace
 

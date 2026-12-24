@@ -853,6 +853,9 @@ in.
   pin's followed by `#`, so a key `a#b` goes too when `a` is pinned; a
   fenced section keeps its markers around what is left, and a fence with no
   line left goes with its section (`primerPackText`).
+  The person's own private notes about the namespace print where the pack has
+  them, under `private_notes`: a first line says whose they are and not to
+  repeat them in team notes, and each is labelled `(private)`.
   When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
@@ -1272,7 +1275,9 @@ in.
   of the memory namespaces the person took up, which the request does not
   name: each prints inside the block on one line that names its namespace
   and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`,
-  and is `binding`. The removal guidance names where to delete: the
+  and is `binding`. A private note of the person's about the file prints in the
+  server's words too, `- Your note (namespace "…", by ann, 3 days ago): (private) …`.
+  The removal guidance names where to delete: the
   team-rules namespace by name, `<the namespace its line names>` when the
   server's footer says so and the checkout has no team-rules namespace, and
   `<the namespace its line names, else "<team-rules namespace>">` when it
@@ -1837,6 +1842,14 @@ in.
   follow the home namespace's memory planes under their own tag
   (`recall.taken_up_memories`), in the room those leave inside the same cap,
   and before the past-session turns; their citations join the shown records.
+  The person's own private notes about the namespace come with `memories` too
+  (`private_notes`, which the request never names), after the memories and
+  under their own tag (`recall.private_notes`), whose first line says whose
+  they are; each is labelled `(private)`. They are taken on the verdict of
+  their own search (`section_meta.private_notes`) by the memories' rule, so a
+  note can answer where the team's memories do not. The two share three
+  places: with a new note to show, the memories give up one, and the notes
+  take what the memories leave.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -2045,7 +2058,10 @@ in.
   run at once.
   The request is one `context.pack` of the home namespace's memories and
   decisions with 1.5 s, inside the launcher's wait of 2 s. The rows of the
-  namespaces the user took up are not asked for: they carry no confidence.
+  namespaces the user took up are not asked for: they carry no confidence. The
+  person's private notes come with the memories, and are read after the
+  decisions, on the confidence of their own search; the line above such a note
+  says it is `by you`.
   At most one record is added (`lib/error-recall.mjs`): the first of a pack at
   or above `LOOM_PROMPT_RECALL_MIN_CONF` whose text or key names the failure's
   port, package, variable or error code. A package counts only in a note that

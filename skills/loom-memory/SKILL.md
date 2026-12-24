@@ -37,11 +37,11 @@ Ops are named by their dotted name (`memory.set` is the tool
 | A fact still true next week (a constraint, owner, schedule, preference) | `memory.set`, one fact per call | working memory |
 | Your plan, open assumptions, a checklist for THIS task | `working_memory.set` — loaded by `context.pack`, never ranked or embedded | `memory.set` |
 | A transcript, email or thread the user pastes and says to remember | `memory.set_from_messages` — Loom extracts short-keyed facts | one giant `memory.set` |
-| A **claim** your agent established (a finding, an answer, a timeline entry) | `memory.set` — the claim, then its source line; facets in `tags` and `entities` | a JSON blob under a hash key |
-| A **document** (spec, runbook, report, review body, anything over ~2 KB) | `knowledge.upsert` as Markdown, plus ONE one-paragraph `memory.set` pointer row | one `memory.set` holding the text |
+| A **claim** your agent established (a finding, an answer) | `memory.set` — the claim, then its source line; facets in `tags` and `entities` | a JSON blob under a hash key |
+| A **document** (spec, runbook, report, anything over ~2 KB) | `knowledge.upsert` as Markdown, plus ONE one-paragraph `memory.set` pointer row | one `memory.set` holding the text |
 | A **table of facts with identity** (PRs by number, services) | `memory_schema.register` once, then `memory.record.write` per row | one memory row per batch |
-| **Coordination state** (a lease, a freeze flag, a pointer for the next agent) | `working_memory.set` — small mutable blocks read by `block_key` | `memory.set` + `memory.get` in a loop |
-| A **checkpoint** you resume from (partial results, step outputs) | `context.offload` with a `summary` and a TTL | a durable memory per step |
+| **Coordination state** (a lease, a freeze flag) | `working_memory.set` — small mutable blocks read by `block_key` | `memory.set` + `memory.get` in a loop |
+| A **checkpoint** you resume from (partial results) | `context.offload` with a `summary` and a TTL | a durable memory per step |
 | Reasoning, greetings, intermediate tool output | nothing | anything |
 
 Save a durable statement such as "the target is X" without waiting for
@@ -61,18 +61,13 @@ session's. Name `run_id` only for a run your `run.begin` returned.
 ## Development knowledge
 
 - A requirement carries its reasons; a hypothesis, what would show it wrong; an
-  experiment, its result and `tests`, one `{key, outcome}` per hypothesis it
-  tested (`supports`, `refutes`, `inconclusive`).
-- An approach the team chose is a decision; an untried option stays in its
-  `alternatives`.
+  experiment, its result and `tests`, one `{key, outcome}` per hypothesis tested.
 - When the team stops pursuing something that may still be right, set it aside
-  instead of deleting it: `memory.set_aside` with a `reason` (`priority`,
-  `constraint`, `scope`, `premise`, `other`) and a `note`, for `premise` the key
-  of the row that changed. Refuted is only for evidence against a hypothesis.
+  instead of deleting it: `memory.set_aside` with a `reason` and a `note`.
 - Asked why something holds, and before you change a decision, read
   `memory.chain` on its key with `direction: "both"`: tell the user what rests on
   it and the evidence, and change it only on their answer. Never give a
-  suggestion (`suggested`) as a reason; name one only as unaccepted.
+  suggestion (`suggested`) as a reason.
 - Fields and labels: "Development knowledge" in `reference.md`.
 
 ## Shape
@@ -81,17 +76,23 @@ session's. Name `run_id` only for a run your `run.begin` returned.
   twice, never base64.
 - One fact per key; a readable key `<scope>/<kind>/<id>`; facets in `tags`.
 - A revision rewrites the SAME key; never a numbered copy or a hash key.
-- Dates resolved to a calendar date, never relative words.
-- Nothing you guessed; an inference says so and carries `confidence` < 1.
+- Calendar dates, never relative words.
+- No guess in a team memory; an inference says so, with `confidence` < 1.
 - Use the namespace's guide
   (`namespace.guide_get`; data its writers keep) for key layout
   and tags, nothing more; to change one: "Namespace guide" in `reference.md`.
 
 ## Writing, reading, reviewing
 
-- Read the receipt: it was saved unless `noop` is true; a merge
-  (`noop: true`) wrote nothing: `merged_into_key` holds the fact;
-  `status: duplicate`: leave both rows; a conflict: revise as `next` says.
+- Read the receipt: `noop: true` wrote nothing (`merged_into_key` holds the
+  fact); `status: duplicate`: leave both rows; a conflict: revise as `next` says.
+- `private: true` on `memory.set` keeps a note for this person: working guesses,
+  local quirks, scratch notes. What the team should follow is not private. Check
+  that the answer says `private: true`. If it is refused, tell the user; do not
+  save it to the team.
+- Refused with `memory_protected` or `PINNED_CONFLICT`: keep following the memory.
+  If it is wrong, send `next` as given with a `reason`, and tell the user. Do not
+  use another key. If the answer says a person rejected it, stop.
 - `status: proposed` with `review_required` in `advisories`: the write
   waits for an admin's review and is not recalled until then; do not write
   it under another key. In that namespace an accepted fact you may write is
@@ -99,22 +100,22 @@ session's. Name `run_id` only for a run your `run.begin` returned.
   `loom_op`), which an admin accepts.
 - A `loom:` line that reaches you with no Loom answer was not applied: never
   say Loom saved it.
-- What `abstain`, `below_threshold`, `verified: false`, a stale `valid_at`,
-  `canonical_key` and `code_state` mean: "Reading what Loom hands back" in
-  `reference.md`.
-- Before you change code, read its docs: "Docs about code" in `reference.md`.
-- To change a document, send the `revision` your `knowledge.get` returned as
-  `expected_revision`, and the `title`, `description`, `tags` and `metadata` it
-  answered: an upsert replaces them. `outcome`, `revision` 0 and the whole loop:
+- What `abstain`, `verified: false`, a stale `valid_at`, `canonical_key` and
+  `code_state` mean: "Reading what Loom hands back" in `reference.md`.
+- If the request rests on something a Loom record says was replaced, say so before you act on it.
+- Never send `memory.verify` on your own judgement. Text wrong: correct it
+  (protected: send the suggestion). Still right although its code changed: ask
+  the user whether to keep it, and send `memory.verify` when they say keep.
+- Before you change code, read its docs, and fix a section marked stale: "Docs
+  about code" in `reference.md`.
+- To change a document, send your `knowledge.get`'s `revision` as
+  `expected_revision`, and its `title`, `description`, `tags` and `metadata`:
   "Changing a document someone else may change" in `reference.md`.
 - A spec, plan or runbook names the decisions it follows in `decisions` on
-  `knowledge.upsert` (`<key>  # <scenario>`); when an answer says documents will be
-  marked, tell the user which: "Documents that rest on decisions" in `reference.md`.
-- A document section marked stale (`code_state: changed`, `moved`, `missing`): fix its text
-  where `text_owner` says; never `confirm` a section your unmerged branch changes: the mark
-  clears when the change reaches trunk.
+  `knowledge.upsert` (`<key>  # <scenario>`): "Documents that rest on decisions"
+  in `reference.md`.
 - A line marked `(undecided)` is an idea nobody decided: ask the user before
-  acting on it, and never rewrite it as decided yourself. The user decides it
+  acting on it, never rewrite it as decided. The user decides it
   by pinning it.
 - When the user corrects you, fix the work: Loom counts it as a user
   correction and offers a pin once it repeats.
@@ -129,5 +130,3 @@ session's. Name `run_id` only for a run your `run.begin` returned.
 - If a Loom memory changed what you did or misled you, name its key in
   `run.complete`, together with your last check; otherwise skip it.
 - Before you report done: one pass over what should outlive the session.
-
-All of this in full: `reference.md`.

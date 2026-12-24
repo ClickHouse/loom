@@ -21,6 +21,11 @@
 // section is not gated on the home memories' verdict, nor on their confidence
 // bar: the pack carries no confidence for it.
 //
+// The same search finds the person's own private notes about the namespace, which no
+// teammate can read: a section of their own, with its own verdict and a first line that
+// says whose they are, each note labelled `(private)`. They share the places of the
+// memories (PLACES).
+//
 // The hook is the reader that holds the checkout, so it is where a record is
 // compared with it: the pack lists each record that states code as it was
 // before a change its own session made, with the commit that holds that
@@ -69,8 +74,14 @@ export const RECALL_SECTIONS = [...MEMORY_SECTIONS, "conversations"];
 // The section the memories' search writes for the namespaces the user took up
 // (`namespace_scope: taken_up`): asked for with `memories`, never by name.
 export const TAKEN_UP_SECTION = "taken_up_memories";
+// The section it writes for the person's private notes: asked for with `memories` too, never
+// by name, which an older server refuses.
+export const PRIVATE_SECTION = "private_notes";
 // The sections rendered as records.
-const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION];
+const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION, PRIVATE_SECTION];
+// The records of the memories and the private notes together, where both have one to give:
+// the notes get the places that the memories leave, and one at least.
+const PLACES = 3;
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
 export const DEFAULT_MAX_CHARS = 1600;
@@ -355,22 +366,24 @@ export function recalledDataBlock(text, { shared = true, note = recalledNote(sha
  *  the pack counts a turn that matched (`lexical_hits`), which an older server does
  *  not send. The taken-up namespaces' rows come with their text, whatever
  *  `minConfidence`: the server prints none of a namespace whose own search abstains,
- *  and the pack carries no confidence for them. */
+ *  and the pack carries no confidence for them. The private notes follow the same rule as
+ *  the memories, on the verdict of their own search. */
 export function acceptedSections(res, minConfidence = 0.5) {
   const accepted = new Set();
   if (!res || !Array.isArray(res.blocks)) return accepted;
-  const { memories, decisions } = res.section_meta || {};
+  const { memories, decisions, [PRIVATE_SECTION]: notes } = res.section_meta || {};
+  const trusted = (verdict) =>
+    !verdict?.citations?.length || (!verdict.abstain && Number(verdict.retrieval_confidence ?? 0) >= minConfidence);
   // Both entries carry the verdict of the one search behind them. The decisions entry
   // has it also when the memories entry is absent or holds only the not-an-entity
   // lines; an older server's has none.
-  const verdict = decisions?.abstain !== undefined ? decisions : memories;
-  const memoryTrusted =
-    !verdict?.citations?.length || (!verdict.abstain && Number(verdict.retrieval_confidence ?? 0) >= minConfidence);
+  const memoryTrusted = trusted(decisions?.abstain !== undefined ? decisions : memories);
   const turnsMatched = Number(res.section_meta?.conversations?.lexical_hits) > 0;
   for (const b of res.blocks) {
     if (!String(b.rendered || "").trim()) continue;
     if (memoryTrusted && MEMORY_SECTIONS.includes(b.section)) accepted.add(b.section);
     if (b.section === TAKEN_UP_SECTION) accepted.add(b.section);
+    if (b.section === PRIVATE_SECTION && trusted(notes)) accepted.add(b.section);
     if (turnsMatched && b.section === "conversations") accepted.add(b.section);
   }
   return accepted;
@@ -671,10 +684,11 @@ export function cutRecord(text, max, key) {
 // `(set aside: …) `, `(upstream changed: …) `, `(unconfirmed meeting) `, a mined
 // procedure's `(unproven) ` or where a scoped row applies
 // (`(this session only) `, `(applies to: …) `, `(branch feat/x only) `,
-// `(session ended) `): no part of the stored text. A label
+// `(session ended) `), which ends in `private` for a private note (`(private) ` where it
+// applies everywhere): no part of the stored text. A label
 // never holds a parenthesis (`served_label.label_text`).
 const LABEL_LEAD =
-  /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|unconfirmed |unproven|this session only|applies to|branch |session ended)[^()]*\) /;
+  /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|unconfirmed |unproven|this session only|applies to|branch |session ended|private(?=\)))[^()]*\) /;
 
 // What the server says before the text of a record that names something a replaced decision was
 // about, behind the served label: "names `REDIS_URL`; a decision about Redis was replaced on
@@ -872,7 +886,8 @@ function turnsPart(block, seen, fits, lineOf) {
 
 /**
  * Render the recall records that are not in `seen`, in pack order (the
- * taken-up namespaces' rows after the home planes, under their own tag), inside the
+ * taken-up namespaces' rows after the home planes, under their own tag; the private notes
+ * after the memories, whose PLACES they share), inside the
  * recalled-data block under one header line: each plane under its plane
  * label unless memories answer alone, the memories under what a
  * line with no writer means when one shows the reader's own write (partText), and whole
@@ -912,7 +927,7 @@ export function renderRecall(
     maxChars = DEFAULT_MAX_CHARS,
     holds = () => false,
     defer = () => "",
-    accepted = new Set([...RECALL_SECTIONS, TAKEN_UP_SECTION]),
+    accepted = new Set([...RECALL_SECTIONS, TAKEN_UP_SECTION, PRIVATE_SECTION]),
     format = "full",
   } = {},
 ) {
@@ -948,6 +963,14 @@ export function renderRecall(
   // home planes leave instead, so a team row never takes a home decision's place.
   const blocks = res.blocks || [];
   const home = blocks.filter((b) => b.section !== TAKEN_UP_SECTION);
+  const newNote =
+    accepted.has(PRIVATE_SECTION) &&
+    blocks.some((b) => b.section === PRIVATE_SECTION && b.citations?.some((cite) => !seenSet.has(cite)));
+  /** The records that `section`, with `ready` of them, may print (PLACES). */
+  const placesOf = (section, ready) => {
+    if (section === PRIVATE_SECTION) return Math.max(1, PLACES - (parts.find((p) => p.memories)?.lines.length ?? 0));
+    return section === "memories" && newNote ? Math.max(PLACES, ready) - 1 : ready;
+  };
   for (const b of [...home, ...blocks.filter((b) => b.section === TAKEN_UP_SECTION)]) {
     if (!RECORD_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
     const { lead, cites, items } = blockItems(b);
@@ -977,7 +1000,9 @@ export function renderRecall(
       })
       .filter(Boolean);
     const part = { tag: b.label || b.section, memories, lead: pointers ? [] : lead, lines: [], own: false };
+    const places = placesOf(b.section, records.length);
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
+      if (part.lines.length === places) break;
       const own = record.cite ? [record.cite] : cites;
       const key = keyOf(record);
       // The reader's own write: a memory that shows its text and names no writer.
