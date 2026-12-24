@@ -118,6 +118,33 @@ async def test_a_text_never_promoted_reaches_only_copies_already_scrubbed(
     assert calls["scrubbed"] == [(SOURCE, [("old", 2, 0)])]
 
 
+@pytest.mark.parametrize(
+    ("promoted_by", "kept", "goes"),
+    [(5, None, True), (4, None, False), (5, {("renamed", 5)}, False)],
+)
+async def test_a_restored_copy_of_the_text_on_a_key_the_record_names_none_of_goes_by_its_stamp(
+    calls: dict[str, Any], promoted_by: int, kept: set[tuple[str, int]] | None, goes: bool
+) -> None:
+    """`loom restore-carry`, of a record that names the store's scrubbed copies of `k`
+    alone: a copy of the text on a key it names none of has no named copy to be above,
+    so its version stamp tells. It goes within `promoted_by`, the redaction's time and the
+    clocks' bound, as the backup may have taken it before the redaction, and stays past it
+    or when the record names it as one the store holds unscrubbed (`kept`)."""
+    key = ("acme", "shop", "a", "-", "-", "k")
+    await curation._scrub_shared_copies(
+        key,
+        sha256_value(SECRET),
+        None,
+        restored=True,
+        carried=[("k", 4, 6)],
+        promoted_by=promoted_by,
+        kept=kept,
+    )
+    ((_, scrubbed),) = calls["scrubbed"]
+    assert ("k", 4, 6) in scrubbed
+    assert (("renamed", 5, 0) in scrubbed) == goes
+
+
 async def test_no_copy_rewrites_nothing(
     calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

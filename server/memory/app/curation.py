@@ -1385,11 +1385,12 @@ async def _scrub_shared_copies(
     (every scrubbed copy of the key the record names, those an earlier call took included)
     names is bounded by the earlier of the store's next version, which a later promotion
     the copy lacks moved, and the copy's, a promotion since the record was written. A copy
-    of the text they do not name is left when it is above every copy of its key they name,
-    or its version stamp is above `promoted_by` (the redaction's time and the clocks'
-    bound, as `next_version` stamps it), and whatever its version when `kept` names it, a
-    copy the store holds unscrubbed: one promoted since the store's redaction, which it did
-    not scrub. `used`
+    of the text they do not name is left when they name a copy of its key and it is above
+    every one, or its version stamp is above `promoted_by` (the redaction's time and the
+    clocks' bound, as `next_version` stamps it), and whatever its version when `kept`
+    names it, a copy the store holds unscrubbed: one promoted since the store's redaction,
+    which it did not scrub. A copy on a key they name no copy of is judged by its stamp
+    alone. `used`
     gets the (key, version) of each copy of `carried` it takes either way. With
     `named_only`, or when `head_now` holds the text, only the copies `carried` names: the
     head stays, and the store's redaction scrubbed those copies whatever a restored copy's
@@ -1419,8 +1420,10 @@ async def _scrub_shared_copies(
         if kept is not None and (c.memory_key, c.version) in kept:
             return False  # the store holds it unscrubbed
         # Of the text and not named: a promotion since the store's redaction, which left it,
-        # when it is above every copy of its key named or promoted past the redaction.
-        later = c.version > newest_named.get(c.memory_key, c.version)
+        # when it is above every copy of its key named or promoted past the redaction. A
+        # key with no copy named has none for it to be above.
+        newest = newest_named.get(c.memory_key)
+        later = newest is not None and c.version > newest
         return not later and (promoted_by is None or c.version <= promoted_by)
 
     shared = [
