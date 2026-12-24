@@ -322,12 +322,12 @@ memory the condition hides is left out with the parent. The query-spelling roll-
 every row of a namespace, so a search reads it only while its scope leaves no row of the
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
-The agent list needs no row's newest version, so it skips `FINAL` while the condition names
-the namespaces alone; once it reads a label column (`LabelScope.reads_labels`) it merges
-versions first. A cache of a read's answer keys on the scope beside the read's arguments
-(`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and their
-namespace version as they were, so one reader's `memory.list` counts, query spellings or
-code search directories are never served to another. A search document carries its memory
+The agent list skips `FINAL` while the condition names the namespaces alone, which every
+version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`) it
+merges versions first. A cache of a read's answer keys on the scope beside the read's
+arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and
+their namespace version as they were, so one reader's `memory.list` counts, query spellings
+or code search directories are never served to another. A search document carries its memory
 row's label set and removals, which the search legs test on the document.
 
 `label_scope.terms` gives a read both forms of one scope: the whole condition for the
