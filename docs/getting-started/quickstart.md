@@ -5,12 +5,37 @@ seo:
 
 # Quickstart
 
-Install Loom with Docker, then save and recall your first memory. A local installation
-listens on localhost and works without an API key.
+Install Loom, then save and recall your first memory. One person on one machine starts
+[Loom Lite](#solo-start-no-docker), with no Docker. A local installation listens on
+localhost and works without an API key.
 
+[Solo start, no Docker](#solo-start-no-docker) ·
 [Install locally](#fast-path-released-image-no-clone) ·
 [Set up a shared instance](#start-in-multi-user-mode) ·
 [Try in Codespaces](#try-it-in-github-codespaces)
+
+## Solo start, no Docker
+
+[Loom Lite](../architecture/loom-lite.md) is one process on embedded chDB and its embedded
+Keeper. It needs no Docker and no separate database. Data stays in `~/.loom/lite`. The
+machine needs at least 4 GiB of memory.
+
+```bash
+# Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
+npx @clickhouse/loom-lite
+
+# Or run with uv / pipx (Python 3.12 or 3.13)
+uvx --python 3.13 clickhouse-loom-lite
+pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
+```
+
+The dashboard is at <http://127.0.0.1:7777/>. Set `LOOM_ADOPTION_TELEMETRY_ENABLED=false`
+to disable [adoption telemetry](../features/observability/telemetry.md#can-i-disable-telemetry).
+An ephemeral Loom Lite run sends no report by default.
+[Local memory server without Docker](../guides/local-memory-server-without-docker.md) ·
+[Loom Lite](../architecture/loom-lite.md)
+
+The sections below install the full server with Docker.
 
 ## Prerequisites
 
