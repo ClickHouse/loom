@@ -306,7 +306,11 @@ operation.
   dashboard, Library → a document, whose Turns list marks a bot's message;
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
-  the turns of a map written before author kinds were kept, answer an empty string. The
+  the turns of a map written before author kinds were kept, answer an empty string. A
+  discussion's participants carry their person address in `person`, the same across chat,
+  meetings, trackers and mail for one reader: the oldest person record that reader can
+  read among those holding the participant's verified identifiers
+  ([one person address per reader](../architecture/entity-identity.md#one-person-address-per-reader)). The
   links its namespace's rules derive come with `links.derived`
   (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
   the field), and in the dashboard, Library → a document → **Links** → **Include

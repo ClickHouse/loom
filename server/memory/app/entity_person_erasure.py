@@ -197,8 +197,8 @@ async def _differents(
     org: str, groups: dict[tuple[str, str, str], list[EntityRecord]]
 ) -> dict[tuple[str, str], set[tuple[str, str]]]:
     """(namespace, kind) -> the ends of each `different` decision in force between two
-    holders of a group that could be one identity: per kind, one read per form field's
-    worth of its namespaces' holders."""
+    holders of a group that could be one identity: per kind, one `decisions_among`
+    statement over every such holder's address, read in keyset pages."""
     ends: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for (ns, kind, _), held in groups.items():
         if 2 <= len(held) <= VERIFIED_HOLDERS_MAX:

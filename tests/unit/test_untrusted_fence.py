@@ -2610,7 +2610,10 @@ def _copied_document(
         )
     )
 
-    async def discussion(*_args: object) -> tuple[DiscussionDocument | None, None]:
+    async def discussion(
+        _input: object, _row: object, _start: int, *, persons: bool
+    ) -> tuple[DiscussionDocument | None, None]:
+        # its participants hold no person keys: a read with `persons` addresses none of them
         return meeting, None
 
     monkeypatch.setattr(document_reads, "_discussion", discussion)
@@ -2664,14 +2667,15 @@ def test_a_copied_meeting_s_page_counts_its_fences_and_names_the_next_page(
 def test_a_copied_meeting_with_many_participants_is_served_in_pages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With 450 participants the fenced names take most of the transport ceiling
+    """With 380 participants their fenced names and null `person` fields, which the page
+    planner counts before the transport drops nulls, take most of the transport ceiling
     (`mcp_reply_max_chars`). Each page left for the text still fits it and names the next,
     and the pages join to the text."""
     from server.settings import settings
     from server.transport import mcp_tools
 
     text = _meeting_text(500)
-    _copied_document(monkeypatch, text, people=450)
+    _copied_document(monkeypatch, text, people=380)
     call = _claude_code(monkeypatch)
     arguments: dict[str, Any] = {"source_uri": _MEETING, "namespace": "team"}
     pages: list[dict[str, Any]] = []
