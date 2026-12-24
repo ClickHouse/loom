@@ -759,7 +759,7 @@ export interface AssignmentPreview {
   access_stale?: number;
   readers?: number;
   preview_sha256?: string;
-  /** Of a mail source: each mailbox with the verdict the assignment would store. */
+  /** Of a mail source: each mailbox with the verdict decided now, as the assignment would answer it. */
   mailboxes?: MailboxVerdict[];
 }
 
@@ -768,7 +768,7 @@ export interface AssignmentSaved {
   source_id: string;
   created: boolean;
   changed: boolean;
-  /** Of a mail source: each mailbox with the verdict stored. */
+  /** Of a mail source: each mailbox with the verdict decided now. */
   mailboxes?: MailboxVerdict[];
   /** How the call switched who reads the copies; "" for no switch. */
   switch?: "" | "narrow" | "widen";

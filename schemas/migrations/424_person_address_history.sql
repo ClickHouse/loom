@@ -29,3 +29,10 @@ SETTINGS non_replicated_deduplication_window = 1000;
 -- server/knowledge/domain/mail_guard.py).
 ALTER TABLE loom.knowledge_source_cards
     ADD COLUMN IF NOT EXISTS `mail` String DEFAULT '';
+
+-- loom.scim_users gains a bloom filter on `addresses`: the guard looks each mailbox up among
+-- every provisioned user's addresses on each decision, which the sort key by id does not
+-- serve. Not materialized (that would be a mutation): a part written before this file is
+-- read in full until a merge rewrites it.
+ALTER TABLE loom.scim_users
+    ADD INDEX IF NOT EXISTS addresses_bloom_idx addresses TYPE bloom_filter(0.01) GRANULARITY 1;

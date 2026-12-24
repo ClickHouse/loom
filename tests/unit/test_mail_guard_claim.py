@@ -12,16 +12,18 @@ from typing import Any
 import pytest
 
 from server.auth import machines
+from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerMailboxEvidence
-from server.knowledge.app import mail_guard
+from server.knowledge.app import mail_guard, source_draw
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import mail_guard as rules
-from server.knowledge.domain.mail_guard import Facts, MailboxEvidence, MailConfig
+from server.knowledge.domain.mail_guard import UNREADABLE, Facts, MailboxEvidence, MailConfig
 from server.knowledge.domain.org_identity import address_hash
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from tests.unit.test_source_worker_ops import _claim, _done, _World
 from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG = "acme"
 A, B, C = "a@example.com", "b@example.com", "c@example.com"
@@ -36,6 +38,7 @@ class _Pass:
         self.persons: set[str] = set()
         self.refused: list[str] = []
         self.fleet = True  # every live process reads mail sources
+        self.readable = True  # every person store answers
         self.reads = 0
 
         async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
@@ -48,6 +51,8 @@ class _Pass:
             return self.fleet
 
         async def facts_for(org: str, boxes: Any) -> Facts:
+            if not self.readable:
+                return UNREADABLE
             return Facts(frozenset(address_hash(org, a) for a in self.persons))
 
         monkeypatch.setattr(catalog_store, "read_mail", read_mail)
@@ -164,7 +169,49 @@ async def test_new_evidence_is_decided_as_it_lands(mail_pass: _Pass) -> None:
     ]
 
 
+async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict(
+    mail_pass: _Pass,
+) -> None:
+    """Fails when a card between passes decides again on no facts after a commit that could
+    not read the person stores: a person's mailbox that commit refused would show as read."""
+    mail_pass.card(A)
+    mail_pass.readable = False
+    report = [
+        KnowledgeSourceWorkerMailboxEvidence(address=A, type="shared", credential_scope="mailboxes")
+    ]
+    entries = await mail_guard.reported(SRC, {}, report)
+    assert entries is not None and entries[A]["facts_read"] is False
+    config = rules.mail_config(mail_pass.mail)
+    assert config is not None
+    shown = mail_guard.decide_all(ORG, config, entries, mail_guard.last_facts(ORG, entries))
+    assert (shown[A].state, shown[A].rule) == ("refused", "mailbox_evidence_missing")
+    # A commit that reads every store decides on what it read.
+    mail_pass.readable = True
+    entries = await mail_guard.reported(SRC, {mail_guard.STATE_KEY: entries}, report)
+    assert entries is not None and entries[A]["facts_read"] is True
+    shown = mail_guard.decide_all(ORG, config, entries, mail_guard.last_facts(ORG, entries))
+    assert shown[A].state == "ok"
+
+
 # ---- through the claim and the commit ----
+
+
+def test_a_claim_whose_mailboxes_cannot_be_decided_holds_no_budget_share(
+    world: _World, upstream_budgets: FakeBudgets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the claim reserves the turn's share of the upstream budget before it
+    decides the mailboxes: a read that fails there would hold the share until its lease
+    ends, and shrink every other turn's on that upstream."""
+    world.assign()
+
+    async def unreadable(src: Any, detail: Any) -> None:
+        raise ValueError("a card a later build wrote")
+
+    monkeypatch.setattr(mail_guard, "claim_mailboxes", unreadable)
+    with pytest.raises(ValueError):
+        _claim(budget_want_rps=1.0)
+    credential, upstream = source_draw.key_parts(world.rows["notes"])
+    assert not upstream_budgets.holds(BudgetKey(ORG, credential, upstream))
 
 
 def test_a_turn_names_its_mailboxes_and_its_last_commit_stores_their_evidence(

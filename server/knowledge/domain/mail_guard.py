@@ -127,8 +127,10 @@ class MailboxEvidence:
 
     @classmethod
     def of(cls, raw: Mapping[str, Any]) -> MailboxEvidence:
-        """Evidence as a state or a report holds it; a value this build does not know
-        reads as unreported, which admits nothing."""
+        """Evidence as a state or a report holds it. A type or scope this build does not
+        know reads as unreported: a mailbox of unreported type is read only with an
+        attestation, and one of unreported scope only with the acknowledgement. Any
+        `converted_from` but `user` reads as not converted."""
         kind = str(raw.get("type") or "")
         scope = str(raw.get("credential_scope") or "")
         return cls(
@@ -225,7 +227,8 @@ def address_forms(address: str) -> tuple[str, ...]:
 
 
 def forms_of(addresses: Collection[str]) -> set[str]:
-    return {f for a in addresses for f in address_forms(a)}
+    """Every form of `addresses`; a blank address has none, as no store holds it."""
+    return {f for a in addresses for f in address_forms(a) if f}
 
 
 def decide(
@@ -348,8 +351,10 @@ def merge_attestations(
     at: str,
 ) -> dict[str, Attestation]:
     """The attestations after a call, by address: None keeps `stored`; [] withdraws all; an
-    entry adds or replaces its address's attestation; `{address, withdraw: true}` removes
-    it; every address not sent keeps its attestation."""
+    entry adds or replaces its address's attestation, and one sent again with the same
+    purpose and owner keeps the stored one, its admin and time with it, so a retry changes
+    nothing; `{address, withdraw: true}` removes it; every address not sent keeps its
+    attestation."""
     if sent is None:
         return dict(stored)
     if not sent:
@@ -359,10 +364,11 @@ def merge_attestations(
         address = str(entry["address"]).strip().lower()
         if entry.get("withdraw"):
             merged.pop(address, None)
-        else:
-            merged[address] = Attestation(
-                purpose=str(entry["purpose"]), owner=str(entry["owner"]), by=by, at=at
-            )
+            continue
+        purpose, owner = str(entry["purpose"]), str(entry["owner"])
+        held = merged.get(address)
+        if held is None or (held.purpose, held.owner) != (purpose, owner):
+            merged[address] = Attestation(purpose=purpose, owner=owner, by=by, at=at)
     return merged
 
 

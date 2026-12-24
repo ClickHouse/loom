@@ -4956,8 +4956,8 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description="Of a mail source: each mailbox with the verdict stored; left out for "
-        "any other source.",
+        description="Of a mail source: each mailbox with the verdict decided now; left out "
+        "for any other source.",
     )
     switch: AccessSwitch = Field(
         "",
@@ -5037,8 +5037,8 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description="Of a mail source: each mailbox with the verdict the assignment would "
-        "store; left out for any other source.",
+        description="Of a mail source: each mailbox with the verdict decided now, as the "
+        "assignment would answer it; left out for any other source.",
     )
     preview_sha256: str = Field(
         "",

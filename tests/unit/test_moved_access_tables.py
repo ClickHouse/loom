@@ -589,9 +589,9 @@ SKIP_SITES = {
 # with a mode branch of its own or of the function `BRANCH_FROM` names for it.
 BRANCHED_BY: dict[str, tuple[str, ...]] = {
     "server/auth/alias_rows.py::_accounts_in_clickhouse": (
+        "server/auth/alias_rows.py::_account_holders",
         "server/auth/alias_rows.py::_handles",
         "server/auth/alias_rows.py::_read_for_check",
-        "server/auth/alias_rows.py::addresses_of",
         "server/auth/alias_rows.py::admitted",
         "server/auth/alias_rows.py::persons_of",
     ),

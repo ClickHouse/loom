@@ -214,12 +214,8 @@ async def addresses_of(org: str, names: Collection[str], ch: Any) -> list[str]:
     wanted = sorted(set(names))
     if not wanted:
         return []
-    if pg.enabled():
-        accounts = await pg_alias_rows.accounts(None, org, wanted)
-    else:
-        with own_write_reads(), decision_reads():
-            accounts = await _accounts_in_clickhouse(ch, org, wanted)
-    return sorted(a for a, owners in _holders(accounts, wanted).items() if owners & set(wanted))
+    holders = await _account_holders(org, wanted, ch)
+    return sorted(a for a, owners in holders.items() if owners & set(wanted))
 
 
 async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:
@@ -231,12 +227,19 @@ async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:
     wanted = sorted({f.lower() for f in forms if f})
     if not wanted:
         return set()
+    return set(await _account_holders(org, wanted, get_client()))
+
+
+async def _account_holders(org: str, wanted: list[str], ch: Any) -> dict[str, set[str]]:
+    """The accounts of `org` holding each of `wanted` (`_holders`): one decision statement
+    on the head of the memory authority, on `ch` under ClickHouse-only, read past another
+    replica's write."""
     if pg.enabled():
         accounts = await pg_alias_rows.accounts(None, org, wanted)
     else:
         with own_write_reads(), decision_reads():
-            accounts = await _accounts_in_clickhouse(get_client(), org, wanted)
-    return set(_holders(accounts, wanted))
+            accounts = await _accounts_in_clickhouse(ch, org, wanted)
+    return _holders(accounts, wanted)
 
 
 async def addresses_named(org: str, forms: Collection[str]) -> set[str]:

@@ -41,6 +41,7 @@ from server.knowledge.domain.mail_guard import (
 )
 from server.knowledge.domain.org_identity import address_hash
 from server.knowledge.store import person_addresses
+from server.settings import settings
 from tests.unit.card_world import NS, ORG, CardWorld, update
 from tests.unit.card_world import world as world  # the fixture
 from tests.unit.principals import acting_as, principal
@@ -261,6 +262,32 @@ def test_a_withdrawal_removes_its_address_alone_and_none_left_removes_all() -> N
     assert _after(stored, attestations=[]).attestations == {}
 
 
+def test_an_attestation_sent_again_unchanged_keeps_the_stored_one() -> None:
+    """Fails when a retried call that sends an attestation again, with the same purpose and
+    owner, stamps it anew: the card would take another version and the journal another
+    `widening` record."""
+    stored = _after(None, shape=rules.SHAPE, mailboxes=[A], attestations=[_attest(A)])
+
+    def again(attestation: dict[str, Any]) -> MailConfig:
+        return rules.config_after(
+            stored,
+            shape=None,
+            mailboxes=[A],
+            attestations=[attestation],
+            credential_ack=False,
+            by="human:lee@example.com",
+            at="2026-02-03T04:05:06+00:00",
+            most=3,
+        )
+
+    same = again(_attest(A))
+    assert same.as_json() == stored.as_json()
+    assert rules.attestation_changes(stored, same) == rules.AttestationChanges()
+    replaced = again(_attest(A) | {"owner": "billing team"})
+    assert replaced.attestations[A].by == "human:lee@example.com"
+    assert rules.attestation_changes(stored, replaced).added == (A,)
+
+
 def test_a_new_list_drops_the_attestation_of_an_address_it_leaves_out() -> None:
     stored = _after(None, shape=rules.SHAPE, mailboxes=[A, B], attestations=[_attest(A)])
     after = _after(stored, mailboxes=[B])
@@ -359,6 +386,12 @@ async def test_each_store_is_read_once_over_every_form(stores: _Stores) -> None:
     assert org == ORG and "a@example.com" in forms
     (pairs,) = stores.calls["history"]
     assert ("", address_hash("", "h@example.com")) in pairs
+
+
+async def test_a_blank_address_reads_no_store(stores: _Stores) -> None:
+    """Fails when a blank address is hashed, which raises, or sent to any store."""
+    assert await mail_guard.facts_for(ORG, ["", "  "]) == Facts()
+    assert stores.calls == {}
 
 
 async def test_an_erased_persons_kept_out_address_is_refused(stores: _Stores) -> None:
@@ -564,6 +597,11 @@ async def test_the_preview_answers_every_verdict_and_writes_nothing(
     registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _person_facts(monkeypatch, PERSON)
+
+    def journaled(*_: Any) -> Any:
+        raise AssertionError("a preview builds no journal record")
+
+    monkeypatch.setattr(mail_guard, "journal_changes", journaled)
     body = _mail_body(mailbox_attestations=[_attest(SHARED)])
     with _caller(person=False):
         out = await assigned.handle_knowledge_source_worker_assign_preview(
@@ -693,6 +731,55 @@ async def test_an_attestation_admits_a_mailbox_with_no_type_and_its_withdrawal_g
         )
     # Both withdrawn, each recorded before the row stops naming it.
     assert w.order == ["journal:restrictive", "journal:restrictive", "card"]
+
+
+@pytest.mark.source_controls
+@pytest.mark.parametrize(
+    ("mailboxes", "reason"),
+    [
+        ([""], "mailboxes"),
+        (["  "], "mailboxes"),
+        (
+            [
+                f"m{i}@example.com"
+                for i in range(settings.knowledge_mail_mailboxes_per_source_max + 1)
+            ],
+            "too_many_mailboxes",
+        ),
+    ],
+)
+async def test_update_checks_the_sent_list_before_any_person_store_is_read(
+    mail_world: CardWorld, monkeypatch: pytest.MonkeyPatch, mailboxes: list[str], reason: str
+) -> None:
+    """Fails when an update reads the person stores for a list it then refuses: a blank
+    address raised from its hash as a 500, and a list over the cap was read in full first."""
+    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
+
+    async def unread(org: str, boxes: Any) -> Facts:
+        raise AssertionError("the person stores read for a refused list")
+
+    monkeypatch.setattr(mail_guard, "facts_for", unread)
+    with pytest.raises(ValidationError) as e:
+        await catalog_admin.update_card(
+            mail_world.sources["team-chat"], update(mailboxes=mailboxes)
+        )
+    assert e.value.extra["reason"] == reason
+    assert mail_world.written() == []
+
+
+@pytest.mark.source_controls
+async def test_an_attestation_sent_again_writes_and_records_nothing(
+    mail_world: CardWorld,
+) -> None:
+    w: Any = mail_world
+    _store_mail(mail_world, _config(A), **{A: _evidence("")})
+    sent = update(mailbox_attestations=[_attest(A)], mailbox_credential_ack=True)
+    with _person_admin():
+        await catalog_admin.update_card(mail_world.sources["team-chat"], sent)
+        w.order.clear()
+        out = await catalog_admin.update_card(mail_world.sources["team-chat"], sent)
+    assert w.order == []
+    assert [m.verdict for m in out.mailboxes or []] == ["ok"]
 
 
 @pytest.mark.source_controls

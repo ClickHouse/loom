@@ -310,11 +310,15 @@ async def addresses_held(org: str, addresses: Sequence[str]) -> set[str]:
     if pg.enabled():
         own = sorted({user_id(a, scope) for a in wanted}) if scope else []
         return await pg_scim.addresses_held(ids, scope, own, wanted)
+    # The users keyed by an address, on the sort key, beside those holding one among their
+    # entries, on the addresses' bloom filter: one OR of the two reads every part.
     with own_write_reads(), decision_reads():
         rows = await get_client().query_all(
             "SELECT DISTINCT arrayJoin(arrayIntersect(arrayPushFront(addresses, email),"
-            f" {{wanted:Array(String)}})) AS address FROM {TABLE} FINAL"
-            " WHERE id IN {ids:Array(String)} OR hasAny(addresses, {wanted:Array(String)})",
+            f" {{wanted:Array(String)}})) AS address FROM ("
+            f"SELECT addresses, email FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}}"
+            f" UNION ALL SELECT addresses, email FROM {TABLE} FINAL"
+            " WHERE hasAny(addresses, {wanted:Array(String)}))",
             params={"wanted": wanted, "ids": ids},
         )
     return {str(r["address"]) for r in rows}

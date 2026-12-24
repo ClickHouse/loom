@@ -20695,10 +20695,11 @@ in ClickHouse as before.
      `frontend/src/views/admin/auditGroups.test.ts` check N's side; the mixed-version
      gate does not check this rule.
 
-855. **Mail sources and the personal-mailbox guard** (`424_person_address_history.sql`:
-     the table `loom.person_address_history` and the column `mail` of
-     `loom.knowledge_source_cards`; `mail_guard.MAIL_SOURCES_MIGRATION`; `shape`,
-     `mailboxes`, `mailbox_attestations` and `mailbox_credential_ack` on
+855. **Mail sources and the personal-mailbox guard** (`424_person_address_history.sql`: the
+     table `loom.person_address_history`, the column `mail` of
+     `loom.knowledge_source_cards` and the index `addresses_bloom_idx` of
+     `loom.scim_users`, which N-1's reads ignore; `mail_guard.MAIL_SOURCES_MIGRATION`;
+     `shape`, `mailboxes`, `mailbox_attestations` and `mailbox_credential_ack` on
      `knowledge.source.worker_assign`, its preview and `knowledge.source.update`, and
      `mailboxes` in their answers and in those of `knowledge.source.list` and
      `knowledge.source.inspect`; `mailboxes` on a claimed turn, `mailbox_evidence` on a
@@ -20707,14 +20708,14 @@ in ClickHouse as before.
      mailbox. So every mail field is refused with 503 `OVERLOADED` and reason
      `rollout_incomplete` (`retry_after_s` 30) until `machines.fleet_at` says every live
      replica runs migration 424, and a claim lists `mail_sources`, and reads a source's
-     card for its mailboxes, only then: while N-1 serves, no source holds a mailbox. N-1 names the new fields in `ignored_args`, and a
-     worker sends `mailbox_evidence` only to a server that lists the word. A provisioning
-     write on N-1 records no address history; the guard reads the provisioning store's
-     users in any state on every decision, so only an address such a write dropped from a
-     user row goes unrecorded, and a later write on N, which records the addresses the row
-     then holds, does not record it either. A rollback leaves the
-     column, which N-1 never reads, so a mail source's turns are then claimed with no
-     mailbox withheld: pause every mail source before rolling back.
+     card for its mailboxes, only then: while N-1 serves, no source holds a mailbox. N-1
+     names the new fields in `ignored_args`, and a worker sends `mailbox_evidence` only to
+     a server that lists the word. A provisioning write on N-1 records no address history;
+     the guard reads the provisioning store's users in any state on every decision, so only
+     an address such a write dropped from a user row goes unrecorded, and a later write on
+     N, which records the addresses the row then holds, does not record it either. A
+     rollback leaves the column, which N-1 never reads, so a mail source's turns are then
+     claimed with no mailbox withheld: pause every mail source before rolling back.
      `tests/unit/test_mail_guard.py` and `tests/unit/test_mail_guard_claim.py` check N's
      side; the mixed-version gate does not check this rule.
 

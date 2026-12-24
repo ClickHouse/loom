@@ -11,10 +11,10 @@ and verified emails, the org identity source's people in any state (the read
 the erasure keep-out entries. A store that cannot be read refuses every mailbox; nothing is
 admitted on a partial read.
 
-The sync state keeps, per mailbox, the evidence the worker last reported and the verdict of
-the last commit (`mail_mailboxes`), never a person's address: a card or a list decides
-again from it with the card's attestations, so an attestation shows at once, and a person
-found since shows at the next pass."""
+The sync state keeps, per mailbox, the evidence the worker last reported, the verdict of
+the last commit and whether that commit read every person store (`mail_mailboxes`), never
+a person's address: a card or a list decides again from it with the card's attestations,
+so an attestation shows at once, and a person found since shows at the next pass."""
 
 from __future__ import annotations
 
@@ -147,7 +147,11 @@ def decide_all(
 
 def last_facts(org: str, entries: Mapping[str, Mapping[str, Any]]) -> Facts:
     """The facts as the last check found them, from its stored verdicts: what a card shows
-    between passes, a person found since shown at the next pass."""
+    between passes, a person found since shown at the next pass. `UNREADABLE` when that
+    check could not read every person store, so the card shows the verdict it stored and
+    never decides again on facts nobody read."""
+    if any(e.get("facts_read") is False for e in entries.values()):
+        return UNREADABLE
     return Facts(
         frozenset(
             address_hash(org, a) for a, e in entries.items() if e.get("rule") == "person_address"
@@ -402,12 +406,14 @@ async def reported(
             "evidence_sha256": found.sha256(),
             "mapped": True,
         }
-    verdicts = decide_all(src.org, config, entries, await facts_for(src.org, config.mailboxes))
+    facts = await facts_for(src.org, config.mailboxes)
+    verdicts = decide_all(src.org, config, entries, facts)
     for address, verdict in verdicts.items():
         entries[address] |= {
             "verdict": verdict.state,
             "rule": verdict.rule,
             "scope_verified": verdict.scope_verified,
+            "facts_read": facts.readable,
             "checked_at": now,
         }
     return entries

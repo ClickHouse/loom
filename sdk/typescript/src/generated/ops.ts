@@ -16148,7 +16148,7 @@ export interface KnowledgeSourceWorkerAssignOutput {
   source_id: string;
   created?: boolean;
   changed?: boolean;
-  /** Of a mail source: each mailbox with the verdict stored; left out for any other source. */
+  /** Of a mail source: each mailbox with the verdict decided now; left out for any other source. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the p */
   switch?: "" | "narrow" | "widen";
@@ -16259,7 +16259,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   access_stale?: number;
   /** With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. Readers by another path (a group's members, a gr */
   readers?: number;
-  /** Of a mail source: each mailbox with the verdict the assignment would store; left out for any other source. */
+  /** Of a mail source: each mailbox with the verdict decided now, as the assignment would answer it; left out for any other source. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
   /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and the */
   preview_sha256?: string;

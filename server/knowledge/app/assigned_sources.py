@@ -674,11 +674,12 @@ class _Mail(NamedTuple):
 
 
 async def _mail(
-    plan: _Plan, stored: CardRow | None, sent: Mapping[str, Any], *, refuse: bool
+    plan: _Plan, stored: CardRow | None, sent: Mapping[str, Any], *, write: bool
 ) -> _Mail:
     """The mail fields `sent` merged over the card `stored` and each mailbox decided on its
-    stored evidence (none for a source the assignment makes) and fresh facts; with
-    `refuse`, the 422 of a refused mailbox. Nothing for no mail field."""
+    stored evidence (none for a source the assignment makes) and fresh facts; for a
+    `write`, the 422 of a refused mailbox and the journal records. Nothing for no mail
+    field."""
     if not sent:
         return _Mail({}, [], [], None)
     row = plan.row
@@ -687,10 +688,11 @@ async def _mail(
     entries = {} if plan.created else await mail_guard.stored_entries_of(row)
     facts = await mail_guard.facts_for(row.org, after.mailboxes)
     verdicts = mail_guard.decide_all(row.org, after, entries, facts)
-    if refuse:
-        mail_guard.require_none_refused(after, verdicts)
-    restrictive, widening = mail_guard.journal_changes(row, before, after)
     shown = mail_guard.shown(after, entries, verdicts)
+    if not write:
+        return _Mail({"mail": after.as_json()}, [], [], shown)
+    mail_guard.require_none_refused(after, verdicts)
+    restrictive, widening = mail_guard.journal_changes(row, before, after)
     return _Mail({"mail": after.as_json()}, restrictive, widening, shown)
 
 
@@ -718,7 +720,7 @@ async def handle_knowledge_source_worker_assign(
         await _require_confirmed(plan, input.preview_sha256)
         stored = await _owner_card(plan, {**owner, **sent})
         # Before any write: a refused mailbox writes nothing.
-        mail = await _mail(plan, stored, sent, refuse=True)
+        mail = await _mail(plan, stored, sent, write=True)
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
             # source of this name left; reset before the row goes active.
@@ -837,7 +839,7 @@ async def handle_knowledge_source_worker_assign_preview(
     owner = await source_push_turns.card_fields(input)
     plan = await _planned(request)
     stored = await _owner_card(plan, {**owner, **sent})
-    mail = await _mail(plan, stored, sent, refuse=False)
+    mail = await _mail(plan, stored, sent, write=False)
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)

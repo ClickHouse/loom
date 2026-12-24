@@ -772,17 +772,18 @@ async def _under_lease(
 ) -> _Started | None:
     """What the turn `claim` just took the lease of starts from: `found` with the sync
     state read under that lease, how many copies the source holds once those of
-    excluded documents are retired, the upstream ids of the exclusion list read here,
-    the share of `want_rps` reserved for the turn, the turn's item floor, and the
-    qualification it runs and the spec it binds, which the worker's `features` and the
-    digests it `held` decide; None when that state is not `claimable`, for a source whose
-    exclusion list or controls cannot be read, which joins `waiting`, and once the claim
-    no longer holds the lease. The qualification is judged at the lease's taking, the
-    instant the turn's last commit records as its claim, so a request made since waits
-    for the next turn there too. A qualification with an access probe or bound to a
-    revision is recorded in the sync state (`_qualify_noted`) before the count, which then
-    holds no stale probe. Nobody was told the claim yet, so a read or a write that fails
-    or is cancelled gives the lease back, to the end, before it raises."""
+    excluded documents are retired, the upstream ids of the exclusion list read here, a
+    mail source's mailboxes, the share of `want_rps` reserved for the turn after every
+    read that can fail, the turn's item floor, and the qualification it runs and the
+    spec it binds, which the worker's `features` and the digests it `held` decide; None
+    when that state is not `claimable`, for a source whose exclusion list or controls
+    cannot be read, which joins `waiting`, and once the claim no longer holds the lease.
+    The qualification is judged at the lease's taking, the instant the turn's last commit
+    records as its claim, so a request made since waits for the next turn there too. A
+    qualification with an access probe or bound to a revision is recorded in the sync
+    state (`_qualify_noted`) before the count, which then holds no stale probe. Nobody
+    was told the claim yet, so a read or a write that fails or is cancelled gives the
+    lease back, to the end, before it raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
@@ -819,13 +820,14 @@ async def _under_lease(
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
+        # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
+        # since the last pass withholds their mailbox from this one. Before the budget's
+        # share, which a read that fails here would hold until its lease ends.
+        mailboxes = await mail_guard.claim_mailboxes(src, detail)
         budget = None
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
         excluded = exclusions.upstream_ids(src.source_id, listed)
-        # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
-        # since the last pass withholds their mailbox from this one.
-        mailboxes = await mail_guard.claim_mailboxes(src, detail)
         return _Started(fresh, copies, excluded, budget, qualify, digest, floor, mailboxes)
     except BaseException:
         await finish_cleanup(

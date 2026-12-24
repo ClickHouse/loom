@@ -633,8 +633,11 @@ class Mailboxes(_Model):
     """A mail source's mailboxes and how the worker reads each one's evidence: one call a
     mailbox, its `mailbox` placeholder the address, its result read as `result` says. The
     type, whether it was converted from a user mailbox and what the credential reaches are
-    read through their paths and named through their tables; a value no table names, or a
-    path the mapping leaves out, reads as unreported, which admits nothing."""
+    read through their paths and named through their tables. A type or scope no table
+    names, or whose path the mapping leaves out, reads as unreported: the server then reads
+    the mailbox only with a person admin's attestation (type) or acknowledgement (scope).
+    Without `converted_path`, or at a value `converted_from_user` does not name, the
+    mailbox reads as not converted."""
 
     addresses: tuple[_Address, ...] = Field(..., min_length=1, max_length=500)
     call: ToolCall

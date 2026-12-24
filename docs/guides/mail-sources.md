@@ -30,9 +30,10 @@ every live process reads mail sources: until then the call answers 503 `OVERLOAD
 (`rollout_incomplete`, `retry_after_s` 30) and writes nothing.
 
 The preview, `knowledge.source.worker_assign_preview`, answers each mailbox's verdict and
-writes nothing. The assignment and the update answer `mailboxes` with the verdicts they
-stored, and `knowledge.source.list` and `knowledge.source.inspect` show them to a namespace
-admin, decided on the worker's last report.
+writes nothing. The assignment and the update answer `mailboxes` with each mailbox's
+verdict decided at the call; only a pass's last commit stores one. `knowledge.source.list`
+and `knowledge.source.inspect` show the mailboxes to a namespace admin, decided on the
+worker's last report.
 
 ## The rules
 
@@ -78,7 +79,10 @@ The worker's mapping names the mailboxes and how each one's evidence is read, in
 `mailboxes` block ([version 2](../architecture/source-mapping.md#version-2)): one tool
 call a mailbox, whose `mailbox` placeholder is the address, and the paths and tables that
 read the mailbox's type, whether it was converted from a user mailbox and what the
-credential reaches. A value no table names reads as unreported, which admits nothing.
+credential reaches. A type or scope no table names reads as unreported: a mailbox of
+unreported type is read only with an attestation (`mailbox_evidence_missing`), and one of
+unreported scope only with the acknowledgement (`credential_too_wide`). A converted value
+`converted_from_user` does not name reads as not converted.
 
 ```json
 "mailboxes": {
@@ -106,12 +110,14 @@ rate limit, a tool whose definition changed) ends the turn with its error before
 document is read, and the server keeps the evidence it holds. A mailbox the report
 leaves out is `mailbox_unmapped`; one whose read failed (`failed`) keeps the evidence the
 server holds. A mailbox's evidence and verdict are kept in the source's sync state, never
-a person's address.
+a person's address. When that commit could not read every person store, the state says
+so, and list and inspect show the verdict it stored until a commit reads them all.
 
 ## Attestations and the acknowledgement
 
 Only a person holding admin on the namespace attests a mailbox or acknowledges a wide
-credential, over HTTP: in the dashboard, or with the command line.
+credential, over HTTP: with the command line, or, for a source the dashboard's **Add a
+source** registers, in that dialog.
 
 ```bash
 loom knowledge source update --namespace support --name help-desk \
@@ -125,10 +131,11 @@ loom knowledge source update --namespace support --name help-desk \
 An agent, a service token and any call over MCP get 403 `AUTH_INSUFFICIENT` (`person_only`,
 `refused_action: "mailbox_attestation"`) before anything is read. An attestation sent for
 one address keeps the others; `{address, withdraw: true}` withdraws one and `[]` withdraws
-all. Each attestation added and the acknowledgement given are recorded in the governance
-journal as `mailbox_attestations` records (`widening`) after the card is written; each
-withdrawal is recorded (`restrictive`) before it. A record holds the address's
-org-salted hash, never the address.
+all, and one sent again with the same purpose and owner changes nothing. Each attestation
+added and the acknowledgement given are recorded in the governance journal as
+`mailbox_attestations` records (`widening`) after the card is written; each withdrawal is
+recorded (`restrictive`) before it. A record holds the address's org-salted hash, never
+the address.
 
 ## What is kept
 
