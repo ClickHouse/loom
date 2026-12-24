@@ -420,7 +420,9 @@ loom sql-access revoke --user acme_bi
 - A statement ClickHouse or Postgres fails, or a store that cannot answer, ends `grant`,
   `revoke` or `list` with one line on stderr and exit status 1: ClickHouse's error code and
   the first line of its message, Postgres's message, or Loom's words naming the store. A
-  refusal whose cause is such an error prints it the same way on the line after the reason,
+  data or constraint error Postgres refuses is in Loom's words too, which start
+  `Postgres refused the statement:` and name its SQLSTATE and the constraint, table or
+  column, never the row. A refusal whose cause is such an error prints it the same way on the line after the reason,
   and exits 2. A syntax error quotes the statement as sent, so the line goes through
   `cut_passwords` (`server/core/ch_errors.py`): a `CREATE USER` or `ALTER USER` that fails
   never prints the password it carried. A shutdown that fails after the command's work
@@ -627,8 +629,9 @@ The cause of a failed setup is Loom's reason (the link and its CA, the compute
 `LOOM_CH_ANALYST_HOST` names, the replicas' collection storage, the split of the connection
 limit, the role or the probe) or the error line of the store that failed, ClickHouse's or
 Postgres's, with any password it quotes cut out. It can name the Postgres host, database
-and role, so `/v1/health` carries it only in a platform admin's answer: anyone else reads
-that the views admit no row and that `loom migrate` opens them or names why it cannot.
+and role, a ClickHouse replica's host and the host `LOOM_CH_ANALYST_HOST` names, so
+`/v1/health` carries it only in a platform admin's answer: anyone else reads that the views
+admit no row and that `loom migrate` opens them or names why it cannot.
 `loom migrate` prints the cause, and so does the log line `the SQL surface admits no row`.
 
 Under ClickHouse-only nothing here runs: the source views read `loom.sql_access`, the

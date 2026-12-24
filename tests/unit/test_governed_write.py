@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
 from types import SimpleNamespace
@@ -512,7 +513,8 @@ async def test_a_large_group_change_is_paged_into_bounded_records(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """600 members removed and 600 added: each effect's member list in pages, every body
-    within BODY_MAX_IDS and BODY_MAX_BYTES, and every member in one page."""
+    within BODY_MAX_IDS and BODY_MAX_BYTES, every member in one page, and every page of
+    either effect naming the one write."""
     gone = [f"user:person{i:04d}.long-name@example.com" for i in range(600)]
     came = [f"user:joiner{i:04d}.long-name@example.com" for i in range(600)]
     group = {"org": "acme", "group_id": "g-1", "deleted": 0, "version": 1}
@@ -534,6 +536,60 @@ async def test_a_large_group_change_is_paged_into_bounded_records(
         assert sorted(paged) == members
     widening = journal.changes("widening")
     assert len({c.record_id for c in widening}) == len(widening)  # one id per page
+    pages = [*journal.changes("restrictive"), *widening]
+    assert len({c.body[governance_journal.WRITE_ID] for c in pages}) == 1
+
+
+def _members(count: int, length: int) -> list[str]:
+    """`count` group members of `length` characters each, in order."""
+    return [f"user:{i:04d}" + "m" * (length - 9) for i in range(count)]
+
+
+async def _remove_all(journal: Journal, monkeypatch: pytest.MonkeyPatch, gone: list[str]) -> Any:
+    """A group's every member removed: its restrictive records' member pages."""
+    group = {"org": "acme", "group_id": "g-1", "deleted": 0, "version": 1}
+    monkeypatch.setattr(
+        governance_journal, "stored_rows", journal.stored([{**group, "members": gone}])
+    )
+    await governance_journal.governed_write(
+        "loom.principal_groups", [{**group, "members": [], "version": 2}], journal.write()
+    )
+    changes = journal.changes("restrictive")
+    for c in changes:
+        governance_journal.canonical(c.body)
+    pages = [row["fields"]["members"]["removed"] for c in changes for row in c.body["rows"]]
+    assert len(changes) > 1 and sorted(m for page in pages for m in page) == gone
+    return changes, pages
+
+
+async def test_a_change_that_fits_a_body_only_without_its_write_id_is_paged(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """132 long members removed: their one entry fits a body alone, not beside the write
+    id, so it is paged and every body stays within BODY_MAX_BYTES."""
+    gone = _members(132, 120)
+    gone[-1] += "m" * 32
+    whole = {"key": {"group_id": "g-1", "org": "acme"}, "fields": {"members": {"removed": gone}}}
+    keyed = {governance_journal.WRITE_ID: str(uuid.uuid4()), "rows": [whole]}
+    bound = governance_journal.BODY_MAX_BYTES
+    assert len(governance_journal.dumps({"rows": [whole]})) <= bound
+    assert len(governance_journal.dumps(keyed)) > bound
+    await _remove_all(journal, monkeypatch, gone)
+
+
+async def test_a_page_of_members_leaves_room_for_its_write_id(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """300 long members removed, which bytes cut into pages, not BODY_PAGE_IDS: each page
+    is filled to the room its body's write id leaves, which would hold one member more."""
+    gone = _members(300, 123)
+    changes, pages = await _remove_all(journal, monkeypatch, gone)
+    assert all(len(page) < governance_journal.BODY_PAGE_IDS for page in pages)
+    first = changes[0].body
+    size = len(governance_journal.dumps(first))
+    key = size - len(governance_journal.dumps({"rows": first["rows"]}))
+    cost = len(governance_journal.dumps(gone[0])) + 1  # a member and its comma
+    assert size - key + cost <= governance_journal.BODY_MAX_BYTES < size + cost
 
 
 async def test_a_large_keep_out_entry_carries_its_long_values_by_digest(
@@ -812,8 +868,9 @@ async def test_a_namespace_made_public_again_under_one_caller_request_id_keeps_e
     """Fails when a widening record's id is drawn from the request id: a caller that sends
     one `X-Request-Id` on every call and makes a namespace public, private, then public
     again wrote the third change under the first one's id, and the Postgres outbox, which
-    keeps one row per id, dropped it. Each change keeps its record, under an id of its own,
-    and every record names the caller's request id."""
+    keeps one row per id, dropped it. Each change keeps its record, every field as the
+    write made it: an id of its own, its write's id in its body, and the caller's request
+    id as its change id."""
     kept: dict[tuple[str, str], dict[str, Any]] = {}
 
     async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
@@ -835,13 +892,37 @@ async def test_a_namespace_made_public_again_under_one_caller_request_id_keeps_e
             held = row
     finally:
         request_id_var.reset(token)
-    recorded = [
-        (r["effect"], json.loads(r["body"])["rows"][0]["fields"]["visibility"])
-        for r in kept.values()
+    rows = [{**r, "body": json.loads(r["body"])} for r in kept.values()]
+    ids = [r["record_id"] for r in rows]
+    writes = [r["body"]["write_id"] for r in rows]
+    assert len(set(ids)) == len(set(writes)) == 3
+    assert all(uuid.UUID(value).version == 4 for value in (*ids, *writes))
+    changes = [("widening", "private", "public"), ("restrictive", "public", "private")]
+    assert rows == [
+        {
+            "record_id": record_id,
+            "org": "acme",
+            "namespace": "team",
+            "kind": "namespaces",
+            "effect": effect,
+            "filed_on": "namespace",
+            "change_id": "client-fixed-id",
+            "actor": ACTOR,
+            "config_generation": "",
+            "body": {
+                "write_id": write_id,
+                "rows": [
+                    {
+                        "key": {"org": "acme", "namespace": "team"},
+                        "fields": {"visibility": {"old": old, "new": new}},
+                    }
+                ],
+            },
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+        }
+        for record_id, write_id, (effect, old, new) in zip(
+            ids, writes, [*changes, changes[0]], strict=True
+        )
     ]
-    assert recorded == [
-        ("widening", {"old": "private", "new": "public"}),
-        ("restrictive", {"old": "public", "new": "private"}),
-        ("widening", {"old": "private", "new": "public"}),
-    ]
-    assert {r["change_id"] for r in kept.values()} == {"client-fixed-id"}

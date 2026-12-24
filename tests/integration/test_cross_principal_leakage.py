@@ -61,7 +61,7 @@ from tests.integration._resources import (
     register_rows,
     unique_org,
 )
-from tests.integration.test_private_notes import _Team
+from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
 from tests.integration.test_private_reads import FILE as PRIVATE_NOTE_FILE
 from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
@@ -19898,3 +19898,93 @@ async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
     for who in ("bob", "bot"):
         seen = json.dumps(await team.ok(who, op, **asked))
         assert canary not in seen and '"private' not in seen, who
+
+
+def test_a_failing_source_s_unreadable_repositories_reach_only_a_reader_of_the_whole_org(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`ops.incidents` names the repositories a failing GitHub source could not read
+    (`no_access`) beside the source, and only to a caller that reads the whole org: a
+    token scoped to the source's namespace, whatever its role, and another org's admin are
+    served none of the names."""
+    from tests.integration._source_states import rewrite_detail
+    from tests.integration._sources import seed_source
+
+    org = unique_org("leak-no-access")
+    ns = f"gh-{uuid.uuid4().hex[:8]}"
+    hidden = f"acme/private-{uuid.uuid4().hex[:10]}"
+    seed_source(ch_client, org, ns, "issues")
+    failed = {
+        "status": "failed",
+        "error": f"no_access: {hidden}",
+        "last_synced_at": datetime.now(UTC).isoformat(),
+        "no_access": [hidden],
+    }
+    rewrite_detail(ch_client, org, ns, "issues", lambda detail: {**detail, **failed})
+    human = {"is_service_account": False}
+    lead = mint_test_token(org=org, roles=["org_admin"], subject="lead-gh", **human)
+
+    # Positive control: a reader of the whole org is shown the source and its names.
+    shown = _post(control_plane_url, lead, "ops.incidents", {"org": org})
+    assert shown.status_code == 200, shown.text[:300]
+    sample = shown.json()["sources"]["sample"]
+    assert [s["no_access"] for s in sample if s["name"] == "issues"] == [[hidden]], sample
+
+    principals = {
+        f"namespace_{role}": mint_test_token(
+            org=org, namespaces=[ns], roles=[role], subject=f"{role}-gh", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-no-access-other"), namespaces=["*"], roles=["org_admin"], **human
+    )
+    for who, token in principals.items():
+        r = _post(control_plane_url, token, "ops.incidents", {"org": org})
+        assert r.status_code in (200, 403, 404), f"{who}: {r.status_code} {r.text[:200]}"
+        assert hidden not in r.text, f"{who} was served an unreadable repository's name"
+        if r.status_code == 200:
+            assert r.json()["sources"]["sample"] == [], f"{who}: {r.text[:300]}"
+
+
+async def test_a_replaced_decision_is_named_to_no_reader_outside_its_namespace(
+    team: _Team, mint_test_token: Any
+) -> None:
+    """The team replaces a decision whose key is the canary. A memory of another namespace that
+    names the same thing says nothing of it, and Ann's private note about the team says so to
+    her alone while she reads with a token that reaches the team, not with one that reaches
+    her own namespace only."""
+    from server.memory.app import names_replaced
+    from server.memory.app.search import pg_validation
+
+    key = f"decisions/{_canary()}"
+    note = {"agent": "helper", "value": "Export `REDIS_URL` first.", "memory_type": "semantic"}
+    elsewhere = "personal-release-bot"
+    team.tokens["ann_at_home"] = mint_test_token(
+        org=team.org, subject=ANN, namespaces=[HOME], is_service_account=False
+    )
+    for value in ("Sessions live in Redis.", "Sessions live in Postgres."):
+        decision = {"memory_key": key, "value": value, "memory_type": "decision"}
+        await team.ok("bob", "memory.set", agent="helper", **decision)
+        if "Redis" in value:
+            await team.note(memory_key="note/redis", value=note["value"])
+            await team.ok("bot", "memory.set", namespace=elsewhere, memory_key="redis", **note)
+    for namespace in (TEAM, HOME, elsewhere):
+        await team.landed(namespace)
+        await pg_validation.admit(team.org, [namespace])
+        await names_replaced._refresh((team.org, namespace))
+
+    async def seen(who: str, namespace: str, memory_key: str) -> str:
+        read = {"namespace": namespace, "agent": "helper", "memory_key": memory_key}
+        got = await team.ok(who, "memory.get", **read)
+        assert got["found"]
+        found = await team.ok(who, "memory.search", namespace=namespace, query=str(note["value"]))
+        assert [h["memory_key"] for h in found["results"]] == [memory_key]
+        waiting = await team.ok(
+            who, "namespace.worklist", namespace=namespace, kinds=["names_replaced"]
+        )
+        return json.dumps([got, found, waiting])
+
+    assert key in await seen("ann", HOME, "note/redis")
+    assert key not in await seen("ann_at_home", HOME, "note/redis")
+    assert key not in await seen("bot", elsewhere, "redis")

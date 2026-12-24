@@ -75,6 +75,7 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplacedOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.event_refs import EventFlag
@@ -103,7 +104,8 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # Cap on the rendered block's rows other than decisions and constraints, which print
     # whole outside it; the hook injects `rendered` verbatim. The header, removal footer and
     # "… more" line can exceed it: the header and footer always print, the "… more" line
-    # whenever a row is left out.
+    # whenever a row is left out. So can what a line says of a replaced decision its memory
+    # names (`names_replaced`): it is not counted, so it pushes no row out.
     token_budget: int = Field(default=300, ge=50, le=4000)
     # Conflicted rows are still live facts a reader should see; duplicates,
     # superseded and rejected rows are not.
@@ -136,7 +138,9 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     )
 
 
-class _MemoryForFileHit(DecisionTrustOptional, KindStateOptional, PrivateNoteOptional):
+class _MemoryForFileHit(
+    DecisionTrustOptional, KindStateOptional, PrivateNoteOptional, NamesReplacedOptional
+):
     memory_key: str
     memory_type: str
     # The stored JSON text, cut at 600 bytes (a decision or constraint at 48 bytes a token

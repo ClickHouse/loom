@@ -6756,9 +6756,9 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 636),
-     `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
-     their field rows' copies (rule 553), `table_copied:instances`, which copies every
+     487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
+     their field rows' copies (rule 553), `heads_copied:legal_holds`, the legal holds' copy
+     into their record (rule 636), `table_copied:instances`, which copies every
      process's heartbeat row, stopped and old ones too, before the first beat and keeps the
      KeeperMap, and last `shared_copy` and `shared_unpartition`, which copy each shared
      copy's newest `loom.shared` row into its Postgres head, then rebuild `loom.shared`
@@ -17319,6 +17319,58 @@ in ClickHouse as before.
      `tests/unit/test_ledger_withheld_text.py` checks N's side, and holds each field of an
      op that reaches one of those writers to a mark or to a reason it holds no such text;
      the mixed-version gate does not check this rule.
+
+741. **GitHub issues retire on their own lookup, and a GitHub source keeps a retention**
+     (`376_github_retention_gate.sql`, no statement;
+     `source_controls.GITHUB_RETENTION_MIGRATION`). N-1's GitHub turn retires nothing;
+     N's retires an issue its listing no longer names once the issue's own lookup
+     answers it deleted or moved to another repository, and retires the issues an ignore
+     list leaves out or whose repository left the items or the installation. Either
+     build's turn keeps the sync state keys it does not know, so N's per-repository
+     `phase: sweep`, `swept_after`, `ruled`, `in_installation` and `withdrawn_listings`,
+     and the detail's `github_installation_listed_at` and `no_access`, outlive an N-1
+     turn. N-1 reads a `sweep` phase as no listing under way and starts its next full
+     listing over it, so N sweeps that repository after the following full listing. N-1
+     writes again an issue `ruled` names once no ignore list leaves it out, and moves its
+     stamp past it; N keeps each entry with the revision of the issue's copy and drops one
+     whose copy no longer has it, so the stale entry retires nothing. N-1 reads a
+     repository status of `withdrawn_pending` as a status its sync block shows as `""`,
+     and its next read of the repository writes `ok` or `no_access` again, which only
+     delays the second listing that retires it. A Rust crate built before this rule has a
+     closed `KnowledgeSourceRepositoryStateStatus` enum, so it fails to parse a
+     `knowledge.source.list` or `knowledge.source.inspect` answer that carries a
+     `withdrawn_pending` repository: upgrade Rust clients together with the server. N's
+     crate reads a status it does not know as `Unknown`, and the Python, TypeScript and Go
+     clients read it as a string. N-1 refuses a retention on a `github` source and decodes
+     a stored one as unreadable controls, which stops its turns of the source
+     (`retention_unreadable`). So `knowledge.source.set_retention` and
+     `knowledge.source.add` with `retention` store a positive retention on a `github`
+     source only once `machines.fleet_at` says every live process runs the gate migration
+     (503 `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
+     answered), and no N-1 process is live when the first such row exists. The
+     `ops.incidents` field `no_access` is additive: N-1 serves none, and an older SDK
+     ignores it. Rolled back to N-1 with a retention stored on a `github` source: that
+     source's turns stop until its retention is set to 0 on N before the rollback or the
+     fleet runs N again. `tests/unit/test_source_set_retention.py` and
+     `tests/unit/test_source_controls.py` check the gate, and
+     `tests/unit/test_knowledge_source_sync_github.py` an entry of `ruled` whose copy
+     another build wrote again; the mixed-version gate does not check this rule.
+
+742. **The surfaces that say a memory names something of a replaced decision** (no
+     migration, nothing stored; wire change: `names_replaced` and `names_replaced_more` on
+     the hits of `memory.search`, `loom_search` and `memory.for_file`, the `names_replaced`
+     kind of `namespace.worklist` and its entries' `replaced`): N computes each mark at the
+     read from the versions both builds write, so a correction or a `memory.verify` through
+     N-1 clears it on N at the next read. N-1's answers carry neither field and its printed
+     lines no such words, and a client reads an absent field as not served. N-1 names the
+     kind in `unknown_kinds` and answers no total for it, so
+     `loom worklist --kind names_replaced` exits 1 on that answer, and the dashboard's list
+     says that it becomes available when every server runs the release, beside the changed
+     upstreams, which N-1 serves. A coding-agent plugin older than the one that reads these
+     words as Loom's own prints a marked memory once more when its file is read. A rollback
+     leaves nothing behind. `tests/unit/test_names_replaced_lines.py` and
+     `tests/integration/test_names_replaced_reads.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

@@ -113,10 +113,10 @@ def _failed(e: Exception) -> int | None:
         return REFUSED
     if isinstance(e, DatabaseError):
         line = f"ClickHouse failed the command: {error_line(e)}"
-    elif isinstance(e, asyncpg.PostgresError | PostgresRefusedError):
+    elif isinstance(e, asyncpg.PostgresError):
         line = f"Postgres failed the command: {error_line(e)}"
-    elif isinstance(e, (*BACKEND_NOT_NOW, PostgresUnavailableError)):
-        # Loom's own words, which name the store that could not answer.
+    elif isinstance(e, (*BACKEND_NOT_NOW, PostgresUnavailableError, PostgresRefusedError)):
+        # Loom's own words, which name the store that could not answer or refused.
         line = error_line(e)
     else:
         return None

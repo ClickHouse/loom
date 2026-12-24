@@ -1002,7 +1002,7 @@ def _nothing_replaced(request: pytest.FixtureRequest) -> Iterator[None]:
     if not request.node.get_closest_marker("names_replaced"):
 
         def _empty(_org: str, _namespace: str) -> names_replaced.Listed:
-            return names_replaced.Listed({}, float("inf"))
+            return names_replaced.Listed({}, float("inf"), 0.0)
 
         names_replaced.prepare = _empty
     yield
@@ -1419,7 +1419,7 @@ def apply_saved_configuration(monkeypatch: pytest.MonkeyPatch) -> Iterator[Calla
 
     for name, value in (
         ("_environment_settings", None),
-        ("_refused", ""),
+        ("_refused", None),
         ("_applied_version", ""),
         ("_maintenance_config_id", None),
         ("_sealed_held", False),

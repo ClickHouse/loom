@@ -619,6 +619,57 @@ async def test_a_go_function_calls_the_namesake_in_its_own_file(world, computed)
     assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
 
 
+async def test_a_range_reads_no_go_callers_file_for_a_callee_in_another_package(world, monkeypatch):
+    """Fails when the range reads a Go caller's file to tell which definition it calls
+    although the callee's directory has another package scope (`go_dir_scope`): the names of
+    each file hold its scope, so no id of the two files is the same, and the read spends a
+    version of the pass for nothing."""
+    run, sys = "pkg/app/run.go", "pkg/sys/open.go"
+    caller = 'package app\n\nimport "example.com/m/pkg/sys"\n\n'
+    caller += "func Run(s string) int { return sys.Open(s) }\n"
+    callee = "package sys\n\nfunc Open(s string) int { return 1 }\n"
+    base = world.repo.commit({run: caller, sys: callee})
+    await world.calls(base, (run, "Run"), (sys, "Open"))
+    await world.follow(base)
+    await world.link(base, run, "Run")
+    read = _parses(monkeypatch)
+    head = world.repo.commit({sys: callee.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert world.marks() == [("Open", head)]
+    assert sorted(read) == sorted([(base, sys), (head, sys)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+@pytest.mark.parametrize(
+    ("mine", "theirs", "package"),
+    [("main.go", "root/main.go", "main"), ("a/b/x.go", "a.b/y.go", "b")],
+    ids=["root", "dotted"],
+)
+async def test_two_go_directories_of_one_package_scope_call_their_own_namesakes(
+    world, computed, mine, theirs, package
+):
+    """Fails when a Go caller and its callee count as two packages by their directories
+    alone: the repository's root and a top-level `root/` have one package scope (`root`),
+    as do `a/b/` and `a.b/` (`a.b`), so `helper` of the two files shares an id, whose row
+    names the other file, and its change there marks the link to `run`, which calls the
+    `helper` of its own file."""
+    text = f"package {package}\n\nfunc helper() int {{ return 1 }}\n\n"
+    text += "func run() int { return helper() }\n"
+    other = f"package {package}\n\nfunc helper() int {{ return 3 }}\n"
+    base = world.repo.commit({mine: text, theirs: other})
+    await world.calls(base, (mine, "run"), (mine, "helper"))
+    shared = world.index.holds(await _defined(base, theirs, "helper"))
+    assert shared == (await _defined(base, mine, "helper")).symbol_id
+    await world.follow(base)
+    await world.link(base, mine, "run", computed=computed)
+    await world.follow(world.repo.commit({theirs: other.replace("return 3", "return 4")}))
+    assert world.marks() == []
+    head = world.repo.commit({mine: text.replace("return 1", "return 2")})
+    await world.link(base, mine, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("helper", head)], [("helper", head)])
+
+
 async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(
     world, monkeypatch
 ):

@@ -171,6 +171,7 @@ async def memory_with_repo_decisions(
     search.query with a larger budget (`_larger_budget_next`): the leg is what
     every page of loom_search runs."""
     from server.memory.app.search import handle_memory_search
+    from server.memory.app.search.guidance import flag_replaced
     from server.memory.app.search.request import apply_explain_default
     from server.memory.app.search.telemetry import credit_merged_hits
 
@@ -206,6 +207,8 @@ async def memory_with_repo_decisions(
     # so each keeps its own
     places = settings.memory_search_code_changed_places
     hits = code_change.rank_down(hits, places, rescore=False)
+    # The base search marked its own rows; the decisions pass leaves its rows to this merge.
+    await flag_replaced(home, added)
     # Credited and elided as the base search credits and elides its own: for the hits
     # it hands on, before the section's floors and answer-first rules, in its window
     # (the settled top_k, not the decision pass's over-fetch).
