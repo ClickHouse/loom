@@ -13101,8 +13101,12 @@ in ClickHouse as before.
      logs the other as unknown, so a deployment that changed the value sets it under
      both names until every replica runs N. After a rollback N-1 answers the version 3
      lists `page_expired` until they expire. `tests/unit/test_parked_refs.py` checks
-     that a version 2 reader answers a version 3 list as missing, and the mixed-version
-     gate checks both directions on both ops.
+     that a version 2 reader answers a version 3 list as missing. The mixed-version
+     gate sends N's document pages for `knowledge.search` and `search.query` to the
+     base build. A base build with the reply budget but no version 3 reader answers
+     `page_expired` with no hits. A version 3 reader serves the same chunks in N's order.
+     In the other direction, the gate checks that N serves the memory page the base
+     build's `search.query` names.
 
 593. **Shipped indexes are jobs under the Postgres authority** (Postgres migration
      `140_job_headers.sql`, `loom.job_headers`). Under the Postgres authority N keeps a
@@ -18706,20 +18710,94 @@ in ClickHouse as before.
      `tests/unit/test_platform_admin_registry_reads.py` and
      `tests/unit/test_delegation_routes.py` check N's side.
 
-785. **`memory.changes` is a content read** (no migration; `audience` on the op and its
-     echo in the answer). N classes each entry's `source_trace`, the free text the after
-     version's writer sent, as content, as `memory.get` and `memory.history` class
-     theirs. So on N the op reads for the audience its field, the `X-Loom-Audience`
-     header or the token's `aud_principal` claim names, serves under it only the rows of
-     no one user, and echoes it (rule 660); it records the namespace among its run's
-     reads, refuses a bot that must name an audience and names none (rule 666), and
-     refuses a grants-only bot in the words of a namespace that does not exist. N-1
-     answers as before: it names the field in `ignored_args`, reads neither the header
-     nor the claim, and answers for the caller alone with no echo, which the SDKs and
-     `loom call` read as not applied when they sent an audience; it serves a bot that
-     names no audience, records no run read for the call, and refuses a grants-only bot
-     by the op's name. Each replica answers by its own rule, and neither stores anything
-     N-1 cannot read, so a rollback needs no step.
+785. **A namespace's choices about the seed relations** (`398_ontology_layer_gate.sql`, no
+     statement). N stores five statuses over a seed relation's name in
+     `loom.namespace_ontology`: `follows` and `unused` (the relation applies, and memory
+     facts follow the seed's default or do not use it), and `tombstoned_follows`,
+     `tombstoned_unused` and `tombstoned_pending` (hidden; the last a hidden pending copy).
+     N-1 reads each as not accepted, so its links would
+     refuse that relation in the namespace. N writes one only once `machines.fleet_at` says
+     every live process runs the marker (503 `OVERLOADED`, reason `rollout_incomplete`,
+     `retry_after_s` 30 until then): every action of `namespace.set_inherited_ontology`,
+     and a register that first stores a seed relation's row or accepts a pending copy,
+     both of which N stores as `follows`. Any other register over a stored row keeps its
+     status and is not gated. While both serve:
+     - N reads a seed relation's `accepted` row as used for memory facts and `tombstoned`
+       as hidden; N-1 reads them as accepted and retired, so neither build changes what a
+       row stored before means to links.
+     - N lists every seed relation with `origin: "seed"`, a stored one included, where N-1
+       serves a stored one `origin: "namespace"`; N's `copy_of`, `hidden`, `memory_facts`,
+       `memory_facts_own`, `warnings` and `section_warnings` are absent from N-1's answers,
+       which the dashboard and the SDKs read at their defaults.
+     - N refuses a register's status change of a seed relation (`inherited_term`) and a
+       new name that folds as a seed relation's name or alias while it applies; N-1
+       retires such a row and registers such a name. A seed relation N-1 retired reads on
+       N as hidden, which `show` turns back on.
+     - A register N-1 answers over a seed relation stores the status sent, `accepted` for
+       none, and the description sent as the namespace's own. N's clients send a hidden
+       relation's `tombstoned`, so it stays hidden; an applying one's save sends no
+       status, so N-1 stores `accepted`, which N reads as used for memory facts, and the
+       seed's description N served, which then no longer follows the seed's.
+     - N's `namespace.set_inherited_ontology` and `namespace.ontology_verbs` are unknown
+       ops on N-1, which the dashboard and `loom ontology` say as a server not supporting
+       them yet; N's `namespace.try_ontology` `entry.cardinality` is refused by N-1's
+       closed model, and the term dialog then asks without it and shows no save effect.
+       A rollback to N-1 after a namespace stored one of the five statuses leaves that seed
+       relation refused by N-1's links in the namespace until N serves again.
+       `tests/unit/test_ontology_layers.py` and `tests/unit/test_ontology_inherited.py`
+       check N's side. The mixed-version gate checks N's 503 for a register that first
+       stores a seed relation's row and for a `set_inherited_ontology` action while N-1
+       serves, and that N-1, started again, serves the `follows` and `unused` rows N then
+       stores at those statuses.
+
+786. **A definition's dispute on the reads that list rows** (no migration; no stored
+     form differs). For a definition saved for the whole of the namespace a read
+     addresses, N's `memory.for_file`, the lessons its code answers list for their
+     files, `memory.stack`, the `memory_stack` section of `context.pack` and a
+     `context.pack` with no query serve `use_guidance.dispute` as `none` or
+     `unresolved`, the reason `dispute_unresolved` and the step `clarify_dispute` for a
+     disputed one, and `use_guidance.definition_dispute` with the other claims, as
+     `memory.search` does on both builds. On those reads N-1 serves `unknown` with the
+     reason `dispute_unknown` and no object, and so does N for a comparison that failed
+     or ended after its bound. The value is derived on each read and stored in no row,
+     blob or parked page. While both builds serve, the same revision
+     reads `unknown` from N-1 and `none` or `unresolved` from N: N-1's answer is the
+     weaker one, which asks for the comparison that N made, and never says `none` where
+     N says `unresolved`. The fields and their values are the ones `memory.search`
+     serves, so no wire model changes. N's read receipts of `memory.for_file`,
+     `memory.stack`, a code answer's lessons and `context.pack` (the rows it lists with
+     no query and its `memory_stack` section) add the other claims the guidance
+     carries, each at its version, beside the revision the listing read of each row;
+     N-1's name the served rows alone, as its answers carry no other claim.
+     Nothing runs after the rollout, and a rollback needs no step.
+     `tests/unit/test_dispute_mark.py`, `tests/unit/test_memory_for_file.py`,
+     `tests/unit/test_memory_stack.py`, `tests/unit/test_context_pack_startup.py` and
+     `tests/unit/test_code_result_lessons.py` check N's side, and
+     `tests/integration/test_dispute_mark_rows.py` checks each read against a search;
+     the mixed-version gate does not check this rule.
+
+787. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
+     `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
+     echo in both answers). N classes as content the free text a writer sent that each
+     serves, `memory.changes`' `source_trace` and `memory.clean_up`'s `source_ref`, as
+     `memory.get` and `memory.history` class their `source_trace`. So on N each op reads
+     for the audience its field, the `X-Loom-Audience` header or the token's
+     `aud_principal` claim names, serves under it only the rows of no one user, and
+     echoes it (rule 660); it records the namespace among its run's reads, refuses a bot
+     that must name an audience and names none (rule 666), and refuses a grants-only bot
+     in the words of a namespace that does not exist. N binds a `memory.changes` cursor
+     to the audience its page was read for, and binds none for a read for the caller
+     alone, as N-1 binds none: a paged read for an audience whose pages land on
+     different builds is refused 422 as a cursor the op did not issue, and one for the
+     caller alone pages across both. N's `memory.changes` also leaves out of a page a
+     key whose head a read by key would not serve (`past_time.head_verdict`), and under
+     a speaker erasure's fence the extractor's keys, which N-1 lists. N-1 answers as
+     before: it names the new fields in `ignored_args`, reads neither the header nor the
+     claim, and answers for the caller alone with no echo, which the SDKs and `loom call`
+     read as not applied when they sent an audience; it serves a bot that names no
+     audience, records no run read for the call, and refuses a grants-only bot by the
+     op's name. Each replica answers by its own rule, and neither stores anything N-1
+     cannot read, so a rollback needs no step.
      `tests/unit/test_memory_changes.py`,
      `tests/unit/test_returns_content_audience_models.py` and
      `tests/unit/test_applied_fields.py` check N's side; the mixed-version gate does not
@@ -19020,8 +19098,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,
   which called an unpriced model, once in `total_ops` and once in `total_unpriced_ops`;
   the base build reads that row as one op of the same cost. This build answers the
-  namespace's `cost.budget_status` as `partial`, and the base build answers it without
-  the field (`cost_by_model_across`, rules 469 and 493);
+  namespace's `cost.budget_status` with `partial` true and at least one unpriced op, a
+  base build that declares `partial` answers it the same way, and an earlier one answers
+  it without the field (`cost_by_model_across`, rules 469 and 493);
 - a client turn posted to the base build with a prompt id is recorded, and this build
   reads it under the undeclared prompt `''`; the base build refuses `cost.agent_summary`
   grouped by `prompt_id` with a 422, and where it groups by it the turn keeps its id

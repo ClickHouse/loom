@@ -145,7 +145,7 @@ def test_a_register_drops_the_namespaces_vocabulary_through_the_ontology_forget(
     reads: Store,
 ) -> None:
     gen = voc.generation(ORG, NS)
-    namespace_ontology._forget(ORG, NS)
+    namespace_ontology.forget(ORG, NS)
     assert voc.generation(ORG, NS) != gen
 
 
@@ -511,7 +511,9 @@ def test_the_presence_read_is_one_key_prefix_row_without_final() -> None:
     ((sql, params),) = client.sql
     assert "FINAL" not in sql and sql.rstrip().endswith("LIMIT 1")
     assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
-    assert "status = 'accepted' AND (usage_notes != '' OR notEmpty(code_refs))" in sql
+    # A seed relation's row that applies delivers too (`ontology_layers.refs_live`).
+    live = "status IN ('accepted', 'follows', 'unused')"
+    assert f"{live} AND (usage_notes != '' OR notEmpty(code_refs))" in sql
     assert params == {"org": ORG, "ns": NS}
 
 

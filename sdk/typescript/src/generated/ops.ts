@@ -10381,6 +10381,16 @@ export interface KnowledgeFacetExplain {
   snapshot?: string | null;
 }
 
+export interface ItemMeta {
+  ifc: IfcLabel;
+}
+
+export interface IfcLabel {
+  source_class: string;
+  audience_label: string;
+  machine_authored: boolean;
+}
+
 export interface FetchItemOut {
   namespace?: string | null;
   body_total?: number | null;
@@ -10452,6 +10462,9 @@ export interface FetchItemOut {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
   deferred?: boolean;
 }
 
@@ -10590,6 +10603,9 @@ export interface KnowledgeGetOutput {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
   items?: FetchItemOut[] | null;
   graph?: Graph | null;
   applied?: Applied[];
@@ -12471,6 +12487,9 @@ export interface SearchHit {
   linked?: LinkedItem[] | null;
   linked_cut?: NodeCut | null;
   facets?: Record<string, string[]> | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
 }
 
 export interface Alternate {
@@ -22600,6 +22619,11 @@ export interface OntologyEntry {
   attributes?: RelationAttribute[];
   aliases?: string[];
   origin?: "seed" | "namespace";
+  copy_of?: "seed" | null;
+  hidden?: boolean;
+  memory_facts?: boolean | null;
+  memory_facts_own?: boolean;
+  warnings?: TermWarning[];
   usage_notes?: string;
   code_refs?: string[];
   code_refs_declared?: string[];
@@ -22622,6 +22646,11 @@ export interface RelationAttribute {
   type: string;
   enum?: string[];
   required?: boolean;
+}
+
+export interface TermWarning {
+  code: string;
+  text: string;
 }
 
 export interface EntitySpec {
@@ -22662,6 +22691,11 @@ export interface VocabularyDelivery {
   capped: number;
 }
 
+export interface ExtractionOffer {
+  types_accepted: number;
+  offered_per_input: number;
+}
+
 export interface NamespaceListOntologyOutput {
   audience?: string | null;
   entries: OntologyEntry[];
@@ -22669,6 +22703,8 @@ export interface NamespaceListOntologyOutput {
   namespace: string;
   derived_max_path?: number | null;
   delivery?: VocabularyDelivery | null;
+  extraction?: ExtractionOffer | null;
+  section_warnings?: TermWarning[];
 }
 
 export interface NamespaceMarkSeenInput {
@@ -22680,6 +22716,36 @@ export interface NamespaceMarkSeenInput {
 export interface NamespaceMarkSeenOutput {
   namespace: string;
   seen_at: string; // date-time
+}
+
+export interface NamespaceOntologyVerbsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org: string;
+  namespace: string;
+  limit?: number;
+  stored_form_of?: string[];
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OntologyVerb {
+  stored: string;
+  facts: number;
+  memories: number;
+}
+
+export interface NamespaceOntologyVerbsOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  verbs?: OntologyVerb[];
+  truncated?: boolean;
+  stored_forms?: Record<string, string>;
+  skipped?: "not_memory" | null;
 }
 
 export interface NamespaceRetrievalDefaults {
@@ -22860,6 +22926,7 @@ export interface NamespaceRegisterOntologyOutput {
   entry?: OntologyEntry | null;
   sha256?: string;
   written?: boolean;
+  layer_effect?: "follows" | "copies" | null;
 }
 
 export interface NamespaceSnapshotOutput {
@@ -23035,6 +23102,34 @@ export interface NamespaceSearchCategoriesOutput {
   results: CategoryHit[];
 }
 
+export interface NamespaceSetInheritedOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts" | "inherit_memory_facts";
+  if_match_sha256?: string | null;
+  dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface NamespaceSetInheritedOntologyOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  kind: string;
+  name: string;
+  action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts" | "inherit_memory_facts";
+  entry: OntologyEntry;
+  previous: OntologyEntry;
+  written: boolean;
+  consequence: string;
+  folds?: string[];
+  dry_run?: boolean;
+}
+
 export interface NamespaceSnapshotInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -23128,6 +23223,7 @@ export interface TryEntry {
   usage_notes?: string | null;
   code_refs?: string[] | null;
   transitive?: boolean | null;
+  cardinality?: "" | "one" | "many" | null;
   inverse?: string | null;
   direction?: string | null;
   authority_class?: "" | "strong" | "lead" | null;
@@ -23197,6 +23293,7 @@ export interface NamespaceTryOntologyOutput {
   capped?: number;
   budget_tokens?: number;
   preview?: TryPreview | null;
+  layer_effect?: "follows" | "copies" | null;
 }
 
 export interface NamespaceTuneInput {
@@ -28678,12 +28775,14 @@ export type OpName =
   | "namespace.list_mine"
   | "namespace.list_ontology"
   | "namespace.mark_seen"
+  | "namespace.ontology_verbs"
   | "namespace.register"
   | "namespace.register_category"
   | "namespace.register_ontology"
   | "namespace.restore"
   | "namespace.rollback"
   | "namespace.search_categories"
+  | "namespace.set_inherited_ontology"
   | "namespace.snapshot"
   | "namespace.summary"
   | "namespace.taxonomy"
@@ -29284,12 +29383,14 @@ export interface OpMap {
   "namespace.list_mine": { input: NamespaceListMineInput; output: NamespaceListMineOutput };
   "namespace.list_ontology": { input: NamespaceListOntologyInput; output: NamespaceListOntologyOutput };
   "namespace.mark_seen": { input: NamespaceMarkSeenInput; output: NamespaceMarkSeenOutput };
+  "namespace.ontology_verbs": { input: NamespaceOntologyVerbsInput; output: NamespaceOntologyVerbsOutput };
   "namespace.register": { input: NamespaceRegisterInput; output: NamespaceRegisterOutput };
   "namespace.register_category": { input: NamespaceRegisterCategoryInput; output: NamespaceRegisterCategoryOutput };
   "namespace.register_ontology": { input: NamespaceRegisterOntologyInput; output: NamespaceRegisterOntologyOutput };
   "namespace.restore": { input: NamespaceRestoreInput; output: NamespaceRestoreOutput };
   "namespace.rollback": { input: NamespaceRollbackInput; output: NamespaceRollbackOutput };
   "namespace.search_categories": { input: NamespaceSearchCategoriesInput; output: NamespaceSearchCategoriesOutput };
+  "namespace.set_inherited_ontology": { input: NamespaceSetInheritedOntologyInput; output: NamespaceSetInheritedOntologyOutput };
   "namespace.snapshot": { input: NamespaceSnapshotInput; output: NamespaceSnapshotOutput };
   "namespace.summary": { input: NamespaceSummaryInput; output: NamespaceSummaryOutput };
   "namespace.taxonomy": { input: NamespaceTaxonomyInput; output: NamespaceTaxonomyOutput };
@@ -29890,12 +29991,14 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "namespace.rollback", group: "namespace", method: "rollback", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "namespace.search_categories", group: "namespace", method: "searchCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "namespace.set_inherited_ontology", group: "namespace", method: "setInheritedOntology", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "namespace.snapshot", group: "namespace", method: "snapshot", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "namespace.summary", group: "namespace", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.taxonomy", group: "namespace", method: "taxonomy", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30399,11 +30502,13 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_list_mine": "namespace.list_mine",
   "loom_namespace_list_ontology": "namespace.list_ontology",
   "loom_namespace_mark_seen": "namespace.mark_seen",
+  "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
   "loom_namespace_register": "namespace.register",
   "loom_namespace_register_category": "namespace.register_category",
   "loom_namespace_register_ontology": "namespace.register_ontology",
   "loom_namespace_rollback": "namespace.rollback",
   "loom_namespace_search_categories": "namespace.search_categories",
+  "loom_namespace_set_inherited_ontology": "namespace.set_inherited_ontology",
   "loom_namespace_summary": "namespace.summary",
   "loom_namespace_taxonomy": "namespace.taxonomy",
   "loom_namespace_try_ontology": "namespace.try_ontology",

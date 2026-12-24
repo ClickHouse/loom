@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.identity.app import namespace_ontology
-from server.identity.app.namespace_ontology import OntologyEntry
+from server.identity.domain.ontology_layers import OntologyEntry
 from server.identity.store import ontology as ontology_store
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app.identity import EntityIdentity

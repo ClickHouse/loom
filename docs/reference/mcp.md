@@ -1123,7 +1123,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
 | `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
-| `all`, `full` | 80 | 521,344 | 521.3 | 130,336 |
+| `all`, `full` | 80 | 522,917 | 522.9 | 130,729 |
 | `coding+tracker`, `standard` | 34 | 53,685 | 53.7 | 13,421 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,478 | 146.5 | 36,619 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,420 | 81.4 | 20,355 |
@@ -1225,6 +1225,40 @@ its section heading is empty or the quote has an `offset_text`; the quote's
 `recording_file` stays. `explain: true` keeps every one of these fields and the
 default `next`. HTTP and the SDKs carry every field on every hit, each passage's author
 with its time and link.
+
+A document hit, a `knowledge.get` answer and each item of a read of several documents
+leaves out its [label](../architecture/security.md#result-labels) where it says no more
+than the default: `audience_label: "members"`, `machine_authored: false` and the item's
+`_meta`, whose label the tool result's `_meta` carries. When a `loom_search` knowledge
+section, or a `knowledge.search` answer, holds two or more hits and each carries the same
+label other than `members`, it is stated once as the section's `audience_label` and left
+off the hits; a hit that names none reads the section's label, or `members` when the
+section names none. A `knowledge.search` answer whose `live` section serves an item keeps
+the label on each hit: stated on the answer, it would read as the live items' label too,
+and they carry none. Under `explain: true`, and on the assistant toolset, each hit and
+fetched document keeps every label field but its `_meta`.
+
+### Result `_meta`
+
+A `loom_search` result, and a `loom_fetch` or `loom_op` result of `knowledge.search` or
+`knowledge.get` that holds a document, sets the tool result's `_meta.ifc`, beside
+`content` and `structuredContent`:
+
+| Field              | Meaning                                                                                                                                                                      |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source_classes`   | Every distinct `source_class` of the items, `unknown` for a row stored before its class was kept.                                                                            |
+| `audience_labels`  | Every distinct `audience_label` of the items.                                                                                                                                |
+| `machine_authored` | True when a program wrote any of them.                                                                                                                                       |
+| `items`            | Each item the reply serves, in reply order, and of a read of several documents each item it found: `ref` (a hit's, or the fetched `source_uri`), `namespace`, and the three. |
+| `unlabelled`       | How many other items the reply serves with no label: memories and private notes, conversation, profile and tracker items, and live hits and rows.                            |
+
+Each label is read from the full answer, so it holds what lean rendering left out, and
+`items` lists only what the reply budget kept, whatever `fields` and `format` make of the
+hits sent. An item that carries no label, from an answer a build that does not label
+stored, is listed `unknown`. The reply budget measures `content` and `structuredContent`
+alone, so `_meta` never cuts a reply. A result with no document hit, such as one that
+serves only memory or live items, and a `knowledge.get` that found no document, carries no
+`ifc`.
 
 Every continuation a result's op declares, a document hit's `next` and a cut's `next`
 and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where
