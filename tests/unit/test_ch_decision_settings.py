@@ -88,6 +88,7 @@ from server.core.vectors.index import state as index_state
 from server.erasure.app import (
     org_delete,
     saga_steps,
+    speaker_added,
     speaker_derived,
     speaker_entries,
     speaker_outside,
@@ -215,6 +216,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    derived_erasure,
     entity_person_erasure,
     run_reads,
 )
@@ -863,6 +865,28 @@ async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
     assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
+
+
+async def _speaker_added_memories(client: _SettingsRecorder) -> None:
+    """The versions the speaker erasure reads to redact the memories its requester added
+    from the identifier search, after their heads are tombstoned."""
+
+    async def record(rows: Any) -> None:
+        return None
+
+    async def tombstone_id(org: str, key: Any, **_: Any) -> bool:
+        return False
+
+    async def redact(org: str, pairs: Any, **_: Any) -> int:
+        return 0
+
+    run = SimpleNamespace(org="acme", erasure_id="e-1", record=record)
+    value = {"label": "erased_whole", "mkey": ["agent", "-", "-", "fact"], "memory_id": "m-1"}
+    item = ("m-1", value)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(derived_erasure, "tombstone_id", tombstone_id)
+        patch.setattr(derived_erasure, "redact", redact)
+        await speaker_added._memories(run, "docs", [item], {})  # type: ignore[arg-type]
 
 
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
@@ -1722,6 +1746,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
     "speaker derived release runners": _speaker_derived_release,
+    "speaker added memories": _speaker_added_memories,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).

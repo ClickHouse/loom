@@ -8,6 +8,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   CHAT_KIND,
+  MAX_ADDED_PAGES,
   SPEAKER_PREVIEW_MS,
   erasable,
   requestSpeakerErasure,
@@ -15,6 +16,8 @@ import {
   speakerRequestFromPreview,
   type MatchStep,
   type PerDocument,
+  type SpeakerAddedRow,
+  type SpeakerAddedUnrecorded,
   type SpeakerDerivedRow,
   type SpeakerMatchedId,
   type SpeakerMirrorLine,
@@ -23,15 +26,19 @@ import {
   type SpeakerPreviewBody,
   type SpeakerPreviewDocument,
   type SpeakerPreviewNamespace,
+  type SpeakerIdentifiers,
   type SpeakerResolved,
 } from "../../api/speakerErasure";
+import { type AddedRowsPage, pagesOf } from "../../lib/addedRows";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
 import { humanizeError, isRolloutIncomplete } from "../../lib/errorWords";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
+import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { Alert, ChoiceGroup, Chip, SectionHeading, TipTarget, type AlertProps } from "../../components/ui";
+import { AddedRows, addedToken } from "./SpeakerAddedRows";
 
 /** Rows a document group shows at first, and each "Show more" adds. */
 export const GROUP_PAGE = 50;
@@ -73,7 +80,12 @@ const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
 };
 const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try again.";
 const STALE =
-  "This person's words in a selected document changed since the preview, or Loom no longer holds the preview. Preview again; your choices are kept.";
+  "This person's words in a selected document or an added row changed since the preview, the preview holds an added row you may not read, or Loom no longer holds the preview. Preview again; your choices are kept.";
+/** An older server answers `from_erasure` in `ignored_args`. */
+export const UNCARRIED = "This server cannot carry this erasure's added rows and leave-outs yet; nothing is listed.";
+/** An older server previews again instead of adding to the record. */
+export const NOT_ADDED_YET =
+  "This server cannot add rows found by search yet. Try again once every server runs this release.";
 /** An org-wide preview the server refuses for the namespaces it would search: the tab
  *  names no `namespace.list`, so it says this and opens the Chosen namespaces picker. */
 export const ORG_TOO_LARGE_LINE =
@@ -247,7 +259,7 @@ function derivedOutsideLine(n: number, fate: OutsideFate): string {
 }
 
 /** The confirm step's summary, from the answer on screen and the choices made against it. */
-export function confirmSummary(answer: SpeakerPreview, choices: Choices): string[] {
+export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLeftOut: string[] = []): string[] {
   const docs = answer.namespaces.flatMap((b) => b.documents);
   const selected = docs.filter((d) => d.selected_names.length > 0);
   const titles = answer.namespaces.flatMap((b) =>
@@ -330,6 +342,14 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
   }
   if ((outside > 0 || derivedOutside > 0 || earlier > 0 || earlierMore > 0) && answer.outside_line) {
     lines.push(answer.outside_line);
+  }
+  const added = answer.added_rows_total ?? 0;
+  if (added > 0) {
+    const left = addedLeftOut.length;
+    lines.push(
+      `${plural(added, "row added from the identifier search is", "rows added from the identifier search are")} changed as ${added === 1 ? "its" : "each"} label says` +
+        (left > 0 ? `, less ${plural(left, "row", "rows")} left out.` : "."),
+    );
   }
   return lines;
 }
@@ -486,6 +506,37 @@ export interface SpeakerStart {
   email?: string;
   requester?: string;
   reportId?: string;
+  /** A completed erasure whose Preview again opened the page: the first preview carries its
+   *  added rows and their leave-outs. */
+  fromErasure?: string;
+}
+
+/** `answer` with `notes` joined to its `degraded`, each note once. */
+function withNotes(answer: SpeakerPreview, notes: string[]): SpeakerPreview {
+  return notes.length > 0 ? { ...answer, degraded: [...new Set([...(answer.degraded ?? []), ...notes])] } : answer;
+}
+
+/** `prev` with the added rows of a call that continued its record: `next`'s page of the
+ *  list and its hash, or with `more` the page after the rows already listed and `prev`'s
+ *  hash, which a call that only lists a later page does not answer; `next`'s notes join
+ *  `prev`'s. */
+function withAdded(
+  prev: SpeakerPreview,
+  next: SpeakerPreview,
+  more: boolean,
+  unrecorded: SpeakerAddedUnrecorded[] = next.added_unrecorded ?? [],
+): SpeakerPreview {
+  return withNotes(
+    {
+      ...prev,
+      preview_sha256: more ? prev.preview_sha256 : next.preview_sha256,
+      added_rows: more ? [...(prev.added_rows ?? []), ...(next.added_rows ?? [])] : (next.added_rows ?? []),
+      added_rows_total: next.added_rows_total,
+      added_next: next.added_next ?? null,
+      added_unrecorded: more ? prev.added_unrecorded : unrecorded,
+    },
+    next.degraded ?? [],
+  );
 }
 
 /** The page that erases one person's words and items across sources: who, then where their
@@ -540,6 +591,11 @@ export function SpeakerErasure({
   const [suggested, setSuggested] = useState<string[]>([]);
   // Slack member IDs the admin marked as not this person's: the next preview leaves them out.
   const [leftOut, setLeftOut] = useState<string[]>([]);
+  // The identifiers the answer was asked with, which a call adding to its record sends again.
+  const [askedIds, setAskedIds] = useState<SpeakerIdentifiers | null>(null);
+  // NS/KEY of the added rows the erasure leaves: they start from those the answer carries.
+  const [addedLeftOut, setAddedLeftOut] = useState<string[]>([]);
+  const [uncarried, setUncarried] = useState(false);
   const [changed, setChanged] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -580,19 +636,44 @@ export function SpeakerErasure({
     setBusy(`Searching ${searching} for this person's words. This can take up to a minute.`);
     setFailure(null);
     const body: SpeakerPreviewBody = { namespaces, identifiers };
-    if (again && answer) {
-      const added = identifiers.speaker_names.filter((n) => !askedNames.includes(n));
-      Object.assign(body, { selection: narrowedSelection(answer, selection, added) }, earlierOf(answer));
-    }
+    if (answer === null && start.fromErasure) body.from_erasure = start.fromErasure;
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SPEAKER_PREVIEW_MS)]);
-      const answered = await speakerPreview(identity.org, body, signal);
+      // Preview again carries every row added so far, each read again by the new preview;
+      // the notes of listing them say which rows could not be carried.
+      let carried: AddedRowsPage[] = [];
+      let carriedTokens = new Set<string>();
+      let listedNotes: string[] = [];
+      if (again && answer) {
+        const added = identifiers.speaker_names.filter((n) => !askedNames.includes(n));
+        Object.assign(body, { selection: narrowedSelection(answer, selection, added) }, earlierOf(answer));
+        const listed = await allAdded(answer, signal);
+        carried = pagesOf(listed.rows);
+        carriedTokens = new Set(listed.rows.map(addedToken));
+        listedNotes = listed.degraded;
+        if (carried.length > 0) body.added_rows = carried.slice(0, MAX_ADDED_PAGES);
+      }
+      let answered = withNotes(await speakerPreview(identity.org, body, signal), listedNotes);
+      const ignored = answered.ignored_args ?? [];
+      // An older server previews afresh without the rows it was sent.
+      if (body.added_rows && ignored.includes("added_rows")) throw new Error(NOT_ADDED_YET);
+      if (body.from_erasure && ignored.includes("from_erasure")) setUncarried(true);
+      answered = await carryRest(answered, signal);
+      const rested = carried.slice(MAX_ADDED_PAGES);
+      if (rested.length > 0) answered = await addPages(answered, rested, { namespaces, identifiers }, signal);
       const left = [...new Set([...answered.unchecked_namespaces, ...rest])];
       const next = rest.length > 0 ? { ...answered, unchecked_namespaces: left } : answered;
       setAnswer(next);
       setAsked(namespaces);
       setAskedRest(rest);
       setAskedNames(identifiers.speaker_names);
+      setAskedIds(identifiers);
+      // The new answer starts a new record: a leave-out stays only while its row was
+      // carried into it and added again, and the ones a completed erasure carried join
+      // them, so the request names no row the record lacks.
+      const dropped = new Set((next.added_unrecorded ?? []).map(addedToken));
+      const kept = (t: string) => carriedTokens.has(t) && !dropped.has(t);
+      setAddedLeftOut((l) => [...new Set([...l.filter(kept), ...(next.added_left_out ?? [])])]);
       setSelection(selectionOf(next));
       setChanged(false);
       // A kept title the new answer no longer lists is dropped with it.
@@ -627,6 +708,97 @@ export function SpeakerErasure({
 
   const previewAgain = () => void run(asked, true, askedRest);
 
+  /** A call to an answer's record; throws for an older server, which previews afresh
+   *  instead of adding to the record or listing its rows. */
+  const toRecord = async (body: SpeakerPreviewBody, signal: AbortSignal): Promise<SpeakerPreview> => {
+    const page = await speakerPreview(identity.org, body, signal);
+    if (page.continued !== true) throw new Error(NOT_ADDED_YET);
+    return page;
+  };
+
+  /** Every row the answer's record holds as added that the caller is shown now, with the
+   *  notes of listing them: the record is listed again from its first page, so a row an
+   *  earlier listing left out behind a grant it could not read is carried once the grant
+   *  reads, and its note stays while it does not. Nothing for an answer that added none. */
+  const allAdded = async (
+    from: SpeakerPreview,
+    signal: AbortSignal,
+  ): Promise<{ rows: SpeakerAddedRow[]; degraded: string[] }> => {
+    const rows: SpeakerAddedRow[] = [];
+    const degraded: string[] = [];
+    let next: SpeakerPreviewBody | undefined =
+      (from.added_rows_total ?? 0) > 0
+        ? { namespaces: asked, identifiers: askedIds ?? identifiers, preview_id: from.preview_id }
+        : undefined;
+    while (next) {
+      const page = await toRecord(next, signal);
+      rows.push(...(page.added_rows ?? []));
+      degraded.push(...(page.degraded ?? []));
+      next = page.added_next?.arguments;
+    }
+    return { rows, degraded };
+  };
+
+  /** `to` with the rest of a completed erasure's added rows carried into its record, a call
+   *  at a time while one names `carried_next`: the last call's hash, list and leave-outs,
+   *  which cover every row carried, and every call's notes. Throws for an older server. */
+  const carryRest = async (to: SpeakerPreview, signal: AbortSignal): Promise<SpeakerPreview> => {
+    let last = to;
+    const degraded: string[] = [];
+    while (last.carried_next) {
+      last = await toRecord(last.carried_next.arguments, signal);
+      degraded.push(...(last.degraded ?? []));
+    }
+    if (last === to) return to;
+    const carriedAll = withAdded(to, { ...last, degraded }, false, to.added_unrecorded ?? []);
+    return { ...carriedAll, added_left_out: last.added_left_out ?? [], carried_next: null };
+  };
+
+  /** `to` with `pages` added to its record, MAX_ADDED_PAGES a call, with the request it was
+   *  asked with; throws for an older server, which previews again instead. */
+  const addPages = async (
+    to: SpeakerPreview,
+    pages: AddedRowsPage[],
+    asked: Pick<SpeakerPreviewBody, "namespaces" | "identifiers">,
+    signal: AbortSignal,
+  ): Promise<SpeakerPreview> => {
+    let last = to;
+    const unrecorded = [...(to.added_unrecorded ?? [])];
+    const degraded: string[] = [];
+    for (let i = 0; i < pages.length; i += MAX_ADDED_PAGES) {
+      last = await toRecord(
+        { ...asked, preview_id: to.preview_id, added_rows: pages.slice(i, i + MAX_ADDED_PAGES) },
+        signal,
+      );
+      unrecorded.push(...(last.added_unrecorded ?? []));
+      degraded.push(...(last.degraded ?? []));
+    }
+    return withAdded(to, { ...last, degraded }, false, unrecorded);
+  };
+
+  /** One added-rows call against the answer on screen, its wait shown; Cancel ends it with
+   *  no message, and any other failure is thrown for the list to show. */
+  const continued = async (
+    what: string,
+    step: (from: SpeakerPreview, signal: AbortSignal) => Promise<SpeakerPreview>,
+  ) => {
+    if (!answer) return;
+    const controller = new AbortController();
+    call.current = controller;
+    setBusy(what);
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SPEAKER_PREVIEW_MS)]);
+      setAnswer(await step(answer, signal));
+    } catch (e) {
+      if (!controller.signal.aborted) throw e;
+    } finally {
+      if (call.current === controller) {
+        call.current = null;
+        setBusy(null);
+      }
+    }
+  };
+
   const leave = async () => {
     if (answer && !(await confirmAction({ title: "Leave this erasure?", message: "Your choices are lost." }))) return;
     onBack();
@@ -642,16 +814,21 @@ export function SpeakerErasure({
     setErasing(true);
     setFailure(null);
     try {
-      const body = speakerRequestFromPreview(answer, {
-        identifiers: { ...identifiers, speaker_names: askedNames },
-        keepTitles: choices.keepTitles,
-        includeNamingDecisions: choices.includeNamingDecisions,
-        retitleLater: choices.retitleLater,
-        reference: reference.trim(),
-        requester: start.requester || whoami?.subject || "dashboard",
-        reportId: start.reportId,
-        leaveMirrors: choices.leaveMirrors,
-      });
+      // The leave-outs on screen, which start from those the answer carries.
+      const body = speakerRequestFromPreview(
+        { ...answer, added_left_out: [] },
+        {
+          identifiers: { ...identifiers, speaker_names: askedNames },
+          keepTitles: choices.keepTitles,
+          includeNamingDecisions: choices.includeNamingDecisions,
+          retitleLater: choices.retitleLater,
+          reference: reference.trim(),
+          requester: start.requester || whoami?.subject || "dashboard",
+          reportId: start.reportId,
+          leaveMirrors: choices.leaveMirrors,
+          addedLeftOut,
+        },
+      );
       await requestSpeakerErasure(identity.org, body);
       const first = identifiers.emails[0];
       if (onAlsoUser && first) toast(STARTED, "ok", { action: { label: ALSO_USER, run: () => onAlsoUser(first) } });
@@ -772,10 +949,17 @@ export function SpeakerErasure({
             Preview
           </Button>
         </form>
+      ) : uncarried ? (
+        <Notice state="warning" text={UNCARRIED}>
+          <Button type="secondary" htmlType="button" onClick={() => void leave()}>
+            Back to erasures
+          </Button>
+        </Notice>
       ) : confirming ? (
         <ConfirmStep
           answer={answer}
           choices={choices}
+          addedLeftOut={addedLeftOut}
           onChoices={setChoices}
           busy={busy !== null || erasing}
           erasing={erasing}
@@ -811,6 +995,34 @@ export function SpeakerErasure({
           erasable={erasable(answer, { ...identifiers, speaker_names: askedNames })}
           onContinue={() => setConfirming(true)}
           onBack={() => void leave()}
+          added={
+            <AddedRows
+              answer={answer}
+              leftOut={addedLeftOut}
+              onLeaveOut={(token) =>
+                setAddedLeftOut((l) => (l.includes(token) ? l.filter((x) => x !== token) : [...l, token]))
+              }
+              busy={busy !== null}
+              onAdd={(pages) =>
+                continued("Adding the rows found by search.", (from, signal) =>
+                  addPages(from, pages, { namespaces: asked, identifiers: askedIds ?? identifiers }, signal),
+                )
+              }
+              onMore={() =>
+                continued("Listing more added rows.", async (from, signal) => {
+                  // A page can list none of its rows to this caller and still name the next:
+                  // read on until a page lists one or the list ends.
+                  let to = from;
+                  while (to.added_next) {
+                    const page = await toRecord(to.added_next.arguments, signal);
+                    to = withAdded(to, page, true);
+                    if ((page.added_rows ?? []).length > 0) break;
+                  }
+                  return to;
+                })
+              }
+            />
+          }
         />
       )}
     </div>
@@ -885,6 +1097,7 @@ function PreviewStep({
   erasable,
   onContinue,
   onBack,
+  added,
 }: {
   answer: SpeakerPreview;
   selection: PerDocument<string[]>;
@@ -901,6 +1114,8 @@ function PreviewStep({
   erasable: boolean;
   onContinue: () => void;
   onBack: () => void;
+  /** The rows found by search: their commands, upload and list. */
+  added?: React.ReactNode;
 }) {
   const blocks = answer.namespaces;
   const helperId = useId();
@@ -1005,6 +1220,8 @@ function PreviewStep({
       <Decisions blocks={blocks} fate={outsideFate(answer)} />
       <Derived blocks={blocks} line={answer.derived_line ?? ""} fate={outsideFate(answer)} />
       <LeftOutside answer={answer} />
+      {added}
+      <DegradedNotes notes={answer.degraded ?? []} />
       {blocks.flatMap((b) => b.changes).length > 0 && (
         <ul className="list-disc pl-5 text-sm">
           {blocks.flatMap((b) =>
@@ -1045,6 +1262,7 @@ function PreviewStep({
 function ConfirmStep({
   answer,
   choices,
+  addedLeftOut,
   onChoices,
   busy,
   erasing,
@@ -1054,6 +1272,7 @@ function ConfirmStep({
 }: {
   answer: SpeakerPreview;
   choices: Choices;
+  addedLeftOut: string[];
   onChoices: (next: Choices) => void;
   busy: boolean;
   erasing: boolean;
@@ -1078,7 +1297,7 @@ function ConfirmStep({
   const namingDerived = derivedOf(answer).filter((r) => r.basis === "names").length;
   return (
     <div className="space-y-4">
-      {confirmSummary(answer, choices).map((line) => (
+      {confirmSummary(answer, choices, addedLeftOut).map((line) => (
         <p key={line} className="text-sm">
           {line}
         </p>

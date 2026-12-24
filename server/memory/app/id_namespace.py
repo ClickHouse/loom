@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from server.core import naming
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -108,6 +109,70 @@ async def soft_deleted(org: str) -> frozenset[str]:
     from server.identity.app import namespace_kinds
 
     return await namespace_kinds.deleted(org, fail_closed=True)
+
+
+async def namespaces_for_ids(
+    org: str, memory_ids: Sequence[str], role: Role = Role.VIEWER
+) -> tuple[dict[str, str], bool]:
+    """`namespace_for_id`'s rule for many ids at once: (memory id as given -> the one
+    namespace holding a live head of it that the caller reaches with `role`, soft-deleted
+    ones left out, whether a holder's grant or the directory could not be read). An id it
+    reaches in none or several namespaces, or whose holder's grant could not be read, is
+    absent, one answer for each, and every id is absent when the directory could not be
+    read; the flag lets a caller that answers many ids say some went unchecked, naming
+    none. One read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current), and
+    each namespace's reach asked once."""
+    import server.memory.store as memory_repo
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
+
+    canonical: dict[str, str] = {}  # each spelling given -> the id its heads carry
+    for given in memory_ids:
+        try:
+            canonical[given] = str(UUID(given))
+        except ValueError:
+            continue
+    holders: dict[str, set[str]] = {}
+    for head in await memory_repo.live_heads(org, sorted(set(canonical.values())), strong=True):
+        if head.tombstoned_at is None:
+            holders.setdefault(head.memory_id, set()).add(head.namespace)
+    if holders:
+        try:
+            gone = await soft_deleted(org)
+        except BackendUnavailableError:
+            note_answered_unverified()
+            return {}, True
+        holders = {mid: found - gone for mid, found in holders.items()}
+    verdicts: dict[str, bool | None] = {}
+    for ns in sorted({ns for found in holders.values() for ns in found}):
+        verdicts[ns] = await row_reach(org, ns, role)
+    unverified = None in verdicts.values()
+    if unverified:
+        note_answered_unverified()
+    held: dict[str, str] = {}
+    for memory_id, found in holders.items():
+        if any(verdicts[ns] is None for ns in found):
+            continue
+        reachable = [ns for ns in found if verdicts[ns]]
+        if len(reachable) == 1:
+            held[memory_id] = reachable[0]
+    return {given: held[mid] for given, mid in canonical.items() if mid in held}, unverified
+
+
+async def heads_with_admission(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, tuple[MemoryRow, bool]]:
+    """Each live id's head in `namespace`, keyed by the id as given and read current from
+    the memory authority, with whether the request's label scope admits it
+    (`label_scope.admits`, as a read by id asks it): a person erasure's listing tells a
+    head the caller may not be served, which it leaves out, from one deleted since, which
+    it lists as gone. An id no head carries now is absent."""
+    from server.core import label_scope
+    from server.memory.store.reads import heads_by_ids_for_write
+
+    heads = await heads_by_ids_for_write(org, namespace, memory_ids, strong=True)
+    scope = await label_scope.scope(org, [namespace])
+    return {given: (h, label_scope.admits(h, scope)) for given, h in heads.items()}
 
 
 def refuse_wildcard_row(namespace: str) -> None:

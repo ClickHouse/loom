@@ -565,6 +565,21 @@ class World:
             slack_ids, uids = (frozenset(sorted(by_kind[k])[:limit]) for k in ("slack_id", "uid"))
             return scopes.IdentifiedHashes(slack_ids, uids)
 
+        async def items_page(
+            org: str, erasure_id: str, kind: str, after: After, limit: int, **kw: Any
+        ) -> list[Item]:
+            return stored_page(erasure_id, kind, None, after, limit)
+
+        async def preview_keys(
+            org: str, preview_id: str, kind: str, keys: Sequence[str], **kw: Any
+        ) -> set[str]:
+            return {k for (e, kd, _n, k) in w.item_store if (e, kd) == (preview_id, kind)} & set(
+                keys
+            )
+
+        async def count(org: str, erasure_id: str, kind: str, **kw: Any) -> int:
+            return sum((e, kd) == (erasure_id, kind) for (e, kd, _n, _k) in w.item_store)
+
         async def entry(org: str, ns: str, entry_id: str) -> Any:
             return w.entries.get((ns, entry_id))
 
@@ -940,7 +955,7 @@ class World:
 
         async def record_waits(*a: Any, **kw: Any) -> None:
             w.calls.append("waits")
-            w.waits.append({"namespace": a[1], "docs": a[4], **kw})
+            w.waits.append({"namespace": a[1], "scope_type": a[3], "docs": a[4], **kw})
             for uri, keys in (kw.get("decision_keys") or {}).items():
                 [row] = w.rows([uri], kw["suppression_entry"])
                 row["decision_keys"] = sorted({*row["decision_keys"], *keys})
@@ -1047,6 +1062,9 @@ class World:
         )
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
         monkeypatch.setattr(speaker_saga, "get_client", lambda: None)
+        monkeypatch.setattr(speaker_items, "items_page", items_page)
+        monkeypatch.setattr(speaker_items, "preview_keys", preview_keys)
+        monkeypatch.setattr(speaker_items, "count", count)
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)
         monkeypatch.setattr(speaker_suppressions, "entry", entry)
         monkeypatch.setattr(speaker_suppressions, "active_count", active_count)

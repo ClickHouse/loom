@@ -363,6 +363,80 @@ async def version_above(
     return page[0] if page else None
 
 
+# The same read for many memories at once, each by its key and its id: each one's
+# versions (VERSIONS_PAGE at most), oldest first, a version held redacted by any copy as
+# redacted. The key leads the tuple, so the sort key bounds the read, and another memory
+# written at a key since is never read.
+_KEY_COLUMNS = "namespace, agent, user_id, session_id, memory_key"
+_AT_MEMORIES = (
+    "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key, memory_id)"
+    " IN {memories:Array(Tuple(String, String, String, String, String, UUID))}"
+)
+# The id is made text above the filters: an alias of its own name would stand in for the
+# column in their WHERE, and match no UUID.
+_MEMORY_VERSIONS_BY_IDS = """
+    SELECT * FROM (
+        SELECT @KEYS, toString(memory_id) AS memory_id, version, value, redacted, tombstoned
+        FROM (
+            SELECT @KEYS, memory_id, version, value,
+                   redacted_at IS NOT NULL AS redacted,
+                   tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+            FROM loom.memory_versions WHERE @AT
+            UNION ALL
+            SELECT @KEYS, memory_id, version, value,
+                   redacted_at IS NOT NULL AS redacted,
+                   tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+            FROM loom.memory WHERE @AT
+        )
+        ORDER BY @KEYS, version, redacted DESC
+        LIMIT 1 BY @KEYS, memory_id, version
+    )
+    ORDER BY @KEYS, version
+    LIMIT {lim:UInt32} BY @KEYS, memory_id
+""".replace("@KEYS", _KEY_COLUMNS).replace("@AT", _AT_MEMORIES)
+
+MemoryAt = tuple[MemoryKey, str]  # a memory: its key and its id
+
+
+def _key_of(r: Mapping[str, Any]) -> MemoryKey:
+    return (
+        str(r["namespace"]),
+        str(r["agent"]),
+        str(r["user_id"]),
+        str(r["session_id"]),
+        str(r["memory_key"]),
+    )
+
+
+def _bound(memories: Sequence[MemoryAt]) -> list[tuple[str, ...]]:
+    """`memories` as `_AT_MEMORIES` binds them: each key's fields, then the id."""
+    return sorted({(*key, memory_id) for key, memory_id in memories})
+
+
+async def memory_versions_by_ids(
+    org: str,
+    memories: Sequence[MemoryAt],
+    *,
+    limit: int = VERSIONS_PAGE,
+    ch: _CHClient | None = None,
+) -> dict[MemoryAt, list[MemoryVersion]]:
+    """The stored versions of each of `memories`, read together: (key, memory id) -> its
+    versions, oldest first, a redacted one as redacted; one with none is absent. A key
+    deleted and written again holds another memory under another id, which is not
+    read."""
+    if not memories:
+        return {}
+    params = {"org": org, "memories": _bound(memories), "lim": limit}
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), _MEMORY_VERSIONS_BY_IDS, params, "memories"
+        )
+    out: dict[MemoryAt, list[MemoryVersion]] = {}
+    for r in rows:
+        out.setdefault((_key_of(r), str(r["memory_id"])), []).append(_version(r))
+    return out
+
+
 # The unredacted versions of the memories `{at}` names, by key and then oldest first, a
 # page at a time from `after`.
 _STORED_VERSIONS = """
@@ -607,13 +681,66 @@ async def versions_left(
     return sum(int(r.get("n") or 0) for r in found)
 
 
+# What each memory an erasure erased still holds, many at once, each by its key and its
+# id: its versions holding their text unredacted, and whether its newest version is still
+# no tombstone. The census of those memories, one statement for every memory.
+_MEMORY_LEFT_BY_IDS = """
+    SELECT @KEYS, toString(memory_id) AS id, countIf(held) AS n,
+           NOT argMax(tombstoned, version) AS live
+    FROM (
+        SELECT @KEYS, memory_id, version,
+               max(redacted_at IS NULL AND value != '') AS held,
+               max(tombstoned_at IS NOT NULL OR status = 'tombstoned') AS tombstoned
+        FROM (
+            SELECT @KEYS, memory_id, version, redacted_at, value, tombstoned_at, status
+            FROM loom.memory_versions WHERE @AT
+            UNION ALL
+            SELECT @KEYS, memory_id, version, redacted_at, value, tombstoned_at, status
+            FROM loom.memory WHERE @AT
+        )
+        GROUP BY @KEYS, memory_id, version
+    )
+    GROUP BY @KEYS, memory_id
+""".replace("@KEYS", _KEY_COLUMNS).replace("@AT", _AT_MEMORIES)
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryLeft:
+    versions: int  # versions still holding their text unredacted
+    live_head: bool  # the newest version is no tombstone
+
+
+async def memory_left_by_ids(
+    org: str, memories: Sequence[MemoryAt], *, ch: _CHClient | None = None
+) -> dict[MemoryAt, MemoryLeft]:
+    """What each erased memory of `memories` still holds, read together with sequential
+    consistency: (key, memory id) -> its versions holding text and whether its newest
+    version is live; one with no version is absent. Another memory written at its key
+    since is not read."""
+    if not memories:
+        return {}
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            _MEMORY_LEFT_BY_IDS,
+            {"org": org, "memories": _bound(memories)},
+            "memories",
+        )
+    return {
+        (_key_of(r), str(r["id"])): MemoryLeft(versions=int(r["n"]), live_head=bool(r["live"]))
+        for r in rows
+    }
+
+
 __all__ = [
     "FOUND_PAGE",
     "REVISIONS_PAGE",
     "VERSIONS_PAGE",
     "DocumentLink",
+    "MemoryAt",
     "MemoryEdge",
     "MemoryHead",
+    "MemoryLeft",
     "MemoryVersion",
     "Version",
     "document_key",
@@ -623,7 +750,9 @@ __all__ = [
     "memory_heads",
     "memory_heads_at",
     "memory_key_text",
+    "memory_left_by_ids",
     "memory_versions",
+    "memory_versions_by_ids",
     "parse_key",
     "revision_numbers_below",
     "revisions_below",

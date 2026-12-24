@@ -19,6 +19,8 @@ started = await admin.erasure.request_speaker_from_preview(
 from __future__ import annotations
 
 import json
+import os
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +30,196 @@ if TYPE_CHECKING:
 _IDENTIFIER_KEYS = ("emails", "slack_user_ids", "speaker_names")
 CHAT_KIND = "slack"  # a matched id of this kind is a chat member id the erasure keys
 _NO_IDENTIFIER = "this preview names the person by no identifier an erasure takes"
+
+
+# The keys of one kind one page of `erasure.speaker_preview`'s `added_rows` names, and the
+# pages one call carries.
+ADDED_PAGE_KEYS = 500
+MAX_ADDED_PAGES = 20
+_NO_ANSWERS = "This file holds no search answers; run the identifier search and add its file."
+_NOT_AN_ANSWER = (
+    "Item {n} of this file is not a knowledge.grep or memory.list answer; add the file the "
+    "search wrote, unchanged."
+)
+_JSON_SPACE = " \t\n\r"  # what JSON allows between values, as the dashboard skips it
+
+
+def added_pages(
+    documents: Mapping[str, Sequence[str]], memories: Mapping[str, Sequence[str]]
+) -> list[dict[str, Any]]:
+    """Keys as `added_rows` pages, ADDED_PAGE_KEYS of a kind a page, in the order given:
+    the documents of each namespace, then the memory ids of each, those under '' in pages
+    with no namespace, which the server resolves."""
+    k = ADDED_PAGE_KEYS
+    pages = [
+        {"namespace": ns, "documents": list(uris[i : i + k])}
+        for ns, uris in documents.items()
+        for i in range(0, len(uris), k)
+    ]
+    return pages + [
+        {**({"namespace": ns} if ns else {}), "memories": list(ids[i : i + k])}
+        for ns, ids in memories.items()
+        for i in range(0, len(ids), k)
+    ]
+
+
+def _refuse_constant(name: str) -> Any:
+    """`NaN`, `Infinity` and `-Infinity` are no JSON: the dashboard's parser refuses them,
+    and so does this one."""
+    raise ValueError(f"not JSON: {name}")
+
+
+def _key(value: Any, n: int) -> str:
+    """A namespace, address or memory id of item `n`: '' for null or a missing one, which
+    is skipped; ValueError for any value that is no string, which no answer writes."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(_NOT_AN_ANSWER.format(n=n))
+    return value
+
+
+def parse_added_text(text: str) -> list[dict[str, Any]]:
+    """The `added_rows` pages of an identifier search's file: the `knowledge.grep` and
+    `memory.list` answers it holds, concatenated as `loom call` printed them (each one
+    pretty-printed or on one line, JSON whitespace between them). A grep answer's lines
+    give each document by (namespace, source_uri); a memory.list answer's entries give
+    each memory id, in pages with no namespace, which the server resolves. Every other
+    field, a line or entry that is no object, and a null or missing key are ignored, and
+    a key seen twice is kept once. Documents come first, by namespace in the order found,
+    then memory ids (`added_pages`). ValueError with the words the dashboard shows for a
+    file with no answer, or a value that is neither answer: one that holds `NaN` or
+    `Infinity`, or a key that is no string, too."""
+    decoder = json.JSONDecoder(parse_constant=_refuse_constant)
+    documents: dict[str, list[str]] = {}
+    memories: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    at, n = 0, 0
+    while True:
+        while at < len(text) and text[at] in _JSON_SPACE:
+            at += 1
+        if at == len(text):
+            break
+        n += 1
+        try:
+            value, at = decoder.raw_decode(text, at)
+        except ValueError:
+            raise ValueError(_NOT_AN_ANSWER.format(n=n)) from None
+        if isinstance(value, dict) and isinstance(value.get("lines"), list):
+            for line in value["lines"]:
+                if not isinstance(line, dict):
+                    continue
+                ns, uri = _key(line.get("namespace"), n), _key(line.get("source_uri"), n)
+                if ns and uri and (ns, uri) not in seen:
+                    seen.add((ns, uri))
+                    documents.setdefault(ns, []).append(uri)
+        elif isinstance(value, dict) and isinstance(value.get("entries"), list):
+            for entry in value["entries"]:
+                memory_id = _key(entry.get("memory_id"), n) if isinstance(entry, dict) else ""
+                if memory_id and ("", memory_id) not in seen:
+                    seen.add(("", memory_id))
+                    memories.append(memory_id)
+        else:
+            raise ValueError(_NOT_AN_ANSWER.format(n=n))
+    if n == 0:
+        raise ValueError(_NO_ANSWERS)
+    return added_pages(documents, {"": memories})
+
+
+def read_added_file(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """`parse_added_text` of the file at `path`, as the identifier search wrote it, a
+    leading byte order mark dropped as the dashboard's file read drops it."""
+    with open(path, encoding="utf-8-sig") as f:
+        return parse_added_text(f.read())
+
+
+def _quoted(text: str) -> str:
+    """`text` as one shell word: single-quoted, each quote closed, escaped and reopened."""
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+_SEARCH_SCRIPT = r"""#!/bin/sh
+# The identifier search: every answer is appended to rows.json, the file
+# `loom erasure speaker preview --add-rows rows.json` and the dashboard read.
+# A form, a namespace and a cursor go to `loom call` as JSON (name:=...): a
+# text sent as name=TEXT that starts with @ would be read as a file name.
+# The namespaces are held one JSON string a line, split on lines alone and
+# never expanded as file names, so a name with a space or a * stays one name.
+set -euf
+IFS='
+'
+out=rows.json
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+namespaces=''
+cursor=null
+while :; do
+  if [ "$cursor" != null ]; then
+    page=$(loom call namespace.list limit:=2000 cursor:="$cursor")
+  elif ! page=$(loom call namespace.list limit:=2000 2>"$err"); then
+    # Listing the org takes an org admin: refused for that, search the namespaces
+    # you hold a role in; any other failure stops the search with its error.
+    grep -qF '[AUTH_INSUFFICIENT]' "$err" || { cat "$err" >&2; exit 1; }
+    echo 'Searching the namespaces you hold a role in.' >&2
+    page=$(loom call namespace.list_mine)
+    namespaces=$(printf '%s' "$page" | jq -c '.rows[] | select(.status == "active") | .namespace')
+    break
+  fi
+  namespaces="$namespaces
+$(printf '%s' "$page" | jq -c '.rows[].namespace')"
+  cursor=$(printf '%s' "$page" | jq -c '.next_cursor')
+  [ "$cursor" != null ] || break
+done
+
+search() {
+  form=$(printf '%s' "$1" | jq -Rs .)
+  for ns in $namespaces; do
+    cursor=null
+    while :; do
+      if [ "$cursor" != null ]; then
+        page=$(loom call knowledge.grep pattern:="$form" namespace:="$ns" \
+          ignore_case:=true limit:=1000 cursor:="$cursor")
+      else
+        page=$(loom call knowledge.grep pattern:="$form" namespace:="$ns" \
+          ignore_case:=true limit:=1000)
+      fi
+      printf '%s\n' "$page" >> "$out"
+      cursor=$(printf '%s' "$page" | jq -c '.next_cursor')
+      [ "$cursor" != null ] || break
+    done
+    offset=0
+    while :; do
+      page=$(loom call memory.list namespace:="$ns" agent='*' user_id='*' session_id='*' \
+        contains:="$form" offset:="$offset")
+      printf '%s\n' "$page" >> "$out"
+      [ "$(printf '%s' "$page" | jq -r '.truncated')" = true ] || break
+      offset=$((offset + $(printf '%s' "$page" | jq -r '.rows_read')))
+    done
+  done
+}
+
+"""
+
+
+def _printable(form: str) -> bool:
+    """Whether `form` holds no control or format character: a chat member sets their own
+    display name, and such a character in a printed script would act on the terminal or
+    hide what the script says instead of being shown."""
+    return not any(unicodedata.category(c) in ("Cc", "Cf") for c in form)
+
+
+def search_commands(forms: Sequence[str]) -> str:
+    """The identifier search as a POSIX shell script for a preview's `search_forms`: per
+    form and per namespace the caller lists (`namespace.list`, or for a caller it refuses
+    `AUTH_INSUFFICIENT` the namespaces it holds a role in; any other failure stops the
+    script), every page of `knowledge.grep` (any case, 1,000 lines a call, following
+    `next_cursor`) and of `memory.list` over every agent, user and session (`offset`
+    advanced by `rows_read` until `truncated` is false), each answer appended to
+    rows.json. A form, a namespace and a cursor are sent as JSON, and the namespaces are
+    split on lines alone with no file name expansion, so any name the server answers is
+    searched as written. A form that holds a control or format character is left out
+    (`_printable`). The dashboard's Copy search commands gives the same bytes."""
+    return _SEARCH_SCRIPT + "".join(f"search {_quoted(f)}\n" for f in forms if _printable(f))
 
 
 def _added(values: Sequence[str], more: Sequence[str]) -> list[str]:
@@ -49,6 +241,7 @@ def speaker_request_from_preview(
     reference: str = "",
     report_id: str = "",
     leave_mirrors: Collection[str] = (),
+    added_left_out: Collection[str] = (),
 ) -> dict[str, Any]:
     """The erasure.request body (without `org`) that erases what a speaker preview
     answered. `preview` is {"request": <the speaker_preview body>, "answer": <its answer>},
@@ -67,6 +260,12 @@ def speaker_request_from_preview(
     keeps both out of later syncs. Each mirror line is included (`mirrors`), its copies
     erased too, unless `leave_mirrors` names its code. `report_id` names the removal
     request the erasure answers: the erasure takes it and resolves it when it finishes.
+    `added_left_out` holds NS/KEY tokens of rows added from the identifier search that the
+    erasure leaves, besides those the answer and the saved request carry; every other row
+    the preview recorded as added is erased by its label. With added rows, `answer` is the
+    first call's, which names the namespaces, with the `preview_sha256` of the last call
+    that added pages to its record: a call with `preview_id` answers `namespaces` [], and
+    one that only lists a later page (`added_cursor`) answers `preview_sha256` ''.
     ValueError, before anything is sent, for a token that names no title of the preview or
     a code that names no mirror line of it, and for a preview that names no identifier."""
     request = preview.get("request") or {}
@@ -113,7 +312,7 @@ def speaker_request_from_preview(
         identifiers["upstream_ids"] = upstream
     if not any(identifiers.values()):
         raise ValueError(_NO_IDENTIFIER)
-    scope = {
+    scope: dict[str, Any] = {
         "preview_id": str(answer.get("preview_id") or ""),
         "namespaces": namespaces,
         "identifiers": identifiers,
@@ -123,6 +322,11 @@ def speaker_request_from_preview(
         "include_naming_decisions": include_naming_decisions,
         "retitle_later": retitle_later,
     }
+    # Sent only when there are any, so a request with none works against an older server.
+    carried = [*(answer.get("added_left_out") or []), *(request.get("added_left_out") or [])]
+    left_out = _added([str(t) for t in carried], list(added_left_out))
+    if left_out:
+        scope["added_left_out"] = left_out
     body = {
         "scope_type": "speaker",
         # Compact, in this key order, as the dashboard's builder writes it.
@@ -180,7 +384,8 @@ class ErasureClient:
         """Erase the words a speaker preview answered: posts
         `speaker_request_from_preview(...)`. The answer is `in_progress`; follow it with
         `status`. PRECONDITION_FAILED `preview_stale` when the person's words in a
-        selected document changed since the preview: preview again. OVERLOADED
+        selected document or an added row changed since the preview, or the preview holds
+        an added row the caller may not read: preview again. OVERLOADED
         `rollout_incomplete` until every server runs a version that erases a person the
         way this one does: try again in a minute."""
         body = speaker_request_from_preview(
@@ -292,6 +497,11 @@ class ErasureClient:
         selection: Mapping[str, Mapping[str, list[str]]] | None = None,
         earlier: Mapping[str, Mapping[str, list[str]]] | None = None,
         earlier_revisions: Mapping[str, Mapping[str, int]] | None = None,
+        preview_id: str | None = None,
+        added_rows: Sequence[Mapping[str, Any]] = (),
+        added_cursor: str | None = None,
+        from_erasure: str | None = None,
+        carried_cursor: str | None = None,
     ) -> dict[str, Any]:
         """Preview one person's words and items across sources: the meeting, chat and
         written-thread documents and turns that match, each upstream id matched with the
@@ -310,7 +520,19 @@ class ErasureClient:
         `preview_org_too_large`, so name the namespaces, 500 a call.
         Changes nothing in the sources: it writes an audit row with hashed identifiers and
         its record (addresses and hashes, kept 90 days), and answers the record's
-        `preview_id`, which `speaker_request_from_preview` puts in the erasure request."""
+        `preview_id`, which `speaker_request_from_preview` puts in the erasure request.
+        `added_rows` are pages of the rows the identifier search found (`read_added_file`,
+        at most 20 a call): each is read again and listed with the lines that name the
+        person, a page of the list a call (`added_next` names the next). With `preview_id`
+        the pages are added to that preview's record without previewing again; send the
+        same identifiers. Such a call answers no namespaces, and one that only lists a
+        later page (`added_cursor`) answers `preview_sha256` '': keep the first answer,
+        with the hash of the last call that added pages, for
+        `speaker_request_from_preview`. Each call's `degraded` names rows it could not
+        check. `from_erasure` previews again with a completed erasure's added rows and
+        leave-outs, as many pages a call as `added_rows` leaves of 20: while the answer
+        names `carried_next`, send its arguments (`preview_id` and `carried_cursor`) to
+        carry the rest, and keep the last call's hash and `added_left_out`."""
         identifiers: dict[str, Any] = {
             "emails": list(emails),
             "slack_user_ids": list(slack_user_ids),
@@ -333,6 +555,16 @@ class ErasureClient:
         ):
             if value:
                 payload[key] = {ns: dict(by_uri) for ns, by_uri in value.items()}
+        if added_rows:
+            payload["added_rows"] = [dict(p) for p in added_rows]
+        for key, text in (
+            ("preview_id", preview_id),
+            ("added_cursor", added_cursor),
+            ("from_erasure", from_erasure),
+            ("carried_cursor", carried_cursor),
+        ):
+            if text:
+                payload[key] = text
         return await self._agent.transport.post("/v1/erasure.speaker_preview", payload)
 
     async def suppressions_list(
