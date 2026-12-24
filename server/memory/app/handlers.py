@@ -63,6 +63,7 @@ from server.memory.api.models_crud import (
     MemoryTouchResult,
     MemoryUnpinInput,
     MemoryUnpinOutput,
+    _RecallByAgent,
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
@@ -550,8 +551,8 @@ async def _point_lookup(
         user_id=identity.user_id,
         session_id="*",
     )
-    any_agent = functools.partial(read, namespace_wide, scope, "point_lookup_wide")
-    any_agent_read = None
+    read_any_agent = functools.partial(read, namespace_wide, scope, "point_lookup_wide")
+    any_agent_task = None
     if fallback_at_once and not pg.enabled():
         # Built outside the lane and kept for the request (`namespace_labels.scope_memo`),
         # so the lookup reuses it and is the lane's only statement.
@@ -560,24 +561,26 @@ async def _point_lookup(
         # A plain task: on a miss it is the get's own read, held to the request's blocks.
         # Not cancelled after a hit: a cancelled statement closes its pooled connection.
         with best_effort(claim), query_step_tag("any_agent_at_once"):
-            any_agent_read = asyncio.create_task(any_agent(), name="memory.get any-agent lookup")
-        register_deferred_task(any_agent_read)
-        any_agent_read.add_done_callback(retrieve_task)
+            any_agent_task = asyncio.create_task(
+                read_any_agent(), name="memory.get any-agent lookup"
+            )
+        register_deferred_task(any_agent_task)
+        any_agent_task.add_done_callback(retrieve_task)
     try:
         own = await read(identity, request_scope(), "point_lookup")
     except asyncio.CancelledError:
-        if any_agent_read is not None:
-            any_agent_read.cancel()  # the get was cut
+        if any_agent_task is not None:
+            any_agent_task.cancel()  # the get was cut
         raise
     if own is not None:
         return own
-    if any_agent_read is None:
-        found = await any_agent()
+    if any_agent_task is None:
+        found = await read_any_agent()
     else:
         try:
-            found = await any_agent_read
+            found = await any_agent_task
         except BusyError:  # no slot was free at once: read it in turn
-            found = await any_agent()
+            found = await read_any_agent()
     return found if found is not None and same_user(found, identity) else None
 
 
@@ -1071,8 +1074,6 @@ async def _handle_memory_get(
     recall_by_agent: list[_RecallByAgent] = []
     served: dict[str, Any] = {}
     if agent_rows is not None:
-        from server.memory.api.models_crud import _RecallByAgent
-
         served = served_totals(agent_rows, counted.recall_count, counted.last_recalled_at)
         recall_by_agent = [
             _RecallByAgent(agent=str(r["agent"]), count=int(r["n_30d"]), last_at=r["last_at"])
