@@ -413,11 +413,11 @@ the key's newest row in the current month. These queue a stub from its memory ro
 - `namespace.restore`, `loom instance import` and `loom reconcile`.
 
 A row of the memory's month written above a stub of the current month strands that stub
-the same way: `memory.reindex`'s fills take the memory's month, while `namespace.rollback`,
-`memory.restore` of a key whose search document was a waiting stub, and a Postgres lane's
-stub document write theirs in the current month. Every pass, an idle one too, reads the
-granules of each key with a stranded stub row, either way, and that row's version can set
-the floor.
+the same way: `memory.reindex`'s fills take the memory's month, while
+`namespace.rollback`, `memory.restore` of a key whose search document was a waiting stub,
+and a Postgres lane's stub document write theirs in the current month. Every pass, an idle
+one too, reads the granules of each key with a stranded stub row, either way, and that
+row's version can set the floor.
 
 Past 10,000 keys with a due stub row, the key set no longer prunes the statement through
 the primary index. It then reads the key and flag columns, never the vectors, of the
