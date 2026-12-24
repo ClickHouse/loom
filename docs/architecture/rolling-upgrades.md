@@ -1518,7 +1518,9 @@ in ClickHouse as before.
     any live process of any deployment that beats into the same `loom.instances`
     reports a schema version below the migration, or no heartbeat has been read; the gate reads the
     number from one constant, which `tests/unit/test_assigned_source.py` holds to the
-    migration's file name. The gate covers the roll forward only. N-1's
+    migration's file name. An update meets the closed gate only after an assignment
+    exists, so only when a process below the migration is live again or no heartbeat
+    has been read. The gate covers the roll forward only. N-1's
     `grants.share_agent` does not refuse a namespace that holds an assigned source, so a
     rollback below N is unsupported while one is active: remove each with
     `knowledge.source.remove` first. This statement lists them:
