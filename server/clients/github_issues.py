@@ -258,17 +258,18 @@ class IssueLookup:
 
 def _retry_after(headers: httpx.Headers) -> float:
     """The wait a rate-limit answer names, rounded up to whole seconds, the form the
-    budget is told it in (`_send`): its Retry-After (seconds, or an HTTP date as
-    `gcra.parse_headers` reads it, against the answer's Date), else its reset time less
-    now (1 s at least), else DEFAULT_RETRY_AFTER_S; never more than the longest pause
-    (`gcra.MAX_PAUSE_S`). Seconds and a reset time count only as ASCII digits, which
+    budget is told it in (`_send`): its Retry-After (seconds, or an HTTP date still
+    ahead as `gcra.parse_headers` reads it, against the answer's Date), else its reset
+    time less now (1 s at least), else DEFAULT_RETRY_AFTER_S; never more than the longest
+    pause (`gcra.MAX_PAUSE_S`). Seconds and a reset time count only as ASCII digits, which
     `float` reads at any length: `str.isdigit` alone passes digits that `float` refuses."""
     now = time.time()
     after = headers.get("retry-after", "")
     reset = headers.get("x-ratelimit-reset", "")
     if after.isascii() and after.isdigit():
         wait = float(after)
-    elif (dated := gcra.parse_headers(429, headers, now=now).retry_after_s) is not None:
+    elif dated := gcra.parse_headers(429, headers, now=now).retry_after_s:
+        # A date that has passed reads as 0 there, and names no wait here.
         wait = dated
     elif reset.isascii() and reset.isdigit():
         wait = max(float(reset) - now, 1.0)
@@ -324,8 +325,8 @@ async def _send(
         raise Unreachable(f"{what}: {type(e).__name__}") from None
     limited = rate_limit_answer(status, headers, data or b"") or _graphql_limited(status, data)
     if limited:
-        # The budget learns a pause only from a 429 that names its wait in seconds: the
-        # one the caller is told, whichever header of the answer it came from.
+        # The budget is told the caller's wait as the answer's Retry-After, whichever
+        # header of the answer it came from.
         wait = _retry_after(headers)
         seen = httpx.Headers(headers)
         seen["retry-after"] = str(int(wait))

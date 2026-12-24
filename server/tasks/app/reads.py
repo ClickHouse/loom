@@ -7,6 +7,7 @@ import time
 from server.code.app.call_identity import own_actor_spellings
 from server.knowledge.app.readable import readable_subset
 from server.tasks.api.models_task import (
+    SEQ_MAX,
     InboxCount,
     QuestionCount,
     TaskCountsInput,
@@ -177,10 +178,13 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
     started = time.monotonic()
     deadline = started + input.wait_seconds
     warning_scope = _warning_read_filters()
+    # No store holds a seq past `SEQ_MAX`, so a cursor past it reads as it: no event is
+    # after either.
+    since_seq = min(input.since_seq, SEQ_MAX)
     while True:
         rows = await repo.events_since(
             input.org,
-            since_seq=input.since_seq,
+            since_seq=since_seq,
             lag_s=task_cursors.LAG_SECONDS,
             inbox=input.inbox,
             from_subject=subject,
@@ -191,7 +195,7 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
         if rows or remaining <= 0:
             break
         await task_wakeups.wait(key, remaining)
-    next_seq = int(rows[-1]["seq"]) if rows else input.since_seq
+    next_seq = int(rows[-1]["seq"]) if rows else since_seq
     return TaskUpdatesOutput(
         events=[_event_payload(r) for r in rows],
         next_seq=next_seq,

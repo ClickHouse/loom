@@ -703,7 +703,7 @@ class TaskUpdatesInput(_Caller, ReplyResume, PerItemInput, AudienceInput):
 
     # Return events after this seq: pass the previous `next_seq`; 0 starts at the
     # beginning.
-    since_seq: int = Field(default=0, ge=0, le=SEQ_MAX)
+    since_seq: int = Field(default=0, ge=0)
     # Read every event of this inbox (one the caller can read) instead of the events
     # on the caller's own posts.
     inbox: str | None = None

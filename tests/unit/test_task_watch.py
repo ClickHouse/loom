@@ -13,7 +13,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from server.tasks.api.models_task import SEQ_MAX, TaskHistoryInput, TaskUpdatesInput
+from server.tasks.api.models_task import SEQ_MAX
 from server.tasks.app import watch_routes as w
 
 
@@ -151,19 +151,6 @@ async def test_a_stream_that_keeps_receiving_rows_still_ends_at_the_bound() -> N
     assert len([f for f in frames if f.startswith("id: ")]) == 5
 
 
-def test_an_op_cursor_past_the_largest_sequence_number_is_refused() -> None:
-    """Fails when `task.updates` or `task.history` takes a `since_seq` the cursor read's
-    parameter does not hold: the read fails in the statement, where the wire refuses it."""
-    from pydantic import ValidationError
-
-    who = {"org": "acme", "namespace": "shop"}
-    assert TaskUpdatesInput(**who, since_seq=SEQ_MAX).since_seq == SEQ_MAX
-    with pytest.raises(ValidationError, match="since_seq"):
-        TaskUpdatesInput(**who, since_seq=SEQ_MAX + 1)
-    with pytest.raises(ValidationError, match="since_seq"):
-        TaskHistoryInput(**who, task_id="t", since_seq=SEQ_MAX + 1)
-
-
 def test_cursor_prefers_last_event_id_and_clamps_the_bounds() -> None:
     from starlette.requests import Request
 
@@ -173,16 +160,19 @@ def test_cursor_prefers_last_event_id_and_clamps_the_bounds() -> None:
         return Request({"type": "http", "headers": raw, "method": "GET", "path": "/"})
 
     assert w._cursor_from(req({"Last-Event-ID": "77"}), 5) == 77
+    assert w._cursor_from(req({"Last-Event-ID": "0077"}), 5) == 77
+    assert w._cursor_from(req({"Last-Event-ID": "000"}), 5) == 0
     assert w._cursor_from(req({"Last-Event-ID": "nope"}), 5) == 5
-    # Digits `int` refuses, and more digits than a sequence number holds, are ignored.
+    # Digits `int` refuses are no sequence number.
     assert w._cursor_from(req({"Last-Event-ID": "\u00b2"}), 5) == 5
-    assert w._cursor_from(req({"Last-Event-ID": str(SEQ_MAX)}), 5) == SEQ_MAX
-    assert w._cursor_from(req({"Last-Event-ID": "9" * 20}), 5) == 5
-    assert w._cursor_from(req({"Last-Event-ID": "9" * 5000}), 5) == 5
     assert w._cursor_from(req({}), -3) == 0
-    # A cursor past the largest sequence number a read takes is that number, from the
-    # header or the query parameter: no event is after it.
+    # A cursor past `SEQ_MAX`, the largest seq a store holds, is `SEQ_MAX`, from the
+    # header at any length or from the query parameter: no event is after either.
+    assert w._cursor_from(req({"Last-Event-ID": str(SEQ_MAX)}), 5) == SEQ_MAX
+    assert w._cursor_from(req({"Last-Event-ID": "0" * 30 + str(SEQ_MAX)}), 5) == SEQ_MAX
     assert w._cursor_from(req({"Last-Event-ID": "9" * 19}), 5) == SEQ_MAX
+    assert w._cursor_from(req({"Last-Event-ID": "9" * 20}), 5) == SEQ_MAX
+    assert w._cursor_from(req({"Last-Event-ID": "9" * 5000}), 5) == SEQ_MAX
     assert w._cursor_from(req({}), SEQ_MAX) == SEQ_MAX
     assert w._cursor_from(req({}), SEQ_MAX + 1) == SEQ_MAX
     assert w._cursor_from(req({}), int("9" * 20)) == SEQ_MAX

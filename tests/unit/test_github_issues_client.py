@@ -895,6 +895,21 @@ async def test_a_retry_after_that_is_a_date_is_the_wait_the_caller_and_the_budge
     assert upstream_budgets.paused(KEY) == pytest.approx(1800)
 
 
+async def test_a_retry_after_date_that_has_passed_leaves_the_wait_to_the_reset(
+    fake: FakeGitHub, wall: ManualClock
+) -> None:
+    """Fails when a Retry-After date behind the clock is read as a wait of 0 s, ahead of
+    the reset time the same answer names."""
+    headers = {
+        "retry-after": formatdate(WALL - 60, usegmt=True),
+        "x-ratelimit-reset": str(WALL + 120),
+    }
+    fake.queue("/graphql", httpx.Response(429, headers=headers))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == 120
+
+
 async def test_a_retry_after_names_the_wait(fake: FakeGitHub) -> None:
     fake.queue("/graphql", httpx.Response(403, headers={"retry-after": "30"}))
     with pytest.raises(github_issues.RateLimited) as limited:

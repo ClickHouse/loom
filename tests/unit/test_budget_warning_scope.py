@@ -14,7 +14,7 @@ import pytest
 from starlette.requests import Request
 
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
-from server.tasks.api.models_task import TaskUpdatesInput
+from server.tasks.api.models_task import SEQ_MAX, TaskUpdatesInput
 from server.tasks.app import common, reads, watch_routes
 from server.tasks.store import repo
 from tests.unit.principals import acting_as, principal
@@ -116,6 +116,16 @@ async def test_pinned_updates_hide_other_users_and_namespace_warnings(event_sql:
     assert [event.seq for event in out.events] == [3]
     assert out.events[0].patch == {"user_id": "alice", "spent_24h_usd": 3.0}
     assert out.next_seq == 3
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_past_the_largest_seq_reads_as_the_largest_seq(event_sql: EventSQL):
+    """Fails when `task.updates` hands its store a cursor past `SEQ_MAX`: the statement
+    refuses a value its seq column cannot hold, where no event is after the cursor."""
+    event_sql.add(1)
+    with acting_as(principal("viewer")):
+        out = await updates(since_seq=SEQ_MAX + 1)
+    assert out.events == [] and out.next_seq == SEQ_MAX
 
 
 @pytest.mark.asyncio

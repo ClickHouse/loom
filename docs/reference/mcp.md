@@ -1101,7 +1101,7 @@ The default listing is 9 tools, 22,679 bytes (22.7 KB) and 5,669 tokens. The bud
 | `coding`, `plugin`, `mode=memory` | 7 | 10,549 | 10.5 | 2,637 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,186 | 16.2 | 4,046 |
 | `atomic`, `standard` | 11 | 24,568 | 24.6 | 6,142 |
-| `tasks`, `standard` | 16 | 19,464 | 19.5 | 4,866 |
+| `tasks`, `standard` | 16 | 19,434 | 19.4 | 4,858 |
 | `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
 | `readonly`, `standard` | 47 | 58,548 | 58.5 | 14,637 |
 | `assistant`, `standard` | 37 | 67,602 | 67.6 | 16,900 |
@@ -1115,7 +1115,7 @@ Other combinations of the selectors:
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
 | `atomic`, `compact` | 11 | 19,150 | 19.1 | 4,787 |
-| `tasks`, `compact` | 16 | 14,156 | 14.2 | 3,539 |
+| `tasks`, `compact` | 16 | 14,126 | 14.1 | 3,531 |
 | `tracker`, `compact` | 16 | 14,892 | 14.9 | 3,723 |
 | `readonly`, `compact` | 47 | 45,496 | 45.5 | 11,374 |
 | `assistant`, `compact` | 37 | 54,284 | 54.3 | 13,571 |

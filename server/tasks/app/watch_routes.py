@@ -137,18 +137,20 @@ async def _bearer_auth(request: Request) -> Any:
     return auth
 
 
-# The digits of the largest sequence number a read takes (`SEQ_MAX`).
-_SEQ_DIGITS = 19
+# The digits of `SEQ_MAX`, the largest seq a store holds.
+_SEQ_DIGITS = len(str(SEQ_MAX))
 
 
 def _cursor_from(request: Request, since_seq: int) -> int:
     """``Last-Event-ID`` (what the browser or a reconnecting client sends)
-    wins over the query parameter; a header that is not a sequence number in ASCII
-    digits is ignored. A cursor past `SEQ_MAX` reads as it: no event is after
-    either, and the cursor read takes no larger one."""
+    wins over the query parameter; a header that is not ASCII digits is ignored.
+    A cursor past `SEQ_MAX` reads as it, from either source: no store holds a
+    seq past it, so no event is after either."""
     header = request.headers.get("Last-Event-ID", "").strip()
-    if header.isascii() and header.isdigit() and len(header) <= _SEQ_DIGITS:
-        since_seq = int(header)
+    if header.isascii() and header.isdigit():
+        # Longer than `SEQ_MAX` is past it, and is not converted: `int` refuses a long run.
+        digits = header.lstrip("0")
+        since_seq = SEQ_MAX if len(digits) > _SEQ_DIGITS else int(digits or "0")
     return _clamp(since_seq, low=0, high=SEQ_MAX)
 
 
