@@ -524,6 +524,7 @@ List the ontology terms (entity and relation kinds) registered for a namespace, 
 | `entries` | `list[_OntologyEntry]` | The matching entries, ordered by kind, then name. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
+| `derived_max_path` | `int \| None` | Steps a derived rule's path may hold on this deployment (knowledge_derived_rule_max_path); a stored rule with more is skipped at read. |
 | `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
 
 ## `namespace.mark_seen`
@@ -665,6 +666,7 @@ Register an entity type or relation verb for a namespace.
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
 | `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
+| `derived` | `DerivedIn \| None` | `None` | relation_verb only: make this entry a rule computed at read from a path of stored relations, with no relation fields. |
 | `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 

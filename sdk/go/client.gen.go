@@ -1844,11 +1844,20 @@ type DerivedFromIn = wire.DerivedFromIn
 // DerivedFromOut is a model used by Loom operations.
 type DerivedFromOut = wire.DerivedFromOut
 
+// DerivedIn is a model used by Loom operations.
+type DerivedIn = wire.DerivedIn
+
 // DerivedIntoOut is a model used by Loom operations.
 type DerivedIntoOut = wire.DerivedIntoOut
 
 // DerivedRule is a model used by Loom operations.
 type DerivedRule = wire.DerivedRule
+
+// DerivedStepIn is a model used by Loom operations.
+type DerivedStepIn = wire.DerivedStepIn
+
+// DerivedWarning is a model used by Loom operations.
+type DerivedWarning = wire.DerivedWarning
 
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
@@ -3226,6 +3235,9 @@ type KnowledgeSourceTraversal = wire.KnowledgeSourceTraversal
 
 // KnowledgeSourceUnresolved is a model used by Loom operations.
 type KnowledgeSourceUnresolved = wire.KnowledgeSourceUnresolved
+
+// KnowledgeSourceUnshare is a model used by Loom operations.
+type KnowledgeSourceUnshare = wire.KnowledgeSourceUnshare
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
@@ -4801,6 +4813,12 @@ type ObserveRecordInput = wire.ObserveRecordInput
 
 // ObserveRecordOutput is the response from observe.record.
 type ObserveRecordOutput = wire.ObserveRecordOutput
+
+// OntologyDerivedRule is a model used by Loom operations.
+type OntologyDerivedRule = wire.OntologyDerivedRule
+
+// OntologyDerivedStep is a model used by Loom operations.
+type OntologyDerivedStep = wire.OntologyDerivedStep
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry = wire.OntologyEntry
@@ -15596,7 +15614,7 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.budget_status":                     {idempotent: true, readOnly: true, replays: true},
 	"cost.record_turns":                      {idempotent: true, readOnly: false, replays: true},
 	"cost.summary":                           {idempotent: true, readOnly: true, replays: true},
-	"credentials.list":                       {idempotent: true, readOnly: false, replays: true},
+	"credentials.list":                       {idempotent: true, readOnly: false, replays: false},
 	"curator.opinions_request":               {idempotent: true, readOnly: false, replays: true},
 	"curator.status":                         {idempotent: true, readOnly: false, replays: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false, replays: true},
@@ -15611,7 +15629,7 @@ var operationPolicies = map[string]operationPolicy{
 	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
 	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
-	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
+	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: false},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: false},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"entity.suggestions":                     {idempotent: true, readOnly: false, replays: false},
@@ -16318,6 +16336,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"insights.catalog":                       {{"reply_offset", ""}},
 	"insights.sql_access":                    {{"reply_offset", ""}},
 	"instance.bundle.get_part":               {{"audience", "audience"}},
+	"knowledge.composite.list":               {{"reply_offset", ""}},
 	"knowledge.corrections.apply":            {{"audience", "audience"}},
 	"knowledge.corrections.cancel":           {{"audience", "audience"}},
 	"knowledge.corrections.checkpoint":       {{"audience", "audience"}},

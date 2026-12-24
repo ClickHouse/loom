@@ -536,13 +536,13 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
-    "knowledge.app.source_sync_linear._refresh_permissions": "retirement and sync",
+    "knowledge.app.source_sync_linear_teams._read_copies": "retirement and sync",
     "knowledge.app.source_sync_mirror._in_mirror": "retirement and sync",
     "knowledge.app.source_sync_mirror._refresh_lists": "retirement and sync",
+    "knowledge.app.source_sync_mirror.refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_listing": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_lists": "retirement and sync",
     "knowledge.app.source_sync_slack._mirrored_turn": "retirement and sync",
-    "knowledge.app.source_sync_slack._rewrite_lists": "retirement and sync",
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
@@ -696,10 +696,11 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     # A draft's state reads the live revision of the draft's own document.
     "server/knowledge/store/document_drafts.py": "writer",
-    # A search's facet counts, a facets dataset's presence and the mirror groups read the
-    # chunks under the count set's terms, which `facet_reads.count_set` takes from a
-    # search's scope; the groups and the admission term read the mirrors' copies, each
-    # judged by its access list.
+    # A search's facet counts and a facets dataset's presence read the chunks under the
+    # count set's terms, which `facet_reads.count_set` takes from a search's scope; the
+    # mirror groups read them under that scope over the mirrors alone (`_admission`'s
+    # `_filters_where(q, mirrors)`), not the count set. The groups and the admission term
+    # read the mirrors' copies, each judged by its access list.
     "server/knowledge/store/document_facets.py": "through: knowledge.app.search._where, mirror",
     # A source's re-derivation pages its own copies' keys and counts them, and the alias
     # pass pages every item's key: no text, and a withheld copy is derived as any other.

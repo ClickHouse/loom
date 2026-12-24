@@ -9,10 +9,12 @@ removal's row its requester's address bound to the namespace, an alias's rows it
 and address and an SSO connection's row an address, each bound to the org, a suite's audit
 row its cases' text only as a keyed hash, and a crawl's proof its people only as keyed
 hashes. Were those values in the digest, a reader of the export would test a guessed value
-against every call offline. So the input marks each such field `LEDGER_HIDDEN`, and the
-map and its digest are built without it and without every argument the input does not
-declare (`event_args.read_args`). The digest still covers the call's other arguments, and
-the policy gate, a `policy.check` dry run and the stored row read it alike."""
+against every call offline, and so with the id `person.alias_confirm` names, an unkeyed
+hash of the alias's address (`alias_rows.alias_id`). So the input marks each such field
+`LEDGER_HIDDEN`, and the map and its digest are built without it and without every argument
+the input does not declare (`event_args.read_args`). The digest still covers the call's
+other arguments, and the policy gate, a `policy.check` dry run and the stored row read it
+alike."""
 
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import alias_rows
 from server.core import ch as ch_core
 from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, policy_gate
@@ -63,6 +66,12 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
     ("person.alias_remove", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
     ("person.alias_add", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
     ("person.alias_remove", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
+    (
+        "person.alias_confirm",
+        "alias_id",
+        {"org": "acme"},
+        tuple(alias_rows.alias_id("acme", _PERSONS[0], a) for a in _ADDRESSES),
+    ),
     ("knowledge.source.remove", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
     ("knowledge.source.exclude", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
     (
@@ -180,6 +189,19 @@ def test_every_field_an_input_marks_ledger_hidden_is_listed() -> None:
         if any(m is LEDGER_HIDDEN for m in info.metadata)
     )
     assert marked == sorted((op_name, field) for op_name, field, _, _ in _HIDDEN)
+
+
+def test_every_input_field_named_alias_id_is_ledger_hidden() -> None:
+    """Fails when an op's input takes an alias's id without `LEDGER_HIDDEN`: the id is an
+    unkeyed hash of its address (`alias_rows.alias_id`), so whichever op takes it hides it."""
+    takes = [
+        (op.name, info)
+        for op in ALL_OPERATIONS
+        for name, info in op.input_model.model_fields.items()
+        if name == "alias_id"
+    ]
+    assert takes
+    assert [n for n, info in takes if not any(m is LEDGER_HIDDEN for m in info.metadata)] == []
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -330,15 +352,11 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     assert "_sha256" in first and other["_sha256"] != first["_sha256"]
 
 
-@pytest.mark.parametrize(
-    ("op_name", "own"),
-    [
-        ("grants.resolve", _SCOPE),
-        ("knowledge.suites.publish", {**_SCOPE, "suite": "core"}),
-        ("knowledge.source.remove", {**_SCOPE, "name": "people"}),
-        ("knowledge.source.set_rules", {**_SCOPE, "name": "people"}),
-    ],
-)
+# Each op of `_HIDDEN` once, with the rest of a call of it there.
+_HIDDEN_OPS = sorted({op_name: rest for op_name, _, rest, _ in _HIDDEN}.items())
+
+
+@pytest.mark.parametrize(("op_name", "own"), _HIDDEN_OPS, ids=[op for op, _ in _HIDDEN_OPS])
 def test_an_argument_the_input_does_not_declare_is_left_out(
     stored: Callable[[str, dict[str, Any]], dict[str, str]], op_name: str, own: dict[str, Any]
 ) -> None:

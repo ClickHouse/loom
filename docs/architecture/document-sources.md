@@ -379,6 +379,7 @@ measures no store's latency.
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `recording_users`, a `recording` source reading three people   | 4                        | 75                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `slack`, one channel the app is in                             | 3                        | 45                     | covers the 8 shared and crawl sources a namespace may hold      |
+| `github`, two repositories with one issue each                 | 4                        | 43                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
 | `selected_refresh`, a registered worker source with two copies | 3                        | 50                     | below the 64 connected and worker sources a namespace may hold  |
@@ -391,6 +392,9 @@ more than its people: at three people a pass polls 75 such sources, and at 500 p
 turn holds 501 requests.
 A `slack` source's count is its token check, one page of the app's channels and one page
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
+A `github` source's count is the installation's token, one page of the repositories the
+installation reaches and one page of issues updated since the last turn for each
+repository, so its count is two more than its repositories.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -2426,6 +2430,20 @@ names it, so the read of the channel's members (`acl_state`: `ok`, `unread` or
 and the follow block's patterns and channel names, of a source of private channels go to
 the two kinds of administrator alone; a member of one of its channels gets the counts.
 
+A tracker source's team is a container too, judged by the same rule, its fields'
+allow-list `listing_visibility.TEAM_NAME_ONLY_FIELDS` (id, key, name, status, whether it
+is private, listing state and withheld count): every team of a source in the mirror is
+private, counted from the catalogue's `team:<id>` rows, which group a tracker issue's
+copies by their `source_container`; on another source a private team it withholds, or
+one the key's account no longer sees (`linear.team_held`), is private, shown in full to a
+platform admin and by name to a namespace admin, and every other team shows to every
+reader, counted as the source's last turn counted it. A team item is projected as its
+team is; on a source in the mirror one whose team no state names, before the first turn
+or when the mirror's state row cannot be read, is projected as a private team whose
+copies admit no one. The mirror's state rows of a page's tracker sources are read in one
+statement. The catalogue's team items take the same privacy and tags that reach their
+issues' copies.
+
 The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
 mirrored source's from its mirror, read once per answer after the request's mirror plan is
 prepared, which marks the request, only for a platform admin or a source the plan binds,
@@ -4232,9 +4250,9 @@ namespace only on a person's statement that its readers are the channels' audien
   read marks the channel `unread` and fails the turn; a channel past
   `knowledge_source_acl_max_entries` members is not read (`members_over_limit`) and
   admits nobody without holding the listing back. Then every stored copy of the source,
-  searchable or not, is compared with the list the storage authority holds,
-  `source_sync_mirror.REWRITE_BATCH` copies a read, and rewritten through
-  `source_sync_mirror.write_lists` where it differs: its channel's list read this turn,
+  searchable or not, is compared with the list the storage authority holds and
+  rewritten where it differs (`source_sync_mirror.refresh_lists`, which reads
+  `LISTS_READ_BATCH` copies a read): its channel's list read this turn,
   or `unread` for a channel the source does not read (stopped, past the follow limit, or
   no longer an item). A copy the turn hands to removal is left as it is; a copy of a
   channel that is no longer an item admits nobody until a turn retires it, which the
@@ -4932,7 +4950,11 @@ projects only. The turn is `source_sync_linear_teams`.
   public team the source does not read is retired at the next full listing. The stream
   shows only issues the key can open, so one moved into a team the key cannot open is
   the next full listing's, whose lookup no longer finds it. A new moves stream starts at
-  the turn's time, and the full listing finds what moved before it.
+  the turn's time, and the full listing finds what moved before it. On a source whose
+  private teams are kept for their members, the moves stream also reads the teams whose
+  own stream has not ended, so the copy of an issue moved into such a private team goes
+  to the privacy removal as well, and that team's streams write it back; a copy whose
+  issue is still in its own team is left to that team's stream.
 - **The full listing.** A full turn (`source_sync.full_due`, or a full sync request)
   lists every id of each team read whole and of each data set the turn read, the team
   listed longest ago first while the pass lasts. Each team or data set listed whole is
@@ -4940,19 +4962,104 @@ projects only. The turn is `source_sync_linear_teams`.
   the pass cuts settles what it reached and starts the next turn at the teams it did not.
   `source_sync.retire_absent` retires a copy only when its team's or data set's whole
   listing lacks it and a lookup finds it gone: an issue trashed or in a public team the
-  source does not read, a project, project update, document or customer request that the
-  teams reading its data set no longer reach, or trashed; an archived item stays, marked
-  archived, and a trashed one is never written. An issue the lookup finds in a private
+  source does not read, an archived issue on a source set to retire them (its removal
+  record's mechanism `rule`, else `listing`), a project, project update, document or
+  customer request that the teams reading its data set no longer reach, or trashed; any
+  other archived item stays, marked archived, and a trashed one is never written. An
+  issue the lookup finds in a private
   team goes to the privacy removal, not retired, and so does one the lookup does not
   find: a tracker answers so for an issue moved into a team the key cannot open as for a
   deleted one, which loses nothing by it, and no restorable record is left of what may
   now be private. A data set's lookups read ids and states alone. A listed id with no
   copy, or changed after its copy, is fetched again. A lookup by id reads its answer to
   the last page before anything is decided from it.
-- **Private teams.** A team whose visibility is anything but public is withheld: its
-  issues are never read, and the copies it held while it was public go to the privacy
-  removal (cause `channel_change`), 500 a turn from a page of 1,000 addresses, unheld
-  ones first, a held one deferred until the release leg removes it (`tracker_release`).
+- **Trashed and archived issues.** An issue a stream or a fetch by id shows in the trash
+  is retired at once, restorably, its removal record's mechanism `lookup` (the full
+  listing's lookup records `listing`, as above), and written again at the same address
+  if it comes back. The `archived` option chooses what an
+  archived issue does: `keep`, the default, keeps its copy marked archived; `retire`
+  retires it the same way, mechanism `rule`, from the stream that shows it archived and
+  from the full listing, which leaves archived issues out of what it lists. Changing
+  the option back to `keep` writes them again as the streams or the next full listing
+  reach them. The option applies to issues; the other data sets keep archived items.
+- **Deleted comments.** Deleting a comment moves neither its issue's time nor the
+  comment stream, so each team whose issues the source reads is reconciled every
+  `knowledge_source_linear_comment_reconcile_days` (7): the turn takes the team's stored
+  issues in address order, 250 at a time (as many ids as a comment id page holds), each
+  slice's copies read only once the turn reaches it, lists the ids of their live comments,
+  counts them per issue, and fetches again, whatever their revision, those whose
+  `source_comment_count` differs (`linear.comment_counts_differ`), an issue whose every
+  comment is gone among them. That costs a request for every 250 stored issues, one more
+  for every further 250 comments on them. The teams due go oldest first while the pass
+  lasts. A slice whose listing fails, or one of whose differing issues could not be
+  fetched or written, leaves the team due from that slice; a rate limit ends the turn,
+  and the team stays due from that slice too. A team the pass ends in goes behind the
+  other due teams (`reconcile_cut`), so one longer than a pass holds none of them back,
+  and its next turn resumes after the last slice it finished (`reconcile_after`). A team
+  whose every slice is done records its time (`reconciled_at`), even when the pass ends
+  with its last slice. A team never reconciled starts its period at its first turn, whose
+  issues are read whole with their comments.
+- **Private teams.** By default a team whose visibility is anything but public is
+  withheld. The add-only `private_teams` option reads them instead: `access: "members"`
+  keeps each private team's copies in the namespace's mirror for the team's members, and
+  `access: "namespace"` reads them for every reader of the namespace once the person
+  adding the source attests it (`private_teams_attested`, person-only, its statement's
+  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI). Members
+  access needs sign-in and `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons
+  `members_need_auth` and `mirrored_sources_off`); namespace access without the
+  attestation, or the attestation without it, is refused (`private_teams_not_attested`,
+  `private_teams_attested`). An update that names either option is refused
+  (`access_fixed`): changing who reads the copies takes a new source.
+- **Members access.** Every turn of a source in the mirror reads private teams' members,
+  every page, up to `knowledge_source_acl_max_entries`: a team past it is
+  `members_over_limit` and one whose read fails is `unread`, and either admits nobody to
+  its copies; a rate limit or a refused credential ends the turn. That read costs a
+  request per 50 members of each private team, 0.5 seconds apart, so the reads go in a
+  cycle, as a chat source's do: in team id order from where the last turn's reads stopped
+  (`lists_cursor`), until three quarters of what was left of the pass is left
+  (`source_sync_mirror.MEMBERS_SHARE_LEFT`). A team the reads did not reach keeps its
+  copies' lists, and its issues written that turn admit nobody until the next turn, which
+  reads it first. Each issue copy is written at its address with the source's suffix and
+  the list its team gives: `anyone` for a public team, the members for a private one. The
+  other data sets are read through the public teams alone and admit anyone, so a project
+  only a private team reaches stays withheld, and a customer request on an issue of a team
+  not known public is left out. The turn reads every copy with sequential consistency,
+  once it has asked whether a publication is owed, and after the streams brings each list
+  it did not write up to date without embedding again
+  (`source_sync_mirror.refresh_lists`). A list widens only on a turn whose moves stream
+  and shared issue stream ran to their end, since an issue they did not reach may have
+  left the team its copy names, and never on a copy older than its issue or moved out of
+  the teams the source reads: such a copy keeps only who both its stored list and its
+  team's list admit. A copy whose issue moved into another private team the source reads,
+  and which the turn could not write again (its write held for checks, given up, or
+  waiting for a retry), still holds the old team's list, so it goes to the privacy removal
+  as one moved out of the source's teams does: a held or given-up revision is skipped from
+  then on, and a retry may fail for many turns, so the copy goes at once and the write
+  that succeeds puts the issue back. A copy the privacy removal leaves for a later turn
+  (its holds, deferrals or head unread, or past the turn's 500) admits nobody until it
+  goes, whatever its team, so it holds no listing row back. One a legal hold defers stays,
+  and its list never widens while the hold lasts, since its issue may have left the team
+  the list names; a turn that cannot read the deferrals widens no list. Once every list is
+  written, a turn whose moves stream and shared issue stream ran to their end writes the
+  source's listing row itself, as a chat source's turn does, so the listing stays current
+  between full turns: with its own start once it read every team's members, or with the
+  start of the turn that began the cycle it ended (the cycle's `lists_since`). When the
+  pass cuts those streams, or one of their pages fails, the member reads still move the
+  cycle on, but the start they vouch for waits in the state (`lists_pending`) and the next
+  turn whose streams end writes it: a copy the streams did not reach may hold the list of
+  a team its issue left, and a row is never newer than the lists it vouches for. A team's
+  own stream does not hold the row back, since the moves stream reads its team meanwhile,
+  so a team added with many issues, or a new source's first streams, leave no copy of the
+  source unread while they span several passes. A full listing or comment reconcile runs
+  after the streams and changes no list, so one the pass cuts, or a page of either that
+  fails, does not hold the row back either: a team whose reconcile spans several passes
+  leaves no copy of the source unread. A list left unwritten fails the turn, and a
+  publication owed when the copies were read, or when the turn ends, keeps the cycle and
+  the listing where they were. A full listing alone vouches for no list.
+- **Withheld private teams.** A withheld team's issues are never read, and the copies it
+  held while it was public go to the privacy removal (cause `channel_change`), 500 a
+  turn from a page of 1,000 addresses, unheld ones first, a held one deferred until the
+  release leg removes it (`tracker_release`).
   A page whose every copy is deferred moves the next turn to the next page, and the one
   past the last starts over at the first, so copies a hold keeps cost one page a turn. A
   team known private stays so for its copies until none is left, though the key's
@@ -4972,15 +5079,16 @@ projects only. The turn is `source_sync_linear_teams`.
   is looked up, and one found gone is retired as above. A team or data set the source no
   longer reads has its copies retired with a restorable removal record, a page of 1,000
   addresses a turn, which moves on as above, unless a hold covers them.
-- **Per-team state.** The sync state's `linear_teams` holds each team's key, name,
-  status (`ok`, `archived`, `private_withheld` or `not_visible`), whether it is private,
-  its withheld issue count and its copies; `linear_streams`, `linear_sets` and
-  `linear_moves` hold the streams' stamps and cursors, and `linear_removals` the page
-  each removal reads next. `list` and `inspect` answer `teams` (at most 500, in name
-  order) and `teams_total`: a public team to every caller shown the source's items, a
-  private one in full to a platform admin, by its name and withheld count to an
-  administrator of the namespace, and to no one else, whose `items` leave out its team
-  item too. A turn logs counts only.
+- **Per-team state.** The sync state's `linear_teams` (a source in the mirror's own row
+  there) holds each team's key, name, status (`ok`, `archived`, `private_withheld` or
+  `not_visible`), whether it is private, its withheld issue count, its copies, its
+  last comment reconcile and where one under way resumes, and, for a private team read
+  for its members, how its members were read (`acl_state`); `linear_streams`,
+  `linear_sets` and `linear_moves` hold the
+  streams' stamps and cursors, and `linear_removals` the page each removal reads next.
+  `list` and `inspect` answer `teams` (at most 500, in name order) and `teams_total`,
+  each team and its item judged as a channel is ([a private container in
+  listings](#a-private-container-in-listings)). A turn logs counts only.
 - **The probe.** An add or check refuses a team the credential does not see, samples
   one page of issues over the public teams, and answers how many private teams it
   withholds.
@@ -5035,12 +5143,13 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   what it did with the page), `data_sources` (each data source's holder and the
   generation that last queried it), `queue` (the pages, databases, data sources and
   windows left, at most 5,000 pages; a page found past that waits in its mark) and
-  `checkpoint_at`. A turn goes on with the generation until the pass's budget is spent,
-  and one the budget stops is marked cut, so it records no complete turn. It handles each
-  page once a generation and writes its mark after the outcome, so a page a turn stops at
-  is handled again and no unchanged page's blocks are read twice. Each page is looked up
-  once a generation (a query's row arrives whole); one whose stored copy has its revision
-  has no block read, unless the page turn reads that copy again
+  `checkpoint_at`. After the edits since the stamp (below), a turn goes on with the id
+  pass when one is due (below), then with the generation until the pass's budget is
+  spent, and one the budget stops is marked cut, so it records no complete turn. It
+  handles each page once a generation and writes its mark after the outcome, so a page a
+  turn stops at is handled again and no unchanged page's blocks are read twice. Each page
+  is looked up once a generation (a query's row arrives whole); one whose stored copy has
+  its revision has no block read, unless the page turn reads that copy again
   (`source_sync_notion.refetch_unchanged`), and what it held when last read joins the
   queue instead. A page whose read or write fails on what may pass is marked to be handled
   again by the next turn, in any phase: until its wait gives up when its blocks or write
@@ -5086,6 +5195,24 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   a generation completes and was not incomplete, so an incomplete one leaves the next
   generation due as soon as the last complete one makes it; a workspace turn is never a
   full turn.
+- **The id pass.** Every source that holds its own token, with a workspace item or with
+  page and database items, also runs an id pass (`source_sync_notion_unshare`), due half
+  its unshare bound after the last one started. A workspace turn runs it after the edits
+  are read and before the generation; a page turn, after its listing and before a full
+  listing's retirement. It keeps its state under the sync state's `unshare` key (step,
+  search cursor, the pages left to look up, those whose lookup failed with the time the
+  bound counts from for each, counts and times) and, while its listing spans
+  turns, the stored pages the search listed in the `unshare_seen` map. It lists the
+  search's page ids, then looks up each stored page the search did not return: only a
+  lookup that answers not found, in the trash or archived retires, recorded as decided by
+  `lookup`. Absence from the search retires nothing, a page stored at more than one
+  address is decided once each of its copies is, and a page whose retirement waits on a
+  legal hold is not looked up again. A page whose lookup failed is asked again after the
+  pages not yet asked. A page it retires from a workspace source
+  leaves `child_pages`, so the next generation does not read it. A rate limit or
+  the end of the pass's time stops the pass alone, and the turn keeps what its own
+  reading completed
+  ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
 - **The fleet gate.** Workspace and exclusion items need migration 378 on every live
   process (`NOTION_WORKSPACE_MIGRATION`, [rolling upgrades](rolling-upgrades.md), rule
   744).

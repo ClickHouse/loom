@@ -105,7 +105,12 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 | `advisories`       | What the writer should know about the write, one line each: value-shape advice, `not_searchable: ...` for a write of a type `memory.search` leaves out (`episodic`, `profile`), a dry run included; `profile.render` and `search.query` serve a profile row; `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal; `scope_kept: ...` when a restatement that names no `only_for` [kept the row's scope](#undecided-or-only-for-this-session-or-branch); `everywhere_kept: ...` when a restatement's `repo:` tag was not stored, as the row [applies in every repository](#undecided-or-only-for-this-session-or-branch); `repository_kept: ...` when it was not stored as [a person stands behind the row](#undecided-or-only-for-this-session-or-branch); `branch_unknown: ...` when a write with `only_for: "branch"` [was kept for its session](#undecided-or-only-for-this-session-or-branch); `still_undecided: ...` when a decided write [merged into a memory nobody decided](#undecided-or-only-for-this-session-or-branch); and `ownerless_namespace: ...` when this first write registered the namespace with no owner ([who owns it](../namespaces-and-sharing.md#registering-a-namespace)). |
 | `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-- `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
+- `dry_run=true` runs the write's checks and writes nothing: no row, embedding or audit hash.
+  It answers the verdict, or the refusal the write gives the value: 422 for a text the
+  blacklist or an earlier deletion refuses, as the write answers it. A pinned row answers
+  the verdict `rejected` in place of the 409. The organization's memory limit and the
+  refusals of the commit's admission (a required regression suite, memory protection) are
+  not answered.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
@@ -154,6 +159,10 @@ The first refusal ends the call.
    satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
    new text (a pin of the same value, a tag, a delete) is not held. When the suites
    cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`.
+8. **A deleted value**, at the commit. A text that is, or contains, a value its writer
+   deleted answers 422 `VALIDATION_FAILED` with `reason: "forgotten"`
+   ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)). A dry run answers it
+   after its verdict, for a write that would store a row.
 
 `CHECKS_REQUIRED` names the content hash of the refused text in `detail.held` and in its
 message. There are two ways through:
@@ -542,7 +551,7 @@ the memory as it treats a [captured](./extraction.md) one that is undecided or s
 | --------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `stage: "undecided"`  | an idea nobody has settled ("maybe", "what if we")             | the tag `decision:proposed`: a search serves the memory with the label `(undecided)`, never as a rule, and [automatic recall](./search-and-ask.md#memories-kept-for-one-session-branch-or-person) leaves it out. `stage: "decided"` removes the tag from the memory under the key; an undecided memory with the same text under another key stays undecided (below) |
 | `only_for: "session"` | a one-off instruction ("this time", "for now")                 | `scope:session` and `lineage:<id>`: the session of the `X-Loom-Lineage` header, else the call's `session_id`, else the `X-Loom-Conversation-Id` header                                                                                                                                                                                                              |
-| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`: the branch of the `X-Loom-Branch` header, else of the save's own `branch:<name>` tag, in the repository of the `X-Loom-Repo` header; another `repo:` tag of the save is left out                                                                                                                                   |
+| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`: the branch of the `X-Loom-Branch` header, else of the save's own `branch:<name>` tag, in the repository of the `X-Loom-Repo` header, else of its own `repo:<id>` tag; another `repo:` tag of the save is left out                                                                                                  |
 
 The context a session is given holds a scoped memory only in that session or on that
 branch; `memory.search`, `memory.get` and `memory.list` serve it anywhere,
@@ -555,20 +564,28 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
     only_for=session session_id=s-41
 ```
 
+- **A save for a branch names the branch and its repository** in one of three ways:
+  - **Headers.** The coding plugins send `X-Loom-Repo`, and their hooks `X-Loom-Branch`. A
+    header wins over a tag.
+  - **Tags.** Any other client, or an agent in one, tags the save `branch:<name>` and
+    `repo:<id>` ([an example](../integrations/mcp-clients.md#a-note-for-one-branch)). One
+    `repo:` tag counts; two different ones, or one that holds no repository id, name none.
+  - **A checkout.** [`loom memory set` and `loom call`](../../reference/cli.md#calling-an-operation)
+    send both headers for the branch checked out where they run:
+    `loom memory set oauth-retries "Cap the OAuth retries at 2." only_for=branch`.
 - **A save for a branch nobody named is kept for its session**, and says so in
   `advisories` (`branch_unknown`; in `memory.bulk_set`, those of the entry's result): the
-  call has no `X-Loom-Branch` header and no `branch:<name>` tag, the tag names `main` or
-  `master`, or the call has no `X-Loom-Repo` header. To keep the memory for a branch, save
-  it again with the tag `branch:<name>` in a call that sends `X-Loom-Repo`. A text already
-  kept for a branch stays kept for it.
+  call names no branch or no repository, or its tag names `main` or `master`. The advisory
+  names the tag that is missing: save the memory again with it to keep it for the branch. A
+  text already kept for a branch stays kept for it.
 - **A default branch has no memories of its own.** The coding plugins send no branch on it,
   so the tags `branch:main` and `branch:master` count as none, in every repository. The
   server does not know a default branch of another name (`develop`): a memory kept for it is
   stored with no advisory, and no session's recall serves it. Use `only_for: "session"`
   there.
 - **A call that names no session either is refused** with 422 `SCOPE_UNKNOWN`, and nothing
-  is written. Send `session_id`. Do not send the same save without `only_for`: the one-off
-  would apply everywhere.
+  is written. For a branch the message names the tag to add; else send `session_id`. Do not
+  send the same save without `only_for`: the one-off would apply everywhere.
 - **From a coding agent.** The Claude Code plugin's MCP connection sends the repository and
   the conversation it opened with, and no branch, which a `git checkout` would leave out of
   date: the agent adds the tag `branch:<name>`. After a `/clear`, after a `/resume` typed in
@@ -711,7 +728,9 @@ for an import.
 - **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
   audit row or usage event. It still pays for the embedding of each entry it sends to the
   bulk write, since the conflict check reads the vectors (and those vectors land in the
-  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. A
+  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. An entry
+  whose text an earlier deletion refuses answers the whole call 422 with
+  `reason: "forgotten"`, as the import answers it. A
   `conflicted` or `refines` entry is previewed before a real write settles its peers, so it
   may land without the flag or the retirement if its peers change first.
 

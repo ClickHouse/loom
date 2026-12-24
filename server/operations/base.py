@@ -103,7 +103,8 @@ class _LedgerHidden:
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
 # `grants.resolve` call asks about, an alias's person and address, a removal's requester,
-# a rule change's rules, a suite's cases, a crawl's people. The op's audit row holds an
+# a rule change's rules, a suite's cases, a crawl's people, and an id that is an unkeyed
+# hash of such a value (an alias's, `alias_rows.alias_id`). The op's audit row holds an
 # address or a text of such a field only as a hash keyed by the root secret; a principal
 # requester (`user:<id>`) it names in clear, as it names its actor. The ledger row has
 # other readers and a longer life than the records that hold the value: a
