@@ -36,6 +36,7 @@ from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_as
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
 
@@ -106,7 +107,8 @@ def copied_memory_row(
     review accepts it. `origin` is stored as the copy's
     `source_trace`; without it the source's trace is carried, less a marker only the
     server writes (`copied_trace`). A set-aside decision's trace takes memory.set_aside's
-    prefix (`set_aside_marked`), which tells the upstream rule to read its state."""
+    prefix (`set_aside_marked`), which tells the upstream rule to read its state. A copy of
+    a private note is an ordinary memory: it drops the tag that names the note's team."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
@@ -131,6 +133,7 @@ def copied_memory_row(
         version=version,
         value=value,
         source_trace=trace,
+        tags=[t for t in src.tags if not t.startswith(PRIVATE_TO)],
         actor=actor,
         created_at=stamp,
         updated_at=stamp,
@@ -141,7 +144,7 @@ def copied_memory_row(
     )
 
 
-async def _search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | None:
+async def search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | None:
     """The search document of the copy `row`, whose value is `value`, embedded now from the
     texts memory.set embeds (`embedding_texts`) under this deployment's embedder; None for
     a copy no search leg serves, a 'high' one or a type with no vector (`is_embedded`). A
@@ -171,7 +174,7 @@ async def _search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | 
 
 
 async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
-    """Store a copy a person asked for with its search document (`_search_document`), so a
+    """Store a copy a person asked for with its search document (`search_document`), so a
     search finds it as soon as the call answers, as one memory.set wrote; a copy that has
     none is stored alone. A pinned row that holds its key refuses it (`pin_guard`), one of
     the copy's own identity too: the copy would replace that row unpinned. Whether it
@@ -180,7 +183,7 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
     import server.memory.store as memory_repo
 
     await pin_guard.refuse_beside_pin(row, ch=ch)
-    document = await _search_document(row, value)
+    document = await search_document(row, value)
     if document is None:
         try:
             await memory_repo.insert_memory_versions([row], ch=ch)
@@ -404,7 +407,7 @@ async def handle_memory_cross_promote(
             "to_memory_id": target_memory_id,
             "memory_key": target_key,
             "memory_type": src.memory_type,
-            "rationale": _audit.digest(input.rationale) if input.rationale else "",
+            "rationale": {"chars": len(input.rationale)} if input.rationale else "",
         },
         request_id=target_memory_id,
     )
@@ -528,7 +531,7 @@ async def handle_memory_copy_to(
             "to_memory_id": target_memory_id,
             "memory_key": target_key,
             "memory_type": src.memory_type,
-            "rationale": _audit.digest(input.rationale) if input.rationale else "",
+            "rationale": {"chars": len(input.rationale)} if input.rationale else "",
         },
         request_id=target_memory_id,
     )

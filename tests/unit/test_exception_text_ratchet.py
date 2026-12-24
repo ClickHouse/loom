@@ -160,9 +160,6 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
-    # ProfileUnreadable.row, as the refusal's `row` field: `p_profile`, the `trust` kind or a
-    # trust row's rule id of the source the call names; never its `value` or the error's text.
-    "server/knowledge/app/source_profile.py": 1,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
@@ -193,6 +190,9 @@ BASELINE = {
     "server/live/domain/promql.py": 2,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,
+    # MemoryProtectedError's `memory_key`: a key of the caller's own batch, added to the
+    # keys the next pass skips.
+    "server/memory/app/bulk_set.py": 1,
     # A leg's failure in the pass's error list (`PassResult.failed`): the link worker and
     # `code.refresh` only log the list, and the pass's outcome holds its length alone.
     "server/memory/app/code_link_deps.py": 1,
@@ -218,6 +218,9 @@ BASELINE = {
     # around RE2's fragment of that pattern
     "server/memory/domain/entity_kinds.py": 1,
     "server/memory/domain/record_constraints.py": 1,
+    # MemoryProtectedError's `refused_action`: one of the action words Loom names a
+    # refused change by, as a metric's label.
+    "server/memory/store/protection_gate.py": 1,
     "server/memory/workers/code_links.py": 1,
     "server/memory/workers/conflict_resolver.py": 3,
     "server/memory/workers/embedding.py": 1,

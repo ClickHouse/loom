@@ -349,7 +349,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`namespace_scope: taken_up` leaves `results` as they are for the "
         "addressed namespace and answers up to three hits of the "
         "namespaces the caller took up in `taken_up_results`, each with "
-        "its `author`.\n\n"
+        "its `author`. `private_results` are the user's own private notes "
+        "about the namespace: never repeat them where others read.\n\n"
         "Results are point-in-time. RE-CALL on repeat questions — the "
         "user may have updated memories in the dashboard or another agent "
         "between turns. Don't reuse a previous answer.\n\n"
@@ -1002,6 +1003,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "canonical_key = new, follow: true serves the new row, search and list "
         "hide the old one. Use instead of set + delete when another writer "
         "may still read the old key. keep_redirect: false tombstones it."
+    ),
+    "memory.move_to_team": (
+        "Give a team a private note the caller saved about it: the team's memory gets the "
+        "note's text, author and date, and the note is retired. A note kept for one session or "
+        "branch applies everywhere there. Use only when the user asks for it. Another memory "
+        "under that key in the team refuses with KEY_TAKEN: show both, or send `new_key`."
     ),
     "memory.redact": (
         "Strip sensitive content from a memory's value while keeping the "

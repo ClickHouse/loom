@@ -477,7 +477,97 @@ describe("SourceProfileSection", () => {
         .map((li) => li.textContent),
     ).toEqual(["error_code:62", "error_code:7"]);
     expect(screen.getByText("+5 more")).toBeInTheDocument();
-    expect(screen.getByText("More items, links or keys than listed.")).toBeInTheDocument();
+    expect(screen.getByText("More items, links, facets or keys than listed.")).toBeInTheDocument();
+  });
+
+  // Fails when the dry run does not say how many stored items the apply's backfill would
+  // re-derive, or says it for a change that re-derives none.
+  it("says how many items the apply would re-derive", async () => {
+    server(
+      STORED,
+      { name: "tickets", preview: { ...PREVIEW, backfill: { items: 30, classes: ["links"] } } },
+      { name: "tickets", preview: { ...PREVIEW, backfill: { items: 0, classes: [] } } },
+    );
+    await open();
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    expect(await screen.findByText("30 items will be re-derived")).toBeInTheDocument();
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(screen.queryByText(/will be re-derived$/)).not.toBeInTheDocument());
+    expect(await screen.findByText("Previewed 200 items")).toBeInTheDocument();
+  });
+
+  it("offers one whole rule per facet rule kind and sends only the facets", async () => {
+    const FACETING: SourceProfile = { ...EXTRACTING, facets: [] };
+    const calls = server(FACETING, { name: "tickets", preview: PREVIEW });
+    await open(FACETING);
+    const list = screen.getByRole("region", { name: "Facets" });
+    const kinds = ["field", "label_map", "path_map", "template", "title_tag", "section", "derived", "capture"];
+    for (const kind of kinds) {
+      await userEvent.click(within(list).getByRole("button", { name: "Add rule to Facets" }));
+      const menu = await screen.findByRole("menu", { name: "Add rule to Facets" });
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((i) => i.textContent),
+      ).toEqual(kinds);
+      await userEvent.click(within(menu).getByRole("menuitem", { name: kind }));
+      const field = await screen.findByRole("textbox", { name: "Rule JSON" });
+      expect(JSON.parse((field as HTMLTextAreaElement).value).rule.kind).toBe(kind);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    }
+    await userEvent.click(within(list).getByRole("button", { name: "Add rule to Facets" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "label_map" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const [row] = within(list).getAllByRole("listitem");
+    expect(row).toHaveTextContent("component (keyword) from label_map");
+    expect(apply()).toBeDisabled();
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({
+      facets: [
+        {
+          id: "component",
+          field: "component",
+          type: "keyword",
+          rule: { kind: "label_map", path: "labels", entries: [{ match: ["comp-a"], prefix: true, value: "A" }] },
+        },
+      ],
+    });
+    expect(apply()).toBeEnabled();
+  });
+
+  it("lists each item's facet values and its facet drops apart from the link drops", async () => {
+    const faceted: ProfilePreview = {
+      ...PREVIEW,
+      items: [
+        {
+          ...PREVIEW.items[0],
+          dropped: { contact: 1, "facet:team:enum_unknown": 2 },
+          facets: [
+            { field: "component", value: "A", type: "keyword", rule_id: "component", change: "added" },
+            { field: "component", value: "B", type: "keyword", rule_id: "component", change: "removed" },
+            { field: "version", value: "26.10", type: "version", rule_id: "version", change: "unchanged" },
+          ],
+        },
+      ],
+    };
+    server(EXTRACTING, { name: "tickets", preview: faceted });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    const facets = await screen.findByRole("list", { name: "Facets of tracker://acme/ENG-1" });
+    expect(
+      within(facets)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "+ facet component=A  (component)",
+      "- facet component=B  (component)",
+      "  facet version=26.10  (version)",
+      "dropped team: enum unknown 2",
+    ]);
+    expect(screen.getByText("dropped: contact 1")).toBeInTheDocument();
   });
 
   it("shows no key list for an item without keys", async () => {

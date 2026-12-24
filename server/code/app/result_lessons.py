@@ -78,7 +78,7 @@ async def _scoped_lesson_paths(
     return sorted(paths, key=lambda path: path not in linked)[:limit]
 
 
-def _searched_namespace(input: Any) -> str:
+def searched_namespace(input: Any) -> str:
     """The code namespace the answer was read from: a one-entry `namespaces` list is
     searched in place of `namespace` (code.search's fan-out normalisation)."""
     names = list(getattr(input, "namespaces", None) or [])
@@ -128,7 +128,7 @@ async def lessons_for(
         return path_lessons.Lessons([])
 
     async def scope() -> tuple[str, list[str], str, bool]:
-        org, ns = common.resolve_code_identity(input.org, _searched_namespace(input))
+        org, ns = common.resolve_code_identity(input.org, searched_namespace(input))
         trunk = memory_links.trunk_namespace(org, ns) or ns
         nss = await code_plane_reads.lesson_namespaces(org, ns, input.lesson_namespaces)
         # another repository's code namespace would bring its links to a same-named file

@@ -44,12 +44,12 @@ S = index_state.sql(DOCUMENT_INDEX)
 # Postgres statements, `write_purge` and `write_purge_due`, have names of their own: core's
 # state module sends the document index's purge requests to them under its authority.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
-    # the op that sets a namespace's document method; core's state module sends the
-    # document index's to Postgres under its authority
+    # the switch of a scope's method, which the op that sets it calls; core's state
+    # module sends the document index's to Postgres under its authority
     vi.METHOD: {
         "write_method": {
+            "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
-            "server/knowledge/app/vector_search_option.py",
         }
     },
     vi.RESET: {
@@ -57,23 +57,25 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         "write_reset": {"server/core/vectors/index/state.py"},
         "write_reset_every_index": {"server/core/vectors/index/state.py"},
         "write_restore_reset": {"server/core/vectors/index/state.py"},
-        # an erasure's step, a write, a move or a restore that raced an erasure, and
-        # the op that sets the method, before its `hnsw` row
+        # an erasure's step, a write, a move or a restore that raced an erasure, and the
+        # switch of a method to a graph, which writes it before the queued build row
         "request_reset": {
+            "server/core/vectors/index/methods.py",
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
-            "server/knowledge/app/vector_search_option.py",
         },
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
         # `loom reconcile` after a restore
         "request_restore_reset": {"server/knowledge/app/restore_reconcile.py"},
     },
-    # the index build, which alone says what an index is; core's state module sends the
+    # the index build, which alone says what an index is, and the switch of a method,
+    # which queues its build before the method row; core's state module sends the
     # document index's to Postgres under its authority
     vi.BUILD: {
         "write_build": {
             "server/core/vectors/index/build.py",
+            "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_ivf_build.py",
         }
@@ -588,18 +590,23 @@ def test_a_postgres_reset_locks_its_rows_in_the_byte_order_of_the_key() -> None:
     """Two resets that share rows take their row locks in one order whatever the
     database's collation, so they queue instead of deadlocking; a held reset is kept
     by containment, which is never NULL (tests/integration/test_chunk_vector_state_pg.py
-    runs both). The restore reset alone is written over a pending drop."""
+    runs both). The restore reset alone is written over a pending drop, and resets the
+    `ivf` indexes too: their centroids are in ClickHouse and their `generation` rows in
+    Postgres."""
     assert 'ORDER BY ns COLLATE "C"' in pg_state.WRITE_RESET
     every = pg_state.WRITE_RESET_EVERY_INDEX
+    restore = pg_state.WRITE_RESTORE_RESET
     unless_pending = (
         " WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> "
         '\'{"drop": "pending", "reason": "erasure"}\'::jsonb'
     )
-    for sql in (every, pg_state.WRITE_RESTORE_RESET):
+    for sql in (every, restore):
         assert 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C"' in sql
     for sql in (pg_state.WRITE_RESET, every):
         assert sql.endswith(unless_pending)
-    assert every == pg_state.WRITE_RESTORE_RESET + unless_pending
+    assert "m.value IN ('hnsw') " in every
+    assert "m.value IN ('hnsw', 'ivf') " in restore
+    assert every.replace("('hnsw')", "('hnsw', 'ivf')") == restore + unless_pending
 
 
 @needs_clickhouse
@@ -808,6 +815,9 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
         {"namespace": "c", "slot": vi.BUILD, "value": vi.OFF},
         {"namespace": "d", "slot": vi.RESET, "value": "", "detail": '{"reason": "erasure"}'},
         {"namespace": "e", "slot": "terms", "value": "ready", "detail": '{"suspects": [1]}'},
+        # an `ivf` namespace's build owns the `build` row, and it holds no graph
+        {"namespace": "f", "slot": vi.METHOD, "value": vi.IVF},
+        {"namespace": "f", "slot": vi.BUILD, "value": vi.CLUSTERING},
     ]
     for r in full:
         r.update(detail=r.get("detail", "{}"), written_at="2026-03-04 05:06:07.089")
@@ -828,7 +838,7 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     assert got == await answers(full)
     assert got[2] == dict.fromkeys("abcdef", False) | {"b": True}
     # a purge request is written for a namespace with a method row
-    assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abc", True)
+    assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abcf", True)
 
 
 def test_only_the_memory_index_reads_the_build_targets() -> None:

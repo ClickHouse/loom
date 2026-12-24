@@ -35,6 +35,7 @@ from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.search_types import hit_row_key
 from server.memory.store import pg_memory
 from server.memory.store.pg_publish import ClaimExpired
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key
@@ -2788,6 +2789,7 @@ async def test_a_stale_hit_is_replaced_from_the_remainder_and_left_off_the_next_
         final_hits=page,
         page_tail=tail,
         candidates_total=9,
+        candidate_notes={hit_row_key(h) for h in (page[0], page[1], tail[0])},
         stale_dropped=0,
         actual_work={},
     )
@@ -2796,6 +2798,7 @@ async def test_a_stale_hit_is_replaced_from_the_remainder_and_left_off_the_next_
     # left off the remainder and the total. Every stale row read is counted.
     assert [h.memory_key for h in kept] == ["p1", "p3", "chunk:s:0", "t2"]
     assert ctx.stale_dropped == 3 and ctx.candidates_total == 6
+    assert ctx.candidate_notes == {hit_row_key(page[0])}
     assert [h.memory_key for h in ctx.page_tail] == ["t4", "t5"]
 
 
@@ -3705,6 +3708,7 @@ async def test_the_ledger_describes_the_page_the_authority_left(
         final_hits=[_hit("kept"), _hit("gone")],
         page_tail=[],
         candidates_total=2,
+        candidate_notes=set(),
         stale_dropped=0,
         actual_work={"candidates_total": 2, "items_by_source": {"fact": 2}},
     )
@@ -3732,6 +3736,7 @@ async def test_a_stale_row_only_in_the_tail_still_lowers_the_ledgers_total(
         final_hits=[_hit("kept")],
         page_tail=[_hit("gone")],
         candidates_total=2,
+        candidate_notes=set(),
         stale_dropped=0,
         actual_work={"candidates_total": 2},
     )

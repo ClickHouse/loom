@@ -139,6 +139,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.record.write",
             "memory.set_from_messages",
             "memory.stack",
+            # an agent asks a person for a change; a person makes it on the memory itself
+            "memory.suggest_change",
             "memory.timeline",
             # the agent asks the user and answers an offer; `loom memory user-corrections
             # undecline` reopens one, and the Health page lists and dismisses corrections
@@ -289,6 +291,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
+        ),
+        "memory.move_to_team": (
+            "the person asks their agent, which saved the note; no dashboard page shows private "
+            "notes yet"
         ),
         "memory.delete_version": (
             "the Memories page deletes the rows ticked on it with memory.apply, which "

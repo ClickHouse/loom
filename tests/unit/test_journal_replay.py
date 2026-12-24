@@ -22,7 +22,7 @@ import pytest
 
 from server.cli import journal_replay, restore_report
 from server.cli.journal_replay import JournalRun, parse_points
-from server.core import governance_journal, governance_replay, leases, pg
+from server.core import governance_journal, governance_replay, pg
 from server.core import governance_journal_store as journal_store
 from server.core.backup_groups import GROUPS, group_of
 from server.core.governance_fields import (
@@ -44,9 +44,11 @@ from server.core.governance_replay import (
 from tests.fixtures.governance import (
     AuditKeyRing,
     Clock,
+    JournalPg,
     MemoryJournalStore,
     genesis_pending,
     journal_env,
+    outbox_lacks,
     outbox_row,
 )
 from tests.unit.schema_ddl import ddl, pg_column_lines, tables
@@ -721,25 +723,6 @@ def test_with_no_journal_store_the_run_lists_the_checklist_and_misses_its_target
     assert run.exit_code(0) == 3
 
 
-def _drained(
-    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]
-) -> list[str]:  # the leases taken
-    taken: list[str] = []
-
-    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[dict[str, Any]]:
-        return rows
-
-    @asynccontextmanager
-    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
-        taken.append(name)
-        yield
-
-    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
-    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
-    monkeypatch.setattr(leases, "cluster_lease", lease)
-    return taken
-
-
 @pytest.mark.parametrize(
     ("apply", "read_only", "appended", "drain"),
     [
@@ -759,7 +742,7 @@ def test_outbox_rows_the_journal_lacks_are_appended_and_made_again(
 ) -> None:
     store = _journal(ring, [])
     lost = _revoke(T0 + timedelta(minutes=1))
-    taken = _drained(monkeypatch, [lost])
+    taken = outbox_lacks(monkeypatch, [lost])
     run = _run(store, read_only=read_only, apply=apply)
     assert asyncio.run(run.prepare("clickhouse")) == 0
     assert asyncio.run(run.drain(apply=apply, ch=None)) == 0
@@ -767,7 +750,7 @@ def test_outbox_rows_the_journal_lacks_are_appended_and_made_again(
     assert head is not None and head.seq == 1 + appended
     assert len(taken) == appended
     assert (run.report.drained, run.report.drain) == ({"service_accounts": 1}, drain)
-    assert f"outbox rows the journal lacked, {drain}: service_accounts 1" in (
+    assert f"outbox records the journal lacked, {drain}: service_accounts 1" in (
         restore_report.render_text(run.report)
     )
     assert [(r.record_id, r.seq, r.source) for r in run.records] == [
@@ -780,7 +763,7 @@ def test_a_journal_with_no_genesis_takes_no_outbox_row(
 ) -> None:
     """The drainer appends the genesis first: until it has, the rows are made again from
     the outbox alone, and the report says they were not appended."""
-    _drained(monkeypatch, [_revoke(T0 + timedelta(minutes=1))])
+    outbox_lacks(monkeypatch, [_revoke(T0 + timedelta(minutes=1))])
     run = _run(MemoryJournalStore())
     assert asyncio.run(run.prepare("clickhouse")) == 0
     assert asyncio.run(run.drain(apply=True, ch=None)) == 0
@@ -797,7 +780,7 @@ def test_an_outbox_whose_store_was_not_restored_is_drained_too(
     Postgres run that follows reads them from the journal."""
     store = _journal(ring, [])
     lost = _revoke(T0 + timedelta(minutes=1))
-    _drained(monkeypatch, [lost])
+    outbox_lacks(monkeypatch, [lost])
     monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
     heads = _Heads(monkeypatch, _sa_head())
     run = _run(store)
@@ -822,7 +805,7 @@ def test_an_evidence_record_is_appended_and_never_made_again(
     """An audit checkpoint or an applied reconcile changes nothing: in the journal or in
     the outbox, it is verified and appended, and neither refused nor replayed."""
     store = _journal(ring, [outbox_row(T0 + timedelta(minutes=1), kind="audit.checkpoint")])
-    _drained(monkeypatch, [outbox_row(T0 + timedelta(minutes=2), kind="restore.reconciled")])
+    outbox_lacks(monkeypatch, [outbox_row(T0 + timedelta(minutes=2), kind="restore.reconciled")])
     heads = _Heads(monkeypatch, _sa_head())
     run = _run(store)
     assert asyncio.run(run.prepare("clickhouse")) == 0
@@ -835,11 +818,45 @@ def test_an_evidence_record_is_appended_and_never_made_again(
     assert run.report.recovery_target_met
 
 
+def test_a_record_the_outbox_holds_a_row_of_for_each_attempt_is_taken_once(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each outbox row is taken as a record of its own: the ClickHouse outbox
+    keeps a row for each write of a record id every attempt shares (a removal recorded
+    again, a checkpoint handed again), and the run counted, appended and made again the
+    record once per row. Each record is taken once, from its first row."""
+    revoked = _revoke(T0 + timedelta(minutes=1))
+    body = {"window_start": 1, "note": ""}
+    checkpoint = outbox_row(T0 + timedelta(minutes=2), body=body, kind="audit.checkpoint")
+    again = [
+        {**row, "committed_at": T0 + timedelta(minutes=3 + n)}
+        for n, row in enumerate((revoked, checkpoint))
+    ]
+    store = _journal(ring, [])
+    outbox_lacks(monkeypatch, [revoked, checkpoint, *again])
+    heads = _Heads(monkeypatch, _sa_head())
+    run = _run(store)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    assert asyncio.run(run.drain(apply=True, ch=None)) == 0
+    assert run.report.drained == {"audit.checkpoint": 1, "service_accounts": 1}
+    assert run.report.evidence == {"audit.checkpoint": 1}
+    head = asyncio.run(store.head())
+    assert head is not None and head.seq == 3  # the genesis, then each record once
+    assert [(r.record_id, r.committed_at) for r in run.records] == [
+        (revoked["record_id"], revoked["committed_at"])
+    ]
+    assert asyncio.run(run.replay("clickhouse", apply=True, ch=None)) == 0
+    assert [(r.record_id, r.status) for r in run.report.restrictive] == [
+        (revoked["record_id"], "applied")
+    ]
+    assert len(heads.written) == 1
+
+
 def test_a_restored_outbox_row_of_a_kind_this_build_does_not_know_refuses(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = _journal(ring, [])
-    _drained(monkeypatch, [outbox_row(T0, kind="ledger.entry")])
+    outbox_lacks(monkeypatch, [outbox_row(T0, kind="ledger.entry")])
     run = _run(store)
     assert asyncio.run(run.prepare("clickhouse")) == 0
     assert asyncio.run(run.drain(apply=True, ch=None)) == 2
@@ -917,7 +934,7 @@ def test_an_appended_range_that_fails_verification_says_the_rows_were_appended(
     """The drain appends before it verifies what it appended: a failure there replays no
     record, and says the rows are in the journal."""
     store = _journal(ring, [])
-    _drained(monkeypatch, [_revoke(T0 + timedelta(minutes=1))])
+    outbox_lacks(monkeypatch, [_revoke(T0 + timedelta(minutes=1))])
     run = _run(store)
     assert asyncio.run(run.prepare("clickhouse")) == 0
 
@@ -936,7 +953,7 @@ def test_a_journal_store_that_fails_while_draining_stops_the_run(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     store = _journal(ring, [])
-    _drained(monkeypatch, [_revoke(T0 + timedelta(minutes=1))])
+    outbox_lacks(monkeypatch, [_revoke(T0 + timedelta(minutes=1))])
     run = _run(store)
     assert asyncio.run(run.prepare("clickhouse")) == 0
     store.down = True
@@ -955,7 +972,7 @@ def test_a_journal_store_that_fails_between_append_batches_says_rows_may_be_appe
 
     store = _journal(ring, [])
     first, second = (_revoke(T0 + timedelta(minutes=m)) for m in (1, 2))
-    _drained(monkeypatch, [first, second])
+    outbox_lacks(monkeypatch, [first, second])
     monkeypatch.setattr(drainer, "APPEND_BATCH", 1)
     append = store.append
 
@@ -972,7 +989,7 @@ def test_a_journal_store_that_fails_between_append_batches_says_rows_may_be_appe
         capsys.readouterr().err
     )
     assert run.records == [] and run.report.drain == "append interrupted"
-    assert "outbox rows the journal lacked, append interrupted: service_accounts 2" in (
+    assert "outbox records the journal lacked, append interrupted: service_accounts 2" in (
         restore_report.render_text(run.report)
     )
     assert run.report.recovery_target_reasons == [
@@ -1187,7 +1204,7 @@ def test_a_receipt_the_drain_takes_from_the_outbox_is_the_erasures_too(
     census = _Census(monkeypatch)
     store = _journal(ring, [_erasure("user_id", "ada")])
     checkpoint = outbox_row(AT, body={"window_start": 1, "note": ""}, kind="audit.checkpoint")
-    _drained(monkeypatch, [_receipt("e-1", AT + timedelta(minutes=1)), checkpoint])
+    outbox_lacks(monkeypatch, [_receipt("e-1", AT + timedelta(minutes=1)), checkpoint])
     run = _run(store)
     assert asyncio.run(run.prepare("clickhouse")) == 0
     assert asyncio.run(run.drain(apply=True, ch=None)) == 0
@@ -1614,6 +1631,49 @@ def test_a_hold_the_run_makes_again_holds_nothing_back(
     assert _replayed(run) == [("legal_holds", "held"), ("erasure.request", "applied")]
     assert census.replayed == [("e-after", "clickhouse")]
     assert run.unplaced == [] and run.hold_back([{"id": "l-1", "org": "acme"}])
+
+
+@pytest.mark.parametrize("kind", ["bucket", "postgres"])
+def test_a_receipt_the_batch_holds_twice_keeps_its_first_body(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Fails when a store's append keeps the last row of a record id its batch holds twice:
+    a drainer page holding two runs' receipts of one erasure, one id with two completion
+    times, appended the second run's, where the outbox, the reconcile and the saga keep the
+    first. The journal holds the first body, and the replay reads it: the erasure completed
+    before the hold the restore lacks, so the hold does not hold it back."""
+    from server.core.governance_journal_store import PostgresStore
+
+    census = _Census(monkeypatch)
+    _Heads(monkeypatch)
+    at = T0 + timedelta(minutes=2)
+    requested = at - timedelta(minutes=1)
+    first = _receipt("e-1", at - timedelta(seconds=30), requested=requested)
+    second = _receipt("e-1", at + timedelta(seconds=30), requested=requested)
+    st: journal_store.JournalStore
+    if kind == "postgres":
+        JournalPg().install(monkeypatch)
+        st = PostgresStore()
+    else:
+        st = MemoryJournalStore()
+    asyncio.run(st.append([genesis_pending(ring, store=kind, coverage_start=COVERED)]))
+    rows = [_erase(requested, "e-1"), first, _hold(at), second]
+    asyncio.run(st.append([journal_store.Pending.from_row(r) for r in rows]))
+
+    async def receipts() -> list[dict[str, Any]]:
+        return [
+            await journal_store.open_body(st, r)
+            async for r in st.read()
+            if r.kind == "erasure.receipt"
+        ]
+
+    (held,) = asyncio.run(receipts())
+    assert held["body"] == json.loads(first["body"])
+    run = _run(st)
+    assert _replayed(run) == [("legal_holds", "re-issue"), ("erasure.request", "applied")]
+    (entry,) = census.entries
+    assert entry["completed_at"] == at - timedelta(seconds=30)
+    assert journal_replay.held_back(run.unplaced, "acme", entry["completed_at"]) == ""
 
 
 # -- Postgres heads ------------------------------------------------------------------------

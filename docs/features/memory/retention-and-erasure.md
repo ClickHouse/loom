@@ -109,6 +109,15 @@ their reason and quote blanked, and deletes every stored version of a suggestion
 it that still holds either, unless the live row still holds the same text. A redaction
 whose scrub fails is not done, and answers an error.
 
+A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
+(`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
+session, and once decided who decided, with no TTL: what a person rejected is not filed
+again. An erasure deletes it (`change_requests.delete`): a `namespace` erasure the
+namespace's rows; a `session` erasure the rows on the session's memories and those the
+session asked for; a `user_id` erasure the rows on the user's memories and those the user
+asked for under any of their spellings, and it writes `<erased>` for the user where they
+decided a request on another's memory. `memory.redact` deletes every request on the memory.
+
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
 chats in that person's browser for 30 days from last use. An answer saved there is what
@@ -774,10 +783,17 @@ flowchart TD
   version that named an original may have been replaced and merged away) and through their
   documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
   Beside a legal hold a user erasure keeps only the originals a stored version of a held
-  document names, with the user's upload records of them. The release erases them with
-  the document where the held document holds a row of the user's; a record of bytes only
-  another writer's held document names stays until the original is swept or the erasure
-  is requested again. Under the Postgres authority the upload records are rows of
+  document names, with the user's upload records of them, and waits at each held
+  document that names an original the user has an upload record of, whoever wrote it.
+  The release deletes the user's upload record of each original a released document
+  names, unless a document still held or another document the user wrote names it, and
+  the bytes where no live document, unexpired upload or open job of another writer names
+  them. A record the release keeps, since a document that came under a hold after the
+  erasure names its original or no stored version of the released documents names it,
+  stays until the originals sweep deletes the original with its upload records or the
+  user's erasure is requested again, which waits at a document still held and deletes
+  the record with none. Under the Postgres authority the upload records are
+  rows of
   `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`,
   beside a hold with the bytes and catalog row of each original that step finds erasable.
   Originals kept in an S3-compatible bucket (`LOOM_DOCUMENT_OBJECT_STORE=s3`) go before
@@ -1291,6 +1307,9 @@ count reopens (`documents.tombstone` for the documents that still name the user)
 the name rewrite, under the ClickHouse authority the removal from a
 `loom authority migrate` pre-copy unless an earlier attempt ran it, the record of held
 documents, and the census.
+Under the Postgres authority it also runs each Postgres step the erasure's Postgres
+ledger row does not record, and `idempotency.delete` and
+`namespaces.forget_optout_adder`, which mark nothing.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
@@ -1943,12 +1962,19 @@ reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds th
 | `unused`     | It was served on 10 or more of the last 90 days to agents that report what they use, and no run ever reported it as used or as evidence. |
 | `not_served` | It was written more than 90 days ago and no agent was served it for 90 days.                                                             |
 
-Only active and conflicted memories are listed. A memory that is pinned, locked, verified
-for its current text, of sensitivity `high`, or of type `episodic` or `profile` is never
-listed, nor is a definition of the whole namespace, and one with file rules only under
-`misleading`. A dashboard read does not count as served. A token narrowed to one user
-lists and counts that user's memories alone, those among the first 1,000 memories of the
-namespace's group: in a larger group some of that user's memories are not listed.
+Only active and conflicted memories are listed. A memory that is pinned, locked,
+verified for its current text, of sensitivity `high`, or of type `episodic` or `profile`
+is never listed, nor is a definition of the whole namespace, and one with file rules
+only under `misleading`. For `not_served`, a memory was served when any `memory` [read
+receipt](../../architecture/read-receipts.md#kinds) names its key: a search, recall or
+read of it, a lesson beside a code answer, a decision a pull request block, a code read
+or a run lists, a version, event or row its history, timeline, related or inspection
+read lists, and a close row a write's conflict check showed. Each put the memory in
+front of an agent, so it was read. `unused` counts only the days a recall served it to a
+run that reports what it used. A dashboard read does not count as served. A token
+narrowed to one user lists and counts that user's memories alone, those among the first
+1,000 memories of the namespace's group: in a larger group some of that user's memories
+are not listed.
 
 Several agents, users or sessions can hold a memory under the same key. A run reports the
 key, so a use of one of these memories keeps all of them out of `unused`, while a day the

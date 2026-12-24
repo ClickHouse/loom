@@ -157,7 +157,19 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
    batched call where the embedder supports it. A write that replaces a live,
    searchable value adds that value's text to the same call
-   (`restates.set_retired_text`), for the restate probe in step 13.
+   (`restates.set_retired_text`), for the restate probe in step 13. The excerpt and the
+   text embedded are cut from the canonical JSON with each `\uXXXX` escape of a
+   non-ASCII character read back to the character (`build_excerpt`,
+   `server/memory/domain/excerpt.py`), so the vector, the excerpt columns' text indexes
+   and the term views see a Chinese, Thai or Cyrillic word as written. The stored value
+   and every hash a write, a precondition or an attestation compares keep the escaped
+   JSON. Every path that builds a search document from a stored value (the embedding
+   worker's fill, `memory.reindex`, a rollback, a promote, a Postgres lane) builds it
+   with the same function, and the profile leg's section text
+   (`profile_search.profile_embed_text`) reads its value back the same way, and so does
+   every path that prints an excerpt (`served_label.text`). `memory.reindex` also
+   re-embeds the memories and shared copies whose search document holds such an escape
+   (`excerpt.ESCAPED_TEXT_RE2`).
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
@@ -2081,9 +2093,26 @@ were last written at, `''` on a link they are not computed for.
   function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
   use, under all the signatures it had, is not recorded on the memories of its callers; a
   definition that uses several overloads of it counts once for each.
-- **Which definition.** An edge names its callee by symbol id, which holds the name and the
-  signature. Two C or C++ files may each define a static function of one name and
-  signature, under one id: code calls the one in its own file.
+- **Which definition.** An edge names its callee by symbol id, which holds the name and
+  the signature. Two C or C++ files may each define a function of one name and signature
+  (a static function, one in an anonymous namespace, `main`) under one id, whose row in
+  the index names one of the files. Code calls the one in its own file. A link to either
+  takes the ids of its definition and what is declared inside it from the text of its own
+  file. The pass computes links in batches of up to 100 and the rest of the links on its
+  last path. For each id the index has at the places of a batch's links, it reads up to
+  200 call sites, those in the batch's linked files first, so the linked files that share
+  the id share those 200. An id that only a link's own text gives, because no link of the
+  batch is on the definition its row names or one that holds it, is read for the links of
+  that file alone, with 200 sites of its own. Go qualifies a name by its package, not its
+  file: two files of a package with no `//go:build` line that define one function with one
+  signature (`open_linux.go` and `open_windows.go`) share an id, as do two `init`
+  functions on the same line of two files (`init@L<n>`). A link to the definition in the
+  file the row does not name, computed whole, records none of the changes of its callees
+  before the head it is computed at: the index has no id at its place, and the pass reads
+  a link's own text for C and C++ only. The exception is a batch that holds a link on the
+  definition the row names or one that holds it, whose read of the id's call sites takes
+  in both files. Later ranges mark the link, since they match a caller by the path and
+  name its edge holds.
 - **A range.** The pass compares the two ends of each file changed since the head in
   `memory_deps_checked`, finds the callers of what differs through the edges, and compares
   each callee with its text at the commit the link was written against
@@ -2115,9 +2144,10 @@ were last written at, `''` on a link they are not computed for.
   names them in the order of the members. None is shown while one of those links is stale.
   `dependencies_changed_more` adds up the links' `deps_more`, which hold no names, so a
   callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`,
-  `memory.list`, search and recall do not show it: a changed callee often leaves the memory
-  true, and `bench/dependency_marks.py` measures how often on a repository's history. It
-  moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
+  `memory.list`, `memory.for_file`, search and recall do not show it: a changed callee
+  mostly leaves the memory true. Of 50 marks drawn from two repositories' history,
+  [3 were worth a second look](../benchmarks/results.md#changed-dependencies-of-linked-notes).
+  It moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
   it takes the room they leave.
 - **Bounds.** The step reads file versions out of the 256 a pass may read of one
   repository to date changes, after the links' own. A pass that may read no more, or found
@@ -3569,6 +3599,11 @@ person. Tags match as stored, case-sensitively.
   none, and one a person stands behind keeps its own when an agent restates it
   (`protection_gate.holds`). Another text still replaces or disputes a row whatever
   repository either names.
+- **Private notes.** The tag `private-to:<team>` of a
+  [private note](security.md#private-notes) is the last part of its scope key, whatever its
+  line: the note is no peer, duplicate or conflict of a plain memory of the person's
+  namespace, nor of a note about another team. It scopes nothing else, so an
+  `apply_everywhere` keeps it.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a
@@ -3616,6 +3651,41 @@ capture: it notes `user_corrections_record_failed`.
 - **The fleet.** No corrections call is made and no row is written until every live
   replica runs the table's migration (`instances.every_live_replica_at`): an older
   replica's erasure has no step for it ([rolling upgrades](rolling-upgrades.md#the-rules)).
+
+## Change requests
+
+What an agent [asks a person to change](../features/memory/conflicts-and-refusal.md#asking-for-a-change)
+on a pinned or protected memory is held in `loom.memory_change_requests`, apart from the
+memory: no read of the memory serves it, and only `memory.change_request_decide`, on a
+person's own call, writes the memory from it.
+
+- **The offer.** The commit's refusal asks `change_requests.explain` for its `next`
+  (`protection_gate.use_next`, set in `server/wiring.py`, since the store imports no
+  handler), and the pin guard asks `change_requests.offer`. A failed read of the requests
+  leaves the refusal as it is. The refused change carries the users of the memory and of
+  the write, and whether either is labelled `high`, so a restore or a copy refused beside a
+  pin never hands back a text its user deleted or one whose reads are audited.
+- **What is stored.** Every row goes through `refusals.publication`, as a
+  [user correction](#user-corrections) does: a text that was deleted is refused, and no row
+  lands after an erasure of the memory's user, the asker, either session or the namespace.
+  A text for a `high` memory, or one that reads as a secret, is refused before that.
+- **One row a session.** The key is the memory, the change (`fingerprint`: a hash of the
+  action and the text with its spacing normalized) and the asker (`requester`: a hash of the
+  actor and the session, run or request). Two agents that ask at once insert two rows, so no
+  count is read and written back. The decision is a row of the same change with no
+  requester.
+- **Open or settled.** A change is open when its last ask is later than its decision, and a
+  rejected one never is. A read compares each open change with the memory's head and leaves
+  out one the memory already shows (`is_settled`), then closes it after the response with a
+  row dated as the last ask: two readers write the same row, a person's decision stands over
+  it, and a later ask opens the change again. The close reads the head again with
+  sequential consistency, since the replica that served the list may hold the ask and not
+  yet the version it was refused on.
+- **The accept** writes through the revision of the row it read, inside the person's own
+  call, so the pin guard, a lock and the refusal list judge it as that person's edit. The
+  decision row follows it: when that insert fails, the memory's own text settles the change.
+- **The fleet.** No row is written until every live replica runs the table's migration
+  ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 ## Link suggestions
 
@@ -3726,7 +3796,8 @@ pass's own share.
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash, source class and verdict. The row hash and the checkpoint chain are described in
+hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
+row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
 
 A successful ClickHouse `memory.set` insert requires an acknowledged receipt. Receipt storage

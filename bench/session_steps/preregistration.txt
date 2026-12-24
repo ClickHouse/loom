@@ -1,0 +1,63 @@
+Five-turn session benchmark: what is fixed before any paid session runs
+
+Hypothesis
+In a session that works on two bugs of one repository in turn, with a team's notes in memory, Loom's
+plugin with recall on a change of topic, recall after a failed command and the working tree sent
+(arm `program`) spends fewer model dollars for each resolved session than a released plugin with its
+defaults (arm `today`).
+Two more comparisons say why. Against `none`, the agent without Loom: whether the plugin pays for
+itself at all. Against `irrelevant`, the same plugin whose recalled text is replaced by prose of the
+same length: whether what the notes say does the work, and not that some text is there.
+
+Sessions
+- The chains of `tasks.json` whose `fail_to_pass` is filled. `run.py qualify` fills it from the
+  hidden tests of the two fixes, before any agent runs; no chain leaves the list because of what a
+  session did.
+- Arms: `none`, `today`, `program`, `irrelevant`, as `run.py` sets them up. The version of the plugin
+  of `today` is chosen before the first session and is one version for the whole run.
+- 3 repetitions of each arm on each chain.
+- Order: chain by chain, repetition by repetition, one session at a time. The arms of a chain's three
+  repetitions run as `none today program irrelevant`, `today irrelevant none program` and
+  `none irrelevant program today`. From chain to chain each arm comes directly after each other arm
+  once, so no arm always starts on the prompt cache that the same other arm left.
+- Model, container and time limit: those of `bench/issue_fix_long/run.py`.
+- A namespace holds the chain's 8 notes, belongs to one session and is erased after it.
+
+Measure
+- Primary: dollars for each resolved session, `program` against `today`: the dollars of the arm's
+  sessions over the number of them that are resolved. Dollars are the client's own last running
+  total. A session is resolved when its patch passes every test in the chain's `fail_to_pass`, so
+  both bugs are fixed.
+- Beside it, with no verdict: the same ratio against `none` and against `irrelevant`, seconds for
+  each resolved session, and each arm's resolved share.
+- Apart from the comparison, because an arm causes it: each arm's share of sessions with a recall,
+  the seeded notes shown, and whether the fix for the planned failure came before the next edit.
+
+Comparison
+- Pairs: the repetitions of a chain that both arms have valid and graded.
+- Clusters: chains. The 95% bounds come from 10,000 resamples of whole chains
+  (`bench/bootstrap.py`, `bootstrap_statistic`). A resample in which an arm resolved nothing has no
+  ratio. When more than 1% of the resamples have none, the bounds are not measured.
+- `program` costs less when the upper bound of its difference is below 0, more when the lower bound
+  is above 0, and otherwise, also without bounds, the run is unresolved.
+- A verdict needs 40 chains. A run on fewer is a pilot: it reports its estimates and bounds, gives no
+  verdict and changes no default.
+
+Which sessions count
+- Invalid, counted and not compared: a session that was not set up as its arm says, one in which the
+  client gave more results than prompts or ended inside a turn, one in which a turn ended in an error
+  (the key was refused, the model provider failed), one that the runner stopped, and one in which
+  --max-usd ran out. Its dollars count against --max-usd.
+- A session that ended inside a turn counts against --max-usd as at least the mean of its arm's
+  sessions that ended all five turns, or 3 dollars before the first: its last turn has no bill.
+- Set aside, counted and not compared: a session of `irrelevant` in which the agent read a seeded
+  note itself, by one of Loom's tools.
+- A session with no recall stays in: that an arm recalled nothing is its result.
+- A session over the time limit is killed and stays in, graded as it is. The turn that was cut has no
+  bill, so its dollars are too low: the report counts these sessions for each arm (`out_of_time`).
+- No session is run a second time, whatever ended it.
+
+Stop rule
+- The run ends when every chain has its 3 repetitions in every arm, or at the first session that
+  --max-usd refuses, whichever comes first. --max-usd is set before the first session and not raised.
+- `run.py report` is not run before the end, and no chain or repetition is added after it.

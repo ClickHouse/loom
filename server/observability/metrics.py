@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping
 from itertools import product
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 from server.core.diagnostics import public_only
 from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
@@ -102,6 +102,8 @@ _document_purge: Any = None
 _rolling_documents: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
+_ontology_notes: Any = None
+_ontology_fold: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -266,6 +268,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_document_instruments(meter)
         _init_ontology_instruments(meter)
+        _init_ontology_write_instruments(meter)
         _init_lineage_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -816,6 +819,23 @@ def _init_ontology_instruments(meter: Any) -> None:
     )
 
 
+def _init_ontology_write_instruments(meter: Any) -> None:
+    """The instruments of what memory writes met in the namespace's vocabulary."""
+    global _ontology_notes, _ontology_fold
+    _ontology_notes = meter.create_counter(
+        name="loom.ontology.notes",
+        description="Ontology notes memory writes answered, by reason: alias, unregistered, "
+        "pending, retired, type_unregistered, type_pending, type_ambiguous, endpoint_type",
+        unit="1",
+    )
+    _ontology_fold = meter.create_counter(
+        name="loom.ontology.fold",
+        description="Stated triples a memory write stored under their relation's name in "
+        "place of the alias they were stated with",
+        unit="1",
+    )
+
+
 def _init_lineage_instruments(meter: Any) -> None:
     """The instrument of the decision cascade."""
     global _decision_cascade
@@ -925,6 +945,15 @@ def _init_procedure_instruments(meter: Any) -> None:
     )
 
 
+# The causes of a content call served after its run's record failed to store
+# (`server.memory.app.run_reads`), the `reason` of `loom.run.reads_incomplete`.
+RunReadsIncompleteReason = Literal[
+    "store_unavailable", "label_state", "served_unknown", "answer_too_large"
+]
+RUN_READS_INCOMPLETE_REASONS: tuple[str, ...] = get_args(RunReadsIncompleteReason)
+RUN_READS_INCOMPLETE_OUTCOMES = ("marked", "unmarked")
+
+
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
@@ -988,13 +1017,23 @@ def _init_run_instruments(meter: Any) -> None:
         description="Content and run.begin calls refused: the run's record was not stored",
         unit="1",
     )
-    # Content calls served while their record could not be stored, a person's call or one
-    # that wrote: each marks its runs incomplete.
+    # Content calls served after their record failed to store, a person's read or a call
+    # that wrote, by cause (`reason`, `RUN_READS_INCOMPLETE_REASONS`) and `outcome`:
+    # `marked` once each run key is marked incomplete, `unmarked` for a call that wrote
+    # whose marker failed too, served with its runs' records short of its reads and no
+    # marker saying so. No org or namespace attribute.
     _run_reads_incomplete = meter.create_counter(
         name="loom.run.reads_incomplete",
-        description="Content calls served with their runs marked incomplete",
+        description=(
+            "Content calls served after their run's record failed to store, by cause and "
+            "whether their runs were marked incomplete"
+        ),
         unit="1",
     )
+    # A zero for every cause and outcome, so a process's first count after a start moves
+    # increase().
+    for reason, outcome in product(RUN_READS_INCOMPLETE_REASONS, RUN_READS_INCOMPLETE_OUTCOMES):
+        _run_reads_incomplete.add(0, attributes={"reason": reason, "outcome": outcome})
     # Rows of runs' records written, read rows and begin rows alike.
     _run_reads_recorded = meter.create_counter(
         name="loom.run.reads_recorded",
@@ -1074,7 +1113,7 @@ def _init_cost_instruments(meter: Any) -> None:
         description="Fail-open cost checks that went ahead with no spend read",
         unit="1",
     )
-    # A zero each, so the first increase after a start moves increase().
+    # A zero each, so a process's first count after a start moves increase().
     _budget_backoff_served.add(0)
     _budget_unverified.add(0)
     # What a client reads before its first call: one point per `tools/list` answer. The
@@ -3156,6 +3195,28 @@ def record_ontology_lease_wait(seconds: float, *, held: bool) -> None:
         pass
 
 
+def record_ontology_notes(reason: str, n: int = 1) -> None:
+    """Count `n` ontology notes a write answered with `reason`, one of
+    `ontology_notes.NoteReason`. Never raises."""
+    if _ontology_notes is None or n <= 0:
+        return
+    try:
+        _ontology_notes.add(n, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_fold(n: int) -> None:
+    """Count `n` stated triples stored under their relation's name in place of an alias.
+    Never raises."""
+    if _ontology_fold is None or n <= 0:
+        return
+    try:
+        _ontology_fold.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_decision_cascade(action: str, n: int) -> None:
     """Count `n` decisions the cascade acted on with `action`. Never raises."""
     if _decision_cascade is None or n <= 0:
@@ -3373,12 +3434,15 @@ def count_run_label_refusal(*, reason: str) -> None:
 
 
 @public_only
-def count_run_reads_incomplete() -> None:
-    """Count one content call served with its runs marked incomplete."""
+def count_run_reads_incomplete(*, reason: RunReadsIncompleteReason, marked: bool) -> None:
+    """Count one content call served after its run's record failed to store, by cause and
+    by whether its runs were marked incomplete (`outcome`: `marked`, `unmarked`)."""
     if _run_reads_incomplete is None:
         return
     try:
-        _run_reads_incomplete.add(1)
+        _run_reads_incomplete.add(
+            1, attributes={"reason": reason, "outcome": "marked" if marked else "unmarked"}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3552,7 +3616,7 @@ def _init_usage_meter_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # A zero for every reason, so the first increase after a start moves increase().
+    # A zero for every reason, so a process's first count after a start moves increase().
     for reason in usage_meter.LOST_REASONS:
         _meter_lost.add(0, attributes={"reason": reason})
     for reason in usage_meter.UNATTRIBUTED_REASONS:
@@ -3762,7 +3826,7 @@ def _init_task_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # A zero, so the first increase after a start moves increase().
+    # A zero, so a process's first count after a start moves increase().
     _task_late_commits.add(0)
 
 

@@ -1096,9 +1096,10 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
     """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
     startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
     transcript, no duplicate, superseded, proposed, lapsed, undecided, refuted or set-aside
-    row, none of another repository, inside the request's read scope. The limit therefore
-    counts `active` and `conflicted` rows only. A pin the request's repository already
-    carries in an instruction file is left out after the limit (`drop_stated`)."""
+    row, none of another repository, no private note, inside the request's read scope. The
+    limit therefore counts `active` and `conflicted` rows only. A pin the request's
+    repository already carries in an instruction file is left out after the limit
+    (`drop_stated`)."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -1110,6 +1111,7 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
         ident,
         pinned_only=True,
         limit=_OTHER_NAMESPACE_PINS,
+        private_tag="",
         **shape,
     )
     listed = [SimpleNamespace(row=pin, memory_key=pin.memory_key) for pin in pins]
@@ -1588,7 +1590,11 @@ async def _pack_decisions_from_hits(
             turn += served_label.SOURCE_GONE_LABEL
         labels.append(label + turn)
         served = served_label.text(
-            excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+            excerpt,
+            stage,
+            str(getattr(h, "memory_type", "") or ""),
+            json_text=True,
+            memory_key=str(h.memory_key),
         )
         scenario = str(rec.get("scenario") or "").strip() or served
         # One date per line: the said day in the bracket replaces the record's after it.
@@ -1740,7 +1746,11 @@ def _hit_evidence(
     stage = str(getattr(h, "stage", "") or "")
     event = getattr(h, "event", None)
     served = served_label.text(
-        _line_text(h), stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+        _line_text(h),
+        stage,
+        str(getattr(h, "memory_type", "") or ""),
+        json_text=True,
+        memory_key=str(h.memory_key),
     )
     label = served_label.line_label(
         stage,

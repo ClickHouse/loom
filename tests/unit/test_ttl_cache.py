@@ -515,6 +515,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/code/domain/extract/registrations_events.py::_query": (
         "none: a grammar and a query pattern the code names"
     ),
+    "server/code/domain/index/repos.py::_credential_in_remote": "none: a setting's value",
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
     "server/core/credential_fields.py::_fields": "none: a model class",
     "server/core/credential_fields.py::carries_credential": "none: a model class",
@@ -530,6 +531,8 @@ UNTIMED_MEMOS: dict[str, str] = {
     ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
+    "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",
+    "server/help/domain/index.py::_fold_shipped": "none: a word of a page this build ships",
     "server/identity/domain/relation_map.py::stored_form": (
         "none: a relation spelling an admin's ontology register names"
     ),

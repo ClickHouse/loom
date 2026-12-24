@@ -339,6 +339,14 @@ External harnesses with loom plugged in live in their own folders:
   run's own reader printed it, and `results/issue_fix_timeline_settings.txt` the server settings
   off their defaults as the run printed them before its first session. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
 
+- **`session_steps/run.py`** — what a coding session of five turns on two bugs of one
+  repository costs for each resolved session: no plugin, a released plugin, this checkout's
+  with recall on a change of topic and after a failed command, and the same with prose about
+  gardening in place of every recalled text. `session_steps/tasks.json` lists the pairs of bugs
+  and the notes a session's memory starts with, `qualify` checks that the hidden tests decide a
+  pair, and `session_steps/preregistration.txt` fixes the comparison before a paid run. Only
+  `session` spends model money; `--fake` runs all four arms on a made-up repository with a
+  scripted model, which CI does. [How to run it](../docs/benchmarks/running.md#sessions-of-five-turns).
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
   store in the right state? Tasks in `fixtures/op_planning_tasks.jsonl`, or
@@ -468,16 +476,19 @@ Access patterns where vector-only memory falls down.
 - Grep: `code_grep_replay.py`
   (wrong-abstain replay), `code_grep_handler.py`.
 - Edges and oracles: `code_python_layouts.py`, `go_scip_gold.py`,
-  `code_dependents_replay.py`.
+  `code_dependents_replay.py`, `registration_links.py`.
 - History and impact: `owners_precision.py`, `regression_record_grade.py` (a review
   brief's regression record scored against confirmed bugs).
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
 - **`dependency_marks.py`** — replays a repository's history under a namespace's exported
-  notes, collects the marks `memory.get` would have shown for a changed function that a
-  note's code calls, and draws a seeded sample (50) for a person or an agent to label as
-  worth a second look or not; `score` counts the labels by language. No model call.
+  notes, or under paragraphs of its commit messages (`notes`), collects the marks
+  `memory.get` would have shown for a changed function that a note's code calls, and draws a
+  seeded sample (50) for a person or an agent to label as worth a second look or not;
+  `score` counts the labels by language. No model call. The labels behind the
+  [published count](../docs/benchmarks/results.md#changed-dependencies-of-linked-notes)
+  are in `fixtures/dependency_marks_labels.json`.
 - **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each
   note with `memory.set` and prints it while any code link is not `missing`. No model
   call. The dose, the score and the command are in
@@ -1031,6 +1042,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does an answer notice a fact that a later event made untrue?                   | `stale_memory.py --control` (paid; `--dry` offline)                           |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
 | Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
+| Does recall in a longer coding session pay for itself?                         | `session_steps/run.py` (paid; `--fake`: the made-up chain, no spend)          |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

@@ -32,7 +32,7 @@ from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN, GrantRoleStr
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyResume
 
 VisibilityStr = Literal["private", "public"]
@@ -151,8 +151,8 @@ class NamespaceRegisterInput(BaseModel):
     # not EmailStr — local-only dev may use non-email strings
     owner_email: str = Field(
         description=(
-            "The namespace's owner; an account with a login (an email, or an agent's claim "
-            "code) keeps its stored owner exactly, so send that value back to update settings."
+            'Your own subject, "" for none, or a person of the org (a verified email becomes '
+            "their handle); send a login account's stored owner back to update its settings."
         )
     )
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
@@ -1051,8 +1051,9 @@ class NamespaceRestoreInput(BaseModel):
     # in `~derived`); created (with the caller as admin) when absent, and reactivated when
     # soft-deleted.
     target_namespace: str
-    # A `namespace.snapshot` output, unchanged.
-    payload: NamespaceSnapshotOutput
+    # A `namespace.snapshot` output, unchanged. It holds `high` rows' values, which a
+    # snapshot reads with an audit row each, so the ledger row keeps only its length.
+    payload: Annotated[NamespaceSnapshotOutput, LEDGER_WITHHELD]
     # Rebind every memory row's `agent` to this when set; default preserves source.
     rebind_agent: str | None = None
 

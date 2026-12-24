@@ -49,6 +49,17 @@ nobody else holds a grant on it. A namespace's settings name its owner, or say i
 write registers a name with no owner answers with an `ownerless_namespace` advisory, and an org admin's list marks such
 a namespace **No owner**.
 
+`owner_email` names the owner `namespace.register` writes, whom `admin.users` lists as the namespace's admin. On a
+server that requires a token it is the caller's own subject, `""` for no owner, or a person of the org: an email
+verified for an account (an SSO account's, or one an `sso_links` row links), stored as the account's login handle so
+the person is listed once, or a handle or email that owns an active namespace of the org or holds a live grant there,
+stored as spelled there. An email counts that way because a person whose tokens carry it (a gateway's, an issuer's,
+`loom mint-token --subject`'s) has no account to verify it, and `admin.users` lists that subject already;
+[`grants.invite`](../architecture/sharing.md#invitations) counts an email only when an account verifies it. Any other
+owner answers 422 (`reason` `owner_unknown`) and writes nothing; the stored owner, sent back with a settings change, is
+kept. A row whose owner no account holds keeps it until an admin of the namespace registers it with another. On a
+server that requires no token (Loom Lite by default) the owner is written as sent.
+
 Re-registering is a partial update: an omitted field keeps its stored value, `tags` included, and a `tags` list sent
 replaces the stored one whole (`[]` clears it). The `auto-registered` marker the owner's right rests on is the row's:
 it stays whatever list is sent, and goes when the call changes the owner, so a corrected owner does not inherit the
@@ -126,7 +137,7 @@ from loom import Agent
 
 async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
     await agent.namespaces.register(
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         description="Shared memory for the build tooling agents",
         visibility="public",
         default_conflict_policy="newest_wins",
@@ -135,7 +146,7 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
     # Fields the SDK method does not take go through Agent.call:
     await agent.call(
         "namespace.register",
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         join_policy="approval",
         daily_cost_cap_usd=5.0,
     )
@@ -212,14 +223,14 @@ loom call collection.settings_set org=acme namespace=col-research \
 ```
 
 then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The list
-holds a keyed hash of each email and display name, never the address: `namespace.get` and
-`collection.list` read it back to an administrator as a masked hint (`a•••@example.com`)
-and when each person was added, and as null to anyone else. Only an administrator changes
-it too: the owner completing a first write's registration
-([registering a namespace](#registering-a-namespace)), who sets the namespace's other
-settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either field, its dry
-run included, before anything is counted. Removing a person does not
-bring their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
+holds a SHA-256 of each email and display name salted by the org, with no secret in it,
+never the address: `namespace.get` and `collection.list` read it back to an administrator
+as a masked hint (`a•••@example.com`) and when each person was added, and as null to
+anyone else. Only an administrator changes it too: the owner completing a first write's
+registration ([registering a namespace](#registering-a-namespace)), who sets the
+namespace's other settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either
+field, its dry run included, before anything is counted. Removing a person does not bring
+their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
 since the list is a person's decision about people. A change answers 503 `OVERLOADED`
 (`retry_after_s` 30) until every live replica runs the migration that adds the list.
 
@@ -401,7 +412,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 
 The copy keeps the source key unless `target_key` names another, and it is namespace-owned in the target
 (`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the row a read of the key under
-any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
+any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its length alone.
 
 Copies are not atomic across namespaces: a copy that fails
 halfway leaves the source intact and the target without the row. The learnings queue
@@ -743,7 +754,7 @@ from loom import Agent
 
 async with Agent(org="acme", namespace="platform-team", agent="setup") as agent:
     await agent.namespaces.register(
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         description="Conventions, decisions and runbooks of the platform team",
         default_conflict_policy="newest_wins",
     )
@@ -1165,7 +1176,9 @@ a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 for review ([below](#corrections-in-the-worklist)). The `link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
-([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
+([below](#link-suggestions-in-the-worklist)). The `change_request` kind is the memories
+that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
+([below](#change-requests-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, possibly stale terms,
 reports, stale
@@ -1230,9 +1243,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `upstream_changed`, `link_suggestion`, `learning`, `question` and `correction` kinds
-are the exception: their answers depend on the caller, so each one's read is shared only
-by the calls of one caller under one principal.
+The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question` and
+`correction` kinds are the exception: their answers depend on the caller, so each one's
+read is shared only by the calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1631,6 +1644,22 @@ share of the namespace's daily cost cap, the cap's last share spent by other wor
 with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
 worklist` prints it as a sentence under the kind.
 
+#### Change requests in the worklist
+
+The `change_request` kind is the pinned or protected memories that agents
+[ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change), one entry a
+memory, however many changes are asked of it. It is listed to every viewer; a person with
+the writer role decides on their own call (`settle_op: memory.change_request_decide`,
+`settle_role: writer`). `total` is the `total` of `memory.change_requests`: a memory the
+caller may not read is not counted.
+
+The memory asked about last comes first. `target_kind` is `memory`, `target_key` its key,
+`ref` its id, `agent` its agent, `state` `open` and `revision` null. `label` names the
+newest change asked for (`An agent asks to change the text`), and `waiting_since` when it
+was asked. No entry carries the text now, the text asked for or the reason: `loom call
+memory.change_requests limit:=100` lists them, with the `fingerprint` and `version_text` a
+decision takes.
+
 #### Learnings in the worklist
 
 The `learning` kind lists the
@@ -1897,6 +1926,7 @@ loom worklist --namespace <ns> --kind suite_draft          # the suites whose dr
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
+loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
 ```
@@ -2162,9 +2192,9 @@ its triples. Each graph read scans the namespace's live rows and its triple rows
 stops at 5,000,000 rows read: where one row in ten states a triple, the type sample
 (which scans the live rows twice) stops near 2,000,000 live rows and the verb count near
 3,500,000, and where every row states two, near 700,000 and 1,000,000. Past it the
-section is named in `skipped` as past a row cap. Once a namespace accepts any verb,
-extraction answers its writers with an `ontology_warnings` entry for each verb it uses
-that is not accepted. The built-in assistant's `namespace.tune` call drafts no ontology
+section is named in `skipped` as past a row cap. Once a namespace accepts any verb or
+entity type, each memory write answers a note for each verb it uses that is not accepted
+([notes on a write](team-vocabulary.md#notes-on-a-write)). The built-in assistant's `namespace.tune` call drafts no ontology
 entries and reads no code; the tune card's own read drafts them, shows each with Accept,
 Reject and a tick box for Accept selected and Reject selected, asks for entity type drafts
 when an admin presses its **Draft entity types**, and for [drafts from
@@ -2188,15 +2218,15 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   While the namespace holds no entry of a seed's name, a form triples store the seed in,
   such as `block` for `blocks`, is drafted, since an entry of another name leaves the
   relation as it is. An entry of the seed's name, which Settings → Structure stores on a
-  retire, a restore or an edit, blocks each form as any registered name does. Extraction
+  retire, a restore or an edit, blocks each form as any registered name does. A write
   compares the form triples store a fact's verb in with each accepted name and alias,
-  read as a stated verb and stemmed once, as a cardinality and a transitive mark read it,
-  and an `ontology_warnings` entry names that form: an accepted draft `manag_by`, or a
-  registered `founded_by`, draws no entry for `managed by` or `founded by`. A draft whose
-  stored form stems again covers that second stem: an accepted `found_by` covers the
-  `find_by` triples, so it draws no entry for `found by` (located), which triples store as
-  `find_by`, and still draws one for `founded by`, whose triples it counted. The draft's
-  limits say so, and the verb as stated (`founded_by`) added as an alias covers them.
+  read as a stated verb and stemmed once, as a cardinality and a transitive mark read it:
+  an accepted draft `manag_by`, or a registered `founded_by`, draws no `unregistered`
+  note for `managed by` or `founded by`. A draft whose stored form stems again covers
+  that second stem: an accepted `found_by` covers the `find_by` triples, so it draws no
+  note for `found by` (located), which triples store as `find_by`, and still draws one
+  for `founded by`, whose triples it counted. The draft's limits say so, and the verb as
+  stated (`founded_by`) added as an alias covers them.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads

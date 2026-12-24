@@ -321,9 +321,10 @@ docker exec loom-server loom mint-token --subject oz@example.com --org acme \
 loom mint-token --subject triage --org acme \
   --namespace-role priv=admin --namespace-role pub=viewer --json
 
-# Retire one token, or every token of a subject issued before an instant
+# Retire one token, or every token of a subject in an org issued before an instant
 docker exec loom-server loom revoke-token --jti <jti> --reason "leaked"
-docker exec loom-server loom revoke-token --subject my-bot --issued-before 2030-01-01T00:00:00Z
+docker exec loom-server loom revoke-token --subject lee --org acme \
+  --issued-before 2030-01-01T00:00:00Z
 ```
 
 A permanent revocation cannot be given an expiry or narrowed to restore tokens
@@ -563,7 +564,8 @@ against the audience; `--audience ''` calls it without one.
 
 `--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
 the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints
-`request-id: <id>` on standard error after the answer.
+`request-id: <id>` on standard error after the answer, and after the lines of a call
+that failed when the failure carries one: the id a report of the failure names.
 
 The answer is printed as JSON on standard output. After it, on standard error, comes
 `not applied by the server: <field>, ...` for a field the server served the call without.
@@ -969,7 +971,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source add` | Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--config`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--profile-file`, `--no-mining`, `--backfill-days`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--private-channels`, `--audience-attested`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
-| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget`, `--recheck-after-s`, `--profile-file`, `--dry-run`, `--apply`, `--json` |
+| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget`, `--recheck-after-s`, `--profile-file`, `--dry-run`, `--apply`, `--json`, `--derivation` |
 | `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--access`, `--permission-lag-bound-s`, `--preview-sha256`, `--dry-run` |
@@ -994,9 +996,9 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source worker-connect` | Print where to connect your own account, for each profile a person authorizes (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--limit`, `--after-json` |
 | `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--resource`, `--json` |
 | `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--source`, `--top-k`, `--json` |
-| `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
-| `loom knowledge vector-search status` | Print the namespace's method, the state of its index, the back-fill of its coded copy, the measured trade between the two methods and each vector class's default method… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
-| `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--apply`, `--json` |
+| `loom knowledge vector-search` | A namespace's vector search method per class and scope, over a running server. |  |
+| `loom knowledge vector-search status` | Print each vector class's default and, for every class the namespace holds, each scope's method, phase and figures (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--class`, `--json` |
+| `loom knowledge vector-search set` | Set the method of one class and scope. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--class`, `--scope`, `--apply`, `--json` |
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |
 | `loom knowledge schema-checks run` | Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<target_key>`, `--kind`, `--agent`, `--all` |
@@ -1074,7 +1076,7 @@ python scripts/codegen/docs_reference.py
 | `loom import-native-memory` | Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import. | `--client`, `--project`, `--include-personal`, `--include-off-record`, `--include-deleted`, `--undo`, `--org`, `--namespace`, `--agent`, `--server`, `--token`, `--profile`, `--apply`, `--dry-run` |
 | `loom claim-release` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it. | `--org`, `--namespace`, `--yes` |
 | `loom mint-token` | Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores). | `--subject`, `--org`, `--namespaces`, `--roles`, `--platform-admin`, `--namespace-role`, `--saves-to`, `--ttl-days`, `--save`, `--read-scope`, `--read-user-id`, `--traffic-class`, `--consumer`, `--service-account`, `--user-token`, `--json` |
-| `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse, or Postgres under the Postgres authority). | `--jti`, `--subject`, `--list`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
+| `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse, or Postgres under the Postgres authority). | `--jti`, `--subject`, `--list`, `--org`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
 | `loom sso` | Carry password accounts over to single sign-on. |  |
 | `loom sso adopt` | Let SSO sign-ins reach the password accounts whose email is at --domain: each person then signs in with the identity provider to their own account, its namespaces and data. | `--domain`, `--org`, `--skip`, `--keep-tokens`, `--apply`, `--dry-run` |
 | `loom sso link` | Let one person's SSO sign-ins reach their password account registered under another address (a personal one, a +tag). | `--email`, `--org`, `--namespace`, `--apply`, `--dry-run` |
@@ -1099,6 +1101,13 @@ python scripts/codegen/docs_reference.py
 | `loom backup prepare` | Check backup_destination, fold the lightweight-update patch parts of each group's tables and probe that none is left unfolded, then print the backup schedule. | `--group` |
 | `loom backup run` | Back up each named group, in the order given: fold and probe its patch parts, take a BACKUP incremental on its last full one (a full every 7 days, or with --full) and record its point. | `--group`, `--full`, `--json` |
 | `loom backup restore` | With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the… | `--from`, `--apply`, `--dry-run` |
+| `loom restore-drill` | Time a restore of production's native backups on a drill deployment against the recovery time of its capacity class, and record the result on production. |  |
+| `loom restore-drill run` | On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only… | `--capacity-class`, `--from`, `--report` |
+| `loom restore-drill record` | On production: record a drill report as the deployment's newest restore drill in loom.backup_points, which loom doctor and LoomRestoreDrillFailed read. | `--report` |
+| `loom upgrade` | Check an upgrade of a self-hosted ClickHouse: record a staging soak, refuse the upgrade without a recent backup and that soak, and keep the compatibility window. |  |
+| `loom upgrade soak-record` | On staging, hourly: append each replica's release and uptime to the soak record FILE (owner-only, replicas named by a hash), then print the span the release every replica runs has soaked. | `--record` |
+| `loom upgrade check` | On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak… | `--target`, `--soak-record`, `--soak-days` |
+| `loom upgrade window` | During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started)… | `--from` |
 | `loom authority` | The deployment's memory authority. |  |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom org-usage` | Each org's usage counters under Postgres. |  |

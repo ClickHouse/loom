@@ -246,8 +246,8 @@ the operations reference.
 | `knowledge.restore`              | writer | Undo a delete: the document's last version and its chunks are live again.                                                                                                                                                                                                                           |
 | `knowledge.reads`                | viewer | How often agents opened each document over the last `days` (1–30).                                                                                                                                                                                                                                  |
 | `knowledge.inspect`              | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                                                                                                                                                                                                                |
-| `knowledge.vector_search_status` | viewer | The namespace's vector search method, the state of its index and what an index costs ([document vector search method](document-vector-search.md)).                                                                                                                                                  |
-| `knowledge.vector_search_set`    | admin  | Choose `brute_force` or `hnsw` for the namespace's vector leg.                                                                                                                                                                                                                                      |
+| `knowledge.vector_search_status` | viewer | Each vector class's default method and, per scope, the method that serves, its index state and what each method costs ([document vector search method](document-vector-search.md)).                                                                                                                 |
+| `knowledge.vector_search_set`    | admin  | Choose `exact`, `codes_first`, `hnsw` or `ivf` (or `brute_force`, `default`) for a class and scope, with a dry run that builds nothing.                                                                                                                                                             |
 | `knowledge.dedup_list`           | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                                                                                                                                                                                                                 |
 | `knowledge.dedup_resolve`        | admin  | Supersede one side of a duplicate pair.                                                                                                                                                                                                                                                             |
 | `knowledge.ingest`               | writer | Extract an uploaded file and publish it as a document revision (a job).                                                                                                                                                                                                                             |
@@ -2817,6 +2817,19 @@ it in a source's details → **Content** → **Link profile**, and the server CL
 `loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
 rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).
 
+A profile's `facets` are rules that read typed field values of each item (a keyword,
+enum, number, version, datetime, duration, boolean, person or address) from a metadata
+path, a label or path map, a template's heading, title tags, sections, a pattern's
+capture or other facets of the item. A value that does not parse to its type is dropped
+and counted under its rule, never stored as text, and the first rule that gives a field
+a value wins it. The derive stores each item's values, up to
+`LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
+`knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
+each value's rule and input in `facet_explain`, with its span and an excerpt of the
+served text for a value read from the revision served. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
+answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
+pass ([facets](../guides/source-profiles.md#facets)).
+
 ### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
@@ -3119,11 +3132,11 @@ grant such an address again once the alias is verified.
   on the server that removed the alias, and within `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s)
   on every other, as when the person's account is deactivated or another account comes to
   hold the address. A registry row whose write moves no grants watermark (a first write's
-  registration, `loom namespaces-adopt`, a new collection's directory row,
-  `collections._write_new`) ends the alias's admission at the gate within
-  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the address. A grant
-  made to the address while the alias was verified was written under the person's login
-  name, as one made to their verified email is, and stays theirs.
+  registration, `loom namespaces-adopt`, a new collection's directory row) ends the
+  alias's admission at the gate within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when
+  its owner is the address. A grant made to the address while the alias was verified was
+  written under the person's login name, as one made to their verified email is, and
+  stays theirs.
 - Aliases are entered, removed and proved only once every server of the deployment runs
   a build that reads them (503 `rollout_incomplete` until then). The changes of one
   org's aliases run one at a time: a change that waits past a few seconds is refused with
@@ -4861,10 +4874,10 @@ under each hit, with the recording's link beside the row.
 ### How the vector leg was ranked
 
 The vector leg ranks a namespace's chunks by brute force: an exact scan of the
-namespace. A namespace whose document vector search method is `hnsw` has a vector
-index, and a search reads it when the index is verified and the request is one it can
-answer in full. An administrator of the namespace chooses the method with
-`knowledge.vector_search_set`, after reading what each costs
+namespace. A namespace whose document vector search method is `hnsw` or `ivf` has a
+vector index, and a search reads it when the index is verified and the request is one it
+can answer in full. An administrator of the namespace chooses the method with
+`knowledge.vector_search_set`, after a dry run says what it costs
 ([document vector search method](document-vector-search.md)). The index proposes the nearest chunks and Loom reads those chunks from
 the namespace's documents before it returns them, so a retired, deleted or moved
 document is never served from the index. The answer says what ranked the leg:
@@ -6960,9 +6973,9 @@ answers one of two fields beside its copy:
   upstream held the call, `deadline`, `unavailable`, `not_permitted` (a connected source
   whose owner no longer has standing, such as an account removed, disabled or
   deprovisioned through SCIM, or a revoked sign-in; a connected source read other than in
-  its owner's own sign-in session; or a mirrored
-  copy or a connected source's copy read for an audience other than the caller or the
-  person it reads as) or `excluded` (an exclusion rule of the source removes the copy).
+  its owner's own sign-in session; or a mirrored copy or a connected source's copy read
+  for an audience other than the caller or the person it reads as) or `excluded` (an
+  exclusion rule of the source removes the copy).
 
 ```bash
 loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \
@@ -7315,10 +7328,11 @@ as written, `true` and `false` as those words, a number in decimal digits withou
 exponent (`1.5e+3` as `1500`) and a date, or a date and time, in ISO 8601. The
 frontmatter is read as YAML 1.1, so an unquoted `12:30` is the number 750, `01234` the
 octal number 668 and `no` the value `false`: quote a value to keep its text. A document
-holds at most 32 properties, each key at most 64 characters and each value at most 256.
-A list, a mapping, a null and a key or value past a bound is not served: `knowledge.add`,
-`knowledge.upsert` and each written `knowledge.bulk_add` entry name it in
-`properties_skipped`, as `key: why`, and store the document as written.
+holds at most `LOOM_KNOWLEDGE_FRONTMATTER_PROPERTIES_MAX` properties (32 by default),
+each key at most 64 characters and each value at most 256. A list, a mapping, a null
+and a key or value past a bound is not served: `knowledge.add`, `knowledge.upsert` and
+each written `knowledge.bulk_add` entry name it in `properties_skipped`, as `key: why`,
+and store the document as written.
 
 `property_equals` on `knowledge.list` keeps the documents whose properties equal every
 pair it names, at most 4, each value not empty and compared exactly as text. A document

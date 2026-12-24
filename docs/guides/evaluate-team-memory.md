@@ -37,7 +37,7 @@ The sections below send the same calls by hand, in a namespace of their own. On 
 ```bash
 curl -s http://localhost:7777/v1/namespace.register -H 'Content-Type: application/json' -d '{
   "org": "dev", "namespace": "evaluate-by-hand", "kind": "bench",
-  "owner_email": "you@example.com"
+  "owner_email": ""
 }' | jq '{registered}'
 ```
 

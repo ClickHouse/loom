@@ -117,6 +117,11 @@ _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
     "condition; its own read of the writer's live row only sets `proposed`"
 )
+_SAMPLED = (
+    "draws the addresses of a source's copies for a profile preview and serves no row: "
+    "`source_profile._readable` keeps an item only where the visibility check of a links "
+    "read (`item_links_read.visible`) admits it"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -124,6 +129,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.identity.store.skills:held_namespace_acts",
             "server.identity.store.skills:held_skill_acts",
             "server.knowledge.store.archive_imports:import_copies",
+            "server.knowledge.store.chunks:_of_live_chunks",
             "server.knowledge.store.chunks:_record_supersessions",
             "server.knowledge.store.chunks:_vectors_sql",
             "server.knowledge.store.chunks:copy_revision",
@@ -137,7 +143,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunks:embedding_models",
             "server.knowledge.store.chunks:first_written_s",
             "server.knowledge.store.chunks:live_inputs",
-            "server.knowledge.store.chunks:live_versions_by_uri",
             "server.knowledge.store.chunks:revision_chunks",
             "server.knowledge.store.conversation_batches:_batch_where",
             "server.knowledge.store.conversation_batches:_left_titled_or_pending_sql",
@@ -291,6 +296,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.refusals:_delete_old_vector",
             "server.memory.store.session_briefs:held_current",
             "server.memory.store.shared:newest_shared_vector_version",
+            "server.memory.store.shared:reindex_copies",
+            "server.memory.store.sweeps:_escaped_documents",
+            "server.memory.store.sweeps:_memories_to_reindex",
+            "server.memory.store.sweeps:_with_versions",
         ),
         _WRITE,
     ),
@@ -406,6 +415,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
             "server.knowledge.store.vector_index:live_chunks",
+            "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",
             "server.memory.app.search_bm25:_read",
@@ -440,6 +450,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:reconcile_page",
             "server.knowledge.store.documents:reconcile_rows",
             "server.knowledge.store.documents:written_since",
+            "server.knowledge.store.item_derive:next_namespace",
+            "server.knowledge.store.item_derive:page_all_keys",
             "server.knowledge.store.mirrors:any_live",
             "server.knowledge.store.retired_purge:delete_chunks",
             "server.knowledge.store.retired_purge:delete_copies",
@@ -541,7 +553,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
             "server.memory.store.sweeps:find_expired_candidates",
-            "server.memory.store.sweeps:find_memories_to_reindex",
             "server.memory.store.sweeps:find_memories_without_embedding_rows",
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
@@ -565,6 +576,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.discussion_turns:source_document_count",
             "server.knowledge.store.discussion_turns:source_max_version",
             "server.knowledge.store.discussion_turns:unlinked_keys",
+            "server.knowledge.store.item_derive:behind_uris",
+            "server.knowledge.store.item_derive:keys_at",
+            "server.knowledge.store.item_derive:live_count",
+            "server.knowledge.store.item_derive:page_keys",
             "server.knowledge.store.rolling:stale_addresses",
             "server.knowledge.store.source_governance:counts",
             "server.knowledge.store.source_governance:plan_items",
@@ -706,6 +721,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.knowledge.store.sources:sample_source_uris": _SAMPLED,
     **dict.fromkeys(
         ("server.memory.store.graph_support:support_sql",),
         _GUARD,
@@ -812,6 +828,15 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.conflict_candidates:pinned_key_holders": (
         "a write's guard of a pinned key: the pin of a row the caller's label scope leaves "
         "out still guards its key, and the holder is returned marked `hidden`"
+    ),
+    "server.memory.store.private_notes:heads": (
+        "a private save and a move decide on the row that holds the key, whatever its labels, "
+        "and a get of a note reads the row it names under the request's scope; it returns no "
+        "value"
+    ),
+    "server.memory.store.private_notes:tagged": (
+        "whether a person holds a note about a team, which only says whether the reads of "
+        "their notes are sent; it returns no row"
     ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,

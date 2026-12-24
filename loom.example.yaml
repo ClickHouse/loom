@@ -1809,8 +1809,9 @@ settings:
   # derived from code_repo: `var/code_repos/<name>.git`. [restart]
   # code_git_dir: ""
 
-  # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`.
-  # [restart]
+  # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A
+  # URL with a user name under `https://`, or a password under `https://` or `ssh://`,
+  # is refused: a token goes in `code_github_token`. [restart]
   # code_git_remote: ""
 
   # The scalar entry's branch: the one the ingest worker fetches and indexes. [restart]
@@ -3827,8 +3828,8 @@ settings:
   # [live]
   # vector_index_part_budget: 2500
 
-  # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
-  # below it brute force is as fast. [live]
+  # Live chunks from which a graph of a namespace's documents pays off: below it a scan
+  # is as fast, and a dry run of `hnsw` warns `below_min_size`. [live]
   # knowledge_vector_index_min_chunks: 200000
 
   # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
@@ -4693,6 +4694,18 @@ settings:
   # item and extractor (`capped`), and those with a key output share another, the rest
   # giving no key and counted in a dry run's totals (`key_capped`). [live]
   # knowledge_extractor_matches_per_item_max: 500
+
+  # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+  # rest are dropped and counted under their rule (`cap`). [live]
+  # knowledge_facets_per_item_max: 64
+
+  # The facet rules one source profile declares, 1 to 2,048; a profile past it is
+  # refused with 422 `facet_rules_max`. [live]
+  # knowledge_facet_rules_per_source_max: 256
+
+  # The frontmatter properties a document's `properties` hold, 1 to 256; the rest are
+  # listed in its skipped properties. [live]
+  # knowledge_frontmatter_properties_max: 32
 
   # ===== The live broker: legs read from upstreams at request time =====
 

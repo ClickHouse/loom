@@ -11,11 +11,14 @@ import asyncio
 import json
 import re
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core import request_tail
 from server.core.ch_errors import retry_may_pass
 from server.core.errors import (
     AuthInsufficientError,
@@ -24,21 +27,30 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
+    KnowledgeSourceEntry,
     KnowledgeSourceInspectOutput,
     KnowledgeSourceUpdateInput,
+    KnowledgeSourceUpdateOutput,
     ProfilePreview,
 )
 from server.knowledge.app import (
+    item_derive,
     item_links_read,
     item_links_write,
     key_outputs,
+    mirrors,
+    source_corpus,
     source_profile,
+    source_publication,
     sources,
 )
+from server.knowledge.app.item_links_read import LinkScope
+from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import (
     PROFILE_RULE_KINDS,
@@ -48,6 +60,7 @@ from server.knowledge.domain.source_profile import (
     is_profile_kind,
 )
 from server.knowledge.domain.source_rules import RULE_KINDS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store.documents import DocumentRow
 from server.observability import degradations
@@ -136,12 +149,12 @@ def test_digest_text_parts_and_currency() -> None:
 
 
 def test_an_unknown_profile_key_survives_and_an_unknown_kind_is_skipped() -> None:
-    rows = _rows(_profile(links=[FIXED_BY]), 2, extra={"facets": [{"field": "x"}]})
-    rows.append({"kind": "facet", "rule_id": "p_facet_a", "value": "{}", "version": 2})
+    rows = _rows(_profile(links=[FIXED_BY]), 2, extra={"later": [{"field": "x"}]})
+    rows.append({"kind": "later", "rule_id": "p_later_a", "value": "{}", "version": 2})
     stored = profiles.decode(rows)
-    assert stored.extra == {"facets": [{"field": "x"}]}
+    assert stored.extra == {"later": [{"field": "x"}]}
     (kind, _, value), *_ = profiles.encode(stored.profile, 3, extra=stored.extra)
-    assert kind == "profile" and value["facets"] == [{"field": "x"}]
+    assert kind == "profile" and value["later"] == [{"field": "x"}]
 
 
 def test_a_row_that_does_not_decode_is_unreadable_and_named() -> None:
@@ -342,21 +355,33 @@ def _update(**fields: Any) -> KnowledgeSourceUpdateInput:
     )
 
 
+async def _handled(
+    monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource, **fields: Any
+) -> KnowledgeSourceUpdateOutput:
+    """`knowledge.source.update` of `src` with `fields`, routed as the handler routes it."""
+    monkeypatch.setattr(sources, "_source_to_update", AsyncMock(return_value=src))
+    return await sources.handle_knowledge_source_update(_update(**fields))
+
+
 @pytest.mark.parametrize(
-    "fields",
+    ("fields", "reason"),
     [
-        {"profile": {"links": []}, "paused": True},
-        {"profile": {"links": []}, "add_items": [{"id": "x"}]},
-        {"profile": {"links": []}, "preview_sha256": "0" * 64},
+        ({"profile": {"links": []}, "paused": True}, "profile_alone"),
+        ({"profile": {"links": []}, "add_items": [{"id": "x"}]}, "profile_alone"),
+        ({"profile": {"links": []}, "preview_sha256": "0" * 64}, "profile_alone"),
+        ({"derivation": "cancel", "paused": True}, "derivation_alone"),
+        ({"derivation": "resume", "profile": {"links": []}}, "derivation_alone"),
     ],
 )
-def test_profile_refusals_share_one_code(fields: dict[str, Any]) -> None:
+def test_profile_refusals_share_one_code(fields: dict[str, Any], reason: str) -> None:
     with pytest.raises(ValidationError) as e:
+        sources._require_derivation_alone(_update(**fields))
         sources._require_profile_alone(_update(**fields))
+    field = "derivation" if reason == "derivation_alone" else "profile"
     assert (e.value.code, e.value.extra["reason"], e.value.extra["field"]) == (
         "VALIDATION_FAILED",
-        "profile_alone",
-        "profile",
+        reason,
+        field,
     )
 
 
@@ -364,6 +389,12 @@ def test_a_dry_run_without_profile_is_left_to_the_reads_as_check() -> None:
     # `_update` refuses one that sends no `reads_as` either (`nothing_to_preview`)
     sources._require_profile_alone(_update(dry_run=True))
     sources._require_profile_alone(_update(reads_as={"desk": ["group:support"]}, dry_run=True))
+
+
+def test_derivation_with_the_defaults_of_other_fields_is_not_refused() -> None:
+    sources._require_derivation_alone(
+        _update(derivation="cancel", add_items=[], remove_links=[], confirm="", audience="team")
+    )
 
 
 def test_profile_with_the_defaults_of_other_fields_is_not_refused() -> None:
@@ -374,7 +405,7 @@ def test_profile_with_the_defaults_of_other_fields_is_not_refused() -> None:
     )
 
 
-@pytest.mark.parametrize(("sources", "statements"), [(40, 1), (200, 3)])
+@pytest.mark.parametrize(("sources", "statements"), [(40, 1), (200, 4)])
 def test_read_profile_rows_bounds_the_sources_a_statement_takes(
     monkeypatch: pytest.MonkeyPatch, sources: int, statements: int
 ) -> None:
@@ -388,8 +419,14 @@ def test_read_profile_rows_bounds_the_sources_a_statement_takes(
         ) -> list[dict[str, Any]]:
             sent.append((sql, params))
             return [
-                {"source_name": n, "kind": "profile", "rule_id": "p_profile", "value": "{}"}
-                for n in params["names"]
+                {
+                    "namespace": ns,
+                    "source_name": n,
+                    "kind": "profile",
+                    "rule_id": "p_profile",
+                    "value": "{}",
+                }
+                for ns, n in params["pairs"]
             ]
 
     monkeypatch.setattr(rules_store, "profile_rows", REAL_PROFILE_ROWS)
@@ -398,10 +435,11 @@ def test_read_profile_rows_bounds_the_sources_a_statement_takes(
     got = asyncio.run(source_profile.read_profile_rows("acme", "eng", names))
     assert len(sent) == statements and sorted(got) == names
     limit = int(sent[0][0].rsplit("LIMIT ", 1)[1])
-    assert all(len(p["names"]) * profiles.PROFILE_ROWS_MAX <= limit for _, p in sent)
+    assert all(len(p["pairs"]) * profiles.PROFILE_ROWS_MAX <= limit for _, p in sent)
     sql, params = sent[0]
-    assert "source_name IN {names:Array(String)}" in sql
-    assert params["kinds"] == ["profile", "trust", "reference"]
+    assert "(namespace, source_name) IN {pairs:Array(Tuple(String, String))}" in sql
+    assert {ns for _sql, p in sent for ns, _name in p["pairs"]} == {"eng"}
+    assert params["kinds"] == ["profile", "trust", "reference", "facet"]
 
 
 # ---- an admin's change and a writer's preview ----
@@ -579,6 +617,10 @@ async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
     assert noted[1:] == [("knowledge.source.inspect", "profile_unread")]
 
 
+# A removal a head row carries that the preview caller's label scope leaves out.
+_LAPSED = "finance#0:default_label"
+
+
 def _ticket(uri: str, content: str, **metadata: Any) -> DocumentRow:
     """A stored item of the `tickets` source in `eng`."""
     row = links_doc(uri, tags=("source:tickets",), content=content)
@@ -586,32 +628,62 @@ def _ticket(uri: str, content: str, **metadata: Any) -> DocumentRow:
 
 
 def _sampling(
-    monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow], hidden: frozenset[str] = frozenset()
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[DocumentRow],
+    hidden: frozenset[str] = frozenset(),
+    unread: frozenset[str] = frozenset(),
+    rewritten: frozenset[str] = frozenset(),
 ) -> None:
-    """The preview's sample is `rows` in order, `hidden` among them unreadable to the
-    caller; a read of a hidden row's text fails the test."""
+    """The preview's sample is `rows` in order, `hidden` among them carrying a removal
+    the caller's label scope leaves out; a read of the text of a hidden row, or of one in
+    `unread`, fails the test, and the text read of one in `rewritten` answers a newer
+    version that carries that removal. The head read answers what `documents.head_columns`
+    selects, the columns asked and no other, for the addresses that hold a row, and the
+    visibility check of a links read runs over those rows; the caller's reach holds
+    every address in these cases."""
+    by_uri = {
+        r.source_uri: r.model_copy(update={"reach_removed": [_LAPSED]})
+        if r.source_uri in hidden
+        else r
+        for r in rows
+    }
 
     async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
         assert (namespace, tag, n) == ("eng", "source:tickets", 400)
         return [r.source_uri for r in rows]
 
-    async def scope(org: str, namespace: str, **_: Any) -> Any:
-        return object()
+    async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
+        labels = LabelScope(targets=("eng",), unheld={"eng": (_LAPSED,)})
+        return LinkScope(org, ("eng",), 0, None, (), labels)  # type: ignore[arg-type]
 
-    async def heads(org: str, ns: str, uris: list[str], columns: Any, **_: Any) -> dict[str, Any]:
-        return {u: {"namespace": "eng", "source_uri": u, "superseded_at": None} for u in uris}
+    async def heads(
+        org: str, ns: str, uris: list[str], columns: Any, *, deleted: bool, **_: Any
+    ) -> dict[str, Any]:
+        selected = ("source_uri", "version", "superseded_at", *columns)
+        return {
+            u: {c: getattr(by_uri[u], c) for c in selected}
+            for u in uris
+            if u in by_uri and (deleted or by_uri[u].superseded_at is None)
+        }
 
-    async def visible(org: str, scope: Any, owners: Any, ends: Any = ()) -> set[tuple[str, str]]:
-        return {(r["namespace"], r["source_uri"]) for r in owners if r["source_uri"] not in hidden}
+    async def reach(org: str, targets: Any, **_: Any) -> set[tuple[str, str]]:
+        return set(targets)
 
     async def got(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
-        assert not hidden & set(uris)
-        return [r for r in rows if r.source_uri in uris]
+        assert not (hidden | unread) & set(uris)
+        again = {"reach_removed": [_LAPSED], "title": "written again"}
+        return [
+            r.model_copy(update=again | {"version": r.version + 1})
+            if r.source_uri in rewritten
+            else r
+            for r in rows
+            if r.source_uri in uris
+        ]
 
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
     monkeypatch.setattr(item_links_read, "scope_for", scope)
-    monkeypatch.setattr(source_profile.documents_store, "head_columns", heads)
-    monkeypatch.setattr(item_links_read, "visible", visible)
+    monkeypatch.setattr(item_links_read.documents, "head_columns", heads)
+    monkeypatch.setattr(item_links_read.link_targets, "readable", reach)
     monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", got)
     monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
 
@@ -638,11 +710,149 @@ async def test_preview_writes_nothing_and_hides_unreadable_items(
     assert hidden not in got.model_dump_json()
 
 
+async def test_preview_leaves_out_an_item_deleted_since_the_sample(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sampled item whose head is deleted by the time the heads are read is not listed,
+    and its text is not read."""
+    kept, gone = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    live = _ticket(kept, "no URL", parent="40")
+    deleted = _ticket(gone, "no URL", parent="40")
+    deleted = deleted.model_copy(update={"superseded_at": deleted.ingested_at})
+    _sampling(monkeypatch, [live, deleted], unread=frozenset({gone}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+
+
+async def test_preview_leaves_out_an_item_written_again_since_its_head_was_read(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sampled item written again after its head was read, with a removal the caller's
+    label scope leaves out, is neither listed nor counted: the text read keeps to the
+    version the visibility check read."""
+    kept, moved = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, moved)]
+    _sampling(monkeypatch, rows, rewritten=frozenset({moved}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert moved not in got.model_dump_json() and "written again" not in got.model_dump_json()
+
+
+def _mirror(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[DocumentRow],
+    admitted: set[str],
+    ahead: frozenset[str] = frozenset(),
+) -> SimpleNamespace:
+    """The sampled `rows` are copies in a mirror, which `eng` stands for: the plan admits
+    a copy for as long as its address is in `admitted`, so a proof checked again after an
+    address leaves it fails. For a copy in `ahead` the plan checks the access list of a
+    row one version past the head the preview read."""
+    by_uri = {r.source_uri: r for r in rows}
+
+    def document(uri: str) -> dict[str, Any]:
+        row = by_uri[uri]
+        return row.model_dump() | {"version": row.version + (uri in ahead)}
+
+    async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
+        return [
+            Admitted(c["namespace"], c, document(c["source_uri"]))
+            for c in candidates
+            if c["source_uri"] in admitted
+        ]
+
+    plan = SimpleNamespace(
+        check=check,
+        failed=False,
+        unread=False,
+        current=lambda _item: True,
+        current_evidence=lambda _evidence: True,
+    )
+
+    async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
+        return LinkScope(org, (), 0, plan, ("eng",), LabelScope(targets=()))  # type: ignore[arg-type]
+
+    monkeypatch.setattr(item_links_read, "scope_for", scope)
+    return plan
+
+
+async def test_preview_retains_one_proof_of_every_mirrored_copy_it_may_read(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copies in a mirror are checked by their access list: a copy the plan does not
+    admit is not listed and its text is not read, and the answer retains one proof over
+    every copy the plan admits, those past the items it lists and reads too."""
+    copies = [f"https://tracker.example.com/acme/{n}" for n in range(100, 302)]
+    refused = "https://tracker.example.com/acme/secret"
+    rows = [_ticket(u, "no URL", parent="40") for u in (copies[0], refused, *copies[1:])]
+    _sampling(monkeypatch, rows, unread=frozenset({refused}))
+    plan = _mirror(monkeypatch, rows, set(copies))
+    retained: list[Any] = []
+    monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
+    monkeypatch.setattr(source_publication, "retain", retained.append)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == source_profile.PREVIEW_ITEMS
+    assert [i.source_uri for i in got.items] == copies[: source_profile.PREVIEW_LISTED]
+    ((held, items),) = retained
+    assert held is plan and [a.candidate["source_uri"] for a in items] == copies
+
+
+async def test_preview_leaves_out_a_copy_whose_checked_row_is_not_the_one_it_reads(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan admits a copy on the access list of a newer row than the text read
+    answers: the copy is neither listed nor counted, since the list that admitted the
+    caller is not the list of the text."""
+    kept, moved = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, moved)]
+    _sampling(monkeypatch, rows)
+    _mirror(monkeypatch, rows, {kept, moved}, ahead=frozenset({moved}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert moved not in got.model_dump_json()
+
+
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_previewed_copy_is_proved_again_before_the_answer_is_sent(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """Fails when the preview keeps no proof of a mirrored copy it read: access to the
+    copy that ends between the preview's check and the answer would still send its
+    address, title and links."""
+    uri = "https://tracker.example.com/acme/1"
+    rows = [_ticket(uri, "no URL", parent="40")]
+    _sampling(monkeypatch, rows)
+    admitted = {uri}
+    _mirror(monkeypatch, rows, admitted)
+    sent: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+        assert [i.source_uri for i in got.items] == [uri]
+        if ended:  # the copy's access list no longer admits the caller
+            admitted.clear()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": got.model_dump_json().encode()})
+
+    async def deliver(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    answer = request_tail.RequestTailMiddleware(app)({"type": "http"}, None, deliver)
+    if not ended:
+        await answer
+        assert uri.encode() in sent[-1]["body"]
+        return
+    with pytest.raises(request_tail.RequiredTailError):
+        await answer
+    assert sent == []
+
+
 async def test_preview_plans_each_chunk_before_reading_the_next(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The sample's heads and visibility take one read each, and each chunk of texts is
-    planned before the next is read, so a preview holds one chunk's texts at a time."""
+    """The heads of this sample fit one read and its visibility takes one check, and each
+    chunk of texts is planned before the next is read, so a preview holds one chunk's
+    texts at a time."""
     rows = [
         _ticket(f"https://tracker.example.com/acme/{n}", "no URL", parent="40")
         for n in range(100, 145)
@@ -659,7 +869,7 @@ async def test_preview_plans_each_chunk_before_reading_the_next(
 
         monkeypatch.setattr(owner, name, call)
 
-    spy(source_profile.documents_store, "head_columns")
+    spy(item_links_read.documents, "head_columns")
     spy(item_links_read, "visible")
     spy(source_profile.documents_store, "get_many_by_uris")
     spy(item_links_write, "preview_plan")
@@ -798,3 +1008,166 @@ async def test_an_update_previews_or_applies_the_profile_alone(
     applied = await update(_update(profile={"links": [FIXED_BY]}))
     assert applied.profile is not None and applied.profile.changed and applied.preview is None
     assert "preview" not in applied.model_dump()
+
+
+async def test_a_preview_counts_the_items_its_apply_would_re_derive(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [_ticket("https://tracker.example.com/acme/1", "no URL", parent="40")]
+    _sampling(monkeypatch, rows)
+    profile_world.copies = 30
+    got = await source_profile.preview(SOURCE, SourceProfile.model_validate({"links": [PARENT]}))
+    assert got.backfill is not None and (got.backfill.items, got.backfill.classes) == (
+        30,
+        ["links"],
+    )
+    # A change no class this build applies reads differently re-derives nothing.
+    same = await source_profile.preview(SOURCE, SourceProfile())
+    assert same.backfill is not None and (same.backfill.items, same.backfill.classes) == (0, [])
+    assert profile_world.derive_rows == {}
+
+
+async def test_a_mirrored_sources_preview_names_its_classes_and_counts_no_items(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirrored source's copies are each shown only to the readers its access list
+    admits, and its counts to no one: a writer's dry run names the classes its backfill
+    re-derives and counts none of its copies."""
+    drive = replace(SOURCE, kind="gdrive", access=MIRRORED_ACCESS, mirror="acl-" + "1" * 24)
+
+    async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
+        assert namespace == drive.mirror
+        return []
+
+    monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
+    profile_world.copies = 30
+    got = await source_profile.preview(drive, SourceProfile.model_validate({"links": [PARENT]}))
+    assert got.backfill is not None and (got.backfill.items, got.backfill.classes) == (
+        0,
+        ["links"],
+    )
+
+
+async def test_an_apply_answers_the_backfill_and_an_admin_cancels_and_resumes_it(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def registration(src: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(sources, "card_update_registration", registration)
+    monkeypatch.setattr(item_derive, "writer_actor", lambda: "user:ops")
+    applied = await _handled(monkeypatch, SOURCE, profile={"links": [FIXED_BY]})
+    assert applied.derivation is not None
+    assert (applied.derivation.state, applied.derivation.profile_version) == ("backfill", 1)
+    cancelled = await _handled(monkeypatch, SOURCE, derivation="cancel")
+    assert cancelled.derivation is not None and cancelled.derivation.state == "cancelled"
+    ((key, control),) = [k for k in profile_world.derive_rows]
+    assert control == "item_derive_control:tickets" and key == "eng"
+    assert profile_world.derive_rows[(key, control)]["action"] == "cancel"
+    assert profile_world.derive_rows[(key, control)]["by"] == "user:ops"
+    with pytest.raises(PreconditionFailedError) as again:
+        await _handled(monkeypatch, SOURCE, derivation="cancel")
+    assert again.value.extra["reason"] == "derivation_not_running"
+    resumed = await _handled(monkeypatch, SOURCE, derivation="resume")
+    assert resumed.derivation is not None and resumed.derivation.state == "backfill"
+    with pytest.raises(PreconditionFailedError) as twice:
+        await _handled(monkeypatch, SOURCE, derivation="resume")
+    assert twice.value.extra["reason"] == "derivation_not_cancelled"
+
+
+@pytest.mark.parametrize("action", ["cancel", "resume"])
+def test_a_derivation_change_is_audited_with_its_action(action: str) -> None:
+    row = sources.source_update_audit_subject(_update(derivation=action), {"name": "tickets"})
+    assert row == {"org": "acme", "namespace": "eng", "name": "tickets", "derivation": action}
+
+
+async def test_an_apply_answers_no_backfill_for_a_mirrored_source_with_no_mirror(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirrored source in a namespace with no live mirror holds no copy, so no lap
+    runs for it: its apply answers no backfill."""
+    drive = replace(SOURCE, kind="gdrive", access=MIRRORED_ACCESS)
+    profile_world.source = drive
+
+    async def registration(src: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(sources, "card_update_registration", registration)
+    monkeypatch.setattr(mirrors, "live_mirror", AsyncMock(return_value=""))
+    applied = await _handled(monkeypatch, drive, profile={"links": [FIXED_BY]})
+    assert applied.profile is not None and applied.profile.changed
+    assert applied.derivation is None
+
+
+async def test_a_derivation_change_needs_a_namespace_admin_and_the_gate(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile_world.admin = False
+    with pytest.raises(AuthInsufficientError):
+        await _handled(monkeypatch, SOURCE, derivation="cancel")
+    profile_world.admin, profile_world.gate = True, False
+    with pytest.raises(OverloadedError) as e:
+        await _handled(monkeypatch, SOURCE, derivation="cancel")
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    assert profile_world.derive_rows == {}
+
+
+@pytest.mark.parametrize("action", ["cancel", "resume"])
+async def test_a_derivation_change_over_an_unreadable_row_is_refused_and_names_it(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A later release's profile row this build cannot decode: this build's worker
+    leaves the source out, so its laps are that release's, and a cancel or resume is
+    refused as a profile change over the row is, with nothing written."""
+    profile_world.store(_profile(links=[FIXED_BY]), 1)
+    profile_world.rows[0]["value"] = json.dumps({"links": [{"id": "x", "to": "group"}]})
+    with pytest.raises(PreconditionFailedError) as e:
+        await _handled(monkeypatch, SOURCE, derivation=action)
+    assert e.value.extra["reason"] == "profile_unreadable"
+    assert e.value.extra["row"] == "p_profile" and "p_profile" in e.value.message
+    assert profile_world.derive_rows == {}
+
+
+async def test_the_listing_shows_a_lap_and_its_counts_only_where_counts_are_shown(
+    profile_world: ProfileWorld,
+) -> None:
+    lap = {
+        "source_id": SOURCE.source_id,
+        "phase": "backfill",
+        "profile_version": 2,
+        "target_digest": profiles.digest_text(
+            profiles.class_digests(SourceProfile(), item_links_write.applied_classes())
+        ),
+        "done": 1_200,
+        "total": 5_000,
+        "unprocessed": {"too_large": 2},
+        "started_at": 1_800_000_000.0,
+    }
+    profile_world.derive_rows[("eng", "item_derive:tickets")] = lap
+    stored = {"tickets": StoredProfile(SourceProfile(), 2)}
+    shown = [KnowledgeSourceEntry(name="tickets", kind="linear")]
+    await sources._fill_derivations("acme", [SOURCE], shown, stored, {"tickets"})
+    d = shown[0].derivation
+    assert d is not None and (d.state, d.profile_version, d.done, d.total) == (
+        "backfill",
+        2,
+        1_200,
+        5_000,
+    )
+    assert d.unprocessed == {"too_large": 2} and d.started_at.startswith("2027-01-15")
+    hidden = [KnowledgeSourceEntry(name="tickets", kind="linear")]
+    await sources._fill_derivations("acme", [SOURCE], hidden, stored, set())
+    assert hidden[0].derivation is not None
+    assert hidden[0].derivation.model_dump() == {
+        "profile_version": 2,
+        "state": "backfill",
+        "done": 0,
+        "total": 0,
+        "unprocessed": {},
+        "started_at": "",
+        "finished_at": "",
+    }
+    profile_world.gate = False
+    closed = [KnowledgeSourceEntry(name="tickets", kind="linear")]
+    await sources._fill_derivations("acme", [SOURCE], closed, stored, {"tickets"})
+    assert closed[0].derivation is None

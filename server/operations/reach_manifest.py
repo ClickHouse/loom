@@ -287,7 +287,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.tests_for": ("sdk_method",),
     "code.trace": ("sdk_method",),
     "code.verify": ("sdk_method",),
-    "code.verify_citations": ("sdk_method",),
+    "code.verify_citations": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.why": (
         "sdk_method",
         "dashboard",
@@ -1172,6 +1175,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "memory.change_request_decide": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.change_requests": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.changes": (
         "sdk_method",
         "sdk_example",
@@ -1332,6 +1343,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.move_to_team": ("sdk_method",),
     "memory.outcome": (
         "sdk_method",
         "dashboard",
@@ -1434,6 +1446,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.suggest_change": ("sdk_method",),
     "memory.suggestion_decide": (
         "sdk_method",
         "plugin_hook",

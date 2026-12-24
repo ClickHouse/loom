@@ -13,6 +13,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName, _Identity
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
@@ -165,7 +166,9 @@ class MemoryConsolidateApplyInput(_Identity):
 
     Each is written as previewed. `agent` and `user_id` are the preview's."""
 
-    clusters: list[ConsolidateApplyCluster] = Field(
+    # Each cluster's `canonical_value` is written as the merged memory's value, whose
+    # tier can carry over from its members, so the ledger row keeps only their length.
+    clusters: Annotated[list[ConsolidateApplyCluster], LEDGER_WITHHELD] = Field(
         min_length=1,
         max_length=50,
         description="The previewed clusters to merge, at most 50 a call.",
@@ -484,8 +487,8 @@ class MemoryReindexInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
-    # The previous call's next_cursor, to go on below the last memory it embedded or left
-    # out; omit to start at the newest memory.
+    # The previous call's next_cursor, to go on past the last row it read; omit to start at
+    # the newest memory.
     cursor: str | None = None
 
 
@@ -495,9 +498,12 @@ class MemoryReindexOutput(BaseModel):
     # Rows read but left as they were: the embedding model does not take their text (too
     # long by Loom's count, or refused by the provider with a 400, 403, 413 or 422).
     left_out: int = 0
-    # Pass as cursor to go on; null once the namespace was read to its oldest memory.
+    # Pass as cursor to go on, also after a short or empty page; null once the walk read
+    # the namespace's oldest memory and its last search document holding an escape.
     next_cursor: str | None = None
-    # Always 0: rows with a vector of the current model are not read unless `force`.
+    # Rows read for an excerpt that looks escaped but is the one this build cuts (a
+    # backslash the writer put in a procedure's text), left as they were. A memory with a
+    # vector of the current model is otherwise not read unless `force`.
     skipped_already_current: int
     # The embedding model the rows were re-embedded under (the current one).
     target_model: str

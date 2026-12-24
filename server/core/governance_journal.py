@@ -146,8 +146,8 @@ SEALED_KEYS: Final = frozenset(
 PLAIN_ADDRESS_KEYS: Final = frozenset(
     {"retitled_sha256", "kept_titles", "added_sha256", "unit_sha256"}
 )
-# The namespace of the deterministic record ids: a widening change's, a removal's that may
-# be recorded again, and an evidence record's (`stable_record_id`).
+# The namespace of the deterministic record ids: a removal's that may be recorded again
+# and an evidence record's (`stable_record_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
 # The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
 # evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.
@@ -172,10 +172,11 @@ class Change:
     body: Mapping[str, Any]
     change_id: str = ""  # '' -> the request id, else a fresh id
     actor: str = ""
+    config_generation: str = ""  # the configuration generation it applied ('' for none)
     agent: str = "-"
     user_id: str = "-"
     session_id: str = "-"
-    record_id: str = ""  # '' -> a fresh uuid4 (restrictive) or a uuid5 of the change (widening)
+    record_id: str = ""  # '' -> a fresh uuid4
 
 
 @dataclass(frozen=True)
@@ -291,7 +292,7 @@ _PATHS: dict[str, PathRule] = {
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
     # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, and link suggestions.
+    # quote the key, link suggestions, and what agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
@@ -304,6 +305,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_conflicts",
                 "loom.decision_proposals",
                 "loom.memory_suggestions",
+                "loom.memory_change_requests",
                 "loom.code_answers",
                 "loom.llm_response_cache",
                 "loom.memory_ask_precedents",
@@ -407,6 +409,15 @@ _PATHS: dict[str, PathRule] = {
         "op",
         reason=(
             "the moved copy is the row a restore lacks; the source key stays live in a "
+            "restore, as the recovery point left it"
+        ),
+    ),
+    "memory.move_to_team": PathRule(
+        "replace",
+        _MEMORY_RETIRE,
+        "op",
+        reason=(
+            "the team's memory is the row a restore lacks; the private note stays live in a "
             "restore, as the recovery point left it"
         ),
     ),
@@ -864,6 +875,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_user_corrections",
             "loom.memory_suggestions",
             "loom.memory_suggestion_rejections",
+            "loom.memory_change_requests",
             "loom.procedure_runs",
             "loom.learnings_queue",
             "pg:loom.records",
@@ -923,14 +935,16 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.context_offloads",
                 "pg:loom.jobs",
                 "pg:loom.tasks",
+                "pg:loom.run_reads",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, finished jobs, expired replay keys, uploads and offload heads, and "
-            "conversation heads and ended tasks past their retention, which a restore brings "
-            "back past it again"
+            "deliveries, finished jobs, expired replay keys, uploads and offload heads, "
+            "run-read records past their expiry, which a reply writing their run key drops "
+            "too, and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
         ),
     ),
     "store.settled": PathRule(
@@ -1143,6 +1157,8 @@ _WARNED: dict[str, float] = {}
 _replaying: ContextVar[str] = ContextVar("governance_replaying", default="")
 # Whether a restore drill is running (`drilling`).
 _drilling: ContextVar[bool] = ContextVar("governance_drilling", default=False)
+# The (actor, generation) of the deployment configuration a block applies (`configuration`).
+_configured: ContextVar[tuple[str, str] | None] = ContextVar("governance_configured", default=None)
 
 
 @contextmanager
@@ -1170,15 +1186,23 @@ def drilling() -> Iterator[None]:
         _drilling.reset(token)
 
 
-def _row(change: Change, n: int) -> dict[str, Any]:
+@contextmanager
+def configuration(actor: str, generation: int) -> Iterator[None]:
+    """Inside the block the governed writes apply the deployment's configuration at
+    `generation`: their records name `actor` and carry the generation. The configuration
+    writes such a change again at the next start, so a restore that lacks it reports it as
+    re-applied from configuration and lists nothing to make again."""
+    token = _configured.set((actor, str(generation)))
+    try:
+        yield
+    finally:
+        _configured.reset(token)
+
+
+def _row(change: Change) -> dict[str, Any]:
     change_id = change.change_id or request_id_var.get() or uuid.uuid4().hex
-    record_id = change.record_id or (
-        str(uuid.uuid5(OUTBOX_NS, f"{change_id}:{change.kind}:{n}"))
-        if change.effect == "widening"
-        else str(uuid.uuid4())
-    )
     return {
-        "record_id": record_id,
+        "record_id": change.record_id or str(uuid.uuid4()),
         "org": change.org,
         "namespace": change.namespace,
         "kind": change.kind,
@@ -1186,6 +1210,7 @@ def _row(change: Change, n: int) -> dict[str, Any]:
         "filed_on": change.filed_on,
         "change_id": change_id,
         "actor": change.actor,
+        "config_generation": change.config_generation,
         "body": canonical(change.body, change.kind),
         "agent": change.agent,
         "user_id": change.user_id,
@@ -1204,7 +1229,7 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
     batch = [changes] if isinstance(changes, Change) else list(changes)
     if replayed := _replaying.get():
         return [replayed] * len(batch)
-    rows = [_row(c, n) for n, c in enumerate(batch)]
+    rows = [_row(c) for c in batch]
     if not rows or _drilling.get():
         return [r["record_id"] for r in rows]
     try:
@@ -1598,10 +1623,9 @@ def _changes(
                 by.setdefault(place, []).extend(_entries(record_key(table, row), fields))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
+    recorded_actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
         for body in paged("rows", entries):
-            digest = hashlib.sha256(dumps(body).encode()).hexdigest()
-            widening_id = f"{change_id}:{_kind(table)}:widening:{digest}"
             out[effect].append(
                 Change(
                     _kind(table),
@@ -1611,10 +1635,11 @@ def _changes(
                     filed,
                     body,
                     change_id=change_id,
-                    actor=actor,
-                    record_id=str(uuid.uuid5(OUTBOX_NS, widening_id))
-                    if effect == "widening"
-                    else "",
+                    actor=recorded_actor,
+                    config_generation=generation,
+                    # Drawn here, never from the request id, which a caller may send
+                    # unchanged on every call: two changes of one body would share it.
+                    record_id=str(uuid.uuid4()),
                 )
             )
     return out["restrictive"], out["widening"]
@@ -1674,13 +1699,13 @@ async def governed_write[T](
     none to change: one that did not records no widening.
     Each key's stored row is compared with its committed one (`governance_fields.classify`):
     `stored` when the caller holds the rows a sequential read just returned, or the reader
-    `stored` names for a table whose Postgres head keys its rows otherwise, else read from
-    the table's store; and only when a journal store is configured, since nothing else
-    reads them. A restrictive record is written before the write, as quorum writes (a
-    refused one is GovernanceOutboxUnavailable, and nothing changed); a widening one after
-    it returns, or inside `pg_conn`'s transaction under a savepoint. A failed widening
-    record leaves the change in place: the record it misses is a restore's audit event of
-    a widening. The records name the writing principal (`install`).
+    `stored` names for a table whose Postgres head keys its rows apart from its ClickHouse
+    table, else read from the table's store; and only when a journal store is configured,
+    since nothing else reads them. A restrictive record is written before the write, as
+    quorum writes (a refused one is GovernanceOutboxUnavailable, and nothing changed); a
+    widening one after it returns, or inside `pg_conn`'s transaction under a savepoint. A
+    failed widening record leaves the change in place: the record it misses is a restore's
+    audit event of a widening. The records name the writing principal (`install`).
 
     A field the inventory does not classify, or a value its `per_value` rule does not list
     (which records nothing), is counted with the guard's bypasses; under STRICT it raises

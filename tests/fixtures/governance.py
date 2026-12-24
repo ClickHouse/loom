@@ -12,7 +12,9 @@
 - `JournalPg`: `loom.governance_journal`, its head row and its key table, answering the
   statements `PostgresStore` sends, with the head row's lock and a rolled-back
   transaction leaving nothing.
-- `journal_env`: a deployment id, a sealing root, and the ring installed."""
+- `journal_env`: a deployment id, a sealing root, and the ring installed.
+- `outbox_lacks`: the outbox rows a reconcile's drain finds the journal lacking, and the
+  journal lease it takes."""
 
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ import contextlib
 import hashlib
 import struct
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -365,6 +367,29 @@ def journal_env(monkeypatch: pytest.MonkeyPatch) -> AuditKeyRing:
     return ring
 
 
+def outbox_lacks(monkeypatch: pytest.MonkeyPatch, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A ClickHouse outbox whose rows the journal lacks are `rows`
+    (`journal_replay._missing_rows`), and a journal lease an applied drain takes at once:
+    the names of the leases taken."""
+    from server.cli import journal_replay
+    from server.core import governance_journal, leases
+
+    taken: list[str] = []
+
+    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[Mapping[str, Any]]:
+        return list(rows)
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
+        taken.append(name)
+        yield
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
+    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    return taken
+
+
 def outbox_row(
     committed_at: datetime,
     *,
@@ -433,8 +458,10 @@ def genesis_pending(
     store: str = "bucket",
     at: datetime | None = None,
     coverage_start: str = "2026-03-01T09:58:00.000000Z",
+    previous_store: Mapping[str, Any] | None = None,
 ) -> journal_store.Pending:
-    """The genesis the drainer appends, naming every key of `ring`."""
+    """The genesis the drainer appends, naming every key of `ring` and the store the
+    deployment journalled to before, if any."""
     body = {
         "coverage_start": coverage_start,
         "outbox_migration": 279,
@@ -449,7 +476,7 @@ def genesis_pending(
             }
             for k in ring.keys.values()
         ],
-        "previous_store": None,
+        "previous_store": previous_store,
     }
     start = at or datetime(1970, 1, 1, tzinfo=UTC)
     return journal_store.control("genesis", journal_store.genesis_id(), start, body)

@@ -43,6 +43,7 @@ from server.memory.app import after_write, pg_admission, restates, webhooks
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
+from server.memory.app.graph_holders import states_graph_facts
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
@@ -51,11 +52,13 @@ from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.conflicts import conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
     current_request_branch,
     current_request_lineage,
     current_request_repo,
 )
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -83,7 +86,8 @@ def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
 def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
     """The tags of a direct save with what its `stage` and `only_for` say
     (`fact_scope.said_tags`), on the request's lineage, else the `session` the save names,
-    and on the request's branch and repository."""
+    and on the request's branch and repository. A reserved tag the caller sent goes: it is
+    never stored (`carry_state`), so it names no scope to judge the row in."""
     if save.stage == "undecided" and save.pinned:
         raise ValidationError(
             "A pin decides: send stage='undecided' without pinned.",
@@ -91,7 +95,7 @@ def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
             memory_key=save.memory_key,
         )
     return fact_scope.said_tags(
-        save.tags,
+        carry_state(save.tags, ()),
         stage=save.stage,
         only_for=save.only_for,
         session=named(session) or "",
@@ -609,12 +613,13 @@ async def _audit_set_receipt(
     *,
     ch: Any,
     memory_id: str,
-    content_sha256: str,
+    content_hash: dict[str, str],
     source_class: str,
     verdict: str,
     actor: str,
 ) -> None:
-    """A committed point write's hash-only receipt, never its value."""
+    """A committed point write's receipt, never its value, and of a `high` one no hash
+    (`sensitivity.receipt_hash`)."""
     from server.observability import audit as _audit_mod
 
     # Native commits already own a durable revision receipt and its delivery debt.
@@ -630,7 +635,7 @@ async def _audit_set_receipt(
             subject={
                 "memory_key": input.memory_key,
                 "memory_id": memory_id,
-                "content_sha256": content_sha256,
+                **content_hash,
                 "source_class": source_class,
                 "verdict": verdict,
                 "pinned": bool(input.pinned),
@@ -685,7 +690,7 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
             w.input,
             ch=ch,
             memory_id=w.memory_id,
-            content_sha256=w.new_sha,
+            content_hash=receipt_hash({**w.memory_row, "content_sha256": w.new_sha}),
             source_class=w.source_class,
             verdict=verdict,
             actor=w.writer_actor or "-",
@@ -1127,7 +1132,7 @@ async def _set_merge(
     # No row was inserted, so this is the outcome that separates "still
     # ingesting" from "only ever hearing the same things again".
     count_write("merged")
-    return MemorySetOutput(
+    out = MemorySetOutput(
         advisories=advisories,
         retyped_from=retyped_from,
         version=version,
@@ -1145,6 +1150,11 @@ async def _set_merge(
         # and nothing was written.
         noop=True,
     )
+    # Its relations are stated on the writer's own row it merged into.
+    out._states_facts = (
+        bool(input.relations) and own_row is not None and states_graph_facts(own_row.model_dump())
+    )
+    return out
 
 
 def _set_dry_run_answer(

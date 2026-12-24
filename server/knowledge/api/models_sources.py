@@ -398,9 +398,10 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
 _PROFILE_IN = (
     "Changes to the source's link profile: metadata fields that declare links, URL links "
     "from text, person edges (off by default), reference extractors and the container "
-    "rule bare references resolve in, and trusted origins. Each key sent replaces that "
-    "part, a key left out keeps it, [] clears a list and container null clears the "
-    "container rule. Changing it needs a namespace admin."
+    "rule bare references resolve in, trusted origins, and facet rules that read typed "
+    "field values of each item. Each key sent replaces that part, a key left out keeps "
+    "it, [] clears a list and container null clears the container rule. Changing it "
+    "needs a namespace admin."
 )
 
 
@@ -469,6 +470,20 @@ class PreviewKey(BaseModel):
     span: tuple[int, int]
 
 
+class PreviewFacet(BaseModel):
+    """One facet value a profile change would give, take from or keep on an item."""
+
+    # The facet field and its value in canonical text.
+    field: str
+    value: Annotated[str, CONTENT]
+    # The value type: keyword, enum, number, version, datetime, duration, boolean, person
+    # or address.
+    type: str
+    # The facet rule that gives the value (or gave it, for a removed one).
+    rule_id: str
+    change: Literal["added", "removed", "unchanged"]
+
+
 class PreviewItem(BaseModel):
     """One stored item a profile change would change."""
 
@@ -488,7 +503,9 @@ class PreviewItem(BaseModel):
     refused: dict[str, int] = Field(default_factory=dict)
     # Links that name no valid address, attribute or validity, by reason.
     invalid: dict[str, int] = Field(default_factory=dict)
-    # Values no link was written for (a contact, an empty value, the cap), by reason.
+    # Values no link was written for (a contact, an empty value, the cap), by reason; and
+    # facet values a facet rule dropped, as facet:<rule id>:<reason> (template_unmatched
+    # for a template no generation of which the item matched).
     dropped: dict[str, int] = Field(default_factory=dict)
     # The extractors' matches, at most 10, in profile order: each extractor's in the
     # title, then in the body, in text order; null when the profile runs no extractor.
@@ -503,6 +520,21 @@ class PreviewItem(BaseModel):
     # The item's key matches that give a key, listed or not; null when no extractor has a
     # key output.
     keys_total: int | None = None
+    # The item's facet values under the change, added and removed ones first, at most
+    # 50; null when neither the stored profile nor the change has a facet rule.
+    facets: list[PreviewFacet] | None = None
+
+
+class PreviewBackfill(BaseModel):
+    """What an apply of the change would re-derive."""
+
+    # The source's stored items the backfill after an apply re-derives; 0 when no rule
+    # class it applies changes, and where the source's other sync counts are not shown,
+    # as for a mirrored source.
+    items: int = 0
+    # The profile classes whose rules the change alters, sorted: links, extractors, keys,
+    # facets.
+    classes: list[str] = Field(default_factory=list)
 
 
 class ProfilePreview(BaseModel):
@@ -521,13 +553,37 @@ class ProfilePreview(BaseModel):
     # key, key_too_long and key_capped for those that give none (a value past 128
     # characters, past the item's match limit), key_hidden for the candidates in a
     # hidden passage, counted before the exclusions, validators and repeats are checked,
-    # and key_read_in_part for the extractors whose scan stopped short.
+    # and key_read_in_part for the extractors whose scan stopped short; with a facet rule,
+    # facets_added, facets_removed, facets_unchanged and facets_dropped.
     totals: dict[str, int] = Field(default_factory=dict)
     # The rule ids an apply would add, remove and change, by profile key; `settings`
     # names the changed switches.
     rules: dict[str, RuleChanges] = Field(default_factory=dict)
-    # True when an item, a link list or an item's keys were cut at their bound.
+    # True when an item, a link list, an item's keys or its facet values were cut at
+    # their bound.
     truncated: bool = False
+    # The items an apply would re-derive and the classes that change; null when the source
+    # holds no copy.
+    backfill: PreviewBackfill | None = None
+
+
+class KnowledgeSourceDerivation(BaseModel):
+    """The source's re-derivation of its stored items: current, a backfill after a
+    profile apply, a catch-up after a build applies a new rule class, or cancelled. The
+    counts are the running lap's, or the last one's; `unprocessed` also counts the items
+    the hourly repair gave up on since that lap ended."""
+
+    # The profile version the lap targets.
+    profile_version: int = 0
+    state: Literal["current", "backfill", "catch_up", "cancelled"] = "current"
+    # Items the lap examined, and the live items it started with.
+    done: int = 0
+    total: int = 0
+    # Items the lap gave up on, and the repair since it ended, by reason.
+    unprocessed: dict[str, int] = Field(default_factory=dict)
+    # When the lap started and, once it ended, when it ended, ISO UTC; '' for none.
+    started_at: str = ""
+    finished_at: str = ""
 
 
 # ---------------------------------------------------------------------------------------
@@ -1524,6 +1580,23 @@ class KnowledgeSourceSync(BaseModel):
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "endpoint_type or self_link. Empty when none was.",
     )
+    facets_written: int = Field(
+        default=0,
+        description="The facet rows the last sync pass's writes stored: new values and "
+        "values whose type, rule or source span changed.",
+    )
+    facets_dropped: int = Field(
+        default=0,
+        description="The facet values the last sync pass's facet rules dropped: a value "
+        "that did not parse to its type, one past a rule that keeps one value, and one past "
+        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX.",
+    )
+    facet_rules: dict[str, dict[str, int]] = Field(
+        default_factory=dict,
+        description="Each facet rule's counts over the last sync pass, by rule id: "
+        "`written` (the values it produced), `dropped`, and `unmatched` (the items no "
+        "generation of a template rule matched). Empty when no rule ran.",
+    )
     # Files not written because a live document at their address is another writer's
     # or another source's.
     skipped: int = 0
@@ -1932,6 +2005,15 @@ class ExtractorDefault(BaseModel):
     version: int
 
 
+_DERIVATION = (
+    "The re-derivation of the source's stored items after a profile change: its state "
+    "and profile version, and where the source's other sync counts are shown its done, "
+    "total and unprocessed counts; null for a worker source, before every live replica "
+    "runs the link writers, for a mirrored source whose namespace has no live mirror, and "
+    "when it could not be read."
+)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -2130,6 +2212,7 @@ class KnowledgeSourceEntry(BaseModel):
         "version and counters since that version first ran; the counters read zero where "
         "the source's other sync counts are not shown, as for a mirrored source.",
     )
+    derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2353,7 +2436,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         ),
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
-    # ledger row nothing of it.
+    # ledger row nothing of it: a namespace admin reads that row through erasure.export
+    # but not the selectors.
     crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: delegation identity and explicit people or groups; default none.",
@@ -2602,7 +2686,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         ),
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
-    # ledger row nothing of it.
+    # ledger row nothing of it: a namespace admin reads that row through erasure.export
+    # but not the selectors.
     crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: replace the explicit delegation selectors; default unchanged.",
@@ -2789,6 +2874,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
     )
+    derivation: Literal["cancel", "resume"] | None = Field(
+        None,
+        description="Cancel the re-derivation of the source's stored items that a profile "
+        "apply started, or resume a cancelled one; a namespace admin's, sent with no other "
+        "change.",
+    )
 
 
 # Why a user target the source already maps admits nothing: Loom knows it as a person
@@ -2939,6 +3030,12 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="With profile and dry_run: what the change would do to the source's "
         "stored items; left out otherwise.",
+    )
+    derivation: KnowledgeSourceDerivation | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The re-derivation after a call that sent derivation, or after an "
+        "applied profile change that started one; left out otherwise.",
     )
 
 
@@ -3320,6 +3417,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         description="The stored link profile's version, 0 while none is stored; absent "
         "with `profile`.",
     )
+    derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

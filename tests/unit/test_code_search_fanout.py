@@ -494,20 +494,36 @@ def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_coun
     assert withheld == {"s", "b"}
 
 
-def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_with_no_count(
+def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a withheld count that fails or does not finish inside the fan-out's
+    deadline is left out of `degraded`: the reply then reads as if the audience lost no
+    lexical candidate, since `withheld.audience` is left out for a count of zero too."""
+    from server.observability import degradations
     from server.settings import settings
 
+    async def run() -> tuple[CodeSearchOutput, list[str]]:
+        degradations.begin()
+        with reach.bound(reach.Reach(org="acme", audience=_GROUP_G)):
+            out = await fo.fan_out(_inp(namespaces=["a", "s"]), single)
+        return out, degradations.current()
+
     single = _Single({"a": _out("a", 2), "s": _out("s", 2)})
-    for counts in (_Counts({}, fails=True), _Counts({"s": 4}, delay=2.0)):
-        monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+    monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+    cases = {
+        "fails": (_Counts({}, fails=True), ["code_index: audience_uncounted (RuntimeError)"]),
+        "late": (_Counts({"s": 4}, delay=2.0), ["code_index: audience_uncounted (TimeoutError)"]),
+        "answers": (_Counts({}), []),
+    }
+    for case, (counts, noted) in cases.items():
         _narrowed(monkeypatch, {"a"}, counts)
-        out, _ = _fan_under(_GROUP_G, _inp(namespaces=["a", "s"]), single)
+        out, notes = asyncio.run(run())
         assert len(out.results) == 2 and not out.abstain
         assert out.coverage is not None and not out.coverage.complete
         assert out.coverage.withheld == {}
         assert [(leg.state, leg.reason) for leg in out.coverage.legs] == [("partial", "audience")]
+        assert notes == noted, case
 
 
 def test_an_audience_that_reads_none_of_the_list_searches_nothing(

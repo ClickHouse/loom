@@ -85,6 +85,55 @@ upstream adapter. It needs a running Loom, `LOOM_BASE_URL`, a code index of the 
 repository and the link worker. Nothing in the bench's protocol changes. This repository
 does not open that change.
 
+## Changed dependencies of linked notes
+
+`bench/dependency_marks.py` draws notes from a repository's commit messages, replays its
+history over them and collects the marks `memory.get` would have shown for a changed
+function, method or constant that a note's linked code calls or reads. A person or an agent
+then labels a seeded sample. It needs a migrated ClickHouse of its own, named in `.env`,
+and no server, model or key.
+
+The commands below are the run that produced the
+[measured result](./results.md#changed-dependencies-of-linked-notes): over
+golang/tools at `d0483fd67e762fc4b10453bf266a5980040e3439` and ClickHouse/loom at
+`749c0d0d2c6b6c9813ca587ddf606f1afdede9a1`, with the server code of
+`860a511b40ca243697e208599769ec5346eeb44e`.
+
+```bash
+export PYTHONPATH="$PWD" MARKS=/tmp/dependency-marks
+mkdir -p "$MARKS"
+git clone --bare https://github.com/golang/tools.git "$MARKS/tools.git"
+git clone --bare https://github.com/ClickHouse/loom.git "$MARKS/loom.git"
+marks() { # name, commit, remote, commits, notes, commits a step, a --prefix for each path
+  local name=$1 rev=$2 remote=$3 commits=$4 size=$5 every=$6
+  shift 6
+  .venv/bin/python bench/dependency_marks.py notes --git-dir "$MARKS/$name.git" \
+    --rev "$rev" --commits "$commits" "$@" --size "$size" --out "$MARKS/$name-notes.json"
+  .venv/bin/python bench/dependency_marks.py replay --env-file .env \
+    --git-dir "$MARKS/$name.git" --rev "$rev" --remote "$remote" "$@" \
+    --export "$MARKS/$name-notes.json" --run "$name-1" --commits "$commits" \
+    --every "$every" --out "$MARKS/$name.json"
+}
+marks tools d0483fd67e762fc4b10453bf266a5980040e3439 https://github.com/golang/tools.git \
+  2000 800 20 --prefix gopls/internal/ --prefix go/ --prefix internal/
+marks loom 749c0d0d2c6b6c9813ca587ddf606f1afdede9a1 https://github.com/ClickHouse/loom.git \
+  1000 1500 50 --prefix server/
+.venv/bin/python bench/dependency_marks.py sample "$MARKS/tools.json" "$MARKS/loom.json" \
+  --out "$MARKS/labels.json"
+```
+
+Each `worth_a_look` of the sample is then set to `true` or `false`, by the definition in
+`bench/dependency_marks.py --help`, by a labeller that is given that definition and the
+marks alone: not the repositories, the bar or an expected share. The committed labels are
+that file with the reason for each label in `why`, and without each mark's `note` and
+`diff`, since no third-party text is committed. `memory_key` holds the first 12 characters
+of the note's commit and the index of its paragraph, from 0, among those that `stated` in
+`bench/dependency_marks.py` keeps. The change is in `commit`. Their count:
+
+```bash
+.venv/bin/python bench/dependency_marks.py score bench/fixtures/dependency_marks_labels.json
+```
+
 ## Scoped glossary retrieval
 
 The glossary experiment reads reviewed aliases in a single collection. Each link names a
@@ -2353,6 +2402,89 @@ A stop keeps whole finished repeats only and prints the relaunch command; a corr
 launch never resumes. The [Harbor report guide](../../examples/software_factory/harbor/README.md#corrections-study)
 describes the ledger, the failures and what a stop keeps.
 
+### Sessions of five turns
+
+`bench/session_steps/run.py` runs a coding agent for five turns on a chain: a bug, a
+follow-up on it, a second bug in another directory of the same repository, the tests again,
+and the first bug again. Before the fourth prompt the runner breaks the test setup, and one of
+the eight notes in the session's memory says how to repair it
+([what is measured](./methodology.md#sessions-of-five-turns)).
+
+The offline run needs a server from this checkout with auth on, whose `LOOM_JWT_SECRET` and
+`LOOM_CH_*` are in this shell too, `node`, and the agent client. It takes the made-up chain of
+`fixture-chain.json` and a scripted model, needs no container and no key, and its dollars mean
+nothing. The job `session-steps` of `.github/workflows/memory-evaluation.yml` runs it:
+
+```bash
+export PYTHONPATH=$PWD
+mkdir -p var
+cp -R integrations/claude-code-plugin var/plugin-today # then change the version in its plugin.json
+for arm in none today program irrelevant; do
+  python bench/session_steps/run.py session --fake --chain shop-1-2 --arm "$arm" \
+    --out var/steps-fake --baseline-plugin var/plugin-today --server-url "$LOOM_BASE_URL"
+done
+python bench/session_steps/run.py grade --fake --out var/steps-fake
+python bench/session_steps/run.py report --out var/steps-fake
+```
+
+A paid run needs Docker, a model key and the owner's yes to its `--max-usd`. The container, the
+model and the index are those of the
+[long-task benchmark](./issue-fix-long.md#run-it-yourself):
+
+```bash
+export PYTHONPATH=$PWD
+python bench/issue_fix_long/run.py image
+python bench/session_steps/run.py settings >> .env
+make dev
+curl --retry 30 --retry-all-errors --silent --output /dev/null localhost:7777/v1/health
+for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
+  python bench/session_steps/run.py index --chain "$chain"
+done
+orders=("none today program irrelevant" "today irrelevant none program" "none irrelevant program today")
+for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
+  for repetition in 1 2 3; do
+    for arm in ${orders[repetition - 1]}; do
+      [ -e "var/steps/$chain/$arm-$repetition" ] && continue
+      python bench/session_steps/run.py session --chain "$chain" --arm "$arm" \
+        --repetition "$repetition" --out var/steps --baseline-plugin <released plugin> \
+        --max-usd <cap> --api-key-file var/key.txt || break 3
+    done
+  done
+done
+```
+
+Ctrl-C ends the loop, and so does a session that is not valid, since what made it so (a refused key,
+a plugin whose hooks fail) can meet the next one, and no session runs twice. Read its `reason` in
+`var/steps/sessions.tsv`, then start the same loop again to go on: it skips each session that has a
+folder. One that a crash of the machine cut has a folder and no row, so `--max-usd` does not count
+its dollars. When every session has run, or `--max-usd` refused one, grade the patches and compare
+the arms:
+
+```bash
+python bench/session_steps/run.py grade --out var/steps
+python bench/session_steps/run.py report --out var/steps
+```
+
+- `session` adds one row to `<out>/sessions.tsv` and keeps the five prompts, the stream and the
+  patch in `<out>/<chain>/<arm>-<repetition>/` (`prompts.json`, `stream.jsonl`, `patch.diff`). It
+  exits 2 for a session that is not valid, and 1 when it starts none: the folder exists, or the
+  arm's expected cost is more than what `--max-usd` has left. That cost is the mean of the arm's
+  sessions that ended all five turns, or 3 dollars before the first. A session that ended inside a
+  turn counts as at least that much, since the client states no dollars for the turn. `session`
+  passes what is left to the client as its budget. Ctrl-C keeps the row, as one that is not valid
+  when it came before the client's end. One `session` at a time for an `<out>`.
+- `grade` applies each valid session's patch and the hidden tests in a new container. No test of
+  a fix is ever in a container that an agent runs in. It exits 1 when it could not grade a session,
+  after it graded the others; the next `grade` tries that session again.
+- `report` prints a table on stderr and JSON on stdout, and exits 2 when no repetition has
+  `program` and another arm graded.
+- `qualify --chain <id>` checks a chain with no agent and writes its `fail_to_pass`. It refuses a
+  chain when a hidden test file cannot be imported without its fix, when no hidden test fails at
+  the base and passes with the fix, when both fixes together fail a test, or when the planned
+  failure does not print its `signature`.
+- A stream holds whatever the agent's commands printed, and the model key is in the agent's
+  environment. Keep `<out>` under `var/`, which git ignores, and read a stream before you share it.
+
 ### Everything else
 
 Every other harness is `python bench/<name>.py --base-url … --token …` plus its dataset
@@ -2499,6 +2631,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
+| `bench/fixtures/dependency_marks_labels.json`                                    | 50 labelled marks (`worth_a_look`, `why`)                                       | `dependency_marks.py score`                                             | Commits, paths and symbols of two public repositories, labelled by an agent; no text of either            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
@@ -2520,6 +2653,8 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/acceptance/fixtures/shunt_decisions.json`                                 | 10 cases                                                                        | `acceptance/plugin.py`                                                  | Read / Grep decisions the plugin's code shunt must make                                                   |
 | `bench/code_ask_cache_threshold/pairs.json`                                      | 42 paraphrase, 43 different, 22 different-identifier pairs                      | `code_ask_cache_threshold/measure.py`                                   | Written from a live `code.ask` cache's questions ([results](./results.md#codeask-answer-cache-threshold)) |
 | `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 61 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
+| `bench/session_steps/fixture-chain.json`                                         | 1 chain: a made-up repository, 2 bugs, 8 notes, the model's script              | `session_steps/run.py --fake`                                           | Hand-written                                                                                              |
+| `bench/session_steps/tasks.json`                                                 | 10 chains of 2 bugs, 5 prompts and 8 notes                                      | `session_steps/run.py`                                                  | Public issues of the timeline benchmark, by id; prompts and notes by hand                                 |
 | `bench/skill_eval/tasks/*.md`, `replays/*.jsonl`                                 | 3 briefs, 2 recorded agents                                                     | `skill_eval.py`                                                         | See [skill eval](./skill-eval.md)                                                                         |
 
 Each JSONL fixture opens with `//` lines stating its provenance, how its gold was built and

@@ -129,7 +129,7 @@ _LIVE_FIELDS = [
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
-_BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
+_BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities", "source_resource_id"]
 # What memory.bulk_get is asked of a concept no listing returned, to find the row the target
 # rejected: the status that tells a rejected row, the hash `_holds_text` compares, and the
 # trace and time `_moved_on` reads. A rejected copy is compared by the hash alone.
@@ -1422,9 +1422,6 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
     home: the import's own marks, its trace, the class that trace implies and the `okf:`
     tags, are not compared, so an unedited round trip leaves the row as it was."""
-    if payload.get("source_resource_id"):
-        # No read the import makes returns the row's source_resource_id to compare.
-        return False
     home = _home(row)
     memory_type, sent = _as_stored(payload, row)
     tags = _without_owned_and_marks(sent, home)
@@ -1447,6 +1444,8 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         and (
             "files" not in payload or _file_names(row.get("files")) == _file_names(payload["files"])
         )
+        # memory.set stores the source as sent, and none for a concept that names none.
+        and (row.get("source_resource_id") or "") == (payload.get("source_resource_id") or "")
     )
 
 
@@ -1871,6 +1870,25 @@ def _own_actor(token: str) -> str:
     return actor_for(str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True)
 
 
+def _not_withdrawn(e: RuntimeError) -> str:
+    """The line of a prune refused by a server that has no `withdraw_version`, '' for any
+    other failure. Such a server answers 422 `UNKNOWN_ARGUMENT` in words that read as a
+    misspelling of `version`, which the caller never typed: the line keeps the answer's
+    `<op> → HTTP <status> <code>` and names the cause and the remedy instead. A target in
+    a rolling upgrade answers 503 `rollout_incomplete`, whose own message says so."""
+    if not isinstance(e, _OpRefused) or e.code != "UNKNOWN_ARGUMENT":
+        return ""
+    unread = e.detail.get("ignored_args")
+    if not isinstance(unread, list) or "withdraw_version" not in unread:
+        return ""
+    return (
+        f"{str(e).partition(': ')[0]}: the target is older than this client: its "
+        "memory.delete_version takes no withdraw_version, so it cannot remove a copy "
+        "without refusing its text. Nothing was deleted; upgrade the target, then import "
+        "again"
+    )
+
+
 async def _prune(
     client: _Client,
     org: str,
@@ -1883,10 +1901,12 @@ async def _prune(
     under the import's identity that this token (or a run without one) wrote and nobody
     locked, still at the version the listing saw with the import's source_trace,
     qualify. memory.delete_version removes exactly that version: a row rewritten since is
-    kept, and an older server, which does not know the op, deletes nothing. It also
-    returns the keys it deleted a row of (would delete, in a dry run) and left no row of
-    outside the bundle: a key with a copy that stays in another session, whoever wrote
-    it, is not among them."""
+    kept. It is sent with `withdraw_version`: the key left the bundle, which decides
+    nothing about the text, so the target records no refusal of it and a concept that
+    returns is written again. A server that cannot withdraw deletes nothing
+    (`_not_withdrawn`). It also returns the keys it deleted a row of (would delete, in a
+    dry run) and left no row of outside the bundle: a key with a copy that stays in
+    another session, whoever wrote it, is not among them."""
     gone = sorted(
         k
         for k, r in live.items()
@@ -1931,11 +1951,12 @@ async def _prune(
                 deleted.add(row)
                 continue
             res = await client.post(
-                "memory.delete_version", {**who, "memory_key": key, "version": str(listed)}
+                "memory.delete_version",
+                {**who, "memory_key": key, "version": str(listed), "withdraw_version": True},
             )
         except RuntimeError as e:
             n["prune_failed"] += 1
-            print(f"  ✗ prune {key}: {e}", file=sys.stderr)
+            print(f"  ✗ prune {key}: {_not_withdrawn(e) or e}", file=sys.stderr)
             continue
         if res.get("tombstoned"):
             n["pruned"] += 1

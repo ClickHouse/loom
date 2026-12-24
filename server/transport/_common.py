@@ -243,9 +243,23 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     Then a row under an org that still names no user is filed under the unmapped person
     a trusted caller acting as itself named (`X-Loom-Unmapped-Person`, as
     `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`). That is
-    `sent_identity`. Last, one that still names no session is filed under the
-    conversation the client declared (`with_declared_session`)."""
-    return with_declared_session(sent_identity(op_name, args, failed=failed))
+    `sent_identity`. One that still names no session is filed under the conversation the
+    client declared (`with_declared_session`). Last, the row of a call about a private note
+    is filed in the person's own namespace, never in the team's (`_with_filed_namespace`)."""
+    named = with_declared_session(sent_identity(op_name, args, failed=failed))
+    return _with_filed_namespace(named)
+
+
+def _with_filed_namespace(out: dict[str, str]) -> dict[str, str]:
+    """`out` in the namespace the call's rows are filed in (`request_work.file_in`); in none
+    when that is another org's than the row's."""
+    from server.core import request_work
+    from server.core.naming import SENTINEL
+
+    filed = request_work.filed_in()
+    if filed is None:
+        return out
+    return {**out, "namespace": filed[1] if filed[0] == out["org"] else SENTINEL}
 
 
 def sent_identity(op_name: str, args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
@@ -465,12 +479,15 @@ def begin_request() -> RequestWork:
 
 
 def begin_call() -> None:
-    """`begin_request` for one MCP `tools/call`, and the request-scoped state a
-    batch would carry over: it runs its entries in one task, so the previous
-    entry's hint, traffic class, run, budget shape and source would otherwise ride
-    every later row. Each HTTP request runs in its own context."""
+    """`begin_request` for one MCP entry that writes a ledger row (a `tools/call`, an
+    `initialize`, a primer read for the `loom` prompt or `loom_activate`, and a token
+    refusal's row), and the request-scoped state a batch would carry over: it runs its
+    entries in one task, so the previous entry's hint, traffic class, consumer, run,
+    budget shape and source would otherwise ride every later row. Each HTTP request
+    runs in its own context."""
     from server.core import source_context
     from server.observability.budget_shape import note_budget_shape
+    from server.observability.consumer import set_current_consumer
     from server.observability.ledger import set_hint_context
     from server.observability.run_context import (
         set_claim_stamped,
@@ -482,6 +499,7 @@ def begin_call() -> None:
     begin_request()
     set_hint_context("")
     set_current_traffic_class("")
+    set_current_consumer("")
     # Both are bound again once the call is admitted.
     set_ledger_run("")
     set_session_run("")

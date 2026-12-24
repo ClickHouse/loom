@@ -319,11 +319,11 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(h, "_applies_by", no_estimate)
 
     def register(*, stored: int, days: int) -> tuple[Any, list[Any]]:
-        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True))
+        # The stored owner is sent back, as a settings change sends it.
+        owner = "ana@acme.com"
+        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True, owner_email=owner))
         monkeypatch.setattr(h, "get_client", lambda: ch)
-        body = NamespaceRegisterInput(
-            org=ORG, namespace=NS, owner_email="ana@acme.com", retention_days=days
-        )
+        body = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email=owner, retention_days=days)
         return asyncio.run(h.handle_namespace_register(body)), ch.inserts
 
     return register
@@ -1092,7 +1092,7 @@ def test_get_and_list_read_a_stored_holds_coverage_alike(
 
 
 class _SeenClient:
-    """A ClickHouse client that notes, per statement, whether it read past every cache."""
+    """A ClickHouse client that notes, per statement, whether it read sequentially."""
 
     def __init__(self) -> None:
         self.sequential: list[bool] = []
@@ -1106,7 +1106,7 @@ class _SeenClient:
 
 
 @pytest.mark.legal_holds  # the real store reads, not the autouse stubs
-def test_a_read_of_stored_holds_targets_reads_past_every_cache() -> None:
+def test_a_read_of_stored_holds_targets_reads_sequentially() -> None:
     """get, a release's preview and list read a hold's row sequentially: the statements
     that read its targets inside do too, so a lagging replica never answers what an older
     version covered beside the current row."""

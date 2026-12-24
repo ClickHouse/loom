@@ -7,8 +7,9 @@ time the answer is stored: a duplicate arriving meanwhile, on any replica, is
 answered IDEMPOTENT_IN_PROGRESS (retry after a moment) instead of running the
 handler twice. A keyed call fails closed: a stored answer that cannot be read, or a
 claim store that cannot answer, refuses it with 503 BACKEND_UNAVAILABLE, since running
-it could apply its write a second time. Read-only ops and ops declared `replays=False`
-bypass the cache. Storing the answer stays best-effort: the write has applied by then,
+it could apply its write a second time. Read-only ops, ops declared `replays=False`
+and a dry run of an op declared `dry_run_replays=False` bypass the cache. Storing the
+answer stays best-effort: the write has applied by then,
 so a failed store lets one resend run again, except for the ops that record their key
 with their write. Under Postgres the ops in `COMMITTED_REPLAY_OPS` commit it with their
 revisions (the update ops once every replica reads such a commit,
@@ -48,7 +49,7 @@ import hmac
 import json
 import logging
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -200,7 +201,13 @@ def _encoded(body: Any) -> bytes:
     return json.dumps(body if body is not None else {}, sort_keys=True, default=str).encode()
 
 
-def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "") -> str:
+def request_hash(
+    payload: Any,
+    *,
+    unset: tuple[str, ...] = (),
+    audience: str = "",
+    sent: Mapping[str, str] | None = None,
+) -> str:
     """The hash an idempotency row keys a request's body on: the op's
     validated input, every field as the handler receives it. Both transports
     hash it, so a key sent over HTTP replays over MCP and back. `unset` names
@@ -210,7 +217,9 @@ def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "
     resolved for (`server.auth.reach`), which a header or a token's claim names outside
     the input: it stands in the input's `AudienceInput.audience` field, so a retry for
     another audience is another request and never replays an answer narrowed for the
-    first; a call for none hashes as the same body on a model without the field.
+    first; a call for none hashes as the same body on a model without the field. `sent`
+    holds the fields the server addressed elsewhere (a private note's namespace), as the
+    caller sent them.
     A body with a credential field, at any depth, is hashed under a key only the
     deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has nothing
     to test a guessed password or token against."""
@@ -225,6 +234,8 @@ def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "
         body.pop("audience", None)
         if audience:
             body["audience"] = audience
+    if sent and isinstance(body, dict):
+        body.update(sent)
     if not carries_credential(model):
         return hash_body(body)
     key = hmac.new(settings.jwt_secret.encode(), _CREDENTIAL_LABEL, hashlib.sha256).digest()

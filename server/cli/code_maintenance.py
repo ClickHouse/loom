@@ -61,6 +61,7 @@ async def _register_after_init(cfg: Any) -> None:
 
 async def _init(args: argparse.Namespace) -> int:
     from server.code.app.index.gitrepo import shown_remote
+    from server.code.domain.index.state import CLONE_TIMED_OUT, REMOTE_KEY
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -68,7 +69,6 @@ async def _init(args: argparse.Namespace) -> int:
     git_dir = cfg.git_dir
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         from server.code.app.index.bootstrap import clone_mirror
-        from server.code.domain.index.state import CLONE_TIMED_OUT
         from server.settings import settings
 
         await _require_remote_read(cfg)
@@ -90,7 +90,7 @@ async def _init(args: argparse.Namespace) -> int:
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
-    await repo.set_state(org, ns, "repo_remote", shown_remote(cfg))
+    await repo.set_state(org, ns, REMOTE_KEY, shown_remote(cfg))
     await repo.set_state(org, ns, "repo_branch", cfg.git_branch)
     print(f"seeded code_index_state for ({org}, {ns})")
     await _register_after_init(cfg)
@@ -908,6 +908,7 @@ async def _lint_instructions(args: argparse.Namespace) -> int:
 
 
 async def _stats(args: argparse.Namespace) -> int:
+    from server.code.domain.index.state import shown_value
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -918,7 +919,8 @@ async def _stats(args: argparse.Namespace) -> int:
     counts = await repo.table_counts(org, ns)
     print(f"code index ({org}, {ns})")
     for k, v in sorted(state.items()):
-        print(f"  {k:24} {str(v['value'])[:60]}  ({v['updated_at']})")
+        # As `code.index_status` returns it: a terminal's text is copied into tickets.
+        print(f"  {k:24} {shown_value(k, str(v['value']))[:60]}  ({v['updated_at']})")
     for t, n in counts.items():
         print(f"  {t:24} {n:,} live rows")
     return 0

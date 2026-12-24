@@ -1,6 +1,6 @@
 """The statements on `loom.vector_centroids`, the centroids an `ivf` read routes a query
-by: one generation of a scope written whole and read back whole, and whole generations
-deleted. The namespace erasure's delete is the erasure's own
+by: one generation of a scope written whole, read back whole and looked for, and whole
+generations deleted. The namespace erasure's delete is the erasure's own
 (`server/erasure/store/steps_memory.py`).
 
 A generation is never changed once written: reads move to it through the scope's

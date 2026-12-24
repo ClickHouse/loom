@@ -124,7 +124,7 @@ from server.core.naming import (
 )
 from server.core.principals import EVERYONE, GROUP
 from server.memory.app.provenance import writer_actor
-from server.observability import degradations
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -348,23 +348,25 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
     it again where an add takes the repository back. A removal erases the row's
     namespace, so the sentence states that condition first, and for a repository no add
     takes (one whose path holds a square bracket) it names an entry of the operator's
-    over a path on the server. User info that can be a credential has its own sentence."""
+    over a path on the server. The user info of a `file` URL, which can be a credential,
+    has its own sentence; no entry is read or stored with an `https` or `ssh` URL
+    `parse_remote` refuses for one."""
     from server.code.app.index.gitrepo import is_local_remote
 
+    file_url = git_remote.startswith("file://")
     try:
-        if git_remote.startswith("file://"):
+        if file_url:
             require_local_file_url(git_remote)
         elif not is_local_remote(git_remote):
             parse_remote(git_remote)
-    except CredentialInUrl:
-        raise ValidationError(
-            f"{quoted_name(namespace)} takes no branch: the URL of the operator's entry "
-            "holds user info that can be a credential, which a branch would store and show; "
-            "ask the operator to take it out of the URL (an HTTPS token goes in the entry's "
-            "github_token)",
-            code="REMOTE_REFUSED",
-        ) from None
-    except ValueError:
+    except ValueError as refused:
+        if file_url and isinstance(refused, CredentialInUrl):
+            raise ValidationError(
+                f"{quoted_name(namespace)} takes no branch: the file URL of the operator's "
+                "entry holds user info that can be a credential, which a branch would store "
+                "and show; ask the operator to rewrite it as a path on the server",
+                code="REMOTE_REFUSED",
+            ) from None
         if of_registry:
             raise ValidationError(
                 f"{quoted_name(namespace)} takes no branch: the remote of this entry is one "
@@ -3156,7 +3158,8 @@ def repo_set_access_audit_subject(input: CodeRepoSetAccessInput, response: Any) 
     lists to the caller; each reader of the row is named only those it lists to that
     reader, `caller_audit_subject`), whether a branch stopped taking its trunk's readers,
     and a preview's count."""
-    subject = input.model_dump(mode="json")
+    # The preview's hash as its length alone, as `audit.input_subject` keeps one.
+    subject: dict[str, Any] = audit.hashes_as_lengths(input.model_dump(mode="json"))
     subject["applied_to"] = list(
         request_work.audit_notes().get("applied_to", response["applied_to"])
     )

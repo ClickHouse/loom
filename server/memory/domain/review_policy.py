@@ -340,6 +340,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.cross_promote",
             "memory.dedup_resolve",
             "memory.move",
+            "memory.move_to_team",
             "memory.resolve_orphan_duplicates",
             "memory.restore",
             "memory.update",
@@ -425,6 +426,12 @@ ROUTES: tuple[Route, ...] = (
         ("memory.instructions_sync",),
         "records which memories a repository's instruction files carry, so a session in that "
         "repository is served them through its file instead of recall: allowed",
+    ),
+    Route(
+        PERSON_ONLY,
+        ("memory.change_request_decide",),
+        "accepts an agent's text for a pinned or protected memory: taken only on a person's "
+        "own call, whose revision it is, and judged again at its commit",
     ),
     Route(
         PERSON_ONLY,
@@ -529,6 +536,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
             "memory.copy_rule.run",
+            "memory.suggest_change",
         ),
     ),
     (

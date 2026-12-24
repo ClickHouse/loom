@@ -1800,7 +1800,7 @@ async def path_commits(
     out: dict[str, list[CommitRef]] = {}
     if not wanted:
         return out
-    rng = f"{_object_id(base)}..{_object_id(head)}" if base else _object_id(head)
+    rng = f"{_object_id(base)}..{_object_id(head)}"
     ranks = {
         h: i for i, h in enumerate((await run(git_dir, "rev-list", "--first-parent", rng)).split())
     }

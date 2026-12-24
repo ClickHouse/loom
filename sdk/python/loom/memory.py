@@ -533,9 +533,14 @@ class MemorySearchHit:
     # True on a governed definition, served first because the query names its term or
     # an alias; the server sends the key only when set.
     governed: bool = field(default=False, kw_only=True)
-    # On a hit of `taken_up_results`: the recorded writer of the row the hit came
-    # from, "" when the row names none. None on every other hit.
+    # On a hit of `taken_up_results` or `private_results`: the recorded writer of the row
+    # the hit came from, "" when the row names none. None on every other hit.
     author: str | None = field(default=None, kw_only=True)
+    # True on a private note, which only its writer, the agents that use their token and
+    # their organisation's admins can read; `private_to` is the team's namespace it is
+    # about, "" on every other hit.
+    private: bool = field(default=False, kw_only=True)
+    private_to: str = field(default="", kw_only=True)
     # Date metadata from the row; empty when the row had no date dimension.
     temporal_anchor: str = ""
     # How precisely the source pinned temporal_anchor (0..1; 0 = unscored).
@@ -720,6 +725,9 @@ class MemorySearchResult(list[MemorySearchHit]):
         hits of the namespaces the caller took up, highest similarity first,
         each with its ``namespace`` and ``author``. They are apart from the
         list itself, which holds the addressed namespace's hits. Empty otherwise.
+      • ``private_results`` — up to three of the caller's own private notes about
+        the addressed namespace, apart from the list itself. Empty for a caller
+        who has none.
       • ``namespaces_searched`` — the namespaces in the search's scope, the
         addressed one first.
       • ``namespaces_skipped`` — the caller's namespaces the search did not
@@ -737,6 +745,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         hits: list[MemorySearchHit],
         *,
         taken_up_results: tuple[MemorySearchHit, ...] = (),
+        private_results: tuple[MemorySearchHit, ...] = (),
         abstain: bool = False,
         abstain_reason: str = "",
         abstain_code: str = "",
@@ -754,6 +763,7 @@ class MemorySearchResult(list[MemorySearchHit]):
     ) -> None:
         super().__init__(hits)
         self.taken_up_results = taken_up_results
+        self.private_results = private_results
         self.coverage = coverage
         self.abstain = abstain
         self.abstain_reason = abstain_reason
@@ -903,6 +913,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         said_by=str(r.get("said_by") or ""),
         stage=str(r.get("stage") or ""),
         contradicted_by_user=str(r.get("contradicted_by_user") or ""),
+        private=bool(r.get("private") or False),
+        private_to=str(r.get("private_to") or ""),
         fact_scope=str(r.get("fact_scope") or "everywhere"),
         fact_branch=str(r.get("fact_branch") or ""),
         fact_scope_label=str(r.get("fact_scope_label") or ""),
@@ -940,6 +952,7 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         taken_up_results=tuple(
             _parse_search_hit(r) for r in (result.get("taken_up_results") or ())
         ),
+        private_results=tuple(_parse_search_hit(r) for r in (result.get("private_results") or ())),
         abstain=bool(result.get("abstain", False)),
         abstain_reason=str(result.get("abstain_reason") or ""),
         abstain_code=str(result.get("abstain_code") or ""),
@@ -1197,6 +1210,13 @@ class MemoryClient:
         reach for (`memory.update(key)` on a conflict, `memory.set` with
         `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
         (true when nothing was written).
+
+        `ontology_notes`, present when there is one, lists each verb in
+        `relations` the namespace's vocabulary does not hold as written: an
+        alias (stored under its verb, `stored_as`), a verb it holds pending or
+        retired (stored as written), or one it does not register (stored as
+        written, with the closest registered verb in `suggest`). A note never
+        means the write failed; nothing needs retrying.
 
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit
@@ -1857,6 +1877,7 @@ class MemoryClient:
         stated_dates_only: bool = False,
         cursor: str | None = None,
         include_per_item: bool | Literal["own"] | None = None,
+        private_to: str | None = None,
     ) -> MemoryListOutput:
         """List memory entries under this identity tuple.
 
@@ -1891,6 +1912,11 @@ class MemoryClient:
         whitelists the entry fields (`memory_key` always rides), e.g.
         `["memory_key", "value", "tags"]`.
 
+        The first page also carries `private_entries`, at most 50 of your own private
+        notes about the namespace, with `private_total` and `private_namespace`, when
+        you have any. An agent on `private_namespace` lists them all with
+        `private_to=<the team's namespace>`.
+
         Returns a dict with `entries` (list of metadata records, no values
         — call `get` for values) and `truncated` (bool, true if more exist
         beyond `limit`); `offset` skips that many rows, so a caller pages
@@ -1920,6 +1946,8 @@ class MemoryClient:
             payload["tags_every"] = True
         if fields:
             payload["fields"] = list(fields)
+        if private_to:
+            payload["private_to"] = private_to
         if include_per_item is not None:
             payload["include_per_item"] = include_per_item
         return cast(
@@ -2410,7 +2438,9 @@ class MemoryClient:
         `relations`: the facts the new value states, as `set()` takes them.
         `entities`: the entities the new value names, as `set()` takes them
         (`[]` names none); unset, the row keeps its entities the new value
-        still names.
+        still names. An update that lands answers the `ontology_notes` of its
+        `relations`, as `set()` does. A note never means the write failed;
+        nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2469,7 +2499,9 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s. `entities`: as `update_by_id()` takes them.
+        `run_scope`'s. `entities`: as `update_by_id()` takes them. An update
+        that lands answers the `ontology_notes` of its `relations`, as `set()`
+        does. A note never means the write failed; nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2654,6 +2686,9 @@ class MemoryClient:
         service account's batch also answers `proposed` (the keys stored as a
         proposal an admin accepts) and `skipped_review_required` (the keys that
         hold a fact, not written).
+        Each `written` entry carries the `ontology_notes` of its `relations`,
+        as `set()` answers them. A note never means the write failed; nothing
+        needs retrying.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed
@@ -2762,7 +2797,11 @@ class MemoryClient:
         `refused: list[{memory_key, verdict}]` (the extracted facts the write
         refused: a blacklisted, pinned or locked key, or a pinned row close
         by), `tokens_in`, `tokens_out`, `llm_provider`, `llm_model` (or
-        `deferred: True, queue_id` when deferred).
+        `deferred: True, queue_id` when deferred). `ontology_notes` lists each
+        verb and entity type the extracted facts used that the namespace's
+        vocabulary does not hold as written, once, as `set()` answers them,
+        and `ontology_warnings` the text of each but an alias's. A note never
+        means the write failed; nothing needs retrying.
         """
         payload: dict[str, object] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id

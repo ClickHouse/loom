@@ -37,7 +37,8 @@ from server.transport.reply_budget import Measure, without
 # holds it, its ref and the read that opens it, each where the hit has it; its
 # `source_class`, by which the prompt fence tells the text of a hit copied from outside
 # Loom or read live (`prompt_fence.fence_untrusted`); and a knowledge hit's linked items
-# and their cut, which only `expand` adds, as `knowledge.get` keeps its `graph`.
+# and their cut, which only `expand` adds, as `knowledge.get` keeps its `graph`. A memory
+# hit that is a person's private note says so.
 PROJECTION_ALWAYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
         "knowledge": frozenset(
@@ -46,7 +47,9 @@ PROJECTION_ALWAYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "catalog": frozenset(
             {"source_uri", "namespace", "ref", "next", "type", "name", "source_class"}
         ),
-        "memory": frozenset({"memory_key", "namespace", "next", "source_class"}),
+        "memory": frozenset(
+            {"memory_key", "namespace", "next", "source_class", "private", "private_to"}
+        ),
         "conversations": frozenset({"ref", "namespace", "next", "source_class"}),
         # A tracker record: its kind and number in its tracker namespace, and its link.
         "tracker": frozenset({"namespace", "kind", "number", "url", "source_class"}),
@@ -63,6 +66,12 @@ HIT_LISTS: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
             for section in ("memory", "knowledge", "conversations", "tracker", "catalog", "live")
         },
     }
+)
+
+# The lists projected as a section's hits and never made a table, which would take the place
+# of the `columns` and `rows` of the section's own.
+PROJECTED_ONLY: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
+    {"search.query": {"memory.private_results": "memory"}}
 )
 
 
@@ -105,7 +114,7 @@ def shaped(payload: Any, op: str, input_obj: Any) -> Any:
     if lists is None or not isinstance(payload, dict):
         return payload
     if fields:
-        payload = project_items(payload, lists, fields)
+        payload = project_items(payload, {**lists, **PROJECTED_ONLY.get(op, {})}, fields)
     if table:
         payload = tabulate_items(payload, lists)
     return payload
@@ -140,13 +149,15 @@ def list_form(
     if lists is None or not (table or (fields and not whole_hits)):
         return None
     named = frozenset(fields or ())
+    beside = PROJECTED_ONLY.get(op, {})
 
     def form(path: str, items: list[Any]) -> tuple[Any, list[Any]]:
         sent = items
-        section = lists.get(path)
+        section = lists.get(path) or beside.get(path)
         if fields and section is not None:
             sent = _projected(items, named | PROJECTION_ALWAYS[section])
-        if not (table and sent and all(isinstance(item, dict) for item in sent)):
+        tabled = table and path not in beside
+        if not (tabled and sent and all(isinstance(item, dict) for item in sent)):
             return None, items if whole_hits else sent
         cells = _table(sent)
         head = {"columns": cells["columns"], "constants": cells["constants"]}
@@ -226,6 +237,7 @@ def _scalar(value: Any) -> bool:
 
 __all__ = [
     "HIT_LISTS",
+    "PROJECTED_ONLY",
     "PROJECTION_ALWAYS",
     "list_form",
     "project_items",
