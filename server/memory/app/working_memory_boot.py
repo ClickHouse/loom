@@ -17,7 +17,7 @@ the name of the run it was derived in, which decides no read.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Final
 
 from server.core import boot_copies, label_scope, mode_steps, pg
 from server.erasure.domain.scopes import Unfinished
@@ -26,14 +26,16 @@ from server.memory.store import pg_working_memory
 
 log = logging.getLogger("loom.memory.working_memory_boot")
 
+# The texts copied with U+FFFD for what Postgres cannot store: none decides a read.
+_MENDED: Final = ("content", "derived_from_run")
+
 
 def _copied(row: dict[str, Any]) -> dict[str, Any]:
     # 0 reads as the default, as get does; above MAX_CHAR_LIMIT is capped.
     limit = int(row["char_limit"]) or DEFAULT_CHAR_LIMIT
     return {
         **row,
-        "content": boot_copies.storable_text(str(row["content"])),
-        "derived_from_run": boot_copies.storable_text(str(row.get("derived_from_run", ""))),
+        **{c: boot_copies.storable_text(str(row[c])) for c in _MENDED},
         "char_limit": min(limit, MAX_CHAR_LIMIT),
         # A block copied at version 0, the placeholder's (`pg_working_memory`), would read
         # as missing.
@@ -72,12 +74,11 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         ]
         if len(storable) < len(kept):
             log.warning(
-                "working-memory copy: %d block(s) whose key or label Postgres cannot store "
-                "left out",
+                "working-memory copy: %d block(s) whose key, label entries or removal entries "
+                "Postgres cannot store left out",
                 len(kept) - len(storable),
             )
-        texts = [[str(r["content"]), str(r.get("derived_from_run", ""))] for r in storable]
-        if replaced := sum(1 for t in texts if pg.unstorable(t)):
+        if replaced := sum(1 for r in storable if pg.unstorable([str(r[c]) for c in _MENDED])):
             log.warning(
                 "working-memory copy: %d block(s) copied with U+FFFD for text Postgres "
                 "cannot store",

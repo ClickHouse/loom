@@ -1,8 +1,8 @@
 """The one-time step `heads_copied:working_memory`: it walks the live blocks of ClickHouse's
 loom.working_memory and copies them into Postgres with their versions, leaves out the blocks
-of an unfinished user or namespace erasure and those whose key or label Postgres cannot
-store, refuses to start while the ledger holds a namespace list it cannot read, and keeps
-the ClickHouse rows (server/memory/app/working_memory_boot.py)."""
+of an unfinished user or namespace erasure and those whose key, label entries or removal
+entries Postgres cannot store, refuses to start while the ledger holds a namespace list it
+cannot read, and keeps the ClickHouse rows (server/memory/app/working_memory_boot.py)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import boot_copies, mode_steps, pg
+from server.core import boot_copies, label_scope, mode_steps, pg
 from server.erasure.domain.scopes import unfinished
 from server.erasure.store import pg_ledger
 from server.memory.app import working_memory_boot
@@ -39,6 +39,7 @@ def _block(**fields: Any) -> dict[str, Any]:
         "created_at": AT,
         "updated_at": AT,
         "version": 7,
+        **label_scope.HEAD_COLUMNS,
     }
     return {**row, **fields}
 
@@ -210,7 +211,7 @@ def test_a_block_keeps_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-def test_a_block_whose_label_postgres_cannot_store_is_left_out(
+def test_a_block_whose_label_entries_postgres_cannot_store_is_left_out_and_its_run_mended(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The `::jsonb` cast of a label list refuses these. The run a block was derived in
@@ -226,7 +227,7 @@ def test_a_block_whose_label_postgres_cannot_store_is_left_out(
         ("run", [], "run\ufffd"),
         ("kept", ["r1#0", "user:jos\u00e9"], ""),
     ]
-    assert "2 block(s) whose key or label Postgres cannot store left out" in caplog.text
+    assert "2 block(s) whose key, label entries or removal entries Postgres" in caplog.text
     assert "1 block(s) copied with U+FFFD" in caplog.text
 
 
