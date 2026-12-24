@@ -133,10 +133,10 @@ class Binder(Protocol):
     # each call, which is one request.
     spaces_requests: bool
 
-    async def verify(self) -> None:
+    async def verify(self, deadline: float) -> None:
         """Refuse `mapping_changed` unless the upstream serves every call the mapping
-        pins as it pins it. The reader awaits it inside its first call, whose deadline
-        bounds it."""
+        pins as it pins it, by `deadline`. The reader awaits it inside its first call,
+        under that call's deadline."""
         ...
 
     async def call(
@@ -559,7 +559,7 @@ class MappedReader:
         try:
             async with asyncio.timeout_at(ends):
                 if not self._verified:
-                    await binder.verify()
+                    await binder.verify(ends)
                     self._verified = True
                 return await binder.call(call, values, ends, marker=marker, at=at)
         except TimeoutError:
@@ -1003,14 +1003,18 @@ def profiled_mapping(
     """The mapping a mapped profile holds at `mapping`, each of whose calls goes by
     `kind`. The profile names an https origin, and of its reader's keys only `mapping`
     and `own_keys`. Its digest covers the mapping, so an edit of the mapping is a
-    profile to approve again. `ValueError` names the rule a profile breaks, and
-    `MappingRefused` the complexity budget's."""
+    profile to approve again. Its words are claimed in its own `conformance` key, which
+    a service qualifies, so a mapping that holds one is refused rather than left
+    unread. `ValueError` names the rule a profile breaks, and `MappingRefused` the
+    complexity budget's."""
     upstream = profile.upstream
     if upstream is None or not https_origin(upstream.origin):
         raise ValueError("a mapped profile names an https origin")
     if "mapping" not in profile.config or not profile.config.keys() <= {"mapping", *own_keys}:
         raise ValueError(f"a {profile.reader} profile holds its mapping and no other key")
     mapping = load(canonical(profile.config["mapping"]))
+    if mapping.conformance is not None:
+        raise ValueError("a mapped profile claims its words at $.conformance, not in its mapping")
     if transport(mapping) != kind:
         every = "calls a tool" if kind == "tool" else "is an HTTP request"
         raise ValueError(f"each call of a {profile.reader} profile's mapping {every}")
@@ -1052,8 +1056,9 @@ class MappedSite(ABC):
     does not admit raises `ValueError`. `transport`, `resolve` and `sleep` are what each
     request is sent with, the origin's name resolved with and a wait of the mapping's
     pacing waited with, on `clock`; `call_timeout_s` bounds each call. One `spacing`
-    paces every reader and session the class builds: the worker runs one turn at a time,
-    and a replay builds a class of its own."""
+    paces every reader and session the class builds: the worker runs one turn at a time.
+    A replay builds a class of its own, not `paced`: a recording answers each request
+    at once, so no request waits for the mapping's pacing."""
 
     kind: ClassVar[Literal["tool", "http"]]
     own_keys: ClassVar[frozenset[str]] = frozenset()
@@ -1067,6 +1072,7 @@ class MappedSite(ABC):
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = loop_time,
         call_timeout_s: float = REQUEST_TIMEOUT_S,
+        paced: bool = True,
     ) -> None:
         self.mapping = profiled_mapping(profile, self.kind, own_keys=self.own_keys)
         assert profile.upstream is not None  # checked by `profiled_mapping`
@@ -1074,7 +1080,11 @@ class MappedSite(ABC):
         self._transport, self._resolve, self._sleep = transport, resolve, sleep
         self._owns_transport = transport is None
         self.call_timeout_s = call_timeout_s
-        self.spacing = spacing_of(self.mapping, timeout_s=call_timeout_s, clock=clock, sleep=sleep)
+        self.spacing = (
+            spacing_of(self.mapping, timeout_s=call_timeout_s, clock=clock, sleep=sleep)
+            if paced
+            else Spacing(timeout_s=call_timeout_s, clock=clock)
+        )
 
     @abstractmethod
     def binder(self, origin: PinnedOrigin, token: Token | None) -> Binder:
@@ -1106,12 +1116,20 @@ class MappedSite(ABC):
 class MappedOperation:
     """A live operation of a mapping, as the conformance harness runs it
     (`conformance.harness.LiveOperation`). `binder_of` answers the binder of a recorded
-    epoch, or of the upstream itself for None."""
+    epoch, or of the upstream itself for None. `spacing` starts and ends a call of the
+    upstream itself, as it does each call of the readers beside it; a recording answers
+    at once, so a call of one waits for no pace."""
 
     def __init__(
-        self, op: LiveOp, mapping: Mapping, binder_of: Callable[[Recorded | None], Binder]
+        self,
+        op: LiveOp,
+        mapping: Mapping,
+        binder_of: Callable[[Recorded | None], Binder],
+        *,
+        spacing: Spacing,
     ) -> None:
         self._op, self._mapping, self._binder_of = op, mapping, binder_of
+        self._spacing = spacing
 
     @property
     def name(self) -> str:
@@ -1143,12 +1161,15 @@ class MappedOperation:
         and at `result_path` when the operation names one, under the mapping's result
         bound, its error states and its denial. A call the upstream does not serve as
         pinned refuses with `mapping_changed` before any call; the deadline raises
-        TimeoutError."""
+        TimeoutError, and a pace that lets the call start only past it `StepSpent`."""
         op = self._op
         binder = self._binder_of(upstream)
-        async with asyncio.timeout_at(deadline):
-            await binder.verify()
-            reply = await binder.call(op.call, params, deadline, marker=PARAM)
+        ends = deadline
+        if upstream is None and not binder.spaces_requests:
+            ends = await self._spacing.slot(deadline)
+        async with asyncio.timeout_at(ends):
+            await binder.verify(ends)
+            reply = await binder.call(op.call, params, ends, marker=PARAM)
         refuse(self._mapping, reply)
         value = _value(reply, op.result)
         return value if op.result_path is None else at(value, op.result_path)

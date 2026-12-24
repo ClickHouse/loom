@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
@@ -111,7 +112,8 @@ class _Host:
         assert ref == "docs"
         if self.listing_raises is not None:
             raise self.listing_raises
-        return await self.upstream.list_tools()
+        # The host's function is given no deadline: the reader holds the call to its own.
+        return await self.upstream.list_tools(deadline=math.inf)
 
     async def call_tool(self, *args: Any, **kwargs: Any) -> ToolResult:
         self.received.append(("call_tool", args, kwargs))
@@ -765,11 +767,12 @@ async def test_a_mapping_that_claims_words_is_qualified_on_its_recording(tmp_pat
 async def test_a_paced_mapping_is_qualified_on_its_recording_with_no_wait(
     tmp_path: Path,
 ) -> None:
-    """Fails when the reader of a recorded epoch waits out the mapping's pace in real
-    time: at one call every 10 s the recording's calls would run past the
-    qualification's bound, and words the recording proves would fail `deadline`."""
+    """Fails when the reader of a recorded epoch keeps the mapping's pace: the recording
+    answers each call at once, and at one call every 1,000 s each call after the first
+    would be refused as the step's time spent, so words the recording proves would
+    fail."""
     ids = [f"doc-000{n}" for n in range(1, 5)]
-    paced = {"requests_per_second": 0.1}
+    paced = {"requests_per_second": 0.001}
     raw = _claiming(_recording(tmp_path, {"ids": ids}), ["listing"], pacing=paced)
     mapping = load(json.dumps(raw).encode())
     plan = _holding(_Host(_Assigned()), mapping).qualification_plan(
@@ -778,6 +781,40 @@ async def test_a_paced_mapping_is_qualified_on_its_recording_with_no_wait(
     assert plan is not None
     async with asyncio.timeout(5):
         assert outcome(await qualified(plan), "listing") == ("proven", "")
+
+
+class _Counting(_Upstream):
+    """The scripted server, advertising `count-pages` read-only beside its own tools."""
+
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        counted = ToolDefinition("count-pages", _COUNT_INPUT, None, True)
+        return [*await super().list_tools(deadline=deadline), counted]
+
+
+async def test_a_live_operation_keeps_the_pace_of_its_connections_readers() -> None:
+    """Fails when a live operation calls the bound connection with no wait for the
+    mapping's pace: a turn's live check would reach the upstream back to back with the
+    turn's reader."""
+    raw = {
+        **_raw(),
+        "version": 2,
+        "pacing": {"requests_per_second": 0.01},
+        "live_ops": [_PAGE_COUNT],
+        "conformance": {"words": ["live_ops"]},
+    }
+    host = _Host(_Assigned())
+    host.upstream = _Counting()
+    backend = _backend(host, raw=raw)
+    plan = backend.qualification_plan(_binding(raw))
+    assert plan is not None
+    (operation,) = plan.live_ops
+    deadline = asyncio.get_running_loop().time() + 30
+    await (await backend.bind(_binding(raw))).fetch("page-1", deadline=deadline)
+
+    # The operation's call may start 100 s after the reader's, past its deadline.
+    with pytest.raises(StepSpent):
+        await operation.run(operation.golden, upstream=None, deadline=deadline)
+    assert host.upstream_calls() == [("list_tools",), ("call_tool", "get", "page-1")]
 
 
 @pytest.mark.parametrize(

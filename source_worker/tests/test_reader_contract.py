@@ -57,7 +57,7 @@ class _Upstream:
         self.echo: str | None = None
         self.url = "https://docs.example.test/"
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return [_LIST, _GET]
 
     async def call_tool(

@@ -32,10 +32,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-async def _advertised(caller: ToolCaller) -> dict[str, ToolDefinition]:
+async def _advertised(caller: ToolCaller, deadline: float) -> dict[str, ToolDefinition]:
     """The tools the caller advertises, by name; a name advertised twice refuses."""
     advertised: dict[str, ToolDefinition] = {}
-    for tool in await caller.list_tools():
+    for tool in await caller.list_tools(deadline=deadline):
         if tool.name in advertised:
             raise ReaderError("mapping_changed")
         advertised[tool.name] = tool
@@ -75,14 +75,14 @@ class McpBinder:
             assert isinstance(call, ToolCall)  # checked above
             self._pins.setdefault(call.tool, set()).add(call.definition_sha256)
 
-    async def verify(self) -> None:
+    async def verify(self, deadline: float) -> None:
         """Refuse `mapping_changed` unless every tool the mapping names is advertised
         read-only, under the definition each of its calls pins. A listing that fails
         for a code of one document is `upstream_unavailable`: it reads no document, and
         counted on the document whose call it came first in, it would repeat for every
         other one while the turn ended without an error."""
         try:
-            advertised = await _advertised(self._caller)
+            advertised = await _advertised(self._caller, deadline)
         except ReaderError as e:
             if e.code not in ONE_DOCUMENT:
                 raise

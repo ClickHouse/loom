@@ -219,10 +219,10 @@ async def test_a_start_at_or_past_the_deadline_spends_the_step_at_once() -> None
     assert clock.t == 100.0 and clock.waits == []
 
 
-async def test_a_sleep_that_moves_no_clock_never_runs_the_starts_ahead() -> None:
+async def test_a_start_is_read_on_the_clock_after_its_wait() -> None:
     """Fails when a start is counted from the one before it instead of read on the clock
-    after its wait: with a sleep that moves no clock, as a replay's, the next start
-    would run one interval further ahead with each request until none fits before the
+    after its wait: with a sleep that moves no clock, as a test's, the next start would
+    run one interval further ahead with each request until none fits before the
     deadline."""
     clock = _Clock(moves=False)
     spacing = Spacing(5.0, clock=clock, sleep=clock.sleep)

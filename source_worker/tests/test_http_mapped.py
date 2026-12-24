@@ -6,16 +6,18 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from loom_source_worker.conformance.fake_upstream import Faults, HttpAnswer, Recorded, http_key
 from loom_source_worker.mapping import HttpCall, ToolCall, load
 from loom_source_worker.readers.http_mapped import HttpBinder, HttpSite
 from loom_source_worker.readers.mcp_mapped import McpSite
-from loom_source_worker.service_backend import parse_profile
+from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync_types import CallsPerStep, Page, ReaderError, SourceReader, SyncAccess
 from loom_source_worker.upstream_http import PinnedOrigin
 from mapped_fakes import (
@@ -272,6 +274,34 @@ async def test_a_call_the_pace_puts_past_the_deadline_ends_the_turn_at_once() ->
     assert site.targets() == ["/v1/pages"] and clock.t == started
 
 
+async def test_a_recording_is_replayed_with_no_wait_for_the_pace() -> None:
+    """Fails when a service qualifies a paced profile on its recording at the
+    upstream's pace: the recording answers each request at once, and at one request
+    every 1,000 s each request after the first would be refused as the step's time
+    spent long before the qualification's bound."""
+    api = PagesApi(["a", "b", "c"])
+    exchanges = {}
+    for target in ("/v1/pages", "/v1/pages?token=2", "/v1/pages/a"):
+        url = httpx.URL(ORIGIN + target)
+        answer = api(httpx.Request("GET", url))
+        key = http_key("GET", url.path, tuple(sorted(url.params.multi_items())), b"")
+        exchanges[key] = HttpAnswer(200, tuple(answer.headers.multi_items()), answer.content)
+    raw = _mapping(pacing={"requests_per_second": 0.001})
+    held = profile("http_mapped", raw, conformance={"words": ["listing"]})
+    backend = ServiceBackend([held])
+    binding = dataclasses.replace(bound_to("http_mapped", raw), profile_digest=held.digest)
+    plan = backend.qualification_plan(binding)
+    assert plan is not None
+    try:
+        reader = await plan.make_reader(Recorded(scope="space", http=exchanges), Faults())
+        pages = await _pages(reader)
+        document = await reader.fetch("a", deadline=_soon())
+    finally:
+        await plan.aclose()
+        await backend.aclose()
+    assert _ids(pages) == ["a", "b", "c"] and document.title == "Page a"
+
+
 async def test_a_stalled_call_ends_inside_the_call_timeout() -> None:
     """Fails when an origin that never answers holds a call past its own deadline, which
     comes long before the step's."""
@@ -306,6 +336,7 @@ async def test_a_request_the_mapping_does_not_hold_is_never_sent() -> None:
         ("http_mapped", {"max_pages": 10}, "no other key"),
         ("http_mapped", {"mapping": None}, "no other key"),
         ("http_mapped", {"mapping": "tool"}, "is an HTTP request"),
+        ("http_mapped", {"mapping": "claiming"}, r"at \$\.conformance"),
         ("mcp_mapped", {"path": "/mcp"}, "calls a tool"),
         ("mcp_mapped", {"mapping": "tool"}, "server's path"),
         ("mcp_mapped", {"mapping": "tool", "path": "/mcp?a=1"}, "server's path"),
@@ -315,8 +346,9 @@ def test_a_mapped_profile_holds_its_mapping_and_its_own_keys_alone(
     reader: str, document: dict[str, Any], rule: str
 ) -> None:
     """Fails when a mapped profile is admitted over plain HTTP, with a key its reader
-    does not take, with no mapping, with a mapping of the other transport, or for a
-    protocol server with no plain path."""
+    does not take, with no mapping, with a mapping of the other transport, with a
+    mapping that claims words a service would not qualify, or for a protocol server
+    with no plain path."""
     tool_mapping = _mapping()
     tool_mapping["fetch"] = {
         **{key: value for key, value in tool_mapping["fetch"].items() if key != "http"},
@@ -327,6 +359,8 @@ def test_a_mapped_profile_holds_its_mapping_and_its_own_keys_alone(
     keys = {"reader": reader, "origin": ORIGIN, "mapping": copy.deepcopy(HTTP_MAPPING), **document}
     if keys["mapping"] == "tool":
         keys["mapping"] = tool_mapping
+    if keys["mapping"] == "claiming":
+        keys["mapping"] = {**HTTP_MAPPING, "conformance": {"words": ["listing"]}}
     if keys["mapping"] is None:
         del keys["mapping"]
     site = Origin(lambda request: json_answer({}))

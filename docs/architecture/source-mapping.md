@@ -533,15 +533,17 @@ one is refused, and a host leaves one out.
 
 A mapped profile is `{"reader": "http_mapped" | "mcp_mapped", "origin": ..., "mapping":
 {...}}`, with `credential_file` when the upstream needs one and, for `mcp_mapped`, the
-server's `path`. The origin is `https`, the mapping is held in the profile, so its digest
-covers the mapping, and the profile takes no other key.
+server's `path`. The origin is `https`, and the mapping is held in the profile, so its
+digest covers the mapping. The profile claims its words in its own `conformance` key
+beside `mapping`, which is the block a service qualifies: a `conformance` block inside
+the mapping is refused. The profile takes no other key.
 
 **Deadlines.** Every call ends by its own deadline, never past the step's: in a service
 worker `call_timeout_seconds` (30 by default) after it starts, and beside a host
 `HostLimits.call_timeout_s` (30 seconds by default). Beside a host the tool listing runs
 inside the turn's first call, under that call's deadline. A service's protocol session
 gives each of its requests that deadline instead, the requests that open it and list its
-tools included. Over HTTP the deadline covers the connection, the answer's headers and
+tools included, and none of them past the step's. Over HTTP the deadline covers the connection, the answer's headers and
 every piece of its body. A call cut by it raises `timeout`.
 
 **Classes.** Every answer is checked against `error_states` first, in order: the first
@@ -573,14 +575,17 @@ after it (`sync_types.CallsPerStep`), so every call is one step of the share. Th
 mapping's `pacing` spaces the calls at the upstream's own rate as well, one call at a
 time, and a call's own deadline starts once its wait is over. A call whose wait would
 reach the step's deadline is not sent: the step ends at once, and the turn reads it as
-its time spent, as when its share has no step left (`sync_types.StepSpent`). A
-service's protocol session sends requests of its own beside the calls, so the session
-spaces each of its requests by the pacing in the reader's place: the requests that open
-the session and list its tools keep that rate as well, and each waits for its start
-before its deadline starts. The pace holds per upstream, not per reader: a service's
-reader class, and beside a host each connection under each mapping, holds one spacing
-for every reader it builds, so the readers of a turn, its live checks included, and the
-next turn keep it. A replay of a recording waits for no pace.
+its time spent, as when its share has no step left (`sync_types.StepSpent`). Beside a
+host the tool listing shares the slot of the turn's first call. A service's protocol
+session sends requests of its own beside the calls, so the session spaces each of its
+requests by the pacing in the reader's place: the requests that open the session and
+list its tools keep that rate as well, each waits for its start before its deadline
+starts, and one whose wait would reach the step's deadline is not sent. The pace holds
+per upstream, not per reader: a service's reader class, and beside a host each
+connection under each mapping, holds one spacing for every reader it builds, so the
+readers of a turn, its live checks and live operations included, and the next turn keep
+it. A replay of a recording waits for no pace: its reader class is built with `paced`
+false.
 
 **Listing.** A listing with `levels` lists the scope's items, then each item's items
 under the `parent` placeholder, down to the documents. Its checkpoint's cursor holds,
@@ -711,7 +716,8 @@ redirects or is over its bound, raise `protocol`.
 with nothing else: requests go through a transport that reads no proxy setting, the
 name is resolved by `resolve_public_address`, which answers only when every address of
 the name is public, and the delay is the event loop's sleep. The keyword arguments
-`transport`, `resolve`, `sleep` and `files_per_call` replace those for a test. No
+`transport`, `resolve`, `sleep` and `files_per_call` replace those for a test, and a
+replay passes `paced` false, which waits for no delay. No
 profile key, setting or environment variable reaches them, and the reader checks the
 resolved address itself, so a resolver that answers a private address is refused too.
 The class builds its transport on the first turn, and `SitemapSite.aclose`, which the
@@ -1041,7 +1047,8 @@ python source_worker/qualification/record_mapped.py \
   --denied <id> --name "<a workspace or person name>"
 ```
 
-`factory()` returns the `ToolCaller`. The mapping is one the mapped reader runs: the
+`factory()` returns the `ToolCaller`, whose `list_tools` and `call_tool` each take the
+`deadline` keyword. The mapping is one the mapped reader runs: the
 recorder records tool calls, so a mapping with an HTTP request is refused. The scope
 must list in exactly two pages, and the listing of what changed since must fit one page:
 the recorder stops otherwise, because a recording holds one call of that listing. The

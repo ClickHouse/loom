@@ -139,7 +139,7 @@ class _Issues:
     def __init__(self) -> None:
         self.value: dict[str, Any] = {}
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return [_GET]
 
     async def call_tool(

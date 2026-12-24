@@ -148,9 +148,10 @@ class ToolResult:
 
 
 class ToolCaller(Protocol):
-    """The whole of a reader's reach. A failed listing or call raises `ReaderError`."""
+    """The whole of a reader's reach. A failed listing or call raises `ReaderError`;
+    `deadline` is when one ends at the latest, on the running loop's clock."""
 
-    async def list_tools(self) -> list[ToolDefinition]: ...
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]: ...
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float

@@ -8,14 +8,15 @@ version the server answered and the session id it gave, if any. An answer is one
 body, or an event stream read up to the event that answers the request. Every request
 waits for its start by the session's `Spacing`, so the requests that open the session
 and list its tools keep the upstream's rate as its tool calls do, and then ends by its
-own deadline, which starts once that wait is over, and is read to a bound. A failure
-raises `ReaderError` with the reader's code; no text of the server leaves the session.
+own deadline, which starts once that wait is over, and is read to a bound. A request
+whose wait would reach the deadline of the listing or call it serves is not sent
+(`sync_types.StepSpent`). A failure raises `ReaderError` with the reader's code; no
+text of the server leaves the session.
 """
 
 from __future__ import annotations
 
 import json
-import math
 from typing import Any, Final, NoReturn
 
 from ._syntax import visible_ascii
@@ -27,7 +28,6 @@ from .upstream_http import (
     Spacing,
     Token,
     classify,
-    is_path,
     media_type,
 )
 
@@ -111,11 +111,11 @@ def _definition(entry: Any) -> ToolDefinition:
 
 
 class McpSession:
-    """`ToolCaller` for the server at `path` of `origin`, for one turn. `token` answers
-    the bearer token each request carries; `limit` is the bound of one tool result.
-    `spacing` says when each request starts and by when it ends; the requests of a tool
-    call end by the deadline it is given as well. A tool listing, which `ToolCaller`
-    gives no deadline, ends as a whole by its caller's."""
+    """`ToolCaller` for the server at `path` of `origin`, a path `McpSite` checked, for
+    one turn. `token` answers the bearer token each request carries; `limit` is the
+    bound of one tool result. `spacing` says when each request starts and by when it
+    ends; the requests of a tool listing or call, the ones that open the session
+    included, end by the deadline it is given as well."""
 
     def __init__(
         self,
@@ -126,19 +126,17 @@ class McpSession:
         limit: int,
         spacing: Spacing,
     ) -> None:
-        if not is_path(path) or "?" in path:
-            raise ValueError("a server's path is a path at its origin")
         self._origin, self._path, self._token = origin, path, token
         self._limit, self._spacing = limit, spacing
         self._version: str | None = None
         self._session = ""
         self._sent = 0
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         tools: list[ToolDefinition] = []
         params: dict[str, Any] = {}
         for _ in range(TOOL_PAGES):
-            page = await self._request("tools/list", params, math.inf, LIST_BYTES)
+            page = await self._request("tools/list", params, deadline, LIST_BYTES)
             listed, following = page.get("tools"), page.get("nextCursor")
             if not isinstance(listed, list):
                 raise ReaderError("protocol")

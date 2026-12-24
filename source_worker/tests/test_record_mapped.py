@@ -40,7 +40,7 @@ class _Workspace:
         # The link spells the id without its dashes.
         return "https://docs.example.test/" + key.replace("-", "")
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return Replay(_EXAMPLE).tools
 
     async def call_tool(
@@ -223,10 +223,12 @@ async def test_the_recorder_replaces_an_id_as_a_link_spells_it(tmp_path: Path) -
 
 
 async def test_the_reading_of_a_recording_waits_for_no_pace() -> None:
-    """Fails when the reader that writes `expected.json` waits out the mapping's pace in
-    real time: the recording answers each call at once."""
+    """Fails when the reader that writes `expected.json` keeps the mapping's pace: the
+    recording answers each call at once, and at one call every 1,000 s each call after
+    the first would be refused as the step's time spent."""
     raw = json.loads((_EXAMPLE / "mapping.json").read_text())
-    paced = load(json.dumps({**raw, "version": 2, "pacing": {"requests_per_second": 0.1}}).encode())
+    pacing = {"requests_per_second": 0.001}
+    paced = load(json.dumps({**raw, "version": 2, "pacing": pacing}).encode())
     async with asyncio.timeout(5):
         made = await expected(paced, _EXAMPLE, "scope-0001", "doc-0001")
     recorded = json.loads((_EXAMPLE / "expected.json").read_text())["documents"]

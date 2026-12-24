@@ -34,10 +34,11 @@ A profile is a JSON file: the reader to run and that reader's configuration.
   [an upstream read through a mapping](#an-upstream-read-through-a-mapping); a deployment
   adds its own there, as `pages` is here. The other keys are the reader's.
   A reader class is called with the profile and the keywords `transport`, `resolve` and
-  `sleep`: what it sends every request with, resolves the origin's name with and waits
-  any delay between requests with. [Qualification](#qualify-a-profile) replays a
-  recording through them, so a class that takes only the profile fails `harness_error`
-  on each claimed word whose check reads through a reader.
+  `paced`: what it sends every request with, what it resolves the origin's name with,
+  and whether a request waits for a delay or a pace of the upstream.
+  [Qualification](#qualify-a-profile) replays a recording through them, with `paced`
+  false since a recording answers at once, so a class that takes only the profile fails
+  `harness_error` on each claimed word whose check reads through a reader.
 - `origin` and `credential_file` are the same for every reader: the upstream's
   `https://host[:port]`, and a file that holds its bearer credential. The worker sends
   the credential only to `origin` and follows no redirect. Leave both out for a reader
@@ -383,9 +384,9 @@ loom-source-sync qualify --live --profile /etc/loom-source-sync/profiles/docs.js
 ```
 
 Both stages first build the profile's reader class over each recorded epoch with the
-`transport`, `resolve` and `sleep` [a reader class
+`transport`, `resolve` and `paced` [a reader class
 takes](#1-write-a-profile-and-print-its-digest): the recording answers every request, and
-no delay between requests is waited. The profile the class is given sends through the
+no delay or pace between requests is waited. The profile the class is given sends through the
 recording too, so a reader that sends its credential through the profile's `upstream`
 reaches no origin. `--live` then reads the upstream with the reader the worker runs.
 
@@ -753,16 +754,45 @@ the profile's digest covers it: an edit of the mapping is a new digest to approv
   "credential_file": "/run/loom-source-sync/credentials/pages-token",
   "mapping": {
     "version": 2,
-    "fetch": { "http": { "path": ["v1", "pages", { "$value": "document_id" }] } }
+    "link_origins": ["https://pages.example.com"],
+    "limits": {
+      "max_result_bytes": 200000,
+      "max_text_bytes": 100000,
+      "max_pages_per_turn": 8
+    },
+    "list": {
+      "http": {
+        "path": ["v1", "pages"],
+        "query": { "cursor": { "$value": "cursor" } }
+      },
+      "result": "structured",
+      "items_path": "$.data",
+      "id_path": "$.id",
+      "revision_path": "$.updated_at",
+      "next_cursor_path": "$.next_cursor",
+      "complete": true,
+      "changed_since": false
+    },
+    "fetch": {
+      "http": { "path": ["v1", "pages", { "$value": "document_id" }] },
+      "result": "structured",
+      "id_path": "$.id",
+      "title_path": "$.title",
+      "text_path": "$.body",
+      "link_path": "$.url"
+    },
+    "removed": { "mode": "listing" }
   }
 }
 ```
 
-The mapping is shortened here; `loom-source-sync spec-check --profile FILE` checks a
-whole one ([draft and check a spec](#draft-and-check-a-spec)). An `mcp_mapped` profile
-names the server's `path` at the origin as well, such as `"path": "/mcp"`, and every
-call of its mapping is a tool call. Each profile's origin is `https`, and it takes no
-other key.
+The profile lists the pages of `/v1/pages` by cursor and fetches each at
+`/v1/pages/{id}`; `loom-source-sync spec-check --profile FILE` checks it
+([draft and check a spec](#draft-and-check-a-spec)). An `mcp_mapped` profile names the
+server's `path` at the origin as well, such as `"path": "/mcp"`, and every call of its
+mapping is a tool call. Each profile's origin is `https`. Its `conformance` block, when
+it claims words ([qualify a profile](#qualify-a-profile)), is its own key beside
+`mapping`: one inside the mapping is refused. It takes no other key.
 
 - Every request goes to the one public address the origin's name resolved to, with the
   credential file read before it and sent as a bearer token. No redirect is followed, no

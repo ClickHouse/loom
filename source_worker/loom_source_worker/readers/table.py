@@ -728,8 +728,8 @@ class TableSource:
     name resolved with, and `pages_per_call` is the pages one call lists. The worker
     passes none, so every profile gets a transport that reads no proxy setting, the
     resolver its `allow_private_address` asks for and PAGES_PER_CALL; a test passes
-    its own. `sleep` is taken as `ReaderClass` asks and never called: a statement
-    waits for no delay after the one before it."""
+    its own. `paced` is taken as `ReaderClass` asks and never read: a statement waits
+    for no delay after the one before it."""
 
     def __init__(
         self,
@@ -737,7 +737,7 @@ class TableSource:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolve: Resolver | None = None,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        paced: bool = True,
         pages_per_call: int = PAGES_PER_CALL,
     ) -> None:
         upstream = profile.upstream

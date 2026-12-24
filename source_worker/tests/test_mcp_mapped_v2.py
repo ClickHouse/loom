@@ -123,7 +123,7 @@ class _Tools:
         self.answer, self.tools = answer, list(_TOOLS if tools is None else tools)
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return list(self.tools)
 
     async def call_tool(
@@ -261,23 +261,20 @@ async def test_the_mapping_pacing_spaces_every_request_of_every_session() -> Non
     assert gaps == pytest.approx([0.1] * 8)
 
 
-async def test_a_session_whose_sleep_moves_no_clock_sends_every_request() -> None:
-    """Fails when the session's next start runs one interval further ahead with each
-    request while its sleep moves no clock, as a replay's does: a paced profile would
-    end `timeout` a few requests into its qualification."""
-    server = ToolServer(list(_TOOLS), _Pages(["a", "b", "c", "d", "e"]))
-    raw = _mapping(pacing={"requests_per_second": 0.2})
-    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
-        bound_to("mcp_mapped", raw)
-    )
+async def test_a_replay_of_a_paced_profile_waits_for_no_pace() -> None:
+    """Fails when a reader class built to replay a recording spaces its session's
+    requests by the mapping's pacing: the recording answers each request at once, and
+    at one request every 1,000 s every request after the first would be refused as the
+    step's time spent."""
+    server = ToolServer(list(_TOOLS), _Pages(["a", "b", "c"]))
+    raw = _mapping(pacing={"requests_per_second": 0.001})
+    site = McpSite(profile("mcp_mapped", raw, path=PATH), paced=False, **server.options())
+    reader = site.reader(bound_to("mcp_mapped", raw))
 
     for document_id in _ids(await _pages(reader)):
         await reader.fetch(document_id, deadline=_soon())
 
-    assert server.methods.count("tools/call") == 8
-    # Each request after the first waits for its start, never more than one interval.
-    paced = [wait for wait in server.waits if wait]
-    assert len(paced) == 10 and all(wait <= 5 for wait in paced)
+    assert server.methods.count("tools/call") == 5 and not any(server.waits)
 
 
 async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_once() -> None:
@@ -307,6 +304,32 @@ async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_once() -> 
     assert report.counts["uploaded"] == 2 and tools.methods.count("tools/call") == 3
     # The turn ends at the last request it sent: it waits for no start it cannot use.
     assert clock.t == pytest.approx(started + 6.25)
+
+
+async def test_a_tool_listing_the_pace_puts_past_the_deadline_ends_the_turn_at_once() -> None:
+    """Fails when a request that opens the session or lists its tools is spaced against
+    no deadline: it would be sent past the step's deadline, or wait for it and end the
+    turn with `timeout` as its error and a back-off, instead of ending it `partial` at
+    once."""
+    clock = _Clock()
+    started = clock.t = asyncio.get_running_loop().time()
+
+    async def sleep(seconds: float) -> None:
+        clock.t += seconds
+
+    tools = ToolServer(list(_TOOLS), _Pages(["one"]))
+    # One request every 1.25 s: the session opens at 0 and 1.25, and may list its tools
+    # only at 2.5, past the deadline at 2.
+    raw = _mapping(pacing={"requests_per_second": 0.8})
+    site = McpSite(profile("mcp_mapped", raw, path=PATH), **tools.options(clock=clock, sleep=sleep))
+    server = _Server()
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 2
+
+    report = await _turn(server, _Backend(site.reader(bound_to("mcp_mapped", raw))), clock=clock)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert tools.methods == ["initialize", "notifications/initialized"]
+    assert clock.t == pytest.approx(started + 1.25)
 
 
 def _followed() -> dict[str, Any]:

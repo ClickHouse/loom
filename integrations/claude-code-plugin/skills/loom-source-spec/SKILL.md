@@ -71,7 +71,8 @@ invent a `definition_sha256`: compute it as `reference.md` says, or ask for the
 - Beside an account host, whose connection adds the credential to each call, a
   tool mapping runs from `mapping.json` alone.
 - A worker run as a service reads a mapping through `profile.json`, whose
-  `"mapping"` holds the object `mapping.json` holds:
+  `"mapping"` holds the object `mapping.json` holds, less any `conformance`
+  block, which is the profile's own top-level key:
   `{"reader": "http_mapped", "origin": "https://host[:port]", "mapping": {...}}`
   for HTTP requests to that origin, or `"reader": "mcp_mapped"` and the
   server's `"path"` at the origin, such as `"/mcp"`, for its tools. An HTTP
@@ -122,9 +123,10 @@ Tell the user, and run none of these yourself: each uses the credential, which
 stays with the person.
 
 1. Record fixtures from the upstream where its credential lives, claim the
-   spec's capability words in a `conformance` block, and qualify it on them with
-   `loom-source-sync qualify --offline`, `--mapping mapping.json` beside a host
-   or `--profile profile.json` as a service ("Recording fixtures" in
+   spec's capability words in a `conformance` block (in `mapping.json` beside a
+   host, at the top level of `profile.json` as a service), and qualify it on
+   them with `loom-source-sync qualify --offline`, `--mapping mapping.json` or
+   `--profile profile.json` ("Recording fixtures" in
    `docs/architecture/source-mapping.md`).
 2. Beside an account host: put `mapping.json` in the job's mappings directory
    and assign the source with the digest the `ok` line printed

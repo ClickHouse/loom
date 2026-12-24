@@ -20,7 +20,7 @@ from .readers.mapped import Binder, MappedOperation, bound_reader, spacing_of
 from .readers.mcp_mapped import McpBinder, mcp_reader
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader, ToolDefinition, ToolResult
-from .upstream_http import REQUEST_TIMEOUT_S, Spacing, no_delay
+from .upstream_http import REQUEST_TIMEOUT_S, Spacing
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ class _Connection:
     def __init__(self, ref: str, call_tool: CallTool, list_tools: ListTools) -> None:
         self._ref, self._call_tool, self._list_tools = ref, call_tool, list_tools
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return await guarded(self._list_tools, self._ref)
 
     async def call_tool(
@@ -103,15 +103,20 @@ class HostBackend:
             raise ReaderError("tool_not_allowed")
         return _Connection(binding.ref, self._call_tool, self._list_tools)
 
+    def _spacing(self, binding: SyncBinding, mapping: Mapping) -> Spacing:
+        """The spacing of the calls of the binding's connection under `mapping`."""
+        key = (binding.ref, binding.profile_digest)
+        spacing = self._spacings.get(key)
+        if spacing is None:
+            spacing = self._spacings[key] = spacing_of(mapping, timeout_s=self._call_timeout_s)
+        return spacing
+
     async def bind(self, binding: SyncBinding) -> SourceReader:
         connection = self._connection(binding)
         mapping = self._mappings.get(binding.profile_digest)
         if mapping is None:
             raise ReaderError("mapping_changed")
-        key = (binding.ref, binding.profile_digest)
-        spacing = self._spacings.get(key)
-        if spacing is None:
-            spacing = self._spacings[key] = spacing_of(mapping, timeout_s=self._call_timeout_s)
+        spacing = self._spacing(binding, mapping)
         return bound_reader(mapping, McpBinder(mapping, connection), binding, spacing=spacing)
 
     async def still_bound(self, binding: SyncBinding) -> bool:
@@ -122,9 +127,10 @@ class HostBackend:
         epoch, a reader of the mapping and its live operations, which call the
         recording's tools with no delay between them, the reader bound to the container
         item the recording lists;
-        live, the reader `bind` answers and operations that call the bound connection.
-        A host's turn runs on a person's connection, so its credential mode is
-        `connected`. None for a mapping with no `conformance` block."""
+        live, the reader `bind` answers and operations that call the bound connection
+        at the pace of that reader. A host's turn runs on a person's connection, so its
+        credential mode is `connected`. None for a mapping with no `conformance`
+        block."""
         mapping = self._mappings.get(binding.profile_digest)
         if mapping is None or mapping.conformance is None:
             return None
@@ -139,17 +145,20 @@ class HostBackend:
                 upstream.caller(faults),
                 items=[] if listed else list(items),
                 scope=items[0] if listed and items else "",
-                spacing=spacing_of(mapping, timeout_s=self._call_timeout_s, sleep=no_delay),
+                spacing=Spacing(timeout_s=self._call_timeout_s),
             )
 
         def binder_of(upstream: Recorded | None) -> Binder:
             caller = self._connection(binding) if upstream is None else upstream.caller()
             return McpBinder(mapping, caller)
 
+        spacing = self._spacing(binding, mapping)
         return Subject(
             spec_digest=binding.profile_digest,
             conformance=mapping.conformance,
             make_reader=make_reader,
             credential_mode="connected",
-            live_ops=tuple(MappedOperation(op, mapping, binder_of) for op in mapping.live_ops),
+            live_ops=tuple(
+                MappedOperation(op, mapping, binder_of, spacing=spacing) for op in mapping.live_ops
+            ),
         )

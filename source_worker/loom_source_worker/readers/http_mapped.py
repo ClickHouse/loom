@@ -83,7 +83,7 @@ class HttpBinder:
             raise ValueError("the http_mapped reader makes HTTP requests only")
         self._mapping, self._origin, self._token = mapping, origin, token
 
-    async def verify(self) -> None:
+    async def verify(self, deadline: float) -> None:
         """Nothing to ask: a request's method and path are pinned in the digest."""
 
     async def call(

@@ -17,7 +17,7 @@ import hashlib
 import ipaddress
 import os
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -37,7 +37,7 @@ from .readers.sitemap import SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
-from .upstream_http import Resolver, no_delay
+from .upstream_http import Resolver
 
 # The profiles one claim names at most, and the reader names.
 MAX_PROFILES = 64
@@ -166,10 +166,11 @@ class ProfileReader(Protocol):
 
 class ReaderClass(Protocol):
     """A reader a service runs: called with a profile, it answers that profile's reader
-    or raises `ValueError` for a profile it does not admit. `transport`, `resolve` and
-    `sleep` take the network's place: what every request is sent with, the origin's
-    name resolved with and any delay between requests waited with. The conformance
-    harness passes all three to read a recording, which reaches no origin to wait for."""
+    or raises `ValueError` for a profile it does not admit. `transport` and `resolve`
+    take the network's place: what every request is sent with and the origin's name
+    resolved with. Not `paced`, no request waits for a delay or a pace of the upstream.
+    The conformance harness passes all three to read a recording, which answers each
+    request at once."""
 
     def __call__(
         self,
@@ -177,7 +178,7 @@ class ReaderClass(Protocol):
         *,
         transport: httpx.AsyncBaseTransport | None = ...,
         resolve: Resolver = ...,
-        sleep: Callable[[float], Awaitable[None]] = ...,
+        paced: bool = ...,
     ) -> ProfileReader: ...
 
 
@@ -322,12 +323,12 @@ class ServiceBackend:
 
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound profile as the conformance harness qualifies it: over a recorded
-        epoch, a new reader of the profile whose requests the epoch answers with no delay
-        between them, bound to the container item the recording lists; live, the reader
-        `bind` answers. A replayed reader's profile has an `upstream` that sends to the
-        recording too, so a reader that sends its credential through it reaches no
-        origin. None for a profile with no `conformance` block, or whose reader this
-        service does not run."""
+        epoch, a new reader of the profile whose requests the epoch answers with no
+        delay or pace between them, bound to the container item the recording lists;
+        live, the reader `bind` answers. A replayed reader's profile has an `upstream`
+        that sends to the recording too, so a reader that sends its credential through
+        it reaches no origin. None for a profile with no `conformance` block, or whose
+        reader this service does not run."""
         profile = self._profiles.get(binding.profile_digest)
         if profile is None or profile.conformance is None or profile.digest not in self._built:
             return None
@@ -344,7 +345,7 @@ class ServiceBackend:
                 recorded = profile.upstream.over(transport)
                 held.append(recorded)
                 replay = dataclasses.replace(profile, upstream=recorded)
-            built = replayed(replay, transport=transport, resolve=_recorded_address, sleep=no_delay)
+            built = replayed(replay, transport=transport, resolve=_recorded_address, paced=False)
             held.append(built)
             # The recording lists its own container item.
             scope = (upstream.scope,) if upstream.scope else binding.items

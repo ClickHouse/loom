@@ -874,10 +874,11 @@ class SitemapSite:
     file or with a key or value outside `_Config` raises `ValueError`.
 
     `transport`, `resolve` and `sleep` are what the requests are sent with, the name
-    resolved with and the delay waited with; `files_per_call` is the sitemap files one
-    call reads. The worker passes none, so every profile gets a transport that reads
-    no proxy setting, the resolver that answers public addresses only, the loop's own
-    sleep and FILES_PER_CALL; a test passes its own."""
+    resolved with and the delay waited with; not `paced`, a request waits for no delay;
+    `files_per_call` is the sitemap files one call reads. The worker passes none, so
+    every profile gets a transport that reads no proxy setting, the resolver that
+    answers public addresses only, the loop's own sleep, the profile's delay and
+    FILES_PER_CALL; a test passes its own."""
 
     def __init__(
         self,
@@ -886,6 +887,7 @@ class SitemapSite:
         transport: httpx.AsyncBaseTransport | None = None,
         resolve: Resolver = resolve_public_address,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        paced: bool = True,
         files_per_call: int = FILES_PER_CALL,
     ) -> None:
         upstream = profile.upstream
@@ -905,6 +907,7 @@ class SitemapSite:
             raise ValueError("a sitemap profile's paths start with one slash")
         self._origin = upstream.origin
         self._transport, self._resolve, self._sleep = transport, resolve, sleep
+        self._delay_s = self._config.delay_ms / 1000 if paced else 0.0
         # Whether the transport is this class's to build and to close.
         self._owns_transport = transport is None
         self._files_per_call = files_per_call
@@ -920,10 +923,6 @@ class SitemapSite:
             # Built on the first turn: `--check` opens nothing.
             self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
         origin = PinnedOrigin(
-            self._origin,
-            self._transport,
-            self._resolve,
-            self._sleep,
-            self._config.delay_ms / 1000,
+            self._origin, self._transport, self._resolve, self._sleep, self._delay_s
         )
         return SitemapReader(self._config, origin, files_per_call=self._files_per_call)

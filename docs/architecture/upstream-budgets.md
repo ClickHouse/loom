@@ -295,8 +295,9 @@ declared one included:
 - A reader's first step also reads what it checks once a turn: the sitemap reader's
   `robots.txt` and sitemap, the table reader's read-only setting and freshness, the
   mapped reader's tool list and, over a service's protocol session, the `initialize`
-  request and the `initialized` notice that open the session. The mapping's `pacing`
-  spaces those requests as it does the calls.
+  request and the `initialized` notice that open the session. A service's protocol
+  session spaces each of those requests by the mapping's `pacing`, as it does the calls;
+  beside a host the tool list shares the slot of the first call, back to back with it.
 - A sitemap fetch may read the page's Markdown source before the page and, once a turn,
   the Markdown index; a fetch or move check of a page that redirects reads again at the
   path the redirect names.

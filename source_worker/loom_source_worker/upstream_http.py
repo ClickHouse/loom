@@ -61,17 +61,13 @@ def loop_time() -> float:
     return asyncio.get_running_loop().time()
 
 
-async def no_delay(seconds: float) -> None:
-    """The sleep of a replay: a recording answers each request at once, so its requests
-    wait for no pace."""
-
-
 class Spacing:
     """When each request to one upstream may start and by when it ends, one request at a
     time: `interval_s` after the one before it started at the soonest, and `timeout_s`
     after it starts at the latest. A start is read on `clock` once its wait is over, so
-    a `sleep` that does not move `clock`, such as `no_delay`, sends each request at once
-    and never runs the next start further ahead of `clock` than `interval_s`."""
+    the next one is counted from the start the request had, never further ahead of
+    `clock` than `interval_s`. A replay of a recording, which answers each request at
+    once, is spaced with no interval."""
 
     def __init__(
         self,
