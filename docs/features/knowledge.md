@@ -2372,7 +2372,7 @@ show. An agent reads that call on the card as data, and the probe checks it:
   `reason` `example_call_arguments` and `field`, naming the first problem and not the
   value, and nothing is stored. So does a `knowledge.get` of the address of a card the
   probe's reader is shown, or an item of the card's namespace at one, beside a field a
-  card refuses ([catalogue hits](#catalogue-hits)): the update reads that card as the
+  card refuses ([catalogue hits](#catalogue-hits)): the update looks that card up as the
   probe's reader, under the namespace's sources lease. Every string of the arguments, at
   most 300 characters, takes the lint's refusing rules, as the question does.
 - `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;

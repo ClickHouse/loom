@@ -163,21 +163,6 @@ def _text_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     return {name: columns[name] for name in sent}
 
 
-async def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> None:
-    """Each expected call checked (`_call_problem`): the first one refused answers 422
-    `BAD_CONFIG` with reason `example_call_arguments` and the example's field, naming the
-    first problem and no value sent."""
-    for i, example in enumerate(examples):
-        if example.expected_call is None or (problem := await _call_problem(src, example)) is None:
-            continue
-        field = f"examples[{i}].expected_call.arguments"
-        raise BadConfigError(
-            f"{field} do not fit {example.expected_call.op}: {problem}",
-            reason="example_call_arguments",
-            field=field,
-        )
-
-
 async def _call_problem(src: KnowledgeSource, example: card.CardExample) -> str | None:
     """The first problem of the example's expected call as the probe sends it
     (`catalog_probe.call_input`), as its handler checks it before any read
@@ -203,9 +188,20 @@ async def _call_problem(src: KnowledgeSource, example: card.CardExample) -> str 
 
 
 async def _check_examples(ctx: CardContext, sent: Mapping[str, Any]) -> None:
-    """Each sent example's expected call fits its op (`_check_calls`)."""
-    assert ctx.src is not None  # a repository set writes through _place_card, which takes none
-    await _check_calls(ctx.src, sent["examples"])
+    """Each sent example's expected call checked (`_call_problem`): the first one refused
+    answers 422 `BAD_CONFIG` with reason `example_call_arguments` and the example's field,
+    naming the first problem and no value sent."""
+    src = ctx.src
+    assert src is not None  # a repository set writes through _place_card, which takes none
+    for i, example in enumerate(sent["examples"]):
+        if example.expected_call is None or (problem := await _call_problem(src, example)) is None:
+            continue
+        field = f"examples[{i}].expected_call.arguments"
+        raise BadConfigError(
+            f"{field} do not fit {example.expected_call.op}: {problem}",
+            reason="example_call_arguments",
+            field=field,
+        )
 
 
 def _example_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:

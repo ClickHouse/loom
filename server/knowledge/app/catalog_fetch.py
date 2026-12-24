@@ -57,13 +57,12 @@ def check(input: KnowledgeGetInput) -> None:
 async def check_shown(input: KnowledgeGetInput) -> None:
     """`check` before the read, for an item of a read of several and for an example's
     call at a card write (`catalog_probe.check_shown`): the fields are refused when the
-    address names a card the reader is shown, which is looked up only when one of them is
-    sent. Any other address is a document's, which takes them."""
+    address names a card the reader is shown, which is looked up (`catalog.card_shown`)
+    only when one of them is sent. Any other address is a document's, which takes them."""
     address = card_of(input)
     if address is None or not _refused(input):
         return
-    card = await catalog.full_card(input.org, input.namespace, address.card, address.card_type)
-    if card is not None:
+    if await catalog.card_shown(input.org, input.namespace, address.card, address.card_type):
         raise ValidationError(CARD_FIELDS_REFUSED)
 
 
