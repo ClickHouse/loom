@@ -5660,8 +5660,9 @@ class MemorySearchSettings(BaseModel):
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
     # found again or is gone, and a memory hit when a memory it rests on changed after it
-    # was written or last confirmed, or when it is a refuted hypothesis or a row set aside
-    # (0 moves nothing).
+    # was written or last confirmed, when it is a refuted hypothesis or a row set aside, or,
+    # in memory.search and search.query, when it is undecided or applies only elsewhere: to
+    # another session, branch or person, or in other repositories (0 moves nothing).
     memory_search_code_changed_places: Annotated[int, LIVE] = Field(default=3, ge=0)
     # Key-embedding axis on the fact leg: "on" scores least(value_dist,
     # key_dist) and reads both vector columns (measured 399 vs 203 MB/query on

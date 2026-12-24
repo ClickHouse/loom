@@ -83,7 +83,7 @@ serve (a session digest that repeats any other is withheld), and the legs of the
 difference, the current-state observation and the entity summaries do not run. A chunk of a
 session's raw turns is judged by its memory's repository alone, so the turns an undecided or
 scoped memory came from can still be printed; a chunk that belongs to no memory stays.
-`memory.search` itself ranks both
+`memory.search` itself ranks both, [lower than the others](#what-is-settled-here-ranks-first)
 ([what the automatic surfaces leave out](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)).
 
 **Planning and budgets.** `retrieval_budget` (`fast`, `standard`, `deep`) decides which
@@ -221,6 +221,44 @@ step that reads rank order, so the window and the abstain and confidence gates a
 of the search without it. A row placed by something other than its rank, or by the
 stale-code move, keeps its position. A later page is served in rank order.
 
+### What is settled here ranks first
+
+`memory.search` and `search.query` (the `loom_search` tool) rank three kinds of memory a few
+places below the others:
+
+- one nobody decided (`stage=undecided`,
+  [stage and speaker](../features/memory/extraction.md#stage-and-speaker));
+- one that applies only to another session, branch or person than the request's
+  ([scoped memories](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person));
+- one tagged only with other repositories than the request's.
+
+Such a memory moves as one whose
+[linked code changed](memory.md#memories-linked-to-code) does: below the next
+`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES` (3) rows that no mark moves, never below a row
+served only as filler. It keeps its label, and `score_components.not_here_places` counts the
+places. The confidence and abstain checks have read the rows in relevance order before that.
+
+The request's session is its `X-Loom-Lineage`, else the `session_id` of the search, else the
+conversation its client declares (`X-Loom-Conversation-Id`). Its repositories are
+`X-Loom-Repo-Ids`, else `X-Loom-Repo`; a request that names none moves no memory for its
+repository ([headers](../reference/http-api.md#headers)).
+
+With a small `top_k` the memory that should rise can stand just past the results. So when the
+results hold a memory of these kinds, the search ranks the next 3 settled rows of its pool
+with them, each at or above the similarity floor and the abstain threshold, and cuts the
+results back to their length. The rows it cuts come first on the next page.
+
+A search that asks for such memories ranks them as any other:
+
+| The search sends                                                                                | Not ranked lower                              |
+| ----------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| the tag `decision:proposed` in `tags`                                                           | undecided memories                            |
+| a `scope:`, `lineage:`, `branch:` or `person:` tag in `tags`; `include_scoped` (`search.query`) | memories of another session, branch or person |
+| a `repo:` tag in `tags`                                                                         | memories of other repositories                |
+
+A search whose answer is a date order moves none. The searches that `context.pack`,
+`memory.ask`, `memory.apply` and the other operations make keep their order.
+
 ## Abstain
 
 Every search ends with a verdict on its own result. The response carries `abstain`,
@@ -278,7 +316,8 @@ ranking signals, the RRF score and weight when that mode ran, and after a rerank
 row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when the reranker changed
 the order, its own fused score (`rank_score_pre_rerank`). A memory whose linked code
 changed and that moved down carries how many places (`code_changed_places`; when it
-moves is in [memories linked to code](memory.md#memories-linked-to-code)). A key's newest
+moves is in [memories linked to code](memory.md#memories-linked-to-code)), and one that is
+undecided or applies elsewhere carries `not_here_places`. A key's newest
 row served in the place of a better-ranked row of that key carries `newest_of_key`, and
 `newest_of_key_lift` is how far the place's score is above its own.
 `memory.search_trace` takes the same request and scores the vector leg alone (no fusion, assembly or reranker):

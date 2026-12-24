@@ -423,6 +423,24 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
     return out
 
 
+def next_rows(ranked: list[Any], block: list[Any], count: int) -> list[Any]:
+    """The first `count` rows of `ranked` that repeat neither the (namespace, memory_key) nor
+    the text of a row of `block` or of one taken before it."""
+
+    def names(hit: Any) -> set[tuple[str, ...]]:
+        return {(str(hit.namespace or ""), str(hit.memory_key)), (_norm(hit.content_excerpt),)}
+
+    seen = {name for hit in block for name in names(hit)}
+    out: list[Any] = []
+    for h in ranked:
+        if len(out) >= count:
+            break
+        if seen.isdisjoint(names(h)):
+            seen |= names(h)
+            out.append(h)
+    return out
+
+
 def cap_rows_per_session(ranked: list[Any], cap: int) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, session): evidence completion, not
     early hit. A row of no session is neither counted nor capped, and one seated as its key's

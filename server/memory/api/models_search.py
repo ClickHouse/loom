@@ -36,7 +36,7 @@ from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.event_refs import EventFlag
-from server.memory.domain.fact_scope import FactScope, ServeLine
+from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
@@ -584,6 +584,10 @@ class MemorySearchFields(BaseModel):
     # (`guidance.flag_replaced`). An op that serves the mark sets it; memory.ask and any
     # other in-process search read none.
     _names_replaced: bool = False
+    # Internal: why this search ranks a memory below the others (`settled_first`). Set by
+    # memory.search and search.query, less the reasons whose memories the call asks for;
+    # empty for any other in-process search, whose order these reasons do not change.
+    _ranks_settled: frozenset[RankReason] = frozenset()
     # Internal: the private notes a read of another namespace takes or leaves out
     # (`SearchQuery.private_tag`).
     _private_tag: str | None = None
@@ -790,6 +794,9 @@ class _MemorySearchHit(
     # A refuted or set-aside row: `code_change.rank_down` moves it below current rows of
     # equal relevance as it moves a row whose code changed; it stays findable.
     _kind_ranked_down: bool = False
+    # Undecided, or applies elsewhere than where the caller works (`settled_first`):
+    # `code_change.rank_down` moves it as it moves a refuted row; it stays findable.
+    _elsewhere_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False
     # Its upstream state (`upstream.notes_for_rows`), which its use guidance reads.
@@ -852,8 +859,8 @@ class _MemorySearchHit(
     # add a flat 1.0). After an external reranker that changed the order it is
     # the pool's score for the rank the row now holds, its own in
     # score_components.rank_score_pre_rerank; a kept order changes no score. A
-    # row moved down for stale code (score_components.code_changed_places) scores
-    # between its new neighbours; a decision loom_search merges in keeps its own.
+    # row moved down (score_components.code_changed_places, not_here_places, ...)
+    # scores between its new neighbours; a decision loom_search merges in keeps its own.
     # A key's newest row in a better-ranked row's place (score_components.newest_of_key)
     # scores as that place, above its own by score_components.newest_of_key_lift.
     # For the per-component decomposition read score_components (explain=true).

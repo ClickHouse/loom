@@ -351,6 +351,9 @@ A refuted or set-aside row's `use_guidance` is `inspect_only`, with reason
 `evidence_refuted` or `not_pursued`. A search serves it below current rows of equal
 relevance, moved as a memory whose code changed is
 (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
+`memory.search` and `loom_search` move an undecided row, and one that applies elsewhere than
+where the caller works, the same way
+([what is settled here ranks first](retrieval-and-ranking.md#what-is-settled-here-ranks-first)).
 Session start, with a query or without, both sections of `memory.stack` (pinned rows
 included), profiles, the lessons a code read shows, the rows a review brief lists and the
 decisions a drafted document (`code.draft_doc`) lists or counts as undecided leave it out;
