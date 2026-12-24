@@ -4987,7 +4987,7 @@ suppression first:
   have a map (`source_sync_notion.stored_pages`, `discussion_turns.mapped_among`), and a
   copy with none, stored before its map was kept or whose map's write failed after its
   row, is read again at its unchanged revision at its next listing, until it has one
-  ([rolling upgrades](rolling-upgrades.md), rule 747). A turn that cannot read the maps
+  ([rolling upgrades](rolling-upgrades.md), rule 748). A turn that cannot read the maps
   marks none, and the next one reads them again.
 
 ## Surfaces

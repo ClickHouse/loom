@@ -1012,7 +1012,7 @@ N-1's dashboard and CLI print those lines once per such block, an id only a stor
 holds with an empty workspace ("in the Slack workspace ."). N-1 ignores a participant's
 `edits_unattributed` key, which a page store's maps set, and its speaker reads admit no
 page of a page store, so a person erasure previewed or run on N-1 during the roll misses
-those pages ([rolling upgrades](rolling-upgrades.md), rule 747). The Rust SDK's unchecked
+those pages ([rolling upgrades](rolling-upgrades.md), rule 748). The Rust SDK's unchecked
 reasons are a closed enum: N's crate fails to parse N-1's `mirrored_source`, and N-1's
 crate the reasons N added, so Rust clients are upgraded with the server
 ([rolling upgrades](rolling-upgrades.md), rule 581).
