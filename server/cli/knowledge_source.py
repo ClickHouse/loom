@@ -969,9 +969,9 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
         action="append",
         default=None,
         help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
-        f"txt, csv, html), {then}; linear: the data sets of the team and workspace items "
-        "given beside it (issues, projects, project_updates, documents, customer_requests), "
-        "comma-separated; repeatable",
+        f"txt, csv, html, audio, video), {then}; linear: the data sets of the team and "
+        "workspace items given beside it (issues, projects, project_updates, documents, "
+        "customer_requests), comma-separated; repeatable",
     )
 
 

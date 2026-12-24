@@ -206,7 +206,20 @@ async def _retire_all(org: str, *, spent: Callable[[], bool] = identity_stream.n
     return not spent()
 
 
-async def designate(org: str, namespace: str, name: str) -> None:
+@dataclass(frozen=True)
+class Change:
+    """What a designation or a clear did: the source it designated, None for a clear,
+    each source whose designation it ended, and whether it changed the designation. A
+    designation of the source already designated, with no other to end, changes nothing:
+    its option write finds the option on and writes nothing. A clear changes it when it
+    ends one."""
+
+    designated: KnowledgeSource | None
+    ended: tuple[KnowledgeSource, ...]
+    changed: bool
+
+
+async def designate(org: str, namespace: str, name: str) -> Change:
     """Designate the source `name` of `namespace` as the org's identity source, clearing
     any other first, so a crash between leaves none designated. A source with its identity
     stream off is refused `identity_stream_off`; one that does not exist answers as
@@ -215,14 +228,17 @@ async def designate(org: str, namespace: str, name: str) -> None:
     async with designation_lease(org):
         src = await source_ops._source_or_404(org, namespace, name)
         _require_stream(src)
-        for old in await _designated(org):
-            if old.source_id != src.source_id:
-                # A replace retires nothing: the new source's first complete turn retires
-                # what its directory lacks.
-                async with source_ops.sources_lease(old.org, old.namespace):
-                    await _write_option(old, False)
+        found = await _designated(org)
+        ended = tuple(old for old in found if old.source_id != src.source_id)
+        held = any(old.source_id == src.source_id for old in found)
+        for old in ended:
+            # A replace retires nothing: the new source's first complete turn retires what
+            # its directory lacks.
+            async with source_ops.sources_lease(old.org, old.namespace):
+                await _write_option(old, False)
         async with source_ops.sources_lease(org, namespace):
             await _write_option(src, True)
+    return Change(designated=src, ended=ended, changed=bool(ended) or not held)
 
 
 def _require_stream(src: KnowledgeSource) -> None:
@@ -234,7 +250,7 @@ def _require_stream(src: KnowledgeSource) -> None:
         )
 
 
-async def clear(org: str) -> None:
+async def clear(org: str) -> Change:
     """Clear the org's designation, then retire every org identity group, directory alias
     and people row before answering. The option is written off under the cleared source's
     sources lease, which every write of its turn holds from its proof to its insert, so
@@ -243,11 +259,13 @@ async def clear(org: str) -> None:
     a few statements, and on every clear, designated source or not: a clear that failed
     part way leaves none designated and the next clear finishes it."""
     async with designation_lease(org):
-        for src in await _designated(org):
+        ended = tuple(await _designated(org))
+        for src in ended:
             async with source_ops.sources_lease(src.org, src.namespace):
                 await _write_option(src, False)
         with query_tag("knowledge.identity.retire"):
             await _retire_all(org)
+    return Change(designated=None, ended=ended, changed=bool(ended))
 
 
 @dataclass(frozen=True)
@@ -800,8 +818,9 @@ async def retire(
     whose person's record no longer lists its address, whoever lists the address now
     (`alias_rows.directory_changes`). Each page reads its rows again right before its write
     and leaves one a turn listed, or an admin or a person changed, since its page picked
-    it. Takes no alias lease: a removal makes no person hold an address. Stops after the
-    page that `spent` answers true for. How many rows it wrote."""
+    it; an alias page's read and write hold the org's alias lease
+    (`alias_rows.remove_unchanged`). Stops after the page that `spent` answers true for.
+    How many rows it wrote."""
     done = 0
     for phase in (_retire_groups, _retire_people, _retire_aliases):
         written, finished = await phase(org, before, spent)

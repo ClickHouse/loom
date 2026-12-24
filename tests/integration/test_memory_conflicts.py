@@ -97,7 +97,7 @@ async def test_semantic_conflict_flags_both_rows(
         # default 0.85 threshold (distance ≤ 0.15) excludes them.
         # 0.60 (distance ≤ 0.40) covers both fake-ngram and OpenAI.
         await a.namespaces.register(
-            owner_email="itest@loom",
+            owner_email="test-suite",
             conflict_threshold=0.60,
         )
         await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
@@ -143,7 +143,7 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
-        await a.namespaces.register(owner_email="itest@loom", default_conflict_policy="newest_wins")
+        await a.namespaces.register(owner_email="test-suite", default_conflict_policy="newest_wins")
         held = await a.transport.post(
             "/v1/memory.set",
             {**scope, "session_id": "s1", "value": "Deploys go out on Tuesday"},
@@ -275,13 +275,14 @@ async def test_pinned_short_circuits_conflicting_write(
         # path under test. See test_semantic_conflict_flags_both_rows
         # for the rationale.
         await a.namespaces.register(
-            owner_email="itest@loom",
+            owner_email="test-suite",
             conflict_threshold=0.60,
         )
         pinned = await a.memory.pin(
             "style",
             "Always use 2-space indentation",
             memory_type="semantic",
+            labels=[],  # The test supplies the rule without reading any namespace.
         )
         await _wait_for_embedding(a, "2-space indentation", "style")
         with pytest.raises(LoomError) as excinfo:
@@ -320,7 +321,7 @@ async def test_resolve_revise_supersedes_peers(
     ) as a:
         # Loosen per-namespace threshold; see top test for rationale.
         await a.namespaces.register(
-            owner_email="itest@loom",
+            owner_email="test-suite",
             conflict_threshold=0.60,
         )
         await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
@@ -369,7 +370,7 @@ async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
     ) as a:
         # Loosen per-namespace threshold; see top test for rationale.
         await a.namespaces.register(
-            owner_email="itest@loom",
+            owner_email="test-suite",
             conflict_threshold=0.60,
         )
         plain = await a.memory.set("on_call", "The on-call shift starts on Monday")
@@ -420,7 +421,7 @@ async def test_list_conflicted_only_lists_each_conflicted_row_as_its_own(
         Agent(org=ORG, namespace=ns, agent="a2", base_url=control_plane_url, api_key=tok) as a2,
     ):
         # The threshold test_semantic_conflict_flags_both_rows uses, for the same strings.
-        await a1.namespaces.register(owner_email="itest@loom", conflict_threshold=0.60)
+        await a1.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
         await a1.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
         await _wait_for_embedding(a1, "2-space indentation", "style")
         await a1.memory.set(

@@ -86,6 +86,7 @@ import {
   waitingNote,
   recordingWindowLines,
   syncCounts,
+  transcriptionCodeLines,
   syncRequestWords,
   STORE_WORDS,
   startedStoreCheck,
@@ -339,6 +340,9 @@ function SourceRow({
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   // A recording source read by scope: where its listing stands, in days and users.
   const windowLines = s.kind === "recording" ? recordingWindowLines(s.sync, s.config) : [];
+  // A source whose copies live in a mirror: whether media waits for the transcriber and
+  // why some went untranscribed, without the mirror's figures.
+  const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -501,7 +505,7 @@ function SourceRow({
             )}
           </div>
         )}
-        {windowLines.map((line) => (
+        {[...windowLines, ...transcriptionLines].map((line) => (
           <div key={line} className="text-xs text-text-muted tabular-nums break-words">
             {line}
           </div>

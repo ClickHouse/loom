@@ -254,7 +254,7 @@ def _run(args: argparse.Namespace, form: str, export: _Export | None, doc: dict[
             return run.pick_up()
         return run.import_archive(export)
     except KeyboardInterrupt:  # the upload and a wait print their own line
-        print(f"\n{run.stopped()}", file=sys.stderr)
+        print(f"\n{run.interrupted()}", file=sys.stderr)
         return 130
     finally:
         if not args.json:
@@ -421,7 +421,7 @@ class _Run:
         for line in _count_lines(job):
             self.say(line)
 
-    def stopped(self) -> str:
+    def interrupted(self) -> str:
         """What a Ctrl-C between two requests leaves: the job named so far goes on in the
         server as the last request left it, and `--job` shows where it stands. A dry run
         sent and not yet answered may have recorded a job, which a run again names before
@@ -941,7 +941,8 @@ def _count_lines(job: Mapping[str, Any]) -> list[str]:
     messages, threads and documents; the messages skipped per reason and the day files
     never read per reason, most first, each in the dashboard's words with its code; the
     live status of each channel the source does not read live; and the setting behind a
-    count that has one. [] for counts with nothing in them yet."""
+    count that has one, and before it, for a count past the org's limit, the op that sets
+    the org's own. [] for counts with nothing in them yet."""
     from server.knowledge.domain.archive_jobs import ARCHIVE_SETTINGS, is_open
 
     state, preview = _text(job, "state"), job.get("preview")
@@ -976,7 +977,14 @@ def _count_lines(job: Mapping[str, Any]) -> list[str]:
         lines += [f"{title}:"] if reasons else []
         for code, count in reasons:
             lines.append(f"  {_words('skip', code)} ({code}): {count:,} {unit}")
-            if setting := ARCHIVE_SETTINGS.get(code):
+            if code == "org_full":
+                # The default is no limit unless an operator sets one, so an org's own
+                # limit is the one that usually holds it back.
+                lines.append(
+                    "    Limit: the org's own documents limit (/v1/admin/tenant_quota.set)"
+                )
+                lines.append(f"    Setting: {ARCHIVE_SETTINGS[code]}, for an org without its own")
+            elif setting := ARCHIVE_SETTINGS.get(code):
                 lines.append(f"    Setting: {setting}")
     channels = held.get("by_channel")
     unread = (

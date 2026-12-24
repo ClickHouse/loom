@@ -1098,6 +1098,18 @@ async def _alias_holders(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 2
 
 
+async def _alias_removal_reread(client: _SettingsRecorder) -> None:
+    """A retirement page's re-read of the directory aliases it picked, which keeps one
+    changed since the pick, under the org's alias lease, stood in."""
+    picked = alias_rows.AliasRow(
+        "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(alias_rows.leases, "cluster_lease", _held)
+        await alias_rows.remove_unchanged("acme", [picked])
+    assert len(client.sent) == 1
+
+
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
     """The count that closes an org's deletion once it reads zero."""
     record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
@@ -1898,14 +1910,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory aliases a retirement picks": lambda c: alias_rows.directory_aliases(
         "acme", after=("", ""), limit=10
     ),
-    "directory alias removal re-read": lambda c: alias_rows.remove_unchanged(
-        "acme",
-        [
-            alias_rows.AliasRow(
-                "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
-            )
-        ],
-    ),
+    "directory alias removal re-read": _alias_removal_reread,
     # A person's entity records, which name every row the person erasure deletes, and the
     # counts of those rows left, which gate the records' delete and pass the census.
     "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),

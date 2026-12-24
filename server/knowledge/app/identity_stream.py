@@ -299,7 +299,7 @@ async def write_cap_keyed(key: store.Keyed, *, read_at: datetime, cap: int) -> b
         over = await store.over_cap_members(
             key.org, key.mirror, key.source_id, cap=cap, bound=GROUP_MEMBERS_MAX + 1
         )
-    except Exception as e:  # noqa: BLE001 — an unread count caps every reader of the source
+    except Exception as e:  # noqa: BLE001 — an unread count caps every reader under the key
         log.warning("knowledge.identity: the over-cap count failed: %s", type(e).__name__)
         metrics.record_group_cap("unreadable")
         over, read = [ALL_READERS], False
