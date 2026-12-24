@@ -1274,10 +1274,10 @@ async def _hold_waits(
 ) -> None:
     """The held documents of a page listed, and a wait row each that names the entry the
     release erases them by: in an included mirror, which holds no entry, that of the
-    namespace it mirrors."""
+    namespace it mirrors. The wait rows are written before the `held` items, so a caller
+    stopped between the two writes has recorded no address `held` without its wait row."""
     if not held:
         return
-    await run.record([("held", ns, u, "") for u in sorted(held)])
     home = await mirrors.home_of(run.org, ns) if run.mirror(ns) else ns
     await hold_waits.record_waits(
         run.org,
@@ -1291,6 +1291,7 @@ async def _hold_waits(
         source_names=dict(source_names or {}),
         reopen_done=True,
     )
+    await run.record([("held", ns, u, "") for u in sorted(held)])
 
 
 async def step_rewrite(run: SpeakerRun) -> int:
@@ -2740,7 +2741,8 @@ async def _release_rewrite(
     """The release's rewrite of the live head `d` as `_release_plan` judged it (`m`,
     `retitle_at`), and once more over the head written since its load on a conflict
     (`_release_again`): the keys of the turns the written head left out, or None when it
-    conflicted twice or leaked."""
+    conflicted twice, leaked, found no live head left or found a hold covering the head
+    written since."""
     keys = frozenset(sm.removed_turn_keys(d.turn_map, d.text, m.turn_ids))
     r = await speaker_documents.rewrite_document(
         org,

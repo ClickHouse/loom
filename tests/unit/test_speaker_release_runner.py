@@ -247,6 +247,7 @@ async def test_a_head_written_as_the_rewrite_ran_that_a_hold_covers_waits(
     async def held_documents(
         org: str, ns: str, uris: Sequence[str], **kw: Any
     ) -> dict[str, tuple[int, ...]]:
+        assert org == ORG
         if PLANNING in uris:
             loads_at_each_read.append(world.loads.count(("current", PLANNING)))
         heads = {u: world.live.get((ns, u)) for u in uris}
@@ -280,6 +281,7 @@ async def test_a_head_written_as_the_rewrite_ran_with_nothing_to_change_that_a_h
     async def held_documents(
         org: str, ns: str, uris: Sequence[str], **kw: Any
     ) -> dict[str, tuple[int, ...]]:
+        assert org == ORG
         heads = {u: world.live.get((ns, u)) for u in uris}
         return {u: (7,) for u, d in heads.items() if d is not None and "plans" in d.source_names}
 
@@ -302,6 +304,7 @@ async def test_holds_that_cannot_be_read_at_the_second_try_leave_the_page_unfini
     async def held_documents(
         org: str, ns: str, uris: Sequence[str], **kw: Any
     ) -> dict[str, tuple[int, ...]]:
+        assert org == ORG
         if world.loads.count(("current", PLANNING)) > 1:  # the second try's read
             raise HoldsUnreadable("ConnectionError")
         return {}
@@ -311,6 +314,21 @@ async def test_holds_that_cannot_be_read_at_the_second_try_leave_the_page_unfini
         await _release(world, PLANNING)
     assert world.rewritten == []
     assert not [c for c in world.calls if c.startswith("purge_below:")]
+
+
+async def test_a_head_that_moved_once_is_rewritten_by_the_second_try_and_not_left(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One conflict and no hold: the second try rewrites the head it loads again, and the
+    call purges below it."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    world.conflicts[PLANNING] = 1
+    assert await _release(world, PLANNING) == []
+    assert world.calls.count(f"rewrite:{PLANNING}") == 2
+    assert world.rewritten == [PLANNING]
+    assert SHIP not in world.head(PLANNING).text
+    assert world.below[(NS, PLANNING)] == 0
 
 
 async def test_a_silent_attendee_is_taken_off_and_the_row_is_done(

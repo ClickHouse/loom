@@ -13,6 +13,7 @@ never clears after a rewrite stopped between its conflict and its second record.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -493,7 +494,11 @@ async def test_a_head_written_during_the_rewrite_that_a_hold_covers_is_listed_an
         return await committed(org, ns, uris)
 
     monkeypatch.setattr(legal_holds.store, "committed_names_of", counted)
-    _written_as_the_rewrite_runs(world, monkeypatch, first, _planning(revision=3, source="plans"))
+    # The head written since holds two turns of the person, the planned head one.
+    later = "The review starts on Thursday at noon for the team"
+    turns = [("Ana Ruiz", SHIP), ("Ben Ode", DEMO), ("Ana Ruiz", later)]
+    written = sw.meeting(PLANNING, turns, revision=3, source="plans")
+    _written_as_the_rewrite_runs(world, monkeypatch, first, written)
     run = _run(world, selection=_selected(PLANNING))
     assert await speaker_saga.step_rewrite(run) == 0
     # Each hold read follows the load of the head it covers.
@@ -503,7 +508,7 @@ async def test_a_head_written_during_the_rewrite_that_a_hold_covers_is_listed_an
     assert set(world.recorded("held", NS)) == {PLANNING}
     [wait] = world.waits
     assert wait["docs"] == {PLANNING: (7,)}
-    assert wait["turns"] == {PLANNING: 1}
+    assert wait["turns"] == {PLANNING: 2}
     assert wait["source_names"] == {PLANNING: "plans"}
     assert world.recorded("document", NS)[PLANNING]["rev"] == first.row.revision
     await speaker_saga.step_purge_versions(run)
@@ -519,6 +524,8 @@ async def test_a_head_written_during_the_rewrite_under_a_hold_placed_since_is_li
     placed after the page's read is in the answer."""
     first = _planning()
     world.add(first)
+    # The hold read by address itself: a held set handed to it holds only what that set read.
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
     _written_as_the_rewrite_runs(world, monkeypatch, first, _planning(revision=3), hold=(7,))
     run = _run(world, selection=_selected(PLANNING))
     assert await speaker_saga.step_rewrite(run) == 0
@@ -539,6 +546,7 @@ async def test_holds_that_cannot_be_read_at_the_second_try_fail_the_rewrite_step
     async def held_documents(
         org: str, ns: str, uris: Sequence[str], **kw: Any
     ) -> dict[str, tuple[int, ...]]:
+        assert org == sw.ORG
         if world.loads.count(("current", PLANNING)) > 1:  # the second try's read
             raise HoldsUnreadable("ConnectionError")
         return {}
@@ -549,6 +557,42 @@ async def test_holds_that_cannot_be_read_at_the_second_try_fail_the_rewrite_step
         await speaker_saga.step_rewrite(run)
     assert world.rewritten == []
     assert SHIP in world.head(PLANNING).text
+
+
+async def test_a_second_try_stopped_inside_record_waits_has_recorded_no_address_held(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_hold_waits` writes the wait row before the `held` item, and a page's second tries
+    stop at the first failure among them: one stopped inside `record_waits` has recorded
+    no address `held`, so every address recorded `held` has its wait row."""
+    first = _planning()
+    world.add(first, sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    world.conflicts[STANDUP] = 1
+    _written_as_the_rewrite_runs(world, monkeypatch, first, _planning(revision=3), hold=(7,))
+    inside = asyncio.Event()
+    held_documents = legal_holds.held_documents
+
+    async def unreadable_for_the_other(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> dict[str, tuple[int, ...]]:
+        assert org == sw.ORG
+        if list(uris) == [STANDUP]:  # its second try's read, which fails the page
+            await inside.wait()
+            raise HoldsUnreadable("ConnectionError")
+        return await held_documents(org, ns, uris, **kw)
+
+    async def record_waits(*a: Any, **kw: Any) -> int:
+        inside.set()
+        return await asyncio.Future()  # stopped here as the other document's read fails
+
+    monkeypatch.setattr(legal_holds, "held_documents", unreadable_for_the_other)
+    monkeypatch.setattr(hold_waits, "record_waits", record_waits)
+    run = _run(world, selection=_selected(PLANNING, STANDUP))
+    with pytest.raises(HoldsUnreadable):
+        await asyncio.wait_for(speaker_saga.step_rewrite(run), 5)
+    assert inside.is_set()
+    waiting = {u for wait in world.waits for u in wait["docs"]}
+    assert set(world.recorded("held", NS)) <= waiting
 
 
 async def test_a_title_naming_the_person_is_retitled_or_kept_as_chosen(world: World) -> None:
@@ -2180,6 +2224,31 @@ async def test_a_head_written_during_the_rewrite_with_nothing_to_change_is_count
     assert counts == {"documents_rewritten": 1, "turns_removed": 0}
     assert run.counts["titles_rewritten"] == run.counts["found_after_preview"] == 0
     assert await _resume_until_clean(run) == [{}]
+
+
+async def test_a_head_written_during_the_rewrite_with_nothing_to_change_gets_no_hold_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second try reads no hold for a head written since with nothing to change: the
+    page's read, which is handed the namespace's held set, is the step's only one."""
+    read, _written = _written_during_the_rewrite(world, monkeypatch, NS)
+    world.preview(read)
+    run = _from_preview(world)
+    await _steps_before_the_rewrite(run)
+    held_documents = legal_holds.held_documents
+    reads: list[tuple[list[str], bool]] = []
+
+    async def counted(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> dict[str, tuple[int, ...]]:
+        assert org == sw.ORG
+        reads.append((list(uris), kw.get("held") is not None))
+        return await held_documents(org, ns, uris, **kw)
+
+    monkeypatch.setattr(legal_holds, "held_documents", counted)
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert world.rewritten == []
+    assert reads == [([PLANNING], True)]
 
 
 # Fails when a rerun of `speaker.rewrite` after a stop between the conflict and the second
