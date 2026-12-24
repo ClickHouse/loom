@@ -19,8 +19,8 @@ none with no time left, and again as the call runs (`ahead`). Work its caller ca
 cancel once started, a search's local inference, is fitted, stopped and judged by the
 soonest fixed cut alone (`fixed_at`), whether the search waited for the slot or found it
 free: a moving one may yet leave it the time. The tasks started inside a cut carry it in
-their context, except work shared beyond the caller, which starts in a context without it
-(`leave_cuts`); outside, `left_s()` is `math.inf`, though another bound (a code.search
+their context unless started in one that left it (`leave_cuts`), as the mentor's per-token
+profile read is; outside, `left_s()` is `math.inf`, though another bound (a code.search
 stage deadline, a caller's timeout) may still cancel the task. A wait for other tasks
 until a reserve before the cut (`wait_before_cut`) is how `search.query` waits for its
 sections and a search for its facet counts.

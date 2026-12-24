@@ -905,7 +905,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 - `reason` of `loom.search.coverage_incomplete`: `leg_<state>` for a corpus the request
   selected that was not fully searched (`leg_partial`, `leg_cut_off`, `leg_unavailable`
   and the other leg states; a `context.pack` advice section not ready yet is
-  `leg_cut_off`), `source_<state>` for a source that is not current
+  `leg_not_ready`), `source_<state>` for a source that is not current
   (`source_behind`, `source_not_syncing`, `source_paused`, `source_unknown`),
   `connect_to_read` and `source_withheld` for a source the caller must connect to read or
   an admin withheld, and `withheld_<reason>` for copies left out for their state
