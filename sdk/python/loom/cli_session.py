@@ -66,6 +66,8 @@ from loom.session_words import (
     OUTCOME_WORDS,
     PARTIAL_WORDS,
     RECEIPTS_OFF,
+    SESSION_CLIENT,
+    SESSIONLESS,
     SILENT_OTHER,
     SILENT_RUNNING,
     SILENT_WORDS,
@@ -233,6 +235,8 @@ def _memory_lines(answer: Mapping[str, Any]) -> list[str]:
         lines.append(KEPT_SINCE.format(day=f"{day.day} {day:%B}"))
     if coverage["starts_before"]:
         lines.append(STARTS_BEFORE)
+    if answer["client"] != SESSION_CLIENT:
+        lines.append(SESSIONLESS)
     if not reads:
         # Each line above, and `render`'s for a cut receipt, says why a read may be missing.
         return lines if lines or coverage["truncated"] else [NOTHING_SERVED]

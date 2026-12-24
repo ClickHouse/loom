@@ -4834,6 +4834,7 @@
           "retrieval_defaults",
           "review_policy",
           "memory_protection",
+          "clean_up_auto",
           "curator_mode",
           "reminder_inbox",
           "proposal_policy",

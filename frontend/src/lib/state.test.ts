@@ -628,7 +628,13 @@ describe("a navigation leaves a place for Back to restore", () => {
   beforeEach(() => {
     document.body.innerHTML = '<main id="main"><button data-focus-key="memory:k">k</button></main>';
     setLocation("/memories?memory=k");
-    useStore.setState({ identity, view: "memories", inspectedMemoryKey: "k", inspectedAgent: "bot" });
+    useStore.setState({
+      identity,
+      view: "memories",
+      inspectedMemoryKey: "k",
+      inspectedAgent: "bot",
+      inspectedFrom: "session",
+    });
   });
 
   it("the entry being left remembers the open memory and the focused key; the new one counts", () => {
@@ -645,7 +651,14 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.getState().navigate("graph", { query: { seed: "x" }, back: "memory k", note: "Graph, walked from x" });
     spy.mockRestore();
     expect(left).toMatchObject({
-      loomPlace: { scrollTop: 420, focusKey: "memory:k", inspected: "k", inspectedAgent: "bot", inspectedOwner: null },
+      loomPlace: {
+        scrollTop: 420,
+        focusKey: "memory:k",
+        inspected: "k",
+        inspectedAgent: "bot",
+        inspectedOwner: null,
+        inspectedFrom: "session",
+      },
     });
     expect(history.state).toMatchObject({ loomBack: "memory k" });
     expect(window.location.pathname + window.location.search).toBe("/graph?namespace=team&seed=x");
@@ -661,6 +674,7 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.setState({
       view: "graph",
       inspectedMemoryKey: null,
+      inspectedFrom: undefined,
       identity: { org: "dev", namespace: "team", agent: "loom-ui" },
     });
     history.replaceState({ loomNamespace: "team" }, "", "/memories");
@@ -671,11 +685,13 @@ describe("a navigation leaves a place for Back to restore", () => {
       inspected: "k",
       inspectedAgent: "bot",
       inspectedOwner: null,
+      inspectedFrom: "session",
     });
     expect(useStore.getState()).toMatchObject({
       view: "memories",
       inspectedMemoryKey: "k",
       inspectedAgent: "bot",
+      inspectedFrom: "session",
       navSeq: seq,
     });
   });

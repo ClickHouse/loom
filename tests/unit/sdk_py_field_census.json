@@ -583,6 +583,7 @@
   "memory.list::conflicted_only": 1,
   "memory.list::contains": 1,
   "memory.list::count_only": 1,
+  "memory.list::deleted_only": 1,
   "memory.list::include_proposed": 1,
   "memory.list::include_superseded": 1,
   "memory.list::include_tombstoned": 1,

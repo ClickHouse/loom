@@ -789,6 +789,15 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_expiry_sweep_enabled",
         "memory_expiry_sweep_interval_seconds",
     ),
+    # Always on: a namespace's `clean_up_auto` is the opt-in, and a pass with none turned on
+    # is two statements: the fleet read and the namespaces.
+    _Worker(
+        "memory_clean_up",
+        "server.memory.workers.clean_up",
+        None,
+        "memory_clean_up_interval_s",
+        behind_interval="memory_clean_up_behind_interval_s",
+    ),
     _Worker(
         "delete_version_check",
         "server.memory.workers.delete_version_check",
@@ -1683,6 +1692,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
+    ),
+    "memory_clean_up": _picks(
+        "server.memory.store.clean_up.clean_up_namespaces", "server.memory.app.clean_up_pass.run"
     ),
     "observe_extract": _picks(
         "server.memory.workers.observe_extract.find_ready_sessions",

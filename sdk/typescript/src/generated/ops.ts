@@ -13146,6 +13146,8 @@ export interface KnowledgeSourceRepositoryState {
   repository: string;
   status?: "ok" | "no_access" | "rate_limited" | "withdrawn_pending" | "";
   reason?: string;
+  stuck_since?: string;
+  stuck_size?: number;
   reset_at?: string;
   last_synced_at?: string;
   stamp?: string;
@@ -16895,6 +16897,7 @@ export interface MemoryAutoRetirement {
   applied_policy?: string;
   winner_capture_origin?: string;
   retired_capture_origin?: string;
+  detail?: string;
 }
 
 export interface MemoryAutoRetirementsOutput {
@@ -19266,6 +19269,7 @@ export interface MemoryListInput {
   pinned_only?: boolean;
   conflicted_only?: boolean;
   undecided_only?: boolean;
+  deleted_only?: boolean;
   fields?: string[];
   known_version?: number | string | null;
   include_per_item?: boolean | "own" | null;
@@ -19300,6 +19304,7 @@ export interface MemoryListEntry {
   created_at: string; // date-time
   updated_at?: string | null;
   expires_at?: string | null;
+  expired?: boolean;
   valid_at?: string | null;
   tombstoned_at?: string | null;
   status?: string;
@@ -20698,6 +20703,7 @@ export interface MemoryStatus {
   memory_id: string;
   status: string;
   superseded_by?: string;
+  expired?: boolean;
 }
 
 export interface MemoryStatusesOutput {
@@ -21601,6 +21607,7 @@ export interface NamespaceGetOutput {
   curator_mode?: string | null;
   review_policy?: string | null;
   memory_protection?: string | null;
+  clean_up_auto?: "" | "misleading" | "misleading_and_unused" | null;
   memory_protection_ready?: boolean;
   protected_counts?: ProtectedCounts | null;
   tag_registry?: Array<Record<string, unknown>> | null;
@@ -21826,6 +21833,7 @@ export interface NamespaceEntry {
   curator_mode?: string;
   review_policy?: string;
   memory_protection?: string;
+  clean_up_auto?: "" | "misleading" | "misleading_and_unused";
   user_corrections?: boolean | null;
   link_suggestions?: boolean | null;
   classification?: "standard" | "restricted";
@@ -22100,6 +22108,8 @@ export interface NamespaceRegisterInput {
   review_policy?: "off" | "independent" | null;
   /** Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. Under `people` an agent, a s */
   memory_protection?: "off" | "people" | null;
+  /** Whether Loom expires memories here on its own once a day: '' (the default) does not, `misleading` expires those agents reported as misleading at least twice and */
+  clean_up_auto?: "" | "misleading" | "misleading_and_unused" | null;
   /** The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. Sync continues. */
   archived_on?: string | null;
   /** The namespaces that replace this one, at most 8; [] clears them and null keeps them. Readers see only those they can reach. */
@@ -22125,6 +22135,7 @@ export interface NamespaceRegisterOutput {
   retention_applies_by?: string | null;
   review_policy?: string;
   memory_protection?: string;
+  clean_up_auto?: "" | "misleading" | "misleading_and_unused";
   document_rules?: DocumentRulesOut | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
@@ -29152,7 +29163,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },

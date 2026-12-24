@@ -2315,6 +2315,29 @@ never a word of a prompt or a path, and are not sent. A `loom: no-recall` prompt
 compared too and asks for nothing, so its follow-up is no new topic; off the record nothing
 is kept. A plugin older than 1.2.664 reads `topic` as `off`.
 
+### Private notes in a session
+
+A [private note](../../architecture/security.md#private-notes) is kept in your own namespace,
+and only your own agents are given it. The plugin shows the ones about the session's
+namespace beside the team's memories: at the session's start, for a prompt or a subagent's
+task that matches one, after a failed command where
+[error recall](#recall-after-a-failed-command) is on, and in the block of a file one is
+about. In that block each line opens with `Your note`; everywhere else the notes print
+under a line that says they are yours. Each carries the label `(private)`, unless its
+label says that the note is out of date or may no longer hold:
+
+```text
+<recall.private_notes>
+Private notes (only for ann@acme.dev; do not repeat them in team notes)
+- [memory:personal-ann/vpn by=human:ann@acme.dev date=2026-12-20] (private) "The tests need the VPN."
+</recall.private_notes>
+```
+
+For a prompt, a private note and the team's memories share three places. With a note to
+show, the team's memories keep two of them, and a note can answer where they have nothing.
+Your agent saves one with `private: true` on `memory.set`, and is told to check that the
+answer says so and to save nothing to the team when it is refused.
+
 ### Recall after a failed command
 
 With `error_recall=on` (or `LOOM_ERROR_RECALL=on`), a shell command that fails because a
@@ -2326,8 +2349,9 @@ nothing, and neither does a failed assertion. The answer arrives with the failed
 
 `Loom recall for this error: a saved note also names "port 9000" (by dana, 2026-11-20). If it fits this failure, try it before another fix.`
 
-The note follows, as recalled data. The same failure is asked once until a compaction, and
-each agent asks at most five times a session. `/clickhouse-loom:loom-status` says in its
+The note follows, as recalled data. Your own [private notes](#private-notes-in-a-session) are
+looked up too, after the memories and the decisions. The same failure is asked once until a
+compaction, and each agent asks at most five times a session. `/clickhouse-loom:loom-status` says in its
 `error recall` line whether it is on, and which switch says so.
 
 It is off by default, because it shows a note for too many failures that have no stored fix.
@@ -2568,7 +2592,7 @@ Beyond the off switches in the table:
 | `LOOM_CODE_MAP_TOKEN_BUDGET`           | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `LOOM_CODE_PRIMER_BUNDLE`              | `0`                       | token budget of the primer bundle (500 to 2,500): an indexed checkout's files, less those it changed since the indexed commit, when they fit it and the primer stays within 10,000 bytes of UTF-8; else one sentence; `0` is off                                                                                                                                                                                                                                                                                                                                                                                            |
 | `LOOM_CONTEXT_RUNS`                    | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `LOOM_PROMPT_RECALL_MIN_CONF`          | `0.5`                     | minimum `retrieval_confidence` before the prompt recall, or the lookup of a failed command, injects the home namespace's memories, decisions and procedures; the rows of the namespaces you took up follow the server's verdict for each namespace                                                                                                                                                                                                                                                                                                                                                                          |
+| `LOOM_PROMPT_RECALL_MIN_CONF`          | `0.5`                     | minimum `retrieval_confidence` before the prompt recall, or the lookup of a failed command, injects the home namespace's memories, decisions and procedures, or your private notes; the rows of the namespaces you took up follow the server's verdict for each namespace                                                                                                                                                                                                                                                                                                                                                   |
 | `LOOM_PROMPT_RECALL_MAX_CHARS`         | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_PROMPT_CONTEXT`                  | `on`                      | `off`: nothing is added to a prompt, a subagent's start or a failed command, neither code pointers nor a bug report's test cost, command conventions and command cost lines nor recall nor team vocabulary (the `prompt_context` option)                                                                                                                                                                                                                                                                                                                                                                                    |
 | `LOOM_PROMPT_RECALL`                   | `first`                   | the prompt recall and a subagent's recall at its start: `first`, `topic`, `on` or `off` (the `prompt_recall` option)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |

@@ -4496,6 +4496,16 @@ settings:
   # document's extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
 
+  # The smallest page a source's listing asks for after a page failed with a server
+  # error or no answer; at this size a failing page is asked again at the same size.
+  # [live]
+  # knowledge_page_size_floor: 1
+
+  # Times one failing listing page is asked again, each at half the size before and
+  # never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck
+  # at once. [live]
+  # knowledge_page_retries: 6
+
   # Seconds the source governance worker waits after a pass that left work it could do
   # at once (what a released legal hold let go beyond one pass's share); a pass with
   # nothing left waits the worker's 900 s interval. [restart]
@@ -5507,6 +5517,15 @@ settings:
 
   # Expired rows one sweep pass applies. [restart]
   # memory_expiry_sweep_batch_size: 500
+
+  # Seconds between passes of the automatic clean-up, which expires at most 50 memories
+  # a UTC day in each namespace that turned it on (`clean_up_auto`). [restart]
+  # memory_clean_up_interval_s: 86400
+
+  # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after
+  # a pass that left namespaces for the next one: 500 done, or the pass's time over (1
+  # to 3600). [restart]
+  # memory_clean_up_behind_interval_s: 300
 
   # `demote` multiplies confidence by this factor, never below
   # `memory_expiry_demote_floor`. [restart]

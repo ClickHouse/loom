@@ -19,6 +19,14 @@
               "documents": 12
             },
             {
+              "repository": "acme/app",
+              "status": "no_access",
+              "reason": "http_502",
+              "stuck_since": "2026-12-14T08:00:00+00:00",
+              "stuck_size": 1,
+              "documents": 694
+            },
+            {
               "repository": "acme/web",
               "status": "withdrawn_pending",
               "reason": "withdrawn",

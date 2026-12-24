@@ -170,8 +170,10 @@ BASELINE = {
     # failure names: each a name of the client's checked shape (any other reads
     # `unrecognised_permission`) and a level of its checked shape (any other reads
     # `unrecognised_level`), the whole cut to 200 characters, and none of the answer's
-    # other text.
-    "server/knowledge/app/source_sync_github.py": 1,
+    # other text. A comment page's `comments_stuck` wait: page_step.PageStuck's text,
+    # Loom-written (the page, its size, its tries and its last status), with nothing of
+    # the answer.
+    "server/knowledge/app/source_sync_github.py": 2,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
     "server/knowledge/app/sources.py": 5,
