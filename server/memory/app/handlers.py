@@ -499,12 +499,10 @@ def _nothing_deleted(
     )
 
 
-async def _point_lookup(
-    identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
-) -> Any:
+async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
-    user's row under any agent and session. `usage`: the caller serves the row's usage
-    counters.
+    user's row under any agent and session, with the row's own usage counters
+    (`_with_usage_totals` raises them).
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
@@ -554,10 +552,17 @@ async def _point_lookup(
             raise any_agent
         else:
             row = any_agent if any_agent is not None and same_user(any_agent, identity) else None
-    if row is None or not (usage and reads_usage_totals()):
-        return row
-    [row] = await memory_repo.overlay_usage_totals_many([row])
     return row
+
+
+async def _with_usage_totals(row: MemoryRow, due: bool) -> MemoryRow:
+    """`row` with its usage counters raised to its usage totals, read when `due`."""
+    if not due:
+        return row
+    import server.memory.store as memory_repo
+
+    [raised] = await memory_repo.overlay_usage_totals_many([row])
+    return raised
 
 
 def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
@@ -614,7 +619,7 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         session_id=input.session_id,
     )
     with own_write_reads():
-        row = await _point_lookup(identity, input, usage=False, wide=not exact)
+        row = await _point_lookup(identity, input, wide=not exact)
     if row is None:
         return None
     return ReadableRow(
@@ -909,7 +914,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         session_id=input.session_id,
     )
     _prepare_names(input)
-    row = await _point_lookup(identity, input, usage=True)
+    row = await _point_lookup(identity, input)
     if row is None:
         return await _get_miss(identity, input.memory_key)
 
@@ -943,7 +948,13 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     note_row(row)  # past the unchanged poll: this answer carries the row
     recall_by_agent: list[_RecallByAgent] = []
     served: dict[str, Any] = {}
+    # The usage totals raise the counters the answer serves; a canonical `follow` read
+    # came with its own. The reads beside them below read no counter; the recall
+    # breakdown does, so it reads them first.
+    totals_due = resolved_from is None and reads_usage_totals()
     if input.include_recall_breakdown:
+        row = await _with_usage_totals(row, totals_due)
+        totals_due = False
         # Keyed on the key's live rows inside the reader's scope: an agent read puts its
         # event on the newest copy of the key in its own scope, which need not be the row
         # this read resolved. A reader narrowed to one user never counts another's copy.
@@ -1007,7 +1018,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         states,
         served_events,
         refs,
-        (upstream_read, replaced),
+        (upstream_read, replaced, row),
         trust,
     ) = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
@@ -1015,7 +1026,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         events(),
         instruction_refs(),
         # Nested: `gather` is typed for six awaitables at most.
-        asyncio.gather(upstream(), _names_replaced(input, row)),
+        asyncio.gather(
+            upstream(), _names_replaced(input, row), _with_usage_totals(row, totals_due)
+        ),
         row_trust(
             input.org,
             row,

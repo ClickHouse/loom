@@ -121,6 +121,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return None  # no delete of this version recorded a check
 
     monkeypatch.setattr(memory_repo, "find_delete_check", _no_check)
+
+    async def _own_counters(rows: list[Any], **_: Any) -> list[Any]:
+        return rows  # no case here reads a usage total
+
+    monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", _own_counters)
     monkeypatch.setattr(hm, "get_client", lambda: state["ch"])
     monkeypatch.setattr(_stack_mod, "get_client", lambda: state["ch"])
     monkeypatch.setattr(_restore_mod, "get_client", lambda: state["ch"])
@@ -253,14 +258,14 @@ def test_get_looks_namespace_wide_after_an_exact_miss_for_the_same_user(world) -
     inp = MemoryGetInput(
         org="clickhouse", namespace="jdoe", agent="claude-code", memory_key="coffee_type"
     )
-    row = asyncio.run(hm._point_lookup(mine, inp, usage=True))
+    row = asyncio.run(hm._point_lookup(mine, inp))
     assert row is not None and row.value == '"espresso"'
     assert [lk[0] for lk in world["lookups"]] == ["claude-code", "*"]
     world["lookups"].clear()
     wide = memory_repo.Identity(
         org="clickhouse", namespace="jdoe", agent="*", user_id="-", session_id="-"
     )
-    assert asyncio.run(hm._point_lookup(wide, inp, usage=True)) is not None
+    assert asyncio.run(hm._point_lookup(wide, inp)) is not None
     assert [lk[0] for lk in world["lookups"]] == ["*"], (
         "the wide form is not retried against itself"
     )
@@ -275,7 +280,7 @@ def test_get_looks_namespace_wide_after_an_exact_miss_for_the_same_user(world) -
         user_id="bob",
         memory_key="coffee_type",
     )
-    assert asyncio.run(hm._point_lookup(bob, bob_inp, usage=True)) is None
+    assert asyncio.run(hm._point_lookup(bob, bob_inp)) is None
 
 
 def test_delete_does_not_tombstone_another_users_row(world) -> None:

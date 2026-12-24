@@ -57,14 +57,14 @@ async def test_a_get_reads_its_own_row_and_any_agents_at_once(
         return _row("mcp") if identity.agent == "*" else None
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    row = await hm._point_lookup(_MINE, _INPUT, usage=False)
+    row = await hm._point_lookup(_MINE, _INPUT)
     assert row.agent == "mcp" and sorted(started) == ["*", "claude-code"]
 
 
 @pytest.mark.asyncio
 async def test_the_own_row_wins_over_another_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": _row("mcp")})
-    row = await hm._point_lookup(_MINE, _INPUT, usage=False)
+    row = await hm._point_lookup(_MINE, _INPUT)
     assert row.agent == "claude-code"
 
 
@@ -72,7 +72,7 @@ async def test_the_own_row_wins_over_another_agents(monkeypatch: pytest.MonkeyPa
 async def test_another_users_row_is_not_served(monkeypatch: pytest.MonkeyPatch) -> None:
     theirs = SimpleNamespace(agent="mcp", user_id="bob", memory_key="k")
     _reads(monkeypatch, {"claude-code": None, "*": theirs})
-    assert await hm._point_lookup(_MINE, _INPUT, usage=False) is None
+    assert await hm._point_lookup(_MINE, _INPUT) is None
 
 
 @pytest.mark.asyncio
@@ -81,12 +81,12 @@ async def test_a_failed_any_agent_read_fails_only_a_get_whose_own_row_is_missing
 ) -> None:
     down = ConnectionError("clickhouse down")
     _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": down})
-    row = await hm._point_lookup(_MINE, _INPUT, usage=False)
+    row = await hm._point_lookup(_MINE, _INPUT)
     assert row.agent == "claude-code"
 
     _reads(monkeypatch, {"claude-code": None, "*": down})
     with pytest.raises(ConnectionError):
-        await hm._point_lookup(_MINE, _INPUT, usage=False)
+        await hm._point_lookup(_MINE, _INPUT)
 
 
 @pytest.mark.asyncio
@@ -95,7 +95,7 @@ async def test_a_failed_own_read_fails_the_get(monkeypatch: pytest.MonkeyPatch) 
     another agent's row when it could not read the caller's own."""
     _reads(monkeypatch, {"claude-code": ConnectionError("clickhouse down"), "*": _row("mcp")})
     with pytest.raises(ConnectionError):
-        await hm._point_lookup(_MINE, _INPUT, usage=False)
+        await hm._point_lookup(_MINE, _INPUT)
 
 
 @pytest.mark.asyncio
@@ -112,31 +112,21 @@ async def test_a_read_without_a_fallback_sends_one_lookup(
     """An exact read (`readable_version(exact=True)`) and a get under the `*` agent read
     one identity."""
     read = _reads(monkeypatch, {"claude-code": None, "*": None})
-    await hm._point_lookup(identity, _INPUT, usage=False, wide=identity.agent == "*")
+    await hm._point_lookup(identity, _INPUT, wide=identity.agent == "*")
     assert read == [identity.agent]
 
 
 @pytest.mark.asyncio
-async def test_the_usage_totals_are_read_once_for_the_row_served(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Both reads find a row; the totals are read for the own row alone, not by each
-    lookup."""
+async def test_the_lookups_read_no_usage_totals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """memory.get reads the totals of the row it serves, beside its other reads
+    (`_with_usage_totals`), not one for each lookup that found a row."""
     asked: list[dict[str, Any]] = []
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         asked.append(kw)
         return _row("mcp" if identity.agent == "*" else identity.agent)
 
-    overlaid: list[list[str]] = []
-
-    async def overlay(rows: list[Any], **_: Any) -> list[Any]:
-        overlaid.append([r.agent for r in rows])
-        return rows
-
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", overlay)
-    monkeypatch.setattr(hm, "reads_usage_totals", lambda: True)
-    row = await hm._point_lookup(_MINE, _INPUT, usage=True)
-    assert row.agent == "claude-code" and overlaid == [["claude-code"]]
+    row = await hm._point_lookup(_MINE, _INPUT)
+    assert row.agent == "claude-code"
     assert len(asked) == 2 and not any(kw.get("include_usage_totals") for kw in asked)
