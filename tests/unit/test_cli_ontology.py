@@ -1368,6 +1368,22 @@ def test_set_fails_on_a_ref_the_server_refuses_as_apply_would(
     assert server.bodies(REGISTER) == []
 
 
+def test_a_server_that_names_the_op_it_lacks_is_said_to_have_no_try(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `UNKNOWN_OP`, unlike the 404 with no code the other tests answer, stops
+    `set`'s dry run or reaches `try` as a refusal."""
+    server = wired(_term("customer"))
+    unknown = {"code": "UNKNOWN_OP", "message": f"unknown operation {TRY}"}
+    server.tried = (404, {"detail": unknown})
+    code, out, _ = _run(capsys, "set", "customer", "--usage-notes", "x", "--json")
+    assert (code, json.loads(out)["preview"]) == (0, None)
+    assert _run(capsys, "try", "x")[0::2] == (
+        1,
+        "loom ontology try: this server cannot try a prompt yet\n",
+    )
+
+
 TRIED = {
     "matched": [
         {
