@@ -123,7 +123,7 @@ def _client() -> Any:
 
 def model_missing() -> str | None:
     """Why no call can be made, known before any read: no key for the model (the
-    client is the fake stand-in). None when a call can be made."""
+    client is a fake, or refuses every call). None when a call can be made."""
     if isinstance(_client(), FakeLLMClient):
         return f"no key for {settings.conflict_resolver_model}"
     return None
@@ -137,7 +137,7 @@ async def judge(new: cr.Note, peers: list[cr.Note]) -> tuple[dict[str, cr.PeerVe
     with twice the room, and any other failure as it came."""
     llm = _client()
     if isinstance(llm, FakeLLMClient):
-        # The stand-in for a missing key: its echo is no judgement. The rows stay owed.
+        # No key for the model: the client is a fake, or refuses every call. The rows stay owed.
         raise ModelUnavailable(f"no key for {settings.conflict_resolver_model}")
     cap = cr.max_output_tokens(len(peers))
 

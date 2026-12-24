@@ -2580,8 +2580,9 @@ class ProviderRefusedError(LoomServerError):
     """503 — a model or embedding provider refused the call as configured: 401 or 403 for
     the deployment's credentials, 404 for a model it does not serve. Also the answer when
     the served embedder's provider needs a key the server does not have
-    (`EmbedderKeyMissing`), or the `local` embedder lacks its `fastembed` package
-    (`EmbedderExtraMissing`), and nothing was sent. Every later call fails the same way
+    (`EmbedderKeyMissing`), the `local` embedder lacks its `fastembed` package
+    (`EmbedderExtraMissing`), or a job's own model is of a provider without its key
+    (`LLMKeyMissing`), and nothing was sent. Every later call fails the same way
     until an operator fixes the key, the package or the model name, so a resend changes
     nothing. `provider` and `model` name the call, `provider_status` is what the provider
     answered and `provider_code` the error code its body gave, each left out when there is

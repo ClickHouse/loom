@@ -893,6 +893,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_covering:RepositoryDocumentsOut.agent_note": "server_text",
     "server.knowledge.api.models_covering:RepositoryDocumentsOut.notice": "server_text",
     "server.knowledge.api.models_discussion:DiscussionHit.offset_text": "time",
+    "server.knowledge.api.models_discussion:DiscussionParticipant.person": "address",
     "server.knowledge.api.models_discussion:TranscribedByOut.backend": "config",
     "server.knowledge.api.models_discussion:TranscribedByOut.lost": "enum",
     "server.knowledge.api.models_discussion:Turn.permalink": "address",

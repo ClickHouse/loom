@@ -16,6 +16,7 @@ import pytest
 from server.knowledge.app import archive_leg
 from server.knowledge.domain.archive_jobs import (
     JOB_STALL,
+    LEG_FAILURES_MAX,
     DecisionRow,
     JobRow,
     UndoCounts,
@@ -259,7 +260,7 @@ async def test_an_undo_failing_every_turn_gives_the_job_its_ended_state_back(u: 
     job = _queued(u, uris, state="cancelled")
     u.turn.fail_after = 0
 
-    for _ in range(archive_leg.LEG_FAILURES_MAX):
+    for _ in range(LEG_FAILURES_MAX):
         await _leg(u)
 
     row = u.row(job)

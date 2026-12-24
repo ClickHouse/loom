@@ -1167,6 +1167,7 @@ async def _current_answer(
     from server.knowledge.app import source_access
 
     key = (input.namespace, input.source_uri)
+    persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
     rules_task = asyncio.create_task(
@@ -1196,7 +1197,7 @@ async def _current_answer(
             page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
-                _discussion(input, row, start),
+                _discussion(input, row, start, persons=persons),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
                 _facets(input, row, output),
@@ -1213,11 +1214,12 @@ async def _current_answer(
             _drop(rules_task)
             replacers, (output.discussion, turn_map), _ = await asyncio.gather(
                 links_read.replacers(input.org, [key]),
-                _discussion(input, row, start),
+                _discussion(input, row, start, persons=persons),
                 _verify_own(input, row, output, mirrored),
             )
             _without_machine_text(input, output, row, turn_map)
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
+        _price_person_read(input, output.discussion)
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
@@ -1525,21 +1527,28 @@ async def _drafts(
 
 
 async def _discussion(
-    input: KnowledgeGetInput, row: DocumentRow | None, start: int
+    input: KnowledgeGetInput, row: DocumentRow | None, start: int, *, persons: bool
 ) -> tuple[DiscussionDocument | None, TurnMap | None]:
     """The meeting or chat fields of the row the read answers, its turns from `start`
     with `include_turns`, and the turn map they come from, read with its turns for
     `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
-    without a row or for a document that is no meeting or chat. A failed map read fails a
-    read that asked for turns, which an answer without them would misstate; any other
-    read answers with neither, and `degraded` names `discussion_unread`."""
+    without a row or for a document that is no meeting or chat. Its participants' person
+    addresses are looked up only with `persons`, when `fields` keep the discussion. A
+    failed map read fails a read that asked for turns, which an answer without them would
+    misstate; any other read answers with neither, and `degraded` names
+    `discussion_unread`."""
     if row is None or not discussion_hits.kind_of(row):
         return None, None
     with_turns = input.include_turns or input.machine_authored == "exclude"
     try:
         turn_map = await discussion_hits.turn_map_of(input.org, row, with_turns=with_turns)
         found = await discussion_hits.document_discussion(
-            input.org, row, turn_map, include_turns=input.include_turns, start=start
+            input.org,
+            row,
+            turn_map,
+            include_turns=input.include_turns,
+            start=start,
+            persons=persons,
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:
@@ -1579,6 +1588,16 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+def _price_person_read(input: KnowledgeGetInput, found: DiscussionDocument | None) -> None:
+    """Note `persons` for a discussion read that looked up its participants' person
+    addresses, with or without turns: the lookup's statements outweigh a page of turns.
+    A read with `fresh` keeps its shape, as `_price_turn_read` leaves it. Noted here, after
+    the gathered read, for `_price_turn_read`'s reason; a call of several documents lifts
+    it from each item's read (`fetch_items`)."""
+    if found is not None and found._persons_read and not input.fresh:
+        note_budget_shape(discussion_hits.PERSONS_SHAPE)
 
 
 async def _items_answer(

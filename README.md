@@ -121,8 +121,9 @@ correction for a closed past period without changing the current text.
 
 Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start.
 `clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm
-([Loom Lite](./docs/use-cases/loom-lite.md)). Until both are published, install with
-Docker ([quickstart](./docs/getting-started/quickstart.md#prerequisites)).
+([Loom Lite](./docs/use-cases/loom-lite.md)): a final Loom release publishes both once the Pillow
+release Lite pins is on PyPI, and a release candidate does not. Until then, install with Docker
+([quickstart](./docs/getting-started/quickstart.md#prerequisites)).
 
 ```bash
 # Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run

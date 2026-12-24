@@ -151,7 +151,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: A delivery to ClickHouse is parked
-              description: ClickHouse kept refusing a delivery or a task event, a restore reconcile holds a knowledge delivery, or a delivery has nothing to send; its last_error says which.
+              description: ClickHouse kept refusing a delivery or a task event, a restore reconcile holds a knowledge delivery, a publication withheld a knowledge delivery at an address with a purged privacy removal, or a delivery has nothing to send; its last_error says which.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdeliveryparked
   - name: nothing parked
     interval: 1m

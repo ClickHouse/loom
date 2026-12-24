@@ -1760,16 +1760,6 @@ def _token(**over: Any) -> AuthInfo:
     return AuthInfo(**base)
 
 
-@pytest.fixture()
-def _active_creator(monkeypatch):
-    import server.auth.delegation as delegation
-
-    async def _active(org: str, creator: str) -> bool:
-        return True
-
-    monkeypatch.setattr(delegation, "creator_account_active", _active)
-
-
 @pytest.mark.parametrize(
     "token",
     [
@@ -1784,7 +1774,7 @@ def _active_creator(monkeypatch):
 )  # fmt: skip
 @pytest.mark.asyncio
 async def test_a_token_whose_own_ceiling_misses_the_restricted_namespace_is_refused(
-    _cfg, _active_creator, token
+    _cfg, token
 ) -> None:
     """The token's own role on the restricted namespace caps what the grant gives,
     as at the restricted gate: alice (the creator, or the subject) holds admin there."""
@@ -1794,40 +1784,22 @@ async def test_a_token_whose_own_ceiling_misses_the_restricted_namespace_is_refu
 
 
 @pytest.mark.asyncio
-async def test_a_delegated_token_needs_its_own_grant_and_its_creators(
-    _cfg, _active_creator
-) -> None:
-    """As at the restricted gate for a delegated token: the subject's own direct
-    admin grant and its creator's, within the token's own role there."""
+async def test_a_delegated_token_never_administers_a_restricted_namespace(_cfg) -> None:
+    """As at the restricted gate: a delegated token's own role there counts as `writer` at
+    most (`authz.restricted_own_role`), so its claim naming the namespace at admin, its own
+    direct admin grant and its creator's do not admit it. A primary token with the same
+    claim and grant (an operator's) is admitted."""
     ch = _cfg
     await handle_tracker_source_add(_restricted_only())  # alice holds admin there
-    child = _token(creator="alice", namespaces=(_PRIVATE,))
-    with pytest.raises(AuthInsufficientError):
-        await _rotate_as(child)  # the child holds no grant of its own
-    ch.grant_admin("sa:bot", _PRIVATE)
-    await _rotate_as(child)
-    assert qs.credentials_for(KEY) == ("o", "p")
-    ch.revoke_all()
-    ch.grant_admin("sa:bot", _PRIVATE)  # its own grant alone, the creator's gone
+    child = _token(creator="alice", namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,))
+    # Its own role there counts as writer, with or without a grant of its own.
     with pytest.raises(AuthInsufficientError):
         await _rotate_as(child)
-
-
-@pytest.mark.asyncio
-async def test_a_delegated_tokens_inherited_write_claim_does_not_stand_for_its_namespaces(
-    _cfg, _active_creator
-) -> None:
-    """A child's write claim, inherited whole from its parent, names the restricted
-    namespace and its own namespaces leave it out: refused, though it and its creator
-    hold admin there; with the namespace in its own namespaces it is admitted."""
-    ch = _cfg
-    await handle_tracker_source_add(_restricted_only())  # alice holds admin there
     ch.grant_admin("sa:bot", _PRIVATE)
     with pytest.raises(AuthInsufficientError):
-        await _rotate_as(
-            _token(creator="alice", namespaces=("team-a",), write_namespaces=(_PRIVATE,))
-        )
-    await _rotate_as(_token(creator="alice", namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,)))
+        await _rotate_as(child)
+    await _rotate_as(_token(namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,)))
+    assert qs.credentials_for(KEY) == ("o", "p")
 
 
 @pytest.mark.asyncio

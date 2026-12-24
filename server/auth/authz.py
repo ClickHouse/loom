@@ -11,7 +11,8 @@ A namespace classified `restricted` is the one exception to
 "additive": every default that widens a read — the org-readable code rule,
 `visibility=public`, a wildcard claim, a service account inheriting its
 creator's grant — is switched off there, and a read needs BOTH a token that
-names the namespace AND a live direct grant. A token that wields
+names the namespace AND a live direct grant, and a token with a creator
+holds `writer` there at most (`restricted_own_role`). A token that wields
 `platform_admin` (`AuthorizationClaims.wielded_roles`) may also read a configured
 repository, subject to the restricted serving kill switch and classification
 availability, and covers every standard namespace of every tenant org but a
@@ -79,6 +80,23 @@ class _Unknown(Enum):
 
 
 _UNKNOWN_GRANT = _Unknown.GRANT
+
+# The most a delegated token's own role counts for on a restricted namespace.
+DELEGATED_RESTRICTED_CAP = Role.WRITER
+
+
+def restricted_own_role(auth: AuthorizationClaims, role: Role | None) -> Role | None:
+    """`role`, the token's own role on a restricted namespace, as the restricted gate
+    counts it: at most `writer` on a delegated token (one with a `creator`: a consent's or
+    a group consent's, a service account a person creates
+    (`/v1/me/service_accounts.create`), a personal token, a session's child), whatever its
+    claim or its bot's roles say, so no such token administers a restricted namespace. A
+    strict trusted caller carries the person as its creator and is capped; a token with
+    no creator (a sign-in, a token `loom mint-token` mints, `--service-account` included,
+    a trusted caller that is not strict) counts its own."""
+    if role is None or not auth.creator:
+        return role
+    return min(role, DELEGATED_RESTRICTED_CAP)
 
 
 UNWIELDED_NOTE = (
@@ -1174,11 +1192,12 @@ def delegated_role(
     namespace's read (`_is_code_namespace`) needs the creator's grant alone; any other
     read, the claim's read ceiling; writer and admin, its write ceiling too. On a
     restricted namespace, which `LOOM_RESTRICTED_SERVE=false` closes to everyone, the claim
-    must also be of the namespace's org and name it, and the token's own direct grant
-    (`own`) reach the role (`_check_restricted`); nowhere else does the token's own grant
-    count. A `ceiling_bound` token's code read needs the claim's read ceiling too. An
-    org-readable repository's read, which needs no grant, is the listing's to show, and
-    the listing's gate refuses it outside a `ceiling_bound` token's claim."""
+    must also be of the namespace's org and name it, the token's own direct grant (`own`)
+    reach the role, and the role be `writer` at most (`_check_restricted`,
+    `restricted_own_role`); nowhere else does the token's own grant count. A
+    `ceiling_bound` token's code read needs the claim's read ceiling too. An org-readable
+    repository's read, which needs no grant, is the listing's to show, and the listing's
+    gate refuses it outside a `ceiling_bound` token's claim."""
     from server.auth.delegation import ceiling_role
 
     if restricted and not settings.restricted_serve:
@@ -1187,6 +1206,7 @@ def delegated_role(
     if restricted:
         named = auth.org == org and names_namespace(auth, org, namespace)
         role = min(creator, own) if creator is not None and own is not None and named else None
+        role = restricted_own_role(auth, role)
     if role is None:
         return None
     if ceiling_role(auth, org, namespace) is None and (
@@ -1622,7 +1642,8 @@ async def _check_restricted(
     2. the token names `namespace` (claim or ns_roles; no wildcard), and a
        write also needs it in the token's `ns_write` set when it has one;
     3. the token's own role there — the scoped `ns_roles` entry, else the
-       flat roles it wields (`wielded_roles`) — reaches `required_role`;
+       flat roles it wields (`wielded_roles`), at most `writer` on a delegated token
+       (`restricted_own_role`) — reaches `required_role`;
     4. a live DIRECT grant for the token's subject reaches `required_role`
        (no service-account → creator inheritance).
 
@@ -1684,6 +1705,7 @@ async def _check_restricted(
     own = auth.effective_role(org, namespace) if auth.has_ns_roles() else None
     if own is None and not auth.has_ns_roles():
         own = max(auth.wielded_roles, default=None)
+    own = restricted_own_role(auth, own)
     if own is None or own.value < required_role.value:
         if await _wielding_passes(auth, required_role, org, namespace, grants):
             raise refused(True)
@@ -1939,7 +1961,9 @@ def _is_code_namespace(org: str, namespace: str) -> bool:
 def _closed_repository(org: str, namespace: str) -> bool:
     """A configured repository whose directory row may say `closed`: the org's
     classification snapshot, which the gate reads before refusing (`may_be_restricted`),
-    lists it, or holds nothing for the org (`may_be_closed`). No I/O."""
+    lists it, holds nothing for the org, or its read began past the staleness limit, or
+    under Postgres a notice named the repository since or the head holds no snapshot of
+    the org (`may_be_closed`). No I/O."""
     return _is_code_namespace(org, namespace) and directory().may_be_closed(org, namespace)
 
 

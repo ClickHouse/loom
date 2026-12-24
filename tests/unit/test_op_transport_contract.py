@@ -235,6 +235,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "delegation.revoke": {"consent_id": "a" * 32},
     # A group is named `group:<id>`.
     "identity.members_in": {"group": "group:probe"},
+    # A designation names the source by its namespace and its name, or sends `clear` alone.
+    "org.set_identity_source": {"name": "probe"},
 }
 
 

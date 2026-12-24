@@ -777,6 +777,14 @@ _LEFT_BEHIND = (
     ),
     # Their catalogues and identity streams write them again.
     ("entity_records", "loom.entity_records FINAL", "state = 'live'"),
+    # A pair names records left behind and hashes person keys under the source's entity
+    # hash key: the target's suggestion pass and its admins write their own.
+    ("entity_suggestions", "loom.entity_pairs FINAL", "decision_id = '' AND state = 'open'"),
+    (
+        "entity_address_decisions",
+        "loom.entity_pairs FINAL",
+        "decision_id != '' AND revoked_at IS NULL",
+    ),
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),
