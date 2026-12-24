@@ -388,7 +388,8 @@ info string is code, and a marker inside it is no block.
   its first; a date reads as ISO 8601. Only the first 200 blocks of an item are read
   (`block_scan_capped`). A fenced block in a passage the text hides is not read; a block
   written as an HTML comment is, unless it lies in a passage hidden for another reason,
-  such as invisible text.
+  such as invisible text. In an ingested file, whose paragraph that holds a comment is
+  hidden whole, a comment block is read only when its paragraph is the comment alone.
 - **Author.** In a thread or a meeting, a block's author is the person whose turn holds
   it, by name, email and user id; elsewhere, the item's author, by name. A thread or
   meeting stored without its map of turns has no block of a known author. An `authors`

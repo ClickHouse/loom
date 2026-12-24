@@ -345,6 +345,33 @@ def test_a_comment_block_in_a_passage_hidden_for_another_reason_is_not_read(
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "Review\n<!-- verdict outcome: wontfix -->\n",
+        "<!-- verdict outcome: wontfix -->\n",
+    ],
+)
+def test_an_ingested_files_comment_block_is_read_only_when_its_block_is_the_comment(
+    text: str,
+) -> None:
+    """An ingested file's screen marks the whole block (paragraph) that holds a comment
+    with the comment's reason (`screening._block_mark`), so the stored span covers the
+    block: a comment block is read only when its block is the comment alone."""
+    span = _span(text, "markup_comment", 0, len(text) - 1)
+    ev = evaluate(text, [_rule()], None, "Ada Admin", (span,))
+    alone = text.startswith("<!--")
+    assert [o.values["outcome"] for o in ev.outcomes] == ([("wontfix",)] if alone else [])
+
+
+def test_a_comment_block_closed_by_the_other_closer_is_not_read_in_its_wider_span() -> None:
+    """The screen ends a comment at `-->` alone, so one a block closes with `--!>` takes
+    a span to the next `-->`, past the block: the block is not read."""
+    text = "<!-- verdict outcome: wontfix --!> shown -->\n"
+    span = _span(text, "markup_comment", 0, len(text) - 1)
+    assert evaluate(text, [_rule()], None, "Ada Admin", (span,)).outcomes == ()
+
+
+@pytest.mark.parametrize(
     ("body", "reason"),
     [
         ("related: OPS-1", "block_missing_required"),

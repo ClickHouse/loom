@@ -912,8 +912,9 @@ match across the place a passage was cut gives the dry run the link or key it gi
 write. The write reads machine blocks over the stored text, so a block written as an
 HTML comment gives the write links and facet values the dry run does not list. A range
 check reads the highest number among the drawn items the caller may read, never the
-stored highest, which would count the items hidden from the caller. The answer carries the titles and match context of the items it lists, so the
-dry run is receipted as a read of each listed item at the revision it read
+stored highest, which would count the items hidden from the caller. The answer carries
+the titles and match context of the items it lists, so the dry run is receipted as a
+read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
@@ -2062,19 +2063,22 @@ A fenced block in a passage the text hides is not read; a block written as an HT
 comment, which the text hides by its form, is, unless it overlaps a passage hidden for
 another reason, such as invisible text (`machine_blocks._in_hidden`): the stored spans
 merge overlapping passages into one named by the first, so only a comment passage that
-lies within the block is its own. A block's author is the turn that holds
-it, by its participant's name, email, store id and upstream id, or the item's author by
-name without a turn map; in a discussion with no map (its write deferred) no block has a
-known author, so none is trusted. The derive reads the maps in one statement a wave for
-the discussions whose profile has a block rule, with sequential consistency, since a
-write's derive runs right after the write stored its map. Each `authors` entry matches
-only the author's key of its own kind: one holding `@` the email, `name:<display name>`
-the name, any other the ids. A display name is free text its holder sets, so it never
-passes for a listed email or id; a trust entry's `author` is tried against the keys the
-entries matched. The explained and previewed author is the name or else an id, never one
-that holds a contact. Per rule, the last
-valid block by a listed author sets facets (a `block` facet rule), and links come from
-it or else from the last valid block by anyone.
+lies within the block is its own. An ingested file's screen marks the whole block that
+holds a comment (`screening._block_mark`), so there a comment block is read only when its
+block is the comment alone. The screen ends a comment at `-->` alone, so a block closed
+by `--!>` lies in a span that runs past it and is not read. A block's author is the turn
+that holds it, by its participant's name, email, store id and upstream id, or the item's
+author by name without a turn map; in a discussion with no map (its write deferred) no
+block has a known author, so none is trusted. The derive reads the maps in one statement
+a wave for the discussions whose profile has a block rule, with sequential consistency,
+since a write's derive runs right after the write stored its map. Each `authors` entry
+matches only the author's key of its own kind: one holding `@` the email,
+`name:<display name>` the name, any other the ids. A display name is free text its holder
+sets, so it never passes for a listed email or id; a trust entry's `author` is tried
+against the keys the entries matched. The explained and previewed author is the name or
+else an id, never one that holds a contact. Per rule, the last valid block by a listed
+author sets facets (a `block` facet rule), and links come from it or else from the last
+valid block by anyone.
 
 The `blocks` contributor states each identifier a field's extractor accepts in its
 values as a `declared` link, asserted as `block:<source>/<id>@<version>` and owned by the
