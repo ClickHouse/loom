@@ -1342,12 +1342,16 @@ async def _scrub_shared_copies(
     names is bounded by the earlier of the store's next version, which a later promotion
     the copy lacks moved, and the copy's, a promotion since the record was written. `used`
     gets the (key, version) of each copy of `carried` it takes either way. With
-    `named_only`, only the copies `carried` names."""
+    `named_only`, or when `head_now` holds the text, only the copies `carried` names: the
+    head stays, and the store's redaction scrubbed those copies whatever a restored copy's
+    head holds."""
     import server.memory.store as memory_repo
     from server.memory.store.redaction import SharedCopy, earliest_next_shared, next_shared_after
 
     if head_now is not None and head_now.content_sha256 == content_sha256:
-        return False, set()
+        if not carried:
+            return False, set()
+        named_only = True
     org, namespace, source = key[0], key[1], promotion_source(*key)
     copies = await memory_repo.shared_copies(org, namespace, source)
     bound = {(k, v): after for k, v, after in (*bounds, *carried)}

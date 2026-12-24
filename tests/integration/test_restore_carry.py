@@ -2438,7 +2438,7 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     assert not await traced("shared"), out
 
 
-@pytest.mark.parametrize("rewritten", [False, True])
+@pytest.mark.parametrize("case", ["replaced", "rewritten", "an older head's text"])
 async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_restore(
     control_plane_url: str,
     mint_test_token: Any,
@@ -2447,7 +2447,7 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    rewritten: bool,
+    case: str,
 ) -> None:
     """The backup copied the shared tables before the version was written, the memory
     tables after and before its promotion, and the search rows after it, the shared
@@ -2456,7 +2456,10 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     the apply's redaction call scrubs the shared copy's search row the record names, even
     where the store's head holds the version's text, which keeps the private head, and its
     `memory.redact` row names that copy, so a record of the applied copy carries it, and
-    an apply of that record to another restore of the backup scrubs it again."""
+    an apply of that record to another restore of the backup scrubs it again. In the last
+    case the version is a later write of an older head's text, which the memory tables
+    copied: the copy holds that head and not the version, and the shared copy the record
+    names goes while the head, of the same text, stays."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2479,6 +2482,10 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     k = {"agent": "a", "user_id": "u", "memory_key": key}
     first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     backup |= {t: _rows(ch_client, o.org, t) for t in held_late[:2]}  # before the promotion
+    older_text = case == "an older head's text"
+    if older_text:  # the version the store promotes and redacts holds that head's text
+        await o.set("u", key, "another text")
+        first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     await o.call("memory.promote", k)
     shared_row = (
         "SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} AND scope = 'shared' "
@@ -2494,7 +2501,7 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     await o.set("u", key, "the second head")
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
-    if rewritten:  # the store's head holds the version's text again, and no shared copy
+    if case == "rewritten":  # the store's head holds the version's text again, unshared
         await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     assert not shared_held()  # the store's scrub
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
@@ -2520,6 +2527,9 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         assert rc == 0, out
         assert not shared_held(), (n, out)
         assert not await traced(), (n, out)
+        if older_text:  # the copy's head, which the store never redacted, keeps its text
+            got = await o.call("memory.get", k)
+            assert _HEAD_SECRET in json.dumps(got["value"]), (n, out)
         record = tmp_path / f"again-{n}.jsonl"
 
 
