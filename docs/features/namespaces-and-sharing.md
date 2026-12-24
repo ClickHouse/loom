@@ -2620,8 +2620,8 @@ A namespace is `bench` from its first registration.
 [`namespace.register`](../reference/operations/namespace.md#namespaceregister) gives a new
 name that kind for `kind: bench`, for a `traffic_class` of `bench` sent with no kind, or for
 a name under a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix sent with no kind. A name with no
-registry row that already holds rows takes its kind from its name, as a token's first write
-gives it: `bench` under a prefix. Outside the prefixes `kind: bench` answers 422 (`reason`
+registry row that already holds rows takes `bench` from its name only, under a prefix, as a
+token's first write gives it. Outside the prefixes `kind: bench` answers 422 (`reason`
 `bench_on_in_use`) and writes nothing, and a `traffic_class` of `bench` sent with no kind
 sets the class and registers a memory namespace. For a registered
 namespace of another kind, active or soft-deleted, `kind: bench` answers 422 (`reason`

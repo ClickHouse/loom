@@ -82,7 +82,7 @@ from server.identity.app import (
     reviewers,
 )
 from server.identity.app.grants import listed_subject, public_reserved
-from server.identity.app.namespace_autoregister import refuse_new_name
+from server.identity.app.namespace_autoregister import classify_kind, refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
@@ -214,9 +214,6 @@ def _row_kind(
     refuses it, and a name with no registry row that holds rows (`holds_rows`) takes
     `bench` from its name only: outside the bench prefixes it refuses the kind sent and
     keeps its name's kind under a bench class."""
-    # Lazy: the auto-register module imports the operation registry, which imports this one.
-    from server.identity.app.namespace_autoregister import classify_kind
-
     if existing is None:
         named = classify_kind(input.namespace)
         if holds_rows and named != "bench":
@@ -1007,9 +1004,6 @@ async def _bench_name_holds_rows(
     bench prefix is `bench` by its name, and any other call writes no `bench`. Raises
     when the census cannot be read."""
     from server.auth.directory import directory
-
-    # Lazy: the auto-register module imports the operation registry, which imports this one.
-    from server.identity.app.namespace_autoregister import classify_kind
 
     if existing is not None or classify_kind(input.namespace) == "bench":
         return False
