@@ -5,8 +5,11 @@ excerpt of another revision's text or of a passage the answer leaves out, no spa
 excerpt for a value a derive of the served revision left in place, a span or an excerpt
 of a later revision's value beside a record of the served one, the values read before
 the record or without the writes before them, a span that counts the passages or the
-machine-written text the answer leaves out, an explain entry sent without `explain`, a
-failed facet read failing the get, and an answer that carries empty facet keys."""
+machine-written text the answer leaves out, a value served from text the answer leaves
+out (a hidden passage, a machine-written turn or document under `exclude`, a value of a
+revision no derive of the served one gave) or derived from such a value, an explain
+entry sent without `explain`, a failed facet read failing the get, and an answer that
+carries empty facet keys."""
 
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from server.core import ch
 from server.knowledge.api.models_knowledge import KnowledgeFacetExplain, KnowledgeGetInput
 from server.knowledge.app import document_reads, drafts, facet_reads, item_links_write
 from server.knowledge.app import source_access as access
+from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import document_facets, documents
 from server.knowledge.store.document_facets import FacetsRecord, ItemFacet
@@ -56,13 +60,14 @@ PRI = ItemFacet(
 TOOK = ItemFacet(
     "took", "86400", "duration", "took", 3, {"input": "derived", "inputs": ["opened", "closed"]}
 )
+CURRENT = FacetsRecord(3, "current", "facets=0123456789abcdef;links=fedcba9876543210", 0)
 
 
 async def _item_facets(
     row: documents.DocumentRow, *, explain: bool, cuts: list[tuple[int, int]] | None = None
 ) -> tuple[facet_reads.Facets | None, list[KnowledgeFacetExplain] | None]:
     """A fetch's two steps: the read, then the answer over the served text's `cuts`."""
-    read = await facet_reads.read_facets(row, explain=explain)
+    read = await facet_reads.read_facets(row, explain=explain, leaves_text_out=bool(cuts))
     return facet_reads.item_facets(read, row, cuts or ())
 
 
@@ -126,16 +131,83 @@ async def test_each_value_is_explained_with_its_excerpt(
     ]
 
 
-async def test_no_span_or_excerpt_of_another_revision_or_a_left_out_passage(
+async def test_no_span_or_excerpt_of_another_revision(
     stored: list[tuple[str, str, str, int]],
 ) -> None:
-    """Revision 4 is served and no derive of it confirmed the values read from 3: their
-    spans index 3's title and text, which this answer does not serve."""
+    """Revision 4 is served whole and no derive of it confirmed the values read from 3:
+    their spans index 3's title and text, which this answer does not serve."""
     _, newer = await _item_facets(_row(revision=4), explain=True)
     assert [(e.span, e.excerpt) for e in newer or ()] == [(None, None)] * 3
     assert (newer or [])[0].entry == 0  # what does not index the text stays
-    _, hidden = await _item_facets(_row(), explain=True, cuts=[(12, 20)])
-    assert [(e.span, e.excerpt) for e in hidden or ()][:2] == [((1, 3), "P1"), (None, None)]
+
+
+async def test_no_value_of_a_passage_the_answer_leaves_out(
+    stored: list[tuple[str, str, str, int]],
+) -> None:
+    """A passage over SEV's text is left out: SEV is not served, in `facets` or in an
+    entry. Fails when the value comes back without its span or excerpt."""
+    by_field, hidden = await _item_facets(_row(), explain=True, cuts=[(12, 20)])
+    assert by_field == {"priority": ["High"], "took": ["86400"]}
+    assert [(e.field, e.span, e.excerpt) for e in hidden or ()] == [
+        ("priority", (1, 3), "P1"),  # the title is served whole
+        ("took", None, None),  # derived from fields the cut took no value of
+    ]
+    plain, _ = await _item_facets(_row(), explain=False, cuts=[(12, 20)])
+    assert plain == by_field
+    # A cut before the value leaves it, its span moved onto the served text.
+    by_field, explained = await _item_facets(_row(), explain=True, cuts=[(0, 4)])
+    assert by_field is not None and by_field["severity"] == ["SEV-2"]
+    assert [e.span for e in explained or ()][1] == (6, 11)
+
+
+async def test_a_value_derived_from_one_left_out_is_left_out_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`first` copies `severity`, `copy` copies `first`, and `component` is read from the
+    metadata. Fails when a derived value serves the text its input was left out for, or
+    when a value of the metadata, which the answer serves whole, goes with it."""
+    first = ItemFacet(
+        "first", "SEV-2", "keyword", "first", 3, {"input": "derived", "inputs": ["severity"]}
+    )
+    copy = ItemFacet(
+        "copy", "SEV-2", "keyword", "copy", 3, {"input": "derived", "inputs": ["first"]}
+    )
+    component = ItemFacet(
+        "component", "A", "keyword", "comp", 3, {"input": "metadata.labels", "entry": 0}
+    )
+    found = [component, copy, first, PRI, SEV, TOOK]  # by field, then value
+    monkeypatch.setattr(item_links_write, "links_open", AsyncMock(return_value=True))
+    monkeypatch.setattr(document_facets, "item_facets", AsyncMock(return_value=found))
+    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=None))
+    by_field, _ = await _item_facets(_row(), explain=False)
+    assert by_field is not None and set(by_field) == {f.field for f in found}
+    by_field, explained = await _item_facets(_row(), explain=True, cuts=[(10, 15)])
+    assert by_field == {"component": ["A"], "priority": ["High"], "took": ["86400"]}
+    assert [e.field for e in explained or ()] == ["component", "priority", "took"]
+
+
+async def test_a_value_no_derive_of_the_served_revision_gave_is_left_out_beside_a_cut(
+    stored: list[tuple[str, str, str, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Revision 4 hides a passage, and its derive failed and waits for the catch-up: the
+    item still holds SEV, read from revision 3's text, whose offsets say nothing of what 4
+    hides. Fails when SEV is served before a derive of 4 confirms it, or when the plain
+    read does not read the record that would."""
+    edited = _row(revision=4)
+    record = AsyncMock(return_value=CURRENT._replace(state="pending"))
+    monkeypatch.setattr(document_facets, "facets_record", record)
+    by_field, _ = await _item_facets(edited, explain=False, cuts=[(20, 25)])
+    assert by_field == {"priority": ["High"], "took": ["86400"]}
+    record.assert_awaited_once()
+    record.return_value = CURRENT._replace(revision=4)  # the catch-up's derive of 4
+    by_field, _ = await _item_facets(edited, explain=False, cuts=[(20, 25)])
+    assert by_field is not None and by_field["severity"] == ["SEV-2"]
+    # Served whole, the read judges nothing and reads no record.
+    record.reset_mock()
+    record.return_value = CURRENT._replace(state="pending")
+    by_field, _ = await _item_facets(edited, explain=False)
+    assert by_field is not None and by_field["severity"] == ["SEV-2"]
+    record.assert_not_awaited()
 
 
 async def test_a_value_a_derive_of_the_served_revision_left_in_place_keeps_its_excerpt(
@@ -144,7 +216,7 @@ async def test_a_value_a_derive_of_the_served_revision_left_in_place_keeps_its_e
     """SEV was written at revision 3; revision 4 edits the text after it, and the derive of
     4 gave it again unchanged, so it kept its row and that row's revision."""
     edited = _row(revision=4, content=f"{TEXT} A note below.")
-    current = FacetsRecord(4, "current", "facets=0123456789abcdef;links=fedcba9876543210", 0)
+    current = CURRENT._replace(revision=4)
     record = AsyncMock(return_value=current)
     monkeypatch.setattr(document_facets, "facets_record", record)
     _, explained = await _item_facets(edited, explain=True)
@@ -178,8 +250,7 @@ async def test_a_value_of_a_later_revision_than_the_one_served_has_no_span_or_ex
     later = SEV._replace(revision=4, explain={"input": "text", "span": [0, 8]})
     monkeypatch.setattr(item_links_write, "links_open", AsyncMock(return_value=True))
     monkeypatch.setattr(document_facets, "item_facets", AsyncMock(return_value=[PRI, later]))
-    current = FacetsRecord(3, "current", "facets=0123456789abcdef;links=fedcba9876543210", 0)
-    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=current))
+    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=CURRENT))
     _, explained = await _item_facets(_row(), explain=True)
     assert [(e.span, e.excerpt) for e in explained or ()] == [((1, 3), "P1"), (None, None)]
 
@@ -207,7 +278,10 @@ async def test_an_explaining_read_reads_the_record_then_the_values_after_their_w
     await _item_facets(_row(), explain=True)
     assert reads == [("record", True), ("values", True)]
     reads.clear()
-    await _item_facets(_row(), explain=False)  # no excerpt: one plain read
+    await _item_facets(_row(), explain=False, cuts=[(20, 25)])  # judged by the record
+    assert reads == [("record", True), ("values", True)]
+    reads.clear()
+    await _item_facets(_row(), explain=False)  # no excerpt and no cut: one plain read
     assert reads == [("values", False)]
 
 
@@ -267,21 +341,121 @@ async def test_the_get_returns_and_explains_the_facets(
     ]
 
 
-async def test_a_span_indexes_the_text_left_once_machine_text_is_cut(
+async def test_a_document_a_machine_wrote_serves_no_value_of_its_text_under_exclude(
     stored: list[tuple[str, str, str, int]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A bot wrote the item and the read excludes machine text: none of its text is served.
-    Fails when the spans are placed before that cut, pointing into text the answer does
-    not hold."""
+    """A bot wrote the item and the read excludes machine text: none of its text is
+    served, and no value read from it. Fails when SEV, read from the text, comes back in
+    `facets` or an entry, or when the title's value, which the answer serves, goes."""
     _get(monkeypatch, _row(author_kind="bot"))
-    inp = {"org": "acme", "namespace": "eng", "source_uri": URI, "explain": "facets"}
+    inp = {"org": "acme", "namespace": "eng", "source_uri": URI}
+    out = await document_reads.handle_knowledge_get(
+        KnowledgeGetInput(**inp, explain="facets", machine_authored="exclude")
+    )
+    assert out.content == "" and out.machine_omitted == 1
+    assert out.facets == {"priority": ["High"], "took": ["86400"]}
+    spans = {e.field: (e.span, e.excerpt) for e in out.facet_explain or ()}
+    assert spans == {"priority": ((1, 3), "P1"), "took": (None, None)}
     out = await document_reads.handle_knowledge_get(
         KnowledgeGetInput(**inp, machine_authored="exclude")
     )
-    assert out.content == "" and out.machine_omitted == 1
-    spans = {e.field: (e.span, e.excerpt) for e in out.facet_explain or ()}
-    assert spans["severity"] == (None, None)
-    assert spans["priority"] == ((1, 3), "P1")  # the title is served whole
+    assert out.facets == {"priority": ["High"], "took": ["86400"]}
+    out = await document_reads.handle_knowledge_get(KnowledgeGetInput(**inp))  # demote
+    assert out.facets is not None and out.facets["severity"] == ["SEV-2"]
+
+
+CHAT = "Ana: SEV-2 here\n\nBot: SEV-1 now"
+
+
+def _chat_turn(n: int, line: str, kind: str) -> Turn:
+    start = CHAT.index(line)
+    return Turn(n, line[:3], -1, None, None, None, start, start + len(line), "", None, 0, kind)
+
+
+CHAT_MAP = TurnMap(
+    kind="chat",
+    item_type="slack_thread",
+    item_time=None,
+    time_precision="turn",
+    recording_start=None,
+    recording_link="",
+    topic="",
+    participants=(),
+    turns=(_chat_turn(1, "Ana: SEV-2 here", "person"), _chat_turn(2, "Bot: SEV-1 now", "bot")),
+    low_confidence=(),
+    confidence_available=False,
+)
+
+
+def _said(value: str, **over: Any) -> ItemFacet:
+    at = CHAT.index(value)
+    explain = {"input": "text", "span": [at, at + len(value)]}
+    return ItemFacet("severity", value, "keyword", "sev", 3, explain)._replace(**over)
+
+
+async def test_a_chat_serves_no_value_of_a_bot_turn_under_exclude(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's turn says SEV-2 and a bot's SEV-1. Fails when a read that cuts the bot's
+    turn serves SEV-1, or `first`, derived from the field it lost a value of, or when it
+    serves a value whose span it cannot judge: one of revision 2, which no derive of 3
+    confirmed."""
+    first = ItemFacet(
+        "first", "SEV-1", "keyword", "first", 3, {"input": "derived", "inputs": ["severity"]}
+    )
+    found = [first, _said("SEV-1"), _said("SEV-2")]
+
+    async def discussion(*_: Any) -> tuple[None, TurnMap]:
+        return None, CHAT_MAP
+
+    _get(monkeypatch, _row(content=CHAT))
+    monkeypatch.setattr(document_reads, "_discussion", discussion)
+    monkeypatch.setattr(item_links_write, "links_open", AsyncMock(return_value=True))
+    monkeypatch.setattr(document_facets, "item_facets", AsyncMock(return_value=found))
+    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=CURRENT))
+    inp = {"org": "acme", "namespace": "eng", "source_uri": URI}
+    out = await document_reads.handle_knowledge_get(
+        KnowledgeGetInput(**inp, explain="facets", machine_authored="exclude")
+    )
+    assert "SEV-1" not in out.content and out.machine_omitted == 1
+    assert out.facets == {"severity": ["SEV-2"]}
+    assert [(e.value, e.span, e.excerpt) for e in out.facet_explain or ()] == [
+        ("SEV-2", (5, 10), "SEV-2")
+    ]
+    out = await document_reads.handle_knowledge_get(KnowledgeGetInput(**inp))  # demote
+    assert out.facets == {"first": ["SEV-1"], "severity": ["SEV-1", "SEV-2"]}
+    older = [_said("SEV-2", revision=2)]
+    pending = CURRENT._replace(state="pending")
+    monkeypatch.setattr(document_facets, "item_facets", AsyncMock(return_value=older))
+    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=pending))
+    out = await document_reads.handle_knowledge_get(
+        KnowledgeGetInput(**inp, machine_authored="exclude")
+    )
+    assert out.facets is None
+
+
+async def test_the_get_judges_its_values_where_its_answer_may_leave_text_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read that leaves hidden passages out, or may cut machine-written
+    text, reads its values without the record that judges them."""
+    asked: list[bool] = []
+
+    async def read_facets(
+        row: documents.DocumentRow, *, explain: bool, leaves_text_out: bool = False
+    ) -> None:
+        asked.append(leaves_text_out)
+
+    monkeypatch.setattr(facet_reads, "read_facets", read_facets)
+    row = _row()
+    plain = KnowledgeGetInput(org="acme", namespace="eng", source_uri=URI)
+    hidden = document_reads._get_output(row, URI)
+    hidden._hidden_cuts = ((12, 20),)
+    await document_reads._facets(plain, row, document_reads._get_output(row, URI))
+    await document_reads._facets(plain, row, hidden)
+    exclude = plain.model_copy(update={"machine_authored": "exclude"})
+    await document_reads._facets(exclude, row, document_reads._get_output(row, URI))
+    assert asked == [False, True, True]
 
 
 async def test_a_read_of_the_past_names_explain_ignored(monkeypatch: pytest.MonkeyPatch) -> None:

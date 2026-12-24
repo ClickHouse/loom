@@ -1648,15 +1648,29 @@ so a mirrored copy's facets are served exactly when its text is. With
 or derived inputs, and, when the value was read from the revision served, its span and
 up to 160 characters of the served text there. A value was read from the revision
 served when it was written at it, or written before it and given again unchanged by a
-derive of it whose record read every stored rule. The item's derivation record is read
-first, then the values, each with sequential consistency: a derive writes its facet
-rows before its record, so the values hold every row of the derive the record names. A
-value of a later revision than the one served, which a derive may write after the
-item's read, has neither span nor excerpt. A text span is an offset into the text the
-answer serves, so it counts no passage the answer leaves out, and a value such a
-passage overlaps has neither span nor excerpt. A failed read leaves
-`facets` and `facet_explain` out and names `facets_unread` in `degraded`. The dashboard
-shows them beside an item's properties.
+derive of it whose record read every stored rule. A value of a later revision than the
+one served, which a derive may write after the item's read, has neither span nor
+excerpt. A text span is an offset into the text the answer serves, so it counts no
+passage the answer leaves out.
+
+Facet values follow the text cut. An answer that leaves part of the stored text out (a
+hidden passage, and with `machine_authored: "exclude"` a bot's or agent's turn, or the
+whole text of a document a machine wrote) serves no value read from that part, in
+`facets` or in `facet_explain`. A value read from the text is served only when it was
+read from the revision served at a span that no left-out passage overlaps, so a value
+of an earlier revision that no derive of the served one gave is left out, as after a
+failed derive that waits for the sync's catch-up. A derived value is served only when
+no field it was derived from lost a value. A value read from the title or the metadata
+is served, as the title and the metadata are, and an input this build does not know
+is left out. A read that leaves nothing out serves every live value, one of an earlier
+revision too until the derive of the served one replaces it.
+
+An explaining read and a read that leaves text out read the item's derivation record
+first, then the values, each with sequential consistency: a derive writes its facet rows
+before its record, so the values hold every row of the derive the record names. Any
+other read is one plain read of the values. A failed read leaves `facets` and
+`facet_explain` out and names `facets_unread` in `degraded`. The dashboard shows them
+beside an item's properties.
 
 **Dry run.** A profile dry run lists each sampled item's facet values under the change,
 added and removed first, at most 50 an item, with the totals `facets_added`,
