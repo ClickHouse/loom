@@ -1,6 +1,6 @@
-"""knowledge.get reads, on ClickHouse, the namespace's own document beside the mirrors' plan,
-and the document's legal holds beside the reads that fill its answer: a get that sent them one
-after another would wait for each in turn."""
+"""knowledge.get reads the document's legal holds beside the reads that fill its answer and,
+on ClickHouse, the namespace's own document beside the mirrors' plan: a get that sent them
+one after another would wait for each in turn."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from server.knowledge.app import (
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.store import documents
+from server.observability import degradations
 from server.operations.base import Role
 
 URI = "docs/runbook.md"
@@ -236,16 +237,35 @@ async def test_a_failed_admin_check_of_the_legal_holds_is_the_get_s_error(
 ) -> None:
     row_reach = legal_holds.authz.row_reach
 
-    async def failing_admin_check(org: str, namespace: str, role: Role) -> Any:
-        if role is Role.ADMIN:
+    async def failing_admin_check(
+        org: str, namespace: str, required_role: Role = Role.VIEWER
+    ) -> bool | None:
+        if required_role is Role.ADMIN:
             raise RuntimeError("the admin check failed")
-        return await row_reach(org, namespace, role)
+        return await row_reach(org, namespace, required_role)
 
     monkeypatch.setattr(source_access, "prepare", _plan)
     monkeypatch.setattr(documents, "get_one", _own_row)
     monkeypatch.setattr(legal_holds.authz, "row_reach", failing_admin_check)
     with pytest.raises(RuntimeError, match="the admin check failed"):
         await document_reads.handle_knowledge_get(_get())
+
+
+async def test_a_failed_legal_holds_read_is_noted_and_leaves_the_hold_fields_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The note made in the holds task reaches the request's notes."""
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the holds read failed")
+
+    monkeypatch.setattr(source_access, "prepare", _plan)
+    monkeypatch.setattr(documents, "get_one", _own_row)
+    monkeypatch.setattr(legal_holds.store, "active_rows_in", unread)
+    degradations.begin()  # the request's notes, bound as the transport binds them
+    out = await document_reads.handle_knowledge_get(_get())
+    assert (out.on_hold, out.hold_ids) == (None, None)
+    assert "knowledge: hold_fields_unread" in degradations.current()
 
 
 async def test_a_stale_turns_cursor_is_refused_before_the_legal_holds_are_read(
