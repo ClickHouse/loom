@@ -18144,10 +18144,11 @@ in ClickHouse as before.
      transports** (no migration, no statement; the stored form is `error` in the `args`
      map of a failed call's row of `loom.agent_events`): N writes `<status>: <code>` for
      a handler's `HTTPException` whose detail is a dict, over HTTP and over MCP, and the
-     status alone when the dict has no code or the detail is neither a dict nor a string.
-     For a string detail it writes the status and the string with its lines joined,
-     bounded as any error's text is: each quoted span replaced, then the first 200
-     characters. N-1 writes the same text over HTTP for a dict with a code. Otherwise
+     status alone (`422:`) when the dict has no code or the detail is neither a dict nor
+     a string. For a string detail it writes the status and the string with its lines
+     joined, bounded as any error's text is: the quoted spans `bounded_error` pairs are
+     replaced, and the text, its status included, is cut at 200 characters. N-1 writes
+     the same text over HTTP for a dict with a code. Otherwise
      its text can differ: over MCP it is the exception's own text bounded the same way,
      of which the first line is kept, and over HTTP, for a dict without a code, a string
      or any other detail, the first 80 characters of the detail as printed, its lines

@@ -393,7 +393,7 @@ def test_both_transports_record_a_handler_s_refusal_by_the_same_text(
 ) -> None:
     """Fails when the ledger row of a handler's refusal reads differently on the two
     transports, holds a value of a dict or a list detail beside its status and code, or
-    keeps a quoted span of a string detail."""
+    keeps the quoted span of one of these string details."""
     _raised_on_both_transports(monkeypatch, lambda: HTTPException(422, detail))
     assert [(e.transport, e.args["error_class"], e.args["error"]) for e in emitter.rows] == [
         ("http", "HTTPException", error),

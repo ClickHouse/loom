@@ -363,8 +363,9 @@ def http_exception_note(he: HTTPException) -> HTTPException:
     and status, a detail that is a dict reduced to its `code`, a string to its lines
     joined, any other to nothing, so the row reads `403: AUTH_INSUFFICIENT`. The other
     values of a dict, and those of a list, can be the caller's and are not the row's to
-    hold. `bounded_error` replaces a string's quoted spans and cuts it as it does any
-    error's text; its lines are joined first, so a span that crosses a line break closes."""
+    hold. `bounded_error` replaces the quoted spans it pairs in a string and cuts it as it
+    does any error's text; its lines are joined first, so a span that crosses a line break
+    closes."""
     detail = he.detail
     if isinstance(detail, dict):  # the shape `wire_code` reads a code from
         text = str(detail.get("code") or "")
