@@ -48,6 +48,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { reasonOf } from "../lib/flush-job.mjs";
 import { likelyUsedLib, recallRecord } from "../lib/recall-gate.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { endChecks, fitChecks, sessionChecks, withoutRefusedChecks } from "../lib/run-checks.mjs";
@@ -75,7 +76,7 @@ import {
   runLedgerEnabled,
   writeRunBegun,
 } from "../lib/run-hook.mjs";
-import { keptObjs, keptTurns, offView, parseSwitch, stripSwitch } from "../lib/session-switches.mjs";
+import { keptObjs, keptTurns, offView, parseSwitch, stripSwitch, switchOnly } from "../lib/session-switches.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { appendTurn, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 
@@ -145,7 +146,7 @@ async function main() {
     // so the goal is the person's next prompt (Claude Code's launcher blocks it first).
     const kept = process.argv[4]
       ? readRunState(sessionId)
-      : sw.kind && !sw.rest
+      : switchOnly(sw)
         ? null
         : keepRunBegin(payload, () => scope, { view });
     if (kept?.attempted && kept.body && !kept.refused && !(await begin(kept, payload, view, opts))) {
@@ -300,8 +301,9 @@ async function begin(kept, payload, view, opts) {
   // The begin's HEAD is where the session's commits start.
   if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
   else if (transient) writeJsonFile(sp, { attempted: true, body, at: Date.now() });
-  else if (kept.retry) writeJsonFile(sp, { refused: true, attempted: true, body, at: Date.now() });
-  else writeJsonFile(sp, { refused: true, at: Date.now() });
+  // A refusal keeps the server's reason, which the notice of a write that could cite no run gives.
+  else if (kept.retry) writeJsonFile(sp, { refused: true, why: reasonOf(res), attempted: true, body, at: Date.now() });
+  else writeJsonFile(sp, { refused: true, why: reasonOf(res), at: Date.now() });
   return true;
 }
 

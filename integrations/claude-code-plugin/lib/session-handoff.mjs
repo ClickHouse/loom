@@ -19,13 +19,14 @@
 //
 // The flusher puts the cursor back when the server refused the post or was
 // never reached, so those turns join the next window, except for a work
-// switch leaving its brief (`briefHandOff`'s `rollback`) and a brief refused
-// for want of a run, which a resend repeats: a brief cites the session's run
-// (runCitation, lib/run-hook.mjs), and once its namespace refused the
-// session's writes for want of one, later windows are passed over. A post
-// whose outcome is unknown (a timeout, a reset, a 5xx that may have kept it)
-// keeps the moved cursor and is not resent: resending could extract the
-// window twice.
+// switch leaving its brief (`briefHandOff`'s `rollback`) and a window refused
+// for want of a run, which a resend repeats: both windows cite the session's
+// run (runCitation, lib/run-hook.mjs), and while the session cites none for
+// the cause its namespace refused one of that op for, later windows are passed
+// over (a save asked for now is sent, and its report says why it was
+// refused). A post whose outcome is unknown (a timeout, a reset, a 5xx that
+// may have kept it) keeps the moved cursor and is not resent: resending could
+// extract the window twice.
 //
 // Every memory window dispatched before the session ends is recorded in the
 // session's notices file (lib/save-report.mjs), where its flusher adds the
@@ -39,7 +40,14 @@ import { captureFields, entryKey, readEntry } from "./capture-review.mjs";
 import { LEASE_SLACK_MS, releaseLease, waitLease } from "./cursor-lease.mjs";
 import { dispatchFlush, reportFor } from "./flush-job.mjs";
 import { readRecording } from "./recording.mjs";
-import { derivationRefusedIn, readRecalledStash, runCitation, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
+import {
+  derivationOf,
+  derivationRefusedIn,
+  readRecalledStash,
+  runCitation,
+  runLedgerEnabled,
+  sessionRunId,
+} from "./run-hook.mjs";
 import { REPORT_REQUEST_MS, appendNotice, noticesPath, reportExitMs } from "./save-report.mjs";
 import {
   briefBody,
@@ -88,6 +96,8 @@ const MEMORY_TIMEOUT_MS = 15_000;
 const BRIEF_TIMEOUT_MS = envNumber("LOOM_SESSION_BRIEF_TIMEOUT_MS", 90000, { min: 1000 });
 // A save asked for now revises the brief as a Stop does.
 const BRIEF_TRIGGERS = { PreCompact: "precompact", SessionEnd: "session_end", Stop: "stop", save: "stop" };
+const MEMORY_OP = "memory.set_from_messages";
+const BRIEF_OP = "session.brief_save";
 
 /** @typedef {"Stop"|"PreCompact"|"SessionEnd"|"save"} HandOffTrigger
  *  @typedef {{status: "sent"|"nothing"|"busy"|"failed", turns: number, offLeftOut: boolean,
@@ -302,10 +312,13 @@ export function workTags(view, scope) {
   return name ? [`work:${name}`] : [];
 }
 
-/** The memory.set_from_messages body for `window`, or null, so the cursor
+/** The memory.set_from_messages body for `window`, citing the session's run
+ *  (`citation`, runCitation's); PASS_OVER for an automatic window into a
+ *  namespace that refused the session's windows for want of a run while that
+ *  holds, which the cursor moves past and is never sent; or null, so the cursor
  *  stays and the turns join the next window: no turn follows the cursor, a
  *  Stop's window is not due, or the window has too little to extract. */
-async function memoryBody(trigger, payload, window, lastAt, view) {
+async function memoryBody(trigger, payload, window, lastAt, view, citation) {
   if (!window.turns.length) return null;
   if (trigger === "Stop") {
     // The last hand-off is the cursor's last write, or the session's first
@@ -313,8 +326,11 @@ async function memoryBody(trigger, payload, window, lastAt, view) {
     const since = lastAt ?? Date.parse(window.turns[0].timestamp);
     if (!stopHandsOff(window.turns, { everyTurns: EVERY_TURNS, idleMinutes: IDLE_MINUTES, since })) return null;
   }
-  const { before, objs } = window.session();
   const scope = resolveScope(payload.cwd);
+  if (trigger !== "save" && derivationRefusedIn(payload.session_id, MEMORY_OP, scope.namespace, citation)) {
+    return PASS_OVER;
+  }
+  const { before, objs } = window.session();
   const body = sessionMemoryBody(scope, payload, window.turns, {
     echoes: sessionToolEchoes(objs),
     before,
@@ -323,6 +339,7 @@ async function memoryBody(trigger, payload, window, lastAt, view) {
     // keys the session was served, which those corrections may name.
     declaration: captureDeclaration({ scopeKey: `${resolveServerUrl()}|${scope.org}|${scope.namespace}` }),
     servedKeys: readRecalledStash(payload.session_id),
+    derivedFromRun: citation.run,
   });
   if (!body) return null;
   body.extra_tags.push(...workTags(view, scope));
@@ -367,23 +384,27 @@ export async function memoryHandOff(trigger, payload, opts) {
     const window = memoryWindowSince(payload.transcript_path || "", sid, from, opts.view);
     // A switch line the prompt hook did not see holds for later windows too.
     const noted = noteLineSpans(sid, window.all, opts.view);
-    const body = await memoryBody(trigger, payload, window, lastAt, opts.view);
-    if (!body) {
+    const citation = runCitation(sid);
+    const body = await memoryBody(trigger, payload, window, lastAt, opts.view, citation);
+    if (!body || body === PASS_OVER) {
+      if (body && !ends) writeCursor(cursorFile, window.next);
       // A spawn failure loses nothing the next session cannot say again.
       if (ends && opts.extraPosts?.length) dispatch({ posts: opts.extraPosts });
       return handOffResult("nothing", lastAt);
     }
     body.extra_tags.push(...(opts.extraTags ?? []));
     if (opts.defer === false) body.defer = false;
-    const post = { op: "memory.set_from_messages", body, ...(opts.headers && { headers: opts.headers }) };
+    const post = { op: MEMORY_OP, body, ...(opts.headers && { headers: opts.headers }) };
     const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut(noted), id: opts.id ?? newWindowId() };
+    // The flusher notes a refusal for want of a run, and passes the window.
+    const derivation = derivationOf(sid, citation);
     if (ends) {
       // The notices file goes with the session.
-      dispatched = dispatch({ posts: [post, ...(opts.extraPosts ?? [])] }, { timeoutMs });
+      dispatched = dispatch({ posts: [post, ...(opts.extraPosts ?? [])], derivation }, { timeoutMs });
       return handOffResult(dispatched ? "sent" : "failed", lastAt, sent);
     }
     const notice = { path: noticesPath(sid), id: sent.id };
-    const extra = { notice, ...(save && { report: reportFor(sent.id, body) }) };
+    const extra = { notice, derivation, ...(save && { report: reportFor(sent.id, body) }) };
     dispatched = dispatchWindow(post, {
       cursorFile,
       from,
@@ -409,15 +430,15 @@ const BELOW_BAR = { belowBar: true };
 
 /** What goes for the brief `window` after the cursor `from`: `{body}`, the
  *  session.brief_save body, saved to `key` or else to `resolveBriefKey`'s and
- *  citing the session's run `run` (runCitation); `{passOver: true}` for a
- *  window that touches an off-the-record span, comes while recording is off or
- *  after the namespace refused the session's writes for want of a run, which
+ *  citing the session's run (`citation`, runCitation's); `{passOver: true}` for
+ *  a window that touches an off-the-record span, comes while recording is off
+ *  or while the namespace refuses the session's briefs for want of a run, which
  *  the cursor moves past and is never sent; `{belowBar: true}` for one with no
  *  events or below the save bar, which the cursor stays before so the window
  *  grows until it is worth a brief; `{}` when there is no window, or one
  *  holding an `off-record` line that could not be kept, which the cursor stays
  *  before too. */
-function briefWindowBody({ trigger, payload, sid, window, from, view, key, run }) {
+function briefWindowBody({ trigger, payload, sid, window, from, view, key, citation }) {
   const { objs, rows, next } = window;
   if (next <= from) return {};
   // An `off-record` line the prompt hook did not see becomes a span of the
@@ -439,8 +460,8 @@ function briefWindowBody({ trigger, payload, sid, window, from, view, key, run }
   // sent, so turning recording back on never sends what happened while it was
   // off. The server refuses the save too; this only spares the round trip.
   if (readRecording(resolveServerUrl(), scope.org, scope.namespace) === false) return PASS_OVER;
-  // A namespace that refused this session's writes for want of a run refuses this one too.
-  if (derivationRefusedIn(sid, scope.namespace)) return PASS_OVER;
+  // A namespace that refused this session's briefs for want of a run refuses this one too.
+  if (derivationRefusedIn(sid, BRIEF_OP, scope.namespace, citation)) return PASS_OVER;
   const head = git(["rev-parse", "--verify", "HEAD"], cwd);
   const branch = briefBranch(cwd);
   const body = briefBody(scope, {
@@ -448,7 +469,7 @@ function briefWindowBody({ trigger, payload, sid, window, from, view, key, run }
     sessionId: sid,
     // The run the session works under, unless the run ledger is off.
     runId: planeEnabled("ledger") && runLedgerEnabled() ? sessionRunId(sid) : "",
-    derivedFromRun: run,
+    derivedFromRun: citation.run,
     branch,
     head,
     checkout: briefCheckout(cwd, head),
@@ -488,7 +509,7 @@ export async function briefHandOff(trigger, payload, opts) {
     const lastAt = writtenAt(cursorFile);
     const window = briefWindowSince(String(payload.transcript_path || ""), sid, from);
     const rollback = opts.rollback ?? true;
-    const { run, cause } = runCitation(sid);
+    const citation = runCitation(sid);
     const { body, passOver, belowBar } = briefWindowBody({
       trigger,
       payload,
@@ -497,11 +518,11 @@ export async function briefHandOff(trigger, payload, opts) {
       from,
       view: opts.view,
       key: opts.key,
-      run,
+      citation,
     });
     if (passOver || (belowBar && !rollback)) writeCursor(cursorFile, window.next);
     if (!body) return handOffResult("nothing", lastAt);
-    const post = { op: "session.brief_save", body, ...(opts.headers && { headers: opts.headers }) };
+    const post = { op: BRIEF_OP, body, ...(opts.headers && { headers: opts.headers }) };
     const dispatch = opts.dispatch ?? dispatchFlush;
     dispatched = dispatchWindow(post, {
       cursorFile,
@@ -511,7 +532,7 @@ export async function briefHandOff(trigger, payload, opts) {
       dispatch,
       timeoutMs,
       // The flusher notes a refusal for want of a run, and passes the window.
-      extra: cause ? { derivation: { session_id: sid, cause } } : {},
+      extra: { derivation: derivationOf(sid, citation) },
       rollback,
     });
     return handOffResult(dispatched ? "sent" : "failed", lastAt);

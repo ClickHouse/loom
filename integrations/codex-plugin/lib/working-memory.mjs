@@ -320,9 +320,9 @@ export function turnConclusion(lastText, max = SCRATCHPAD_LINE_MAX) {
 
 /** Body for working_memory.append at run scope: agent identity, run axis
  *  set, session/user left at "-" like the session note, so a context.pack or
- *  memory.ask that names only the run_id finds both. `derivedFromRun` as for
- *  setBody. */
-export function scratchpadAppendBody(scope, runId, line, writtenAt, derivedFromRun = "") {
+ *  memory.ask that names only the run_id finds both. `writtenAt` (ISO) stamps
+ *  the line, now by default; `derivedFromRun` as for setBody. */
+export function scratchpadAppendBody(scope, runId, line, { writtenAt, derivedFromRun = "" } = {}) {
   const when = (writtenAt || new Date().toISOString()).slice(11, 16);
   return {
     org: scope.org,

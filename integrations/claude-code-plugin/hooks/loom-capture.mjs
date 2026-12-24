@@ -22,7 +22,8 @@
 // Both cite the session's run (`derived_from_run`, runCitation in
 // lib/run-hook.mjs), so the server labels them from the session's reads; a
 // namespace that refuses one for want of a run is noted for the next prompt to
-// tell, and gets no more of the session's captures.
+// tell, and gets no more of that op while the session cites none for the same
+// cause.
 //
 // Two planes: the observations, the crystallize and the recalled-key stash
 // are memory; the outcome of a code lookup (`code.outcome`: the file the
@@ -70,10 +71,10 @@ import { likelyUsedLib } from "../lib/recall-gate.mjs";
 import {
   appendRecalledStash,
   derivationRefusedIn,
-  refusedForRun,
   retainFor,
   runCitation,
   runLedgerEnabled,
+  sendCited,
   sessionRunId,
   servedMemoryKeys,
 } from "../lib/run-hook.mjs";
@@ -507,32 +508,30 @@ async function main() {
     }
   }
 
-  // A namespace that refused this session's writes for want of a run gets no more captures.
-  if (derivationRefusedIn(payload.session_id, scope.namespace)) {
-    scheduleExit(0);
-    return;
-  }
-  const { run, cause } = runCitation(payload.session_id);
-  // A refusal that comes before the exit is noted.
-  const noteRefusal = (body) => (res) => refusedForRun(res, payload.session_id, body, cause);
+  const citation = runCitation(payload.session_id);
+  // An op the namespace refused for want of a run sends it nothing while that holds; a
+  // refusal or an unknown run that comes before the exit is settled (sendCited).
+  const send = (op, body) => {
+    if (derivationRefusedIn(payload.session_id, op, scope.namespace, citation)) return;
+    void sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation);
+  };
   if (resolvedEvent === "PreCompact" || resolvedEvent === "Stop" || resolvedEvent === "SessionEnd") {
     // Crystallize: ask the server to run its deferred extraction over the
     // session's episodic rows. Fire-and-forget — we do not wait for the
     // (potentially LLM-heavy) work to finish.
-    const body = {
+    send(CRYSTALLIZE_OP, {
       org: scope.org,
       namespace: scope.namespace,
       agent: scope.agent,
       session_id: payload.session_id || "-",
-      ...(run ? { derived_from_run: run } : {}),
+      ...(citation.run ? { derived_from_run: citation.run } : {}),
       reason: resolvedEvent === "PreCompact" ? "pre_compact" : "session_end",
       tags: scope.tags,
-    };
-    postFireAndForget(CRYSTALLIZE_OP, body, opts)?.then(noteRefusal(body));
+    });
   } else if (observesCall(payload)) {
     // PostToolUse / PostToolUseFailure → record one episodic observation.
     // (A loom tool call, a meta tool or a run of the listing script is not one.)
-    const observation = buildObservation(resolvedEvent, payload, scope, run);
+    const observation = buildObservation(resolvedEvent, payload, scope, citation.run);
     const key = dedupeKey(observation);
     let post = true;
     if (key) {
@@ -541,7 +540,7 @@ async function main() {
       post = !d.suppress;
       writeJsonFile(dp, d.state);
     }
-    if (post) postFireAndForget(OBSERVE_OP, observation, opts)?.then(noteRefusal(observation));
+    if (post) send(OBSERVE_OP, observation);
   }
 
   // Hard, unref'd exit. The post is detached; this guarantees we never hold

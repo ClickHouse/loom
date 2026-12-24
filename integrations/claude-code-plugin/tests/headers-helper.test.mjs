@@ -30,6 +30,7 @@ import { loomConfigPath, repoIdentity, resolveServerUrl } from "../lib/loom-clie
 import { cachePathFor, headerCarries, scopeHeader, writeCache } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { runCitation, writeRunBegun } from "../lib/run-hook.mjs";
 
 const HELPER = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
 // The Codex plugin's copy, whose plugin-defaults.json makes its entry the fixed one.
@@ -280,6 +281,21 @@ test("Claude Code's entry names the session's run as the hooks open it; the fixe
   assert.deepEqual(runHeader(null, { fixed: false }), {});
   // Codex's connection has no session context to name a run from.
   assert.deepEqual(runHeader({ session: "s-1" }, { fixed: true }), {});
+});
+
+test("the helper notes the run it names under the connection's session, so the session's hook writes cite it", async () => {
+  const { tmp } = sandbox();
+  const client = { pid: 10, parent: 1, born: "client", name: "claude" };
+  publishProject({ cwd: gitRepo(), session_id: "s-1" }, { pid: client.pid, identity: () => client, tmp });
+  const project = await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 });
+  const env = pluginEntry("memory");
+  writeRunBegun("s-1", "cc-s-1", { tmp });
+  // The fixed entry names no run and notes none.
+  await withTmpdir(tmp, () => connectionHeaders("env.tok", project, { fixed: true, env }));
+  assert.equal(runCitation("s-1", { tmp, client: "claude-code", env: {} }).run, "");
+  const headers = await withTmpdir(tmp, () => connectionHeaders("env.tok", project, { fixed: false, env }));
+  assert.equal(headers["X-Loom-Run-Id"], "cc-s-1");
+  assert.deepEqual(runCitation("s-1", { tmp, client: "claude-code", env: {} }), { run: "cc-s-1", cause: "" });
 });
 
 test("the helper names no branch and no lineage: it runs once per connection", async () => {

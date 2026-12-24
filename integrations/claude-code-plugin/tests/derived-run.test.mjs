@@ -1,6 +1,8 @@
-// The run a hook write cites (`derived_from_run`), so the server labels the write
-// from the session's reads, and a write refused for want of one: noted once in the
-// session, never resent, and told once on the machine at the next prompt.
+// The run a hook write cites (`derived_from_run`): the one Claude Code's MCP connection
+// reads under, so the server labels the write from the session's reads. A write refused
+// for want of a run is noted once in the session, not sent again while the cause holds,
+// and told once on the machine at the next prompt; a cited run the server has no record
+// of is cited no more.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,22 +11,31 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
+import { processIdentity, publishProject } from "../lib/mcp-project.mjs";
 import { rowPost } from "../lib/repo-row.mjs";
 import {
   derivationNotice,
   derivationRefused,
   derivationRefusedIn,
+  derivationUnknown,
+  noteConnectionRun,
   noteDerivationRefused,
+  readRunId,
   refusedForRun,
   runCitation,
+  sendCited,
+  startConnectionRun,
   writeRunBegun,
 } from "../lib/run-hook.mjs";
 import { briefBody } from "../lib/session-brief.mjs";
+import { sessionMemoryBody } from "../lib/session-memory.mjs";
+import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { scratchpadAppendBody, setBody } from "../lib/working-memory.mjs";
 
 const scope = { org: "acme", namespace: "coding", agent: "claude-code", project: "loom" };
 const ON = { LOOM_RUN_LEDGER: "on" };
+const NOTE = "working_memory.set";
 
 /** A fresh temporary folder for one case's session state, and one for its durable markers. */
 function dirs() {
@@ -35,52 +46,143 @@ function dirs() {
   return { tmp, durable };
 }
 
-/** A 422 refusal with `reason`, as the server answers it. */
-const refusal = (reason, code = "VALIDATION_FAILED", status = 422) => ({
+/** Claude Code's citation for `sid` with the ledger on, read from `tmp`. */
+const cite = (sid, tmp, client = "claude-code") => runCitation(sid, { tmp, client, env: ON });
+
+/** A session whose connection the helper opened, and whose begin was answered `answered`. */
+function connected(sid, tmp, answered = `cc-${sid}`) {
+  noteConnectionRun(sid, `cc-${sid}`, { tmp });
+  if (answered !== null) writeRunBegun(sid, answered, { tmp });
+}
+
+/** A 422 refusal with `reason`, as the server answers it, with `more` in its detail. */
+const refusal = (reason, more = {}, code = "VALIDATION_FAILED", status = 422) => ({
   status,
-  body: { detail: { code, message: "m", reason } },
+  body: { detail: { code, message: "m", reason, ...more } },
+});
+const PERSON_RULE = refusal("derivation_required", { setting: "label_person_writes" });
+
+test("a write cites the run the session's connection reads under, once its begin was answered with that id", () => {
+  const { tmp } = dirs();
+  connected("s1", tmp);
+  assert.deepEqual(cite("s1", tmp), { run: "cc-s1", cause: "" });
+  // A run that ended stays cited: the server keeps its reads (SessionEnd keeps the id alone).
+  writeJsonFile(sessionStatePath("run", "s1", { tmp }), { run_id: "cc-s1" });
+  assert.equal(cite("s1", tmp).run, "cc-s1");
+  assert.equal(readRunId("s1", { tmp, client: "claude-code", env: ON }), "cc-s1");
 });
 
-test("a Claude Code session whose run began cites cc-<session>", () => {
+test("no run is cited for another client, with the ledger off, or for a run the connection does not read under", () => {
   const { tmp } = dirs();
-  writeRunBegun("s1", "cc-s1", { tmp });
-  assert.deepEqual(runCitation("s1", { tmp, client: "claude-code", env: ON }), { run: "cc-s1", cause: "" });
-  // A begin that kept no id is the derived one.
-  writeRunBegun("s2", "", { tmp });
-  assert.equal(runCitation("s2", { tmp, client: "claude-code", env: {} }).run, "cc-s2");
+  connected("s1", tmp);
+  assert.deepEqual(cite("s1", tmp, "codex"), { run: "", cause: "no_run_client" });
+  const off = runCitation("s1", { tmp, client: "claude-code", env: { LOOM_RUN_LEDGER: "off" } });
+  assert.deepEqual(off, { run: "", cause: "ledger_off" });
+  // The helper noted no run: it missed the session's context, or the session id is not one it sends.
+  writeRunBegun("s2", "cc-s2", { tmp });
+  assert.deepEqual(cite("s2", tmp), { run: "", cause: "connection_run" });
+  noteConnectionRun("s3", "", { tmp });
+  writeRunBegun("s3", "cc-s3", { tmp });
+  assert.deepEqual(cite("s3", tmp), { run: "", cause: "connection_run" });
+  // run.begin answered another id: the connection reads under a run the session did not open.
+  connected("s4", tmp, "run-elsewhere");
+  assert.deepEqual(cite("s4", tmp), { run: "", cause: "connection_run" });
+  assert.equal(cite("", tmp).run, "");
 });
 
-test("no run is cited for another client, with the run ledger off, or for a run that is not this session's", () => {
+test("a begin not answered yet and a begin the server refused each have their own cause", () => {
   const { tmp } = dirs();
-  writeRunBegun("s1", "cc-s1", { tmp });
-  assert.deepEqual(runCitation("s1", { tmp, client: "codex", env: ON }), { run: "", cause: "no_run_client" });
-  assert.deepEqual(runCitation("s1", { tmp, client: "claude-code", env: { LOOM_RUN_LEDGER: "off" } }), {
-    run: "",
-    cause: "ledger_off",
-  });
-  // Not begun: no state, or a begin still being asked.
-  assert.deepEqual(runCitation("s9", { tmp, client: "claude-code", env: ON }), { run: "", cause: "run_not_begun" });
-  // run.begin answered another id: the reads were recorded under the header's id.
-  writeRunBegun("s3", "run-elsewhere", { tmp });
-  assert.deepEqual(runCitation("s3", { tmp, client: "claude-code", env: ON }), { run: "", cause: "run_not_begun" });
-  // An id the server does not take.
-  const long = "x".repeat(200);
-  writeRunBegun(long, "", { tmp });
-  assert.deepEqual(runCitation(long, { tmp, client: "claude-code", env: ON }), { run: "", cause: "run_not_begun" });
-  assert.equal(runCitation("", { tmp, client: "claude-code", env: ON }).run, "");
+  connected("s1", tmp, null);
+  assert.deepEqual(cite("s1", tmp), { run: "", cause: "run_not_begun" });
+  writeJsonFile(sessionStatePath("run", "s1", { tmp }), { attempted: true, body: {}, at: 1 });
+  assert.equal(cite("s1", tmp).cause, "run_not_begun");
+  writeJsonFile(sessionStatePath("run", "s1", { tmp }), { refused: true, why: "HTTP 403", at: 2 });
+  assert.deepEqual(cite("s1", tmp), { run: "", cause: "run_refused", why: "HTTP 403" });
+  // A read goes under the session's own run where its writes cite none.
+  assert.equal(readRunId("s1", { tmp, client: "claude-code", env: ON }), "cc-s1");
+});
+
+test("a /clear keeps the client's connection: the cleared session cites the run it reads under, never its own", () => {
+  const { tmp } = dirs();
+  connected("s1", tmp);
+  // The first prompt after the clear begins the new session's own run.
+  writeRunBegun("s2", "cc-s2", { tmp });
+  startConnectionRun("s2", "s1", { tmp });
+  assert.deepEqual(cite("s2", tmp), { run: "cc-s1", cause: "" });
+  assert.equal(readRunId("s2", { tmp, client: "claude-code", env: ON }), "cc-s1");
+  // Cleared again: the connection is still the first session's.
+  startConnectionRun("s3", "s2", { tmp });
+  assert.equal(cite("s3", tmp).run, "cc-s1");
+  // A clear of a session whose helper noted no run: no citation, although the new run began.
+  writeRunBegun("s5", "cc-s5", { tmp });
+  noteConnectionRun("s5", "cc-s5", { tmp });
+  startConnectionRun("s5", "s4", { tmp });
+  assert.deepEqual(cite("s5", tmp), { run: "", cause: "connection_run" });
+  // A client's first start drops a note an earlier client left; its helper notes the new one.
+  connected("s6", tmp);
+  startConnectionRun("s6", "", { tmp });
+  assert.equal(cite("s6", tmp).cause, "connection_run");
+  // A compaction keeps the session and its connection.
+  connected("s7", tmp);
+  startConnectionRun("s7", "s7", { tmp });
+  assert.equal(cite("s7", tmp).run, "cc-s7");
+});
+
+test("the SessionStart hook of a /clear hands the client's connection run to the new session", () => {
+  const { tmp } = dirs();
+  const home = path.dirname(tmp);
+  // The client process (here this test, the hook's parent) ran s1, whose connection reads under cc-s1.
+  const client = processIdentity(process.pid);
+  assert.ok(
+    withEnv({ HOME: home, USERPROFILE: home }, () => publishProject({ cwd: tmp, session_id: "s1" }, { client, tmp })),
+  );
+  connected("s1", tmp);
+  const start = (session_id, source) =>
+    spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url)), "SessionStart"],
+      {
+        input: JSON.stringify({ hook_event_name: "SessionStart", session_id, source, cwd: tmp }),
+        env: hostEnv({
+          PATH: process.env.PATH,
+          HOME: home,
+          TMPDIR: tmp,
+          LOOM_BASE_URL: "http://127.0.0.1:9",
+          LOOM_API_KEY: "x.y.z",
+          LOOM_ORG: "acme",
+        }),
+        timeout: 20_000,
+      },
+    );
+  const cleared = start("s2", "clear");
+  assert.equal(cleared.status, 0, String(cleared.stderr));
+  assert.deepEqual(cite("s2", tmp), { run: "cc-s1", cause: "" });
+  // A start in a client process that ran no session gets a new connection: a note left
+  // under the session from an earlier client goes, and the new helper notes its own.
+  for (const f of fs.readdirSync(tmp).filter((n) => n.startsWith("loom-mcp-project-"))) fs.rmSync(path.join(tmp, f));
+  connected("s9", tmp);
+  start("s9", "resume");
+  assert.equal(cite("s9", tmp).cause, "connection_run");
 });
 
 test("the body builders carry derived_from_run only when given, and keep run_id", () => {
   assert.equal("derived_from_run" in setBody(scope, "loom", "note"), false);
   assert.equal(setBody(scope, "loom", "note", "cc-s1").derived_from_run, "cc-s1");
-  const at = "2026-09-12T10:02:33.000Z";
-  assert.equal("derived_from_run" in scratchpadAppendBody(scope, "cc-s1", "line", at), false);
-  const pad = scratchpadAppendBody(scope, "cc-s1", "line", at, "cc-s1");
-  assert.deepEqual([pad.run_id, pad.derived_from_run], ["cc-s1", "cc-s1"]);
+  const writtenAt = "2026-09-12T10:02:33.000Z";
+  assert.equal("derived_from_run" in scratchpadAppendBody(scope, "cc-s1", "line", { writtenAt }), false);
+  const pad = scratchpadAppendBody(scope, "cc-s1", "line", { writtenAt, derivedFromRun: "cc-s0" });
+  assert.deepEqual([pad.run_id, pad.derived_from_run, pad.addition], ["cc-s1", "cc-s0", "- 10:02Z line"]);
   const brief = { key: "k", sessionId: "s1", runId: "run-elsewhere", events: [], cursor: 1 };
   assert.equal("derived_from_run" in briefBody(scope, brief), false);
   const cited = briefBody(scope, { ...brief, derivedFromRun: "cc-s1" });
   assert.deepEqual([cited.run_id, cited.derived_from_run], ["run-elsewhere", "cc-s1"]);
+  const turns = [
+    { role: "user", content: "remember that the build uses make for every target" },
+    { role: "assistant", content: "noted, the build uses make for every target here" },
+  ];
+  const window = (derivedFromRun) => sessionMemoryBody(scope, { session_id: "s1" }, turns, { derivedFromRun });
+  assert.equal("derived_from_run" in window(""), false);
+  assert.equal(window("cc-s1").derived_from_run, "cc-s1");
 });
 
 test("the repository row declares labels: [], for it is measured in the checkout", () => {
@@ -88,79 +190,130 @@ test("the repository row declares labels: [], for it is measured in the checkout
   assert.deepEqual(rowPost(held, "{}", "test-cost", []).body.labels, []);
 });
 
-test("a refusal for want of a run is told by its reason, never by the code alone", () => {
-  assert.equal(derivationRefused(refusal("derivation_required")), true);
+test("a refusal for want of a run is told by its reason and the setting it names, never by the code alone", () => {
+  assert.equal(derivationRefused(PERSON_RULE), true);
+  // The bot rules' refusal names no setting: a refusal of that write alone.
+  assert.equal(derivationRefused(refusal("derivation_required")), false);
+  assert.equal(derivationRefused(refusal("derivation_required", { setting: "other" })), false);
   assert.equal(derivationRefused(refusal("derivation_unknown")), false);
   assert.equal(derivationRefused({ status: 422, body: { detail: { code: "VALIDATION_FAILED" } } }), false);
-  assert.equal(derivationRefused(refusal("rollout_incomplete", "OVERLOADED", 503)), false);
-  assert.equal(derivationRefused(refusal("derivation_required", "VALIDATION_FAILED", 503)), false);
+  assert.equal(derivationRefused(refusal("rollout_incomplete", {}, "OVERLOADED", 503)), false);
+  assert.equal(derivationRefused(refusal("derivation_required", { setting: "label_person_writes" }, "X", 503)), false);
   assert.equal(derivationRefused({ status: 0, body: null, code: "TIMEOUT" }), false);
   assert.equal(derivationRefused(null), false);
+  assert.equal(derivationUnknown(refusal("derivation_unknown")), true);
+  assert.equal(derivationUnknown(PERSON_RULE), false);
 });
 
-test("two refusals in one session for one namespace note one entry and print nothing", () => {
+test("two refusals of one op in one namespace note one entry and print nothing", () => {
   const { tmp } = dirs();
   const printed = [];
   const writes = [process.stdout.write, process.stderr.write];
   process.stdout.write = process.stderr.write = (chunk) => (printed.push(String(chunk)), true);
+  const codex = { run: "", cause: "no_run_client" };
   let noted;
   try {
     noted = [
-      refusedForRun(refusal("derivation_required"), "s1", { namespace: "team" }, "no_run_client", { tmp }),
-      noteDerivationRefused("s1", { namespace: "team" }, "no_run_client", { tmp }),
+      refusedForRun(PERSON_RULE, "s1", NOTE, { namespace: "team" }, codex, { tmp }),
+      noteDerivationRefused("s1", NOTE, { namespace: "team" }, codex, { tmp }),
     ];
   } finally {
     [process.stdout.write, process.stderr.write] = writes;
   }
   assert.deepEqual(noted, [true, false]);
   assert.deepEqual(printed, []);
-  assert.equal(derivationRefusedIn("s1", "team", { tmp }), true);
-  assert.equal(derivationRefusedIn("s1", "other", { tmp }), false);
-  assert.equal(derivationRefusedIn("s2", "team", { tmp }), false);
+  assert.equal(derivationRefusedIn("s1", NOTE, "team", codex, { tmp }), true);
+  // Another op, namespace or session goes on.
+  assert.equal(derivationRefusedIn("s1", "conversation.append", "team", codex, { tmp }), false);
+  assert.equal(derivationRefusedIn("s1", NOTE, "other", codex, { tmp }), false);
+  assert.equal(derivationRefusedIn("s2", NOTE, "team", codex, { tmp }), false);
   // Neither a body with no namespace nor a cause the notice has no words for is noted.
-  assert.equal(noteDerivationRefused("s1", {}, "no_run_client", { tmp }), false);
-  assert.equal(noteDerivationRefused("s1", { namespace: "team" }, "", { tmp }), false);
-  // Another answer is no refusal, and nothing is noted for it.
-  assert.equal(refusedForRun(refusal("derivation_unknown"), "s3", { namespace: "team" }, "ledger_off", { tmp }), false);
-  assert.equal(derivationRefusedIn("s3", "team", { tmp }), false);
+  assert.equal(noteDerivationRefused("s1", NOTE, {}, codex, { tmp }), false);
+  assert.equal(noteDerivationRefused("s1", NOTE, { namespace: "team" }, { cause: "" }, { tmp }), false);
+  // A refusal that names no setting is no refusal for want of a run, and nothing is noted for it.
+  assert.equal(refusedForRun(refusal("derivation_required"), "s3", NOTE, { namespace: "team" }, codex, { tmp }), false);
+  assert.equal(derivationRefusedIn("s3", NOTE, "team", codex, { tmp }), false);
 });
 
-test("the notice names the cause and the namespace, once per namespace and cause on the machine", () => {
+test("a refusal while the run had not begun stands only until it has", () => {
+  const { tmp } = dirs();
+  connected("s1", tmp, null);
+  const pending = cite("s1", tmp);
+  refusedForRun(PERSON_RULE, "s1", NOTE, { namespace: "team" }, pending, { tmp });
+  assert.equal(derivationRefusedIn("s1", NOTE, "team", cite("s1", tmp), { tmp }), true);
+  writeRunBegun("s1", "cc-s1", { tmp });
+  assert.equal(derivationRefusedIn("s1", NOTE, "team", cite("s1", tmp), { tmp }), false);
+});
+
+test("a cited run the server has no record of is cited no more, and the write goes once without it", async () => {
+  const { tmp } = dirs();
+  connected("s1", tmp);
+  const sent = [];
+  const answers = [refusal("derivation_unknown"), PERSON_RULE, PERSON_RULE];
+  const post = async (op, body) => (sent.push(body), answers.shift());
+  const body = setBody(scope, "loom", "note", cite("s1", tmp).run);
+  const first = await sendCited(post, NOTE, body, "s1", cite("s1", tmp), { tmp });
+  assert.deepEqual(
+    sent.map((b) => b.derived_from_run),
+    ["cc-s1", undefined],
+  );
+  assert.equal(first.refused, true);
+  assert.deepEqual(cite("s1", tmp), { run: "", cause: "run_unknown" });
+  assert.equal(derivationRefusedIn("s1", NOTE, "coding", cite("s1", tmp), { tmp }), true);
+  // A body built before the mark goes once, without the run.
+  await sendCited(post, "conversation.append", body, "s1", { cause: "" }, { tmp });
+  assert.deepEqual(
+    sent.map((b) => b.derived_from_run),
+    ["cc-s1", undefined, undefined],
+  );
+  // An answer that is no refusal settles nothing.
+  const ok = await sendCited(async () => ({ status: 200, body: {} }), NOTE, body, "s2", { cause: "" }, { tmp });
+  assert.deepEqual([ok.res.status, ok.refused, cite("s2", tmp).cause], [200, false, "connection_run"]);
+});
+
+test("the notice names what was not stored, the setting and the cause, once per namespace and cause on the machine", () => {
   const { tmp, durable } = dirs();
   const where = { tmp, durable };
-  noteDerivationRefused("s1", { namespace: "team" }, "no_run_client", where);
-  const codex = derivationNotice("s1", { client: "codex", ...where });
-  assert.deepEqual(Object.keys(codex), ["line"]);
-  assert.ok(codex.line.startsWith("Tell the user once: "), codex.line);
-  for (const part of ["team", "label_person_writes", "Namespace settings → Governance"]) {
-    assert.ok(codex.line.includes(part), part);
+  const codex = { run: "", cause: "no_run_client" };
+  noteDerivationRefused("s1", NOTE, { namespace: "team" }, codex, where);
+  noteDerivationRefused("s1", "session.brief_save", { namespace: "team" }, codex, where);
+  const told = derivationNotice("s1", { systemMessage: false, ...where });
+  assert.deepEqual(Object.keys(told), ["line"]);
+  assert.ok(told.line.startsWith("Tell the user once: "), told.line);
+  for (const part of [
+    "working-memory note and brief",
+    "in team:",
+    "label_person_writes",
+    "Namespace settings → Governance",
+  ]) {
+    assert.ok(told.line.includes(part), part);
   }
-  assert.equal(derivationNotice("s1", { client: "codex", ...where }), null, "told once");
+  assert.equal(derivationNotice("s1", { systemMessage: false, ...where }), null, "told once");
   // A new session on this machine refused the same way hears nothing more.
-  noteDerivationRefused("s2", { namespace: "team" }, "no_run_client", where);
-  assert.equal(derivationNotice("s2", { client: "codex", ...where }), null);
+  noteDerivationRefused("s2", NOTE, { namespace: "team" }, codex, where);
+  assert.equal(derivationNotice("s2", { systemMessage: false, ...where }), null);
   // Another namespace, or another cause, is told on its own.
-  noteDerivationRefused("s2", { namespace: "docs" }, "no_run_client", where);
-  assert.match(derivationNotice("s2", { client: "codex", ...where }).line, /in docs:/);
-  noteDerivationRefused("s3", { namespace: "team" }, "ledger_off", where);
-  const off = derivationNotice("s3", { client: "claude-code", ...where });
-  assert.deepEqual(Object.keys(off), ["systemMessage"]);
-  assert.match(off.systemMessage, /LOOM_RUN_LEDGER/);
-  assert.equal(off.systemMessage.includes("label_person_writes"), false);
-  noteDerivationRefused("s4", { namespace: "team" }, "run_not_begun", where);
-  assert.match(derivationNotice("s4", { client: "claude-code", ...where }).systemMessage, /Start a new session/);
+  noteDerivationRefused("s2", NOTE, { namespace: "docs" }, codex, where);
+  assert.match(derivationNotice("s2", { systemMessage: false, ...where }).line, /in docs:/);
+  const causes = [
+    [{ cause: "ledger_off" }, /LOOM_RUN_LEDGER/],
+    [{ cause: "connection_run" }, /Restart Claude Code/],
+    [{ cause: "run_not_begun" }, /has not begun yet/],
+    [{ cause: "run_refused", why: "HTTP 403" }, /refused to open the session's run \(HTTP 403\)/],
+    [{ cause: "run_unknown" }, /no record of the session's run/],
+  ];
+  for (const [i, [noRun, words]] of causes.entries()) {
+    noteDerivationRefused(`c${i}`, "conversation.append", { namespace: "team" }, noRun, where);
+    const shown = derivationNotice(`c${i}`, { systemMessage: true, ...where });
+    assert.deepEqual(Object.keys(shown), ["systemMessage"]);
+    assert.match(shown.systemMessage, words);
+    assert.match(shown.systemMessage, /chat turns in team: its label_person_writes setting/);
+  }
   // A session with nothing noted has no notice.
-  assert.equal(derivationNotice("s5", { client: "claude-code", ...where }), null);
+  assert.equal(derivationNotice("s5", { systemMessage: true, ...where }), null);
 });
 
-test("a hook whose answer reaches only the agent asks for the relay line under any client", () => {
-  const { tmp, durable } = dirs();
-  noteDerivationRefused("s1", { namespace: "team" }, "run_not_begun", { tmp });
-  const notice = derivationNotice("s1", { client: "claude-code", systemMessage: false, tmp, durable });
-  assert.ok(notice.line.startsWith("Tell the user once: "), notice.line);
-});
-
-test("the Stop hook sends no turns into a namespace that refused the session's writes, and moves past them", () => {
+test("the Stop hook sends no turns into a namespace that refused the session's turns, and moves past them", () => {
   const { tmp } = dirs();
   const transcript = path.join(tmp, "t.jsonl");
   const turns = [
@@ -168,7 +321,13 @@ test("the Stop hook sends no turns into a namespace that refused the session's w
     { type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "text", text: "Fixed." }] } },
   ];
   fs.writeFileSync(transcript, turns.map((o) => JSON.stringify(o)).join("\n") + "\n");
-  noteDerivationRefused("s-refused", { namespace: "agent-x" }, "no_run_client", { tmp });
+  noteDerivationRefused(
+    "s-refused",
+    "conversation.append",
+    { namespace: "agent-x" },
+    { cause: "no_run_client" },
+    { tmp },
+  );
   const hook = fileURLToPath(new URL("../hooks/loom-conversation.mjs", import.meta.url));
   spawnSync(process.execPath, [hook, "Stop", "codex"], {
     input: JSON.stringify({ session_id: "s-refused", transcript_path: transcript, cwd: tmp }),

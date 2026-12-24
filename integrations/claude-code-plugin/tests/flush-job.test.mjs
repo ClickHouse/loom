@@ -298,6 +298,10 @@ test("a brief job keeps the moved cursor on unknown and rolls back on refused", 
 const noRun = answer(422, {
   detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required", setting: "label_person_writes" },
 });
+/** The bot rules' refusal of a write that declares nothing: it names no setting. */
+const undeclared = answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required" } });
+const unknownRun = answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_unknown" } });
+const CODEX = { run: "", cause: "no_run_client" };
 let refusedSessions = 0;
 /** A session of its own, and its state removed once `fn` has run. */
 async function inSession(fn) {
@@ -309,14 +313,21 @@ async function inSession(fn) {
   }
 }
 
+/** A brief window job of session `sid`, into `team`, whose body cites `run` ("" for none). */
+function briefJob(sid, { run = "", cause = run ? "" : "no_run_client" } = {}) {
+  const job = { ...windowJob("session.brief_save"), derivation: { session_id: sid, cause } };
+  job.posts[0].body = { org: "o", namespace: "team", ...(run ? { derived_from_run: run } : {}) };
+  return job;
+}
+
 test("a brief refused for want of a run keeps the moved cursor and is noted for the session", async () => {
   await inSession(async (sid) => {
-    const job = { ...windowJob("session.brief_save"), derivation: { session_id: sid, cause: "no_run_client" } };
-    job.posts[0].body = { org: "o", namespace: "team" };
     const cursor = memCursor({ "/b": "50" });
-    const r = await runFlushJob(job, { post: async () => noRun, cursor });
+    const r = await runFlushJob(briefJob(sid), { post: async () => noRun, cursor });
     assert.deepEqual([r.outcomes, cursor.files["/b"]], [["refused"], "50"]);
-    assert.equal(derivationRefusedIn(sid, "team"), true);
+    assert.equal(derivationRefusedIn(sid, "session.brief_save", "team", CODEX), true);
+    // Only that op stops: the session's turns still go to the namespace.
+    assert.equal(derivationRefusedIn(sid, "conversation.append", "team", CODEX), false);
   });
   // A job that names no session passes the window too, and notes nothing.
   const cursor = memCursor({ "/b": "50" });
@@ -325,19 +336,34 @@ test("a brief refused for want of a run keeps the moved cursor and is noted for 
 });
 
 test("a brief held for the fleet, or refused for another reason, rolls back for the next Stop", async () => {
-  for (const body of [
-    { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete", retry_after_s: 30 } },
-    { detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_unknown" } },
+  for (const res of [
+    answer(503, { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete", retry_after_s: 30 } }),
+    unknownRun,
+    undeclared,
   ]) {
     await inSession(async (sid) => {
-      const job = { ...windowJob("session.brief_save"), derivation: { session_id: sid, cause: "no_run_client" } };
-      job.posts[0].body = { org: "o", namespace: "team" };
       const cursor = memCursor({ "/b": "50" });
-      await runFlushJob(job, { post: async () => answer(body.detail.code === "OVERLOADED" ? 503 : 422, body), cursor });
-      assert.equal(cursor.files["/b"], "20", body.detail.reason);
-      assert.equal(derivationRefusedIn(sid, "team"), false);
+      await runFlushJob(briefJob(sid), { post: async () => res, cursor });
+      assert.equal(cursor.files["/b"], "20", res.body.detail.reason);
+      assert.equal(derivationRefusedIn(sid, "session.brief_save", "team", CODEX), false);
     });
   }
+});
+
+test("a brief whose cited run the server has no record of goes once more without it", async () => {
+  await inSession(async (sid) => {
+    const sent = [];
+    const answers = [unknownRun, stored];
+    const post = async (_op, body) => (sent.push(body.derived_from_run ?? ""), answers.shift());
+    const cursor = memCursor({ "/b": "50" });
+    const r = await runFlushJob(briefJob(sid, { run: `cc-${sid}` }), { post, cursor });
+    assert.deepEqual([sent, r.outcomes, cursor.files["/b"]], [[`cc-${sid}`, ""], ["ok"], "50"]);
+    // Refused again without it, for want of a run: final, and noted as the run the server does not know.
+    answers.push(unknownRun, noRun);
+    await runFlushJob(briefJob(sid, { run: "cc-other" }), { post, cursor });
+    assert.equal(cursor.files["/b"], "50");
+    assert.equal(derivationRefusedIn(sid, "session.brief_save", "team", { run: "", cause: "run_unknown" }), true);
+  });
 });
 
 test("turns refused for want of a run move the cursor past them, unsent again, and are noted", async () => {
@@ -349,16 +375,36 @@ test("turns refused for want of a run move the cursor past them, unsent again, a
     const cursor = memCursor({ "/c": "0" });
     const r = await runFlushJob(job, { post, cursor });
     assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [false, ["a", "b"], "9"]);
-    assert.equal(derivationRefusedIn(sid, "team"), true);
+    assert.equal(derivationRefusedIn(sid, "conversation.append", "team", { run: "", cause: "ledger_off" }), true);
   });
-  // Turns held for the fleet keep the cursor: the next Stop sends them again.
-  const held = answer(503, { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete" } });
-  const cursor = memCursor({ "/c": "0" });
-  await runFlushJob(
-    { appends: [{ namespace: "team", msg_id: "a" }], cursorPath: "/c", advanceTo: 9 },
-    { post: async () => held, cursor },
-  );
-  assert.equal(cursor.files["/c"], "0");
+  // Turns held for the fleet, or refused under the bot rules, keep the cursor: the next Stop sends them again.
+  for (const res of [
+    answer(503, { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete" } }),
+    undeclared,
+  ]) {
+    const cursor = memCursor({ "/c": "0" });
+    await runFlushJob(
+      { appends: [{ namespace: "team", msg_id: "a" }], cursorPath: "/c", advanceTo: 9 },
+      { post: async () => res, cursor },
+    );
+    assert.equal(cursor.files["/c"], "0", res.body.detail.reason);
+  }
+});
+
+test("turns that cite a run the server has no record of land without it, and the cursor moves", async () => {
+  await inSession(async (sid) => {
+    const sent = [];
+    const appends = ["a", "b"].map((msg_id) => ({ namespace: "team", msg_id, derived_from_run: `cc-${sid}` }));
+    const job = { appends, cursorPath: "/c", advanceTo: 9, derivation: { session_id: sid, cause: "" } };
+    const post = async (_op, body) => {
+      sent.push(`${body.msg_id}:${body.derived_from_run ?? ""}`);
+      return body.derived_from_run ? unknownRun : stored;
+    };
+    const cursor = memCursor({ "/c": "0" });
+    const r = await runFlushJob(job, { post, cursor });
+    // The second turn is not sent with the run again: the session cites it no more.
+    assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [true, [`a:cc-${sid}`, "a:", "b:"], "9"]);
+  });
 });
 
 test("the lease is released after the post and the rollback, and a post carries its headers", async () => {

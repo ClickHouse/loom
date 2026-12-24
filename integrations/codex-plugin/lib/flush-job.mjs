@@ -22,13 +22,15 @@
 //       posted deferred, behind it (savePending), and once the cursor is
 //       settled, the flusher learns what the save kept and writes that there
 //       too (runReport).
-//   any of these with derivation ({session_id, cause})
-//       the session whose writes these are and why they cite no run
-//       (runCitation, lib/run-hook.mjs). A post or append the server refuses
-//       for want of a run (`derivation_required`) is final in every job: its
-//       cursor is moved past it (no rollback; appends advance) and it is never
-//       resent. With `derivation` the refusal is also noted for the session's
-//       next prompt to tell.
+//   any of these with derivation ({session_id, cause, why?}, derivationOf)
+//       the session whose writes these are and why a body that cites no run
+//       cites none (runCitation, lib/run-hook.mjs). Every post and append goes
+//       through sendCited: one whose cited run the server has no record of
+//       (`derivation_unknown`) goes once more without it, and one the server
+//       refuses for want of a run (`derivation_required` naming
+//       label_person_writes) is final in every job: its cursor is moved past it
+//       (no rollback; appends advance) and it is never resent. With
+//       `derivation` both are noted for the session.
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -46,7 +48,7 @@ import { fileURLToPath } from "node:url";
 
 import { releaseLease } from "./cursor-lease.mjs";
 import { redactSecrets } from "./loom-client.mjs";
-import { refusedForRun } from "./run-hook.mjs";
+import { sendCited } from "./run-hook.mjs";
 import {
   LIST_POLL_MS,
   ORDER_WINDOW_MS,
@@ -249,9 +251,12 @@ export async function runFlushJob(
   // Extracted inline, a save would land before this session's earlier window
   // still in the queue, whose facts it may restate or update.
   if (posts.length && (await savePending(job, post))) posts[0].body.defer = true;
-  const results = (await Promise.allSettled(posts.map((p) => post(p.op, p.body, p.headers)))).map((r) =>
-    r.status === "fulfilled" ? r.value : CLIENT_ERROR,
+  const { session_id: sid = "", cause = "", why = "" } = job.derivation ?? {};
+  const noRun = { cause, why };
+  const sent = await Promise.allSettled(
+    posts.map((p) => sendCited((op, body) => post(op, body, p.headers), p.op, p.body, sid, noRun)),
   );
+  const results = sent.map((r) => (r.status === "fulfilled" ? r.value.res : CLIENT_ERROR));
   const outcomes = results.map(outcomeOf);
   const postsOk = outcomes.length > 0 && outcomes.every((o) => o === "ok");
   // A deferred window's queue id, for its save's report and for a later save
@@ -264,8 +269,7 @@ export async function runFlushJob(
   // post the server refused or never got puts it back, unless a later job has
   // moved it on since. An unknown outcome keeps it, since the post may have
   // been kept, and so does a refusal for want of a run, which a resend repeats.
-  const { session_id: sid, cause } = job.derivation ?? {};
-  const dropped = results.map((res, i) => refusedForRun(res, sid, posts[i].body, cause)).includes(true);
+  const dropped = sent.some((r) => r.status === "fulfilled" && r.value.refused);
   const rollback = !dropped && outcomes.some((o) => o === "refused" || o === "unreached");
   if (!appends.length && job.cursorPath && Number.isInteger(job.rollbackTo) && rollback) {
     if (cursor.read(job.cursorPath).trim() === String(job.advanceTo)) cursor.write(job.cursorPath, job.rollbackTo);
@@ -279,9 +283,9 @@ export async function runFlushJob(
     const replies = await appendInOrder(
       appends,
       async (op, body) => {
-        const res = await post(op, body);
-        refused ||= refusedForRun(res, sid, body, cause);
-        return bodyOf(res);
+        const answer = await sendCited(post, op, body, sid, noRun);
+        refused ||= answer.refused;
+        return bodyOf(answer.res);
       },
       appendsStartBy,
     );

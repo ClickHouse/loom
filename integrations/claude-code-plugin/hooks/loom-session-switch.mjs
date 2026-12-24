@@ -29,7 +29,7 @@ import { hookClient } from "../lib/hook-client.mjs";
 import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { derivationNotice, relayContext, switchContext } from "../lib/run-hook.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
-import { applyPromptSwitch } from "../lib/session-switches.mjs";
+import { applyPromptSwitch, switchOnly } from "../lib/session-switches.mjs";
 
 async function main() {
   if (!planeEnabled("ledger")) return scheduleExit(0);
@@ -48,7 +48,7 @@ async function main() {
   // person's line is relayed whole, so the agent's lines stay their own.
   const lines = withDueNotices(payload.session_id, done, { agentKeys: !switched.view.off });
   // Not on a prompt the agent must answer with the switch's line alone: the notice waits for the next.
-  const answered = !switched.block && !(switched.sw.kind && !switched.sw.rest);
+  const answered = !switched.block && !switchOnly(switched.sw);
   const refused = answered ? derivationNotice(payload.session_id, { systemMessage: false })?.line : "";
   const context = [relayContext({ ...switched, ...lines }, client), refused].filter(Boolean).join("\n");
   return context

@@ -26,6 +26,7 @@ import {
   shuntCachePath,
 } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
+import { readRunId } from "./run-hook.mjs";
 import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionState } from "./tmp-state.mjs";
 
@@ -603,6 +604,16 @@ export async function lookupFileContext({
     anchoredMore: objectOf(res.anchored_more),
     repositoryDocuments: objectOf(res.repository_documents),
   };
+}
+
+/** The header that files a hook read's receipts under the session's run (the
+ *  ledger's run label, never a read filter): the run the session's hook writes
+ *  cite, so what the read served labels them, else the session's own
+ *  (readRunId); {} without a session or a run. */
+export function runLabelHeaders(sessionId, runIdOf = readRunId) {
+  if (!String(sessionId || "").trim()) return {};
+  const runId = runIdOf(sessionId);
+  return runId ? { "x-loom-run-id": runId } : {};
 }
 
 /** The session primer's one line naming the trunk code namespace `ns`

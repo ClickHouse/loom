@@ -40,7 +40,8 @@
 // or more, with the seconds each takes and the timeout it may need
 // (lib/command-cost.mjs).
 //
-// Each row is one `memory.get`, and the three are sent together. The session
+// Each row is one `memory.get`, and the three are sent together, under the
+// session's run (runLabelHeaders), as the hooks' other reads are. The session
 // keeps the row it read last, a miss too, with the checkout it was read in: a
 // later bug report in that checkout sends no read. A read is waited for no
 // longer than the default bound of a prompt that asks the code index for no
@@ -67,6 +68,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { runLabelHeaders } from "../lib/file-context.mjs";
 import { codeLookup, packPayload, pickAsked, PROMPT_TIMEOUT_MS } from "../lib/prompt-pack.mjs";
 import { mayRecall } from "../lib/recall-gate.mjs";
 import { stripSwitch } from "../lib/session-switches.mjs";
@@ -123,7 +125,7 @@ async function main() {
   const scopeOf = () => (scope ??= resolveScope(cwd));
   // The user's prompt waits on the reads: a line that arrives later helps no one.
   const timeoutMs = Math.min(PROMPT_TIMEOUT_MS, requestTimeoutMs());
-  const options = { token, serverUrl: resolveServerUrl(), timeoutMs };
+  const options = { token, serverUrl: resolveServerUrl(), timeoutMs, headers: runLabelHeaders(payload.session_id) };
   const notes = await Promise.all(ROW_LINES.map((row) => rowNote(row, payload, root, scopeOf, options)));
   scheduleExit(0);
   const context = notes.filter(Boolean).join("\n");

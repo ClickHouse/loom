@@ -545,7 +545,14 @@ test("Stop and SessionEnd post the session's code hook events, and no other sess
 test("an observation refused for want of a run is noted, and the session's next tool call sends none", async () => {
   const noRun = {
     status: 422,
-    body: { detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required" } },
+    body: {
+      detail: {
+        code: "VALIDATION_FAILED",
+        message: "m",
+        reason: "derivation_required",
+        setting: "label_person_writes",
+      },
+    },
   };
   await capturing(
     async ({ seen, tmp, capture }) => {
@@ -553,12 +560,15 @@ test("an observation refused for want of a run is noted, and the session's next 
       const call = (command) => ({ session_id: "s1", tool_name: "Bash", tool_input: { command }, tool_response: "ok" });
       await capture("PostToolUse", call("npm test"));
       const [first] = observed();
-      // No run began in this session: none is cited, and the refusal names that cause.
+      // The helper noted no run for this session's connection: none is cited, and the refusal names that cause.
       assert.equal("derived_from_run" in first.body, false);
-      assert.equal(derivationRefusedIn("s1", first.body.namespace, { tmp }), true);
+      const citation = { run: "", cause: "connection_run" };
+      assert.equal(derivationRefusedIn("s1", "observe.record", first.body.namespace, citation, { tmp }), true);
       await capture("PostToolUse", call("npm run lint"));
+      assert.equal(observed().length, 1);
+      // Only the op the namespace refused stops: the crystallize still goes.
       await capture("Stop", { session_id: "s1" });
-      assert.equal(seen.filter((s) => s.op === "observe.record" || s.op === "observe.crystallize").length, 1);
+      assert.equal(seen.filter((s) => s.op === "observe.crystallize").length, 1);
       // Another session's capture still goes.
       await capture("PostToolUse", { ...call("npm test"), session_id: "s2" });
       assert.equal(observed().length, 2);

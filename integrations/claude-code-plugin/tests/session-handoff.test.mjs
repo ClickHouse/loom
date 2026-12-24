@@ -11,7 +11,7 @@ import { durablePath } from "../lib/durable-state.mjs";
 import { reportFor, runFlushJob } from "../lib/flush-job.mjs";
 import { REPORT_REQUEST_MS, noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
 import { offView } from "../lib/session-switches.mjs";
-import { derivationRefusedIn, writeRunBegun } from "../lib/run-hook.mjs";
+import { derivationRefusedIn, noteConnectionRun, runCitation, writeRunBegun } from "../lib/run-hook.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 
 // Every state file goes to this process's own temp directory.
@@ -594,20 +594,33 @@ test("a refused Stop brief post still rolls back", async () => {
   assert.equal(readCursor(briefCursorPath(s.sid)), 0);
 });
 
-test("a brief cites the session's run once it began, and names why it cites none otherwise", async () => {
+/** Session `s`'s connection reads under its run, and its begin was answered with that id. */
+function begun(s) {
+  noteConnectionRun(s.sid, `cc-${s.sid}`);
+  writeRunBegun(s.sid, `cc-${s.sid}`);
+}
+
+const PERSON_RULE = {
+  status: 422,
+  body: {
+    detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required", setting: "label_person_writes" },
+  },
+};
+
+test("a brief cites the run the session's connection reads under, and names why it cites none otherwise", async () => {
   const s = session();
   for (let i = 0; i < 6; i++) ask(s, `Step ${i}: rename the parser's header field.`);
   const f = flusher();
   await briefHandOff("Stop", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
   assert.equal("derived_from_run" in f.jobs[0].posts[0].body, false);
-  assert.deepEqual(f.jobs[0].derivation, { session_id: s.sid, cause: "run_not_begun" });
+  assert.deepEqual(f.jobs[0].derivation, { session_id: s.sid, cause: "connection_run" });
   // Begun: the brief cites cc-<session>, and the job names no cause.
   const t = session();
   for (let i = 0; i < 6; i++) ask(t, `Step ${i}: rename the parser's header field.`);
-  writeRunBegun(t.sid, `cc-${t.sid}`);
+  begun(t);
   await briefHandOff("Stop", t.payload, { view: offView(t.payload), dispatch: f.dispatch });
   assert.equal(f.jobs[1].posts[0].body.derived_from_run, `cc-${t.sid}`);
-  assert.equal("derivation" in f.jobs[1], false);
+  assert.deepEqual(f.jobs[1].derivation, { session_id: t.sid, cause: "" });
 });
 
 test("a brief refused for want of a run is passed, and the session's later windows are not sent", async () => {
@@ -616,11 +629,11 @@ test("a brief refused for want of a run is passed, and the session's later windo
   const view = offView(s.payload);
   const f = flusher();
   assert.equal((await briefHandOff("Stop", s.payload, { view, dispatch: f.dispatch })).status, "sent");
-  const noRun = { detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required" } };
-  await deliver(f.jobs[0], { status: 422, body: noRun });
+  await deliver(f.jobs[0], PERSON_RULE);
   const size = fs.statSync(s.transcript).size;
   assert.equal(readCursor(briefCursorPath(s.sid)), size);
-  assert.equal(derivationRefusedIn(s.sid, f.jobs[0].posts[0].body.namespace), true);
+  const namespace = f.jobs[0].posts[0].body.namespace;
+  assert.equal(derivationRefusedIn(s.sid, "session.brief_save", namespace, runCitation(s.sid)), true);
   for (let i = 0; i < 6; i++) ask(s, `Later ${i}: add the header test.`);
   assert.equal((await briefHandOff("Stop", s.payload, { view, dispatch: f.dispatch })).status, "nothing");
   assert.equal(f.jobs.length, 1);
@@ -632,6 +645,39 @@ test("a brief refused for want of a run is passed, and the session's later windo
   const held = { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete", retry_after_s: 30 } };
   await deliver(f.jobs[1], { status: 503, body: held });
   assert.equal(readCursor(briefCursorPath(t.sid)), 0);
+});
+
+test("a memory window cites the session's run, and one refused for want of a run passes later windows over", async () => {
+  const s = session();
+  say(s, 4);
+  const view = offView(s.payload);
+  const f = flusher();
+  begun(s);
+  await memoryHandOff("Stop", s.payload, { view, dispatch: f.dispatch });
+  assert.equal(f.jobs[0].posts[0].body.derived_from_run, `cc-${s.sid}`);
+  assert.deepEqual(f.jobs[0].derivation, { session_id: s.sid, cause: "" });
+  // A session whose connection the helper noted no run for sends none, and says why.
+  const t = session();
+  say(t, 4);
+  await memoryHandOff("Stop", t.payload, { view: offView(t.payload), dispatch: f.dispatch });
+  assert.equal("derived_from_run" in f.jobs[1].posts[0].body, false);
+  assert.deepEqual(f.jobs[1].derivation, { session_id: t.sid, cause: "connection_run" });
+  await deliver(f.jobs[1], PERSON_RULE);
+  const moved = readCursor(memoryCursorPath(t.sid));
+  assert.equal(moved, fs.statSync(t.transcript).size, "the refused window is not sent again");
+  // The next due window is passed over, and the cursor moves past it.
+  say(t, 4);
+  assert.equal(
+    (await memoryHandOff("Stop", t.payload, { view: offView(t.payload), dispatch: f.dispatch })).status,
+    "nothing",
+  );
+  assert.equal(f.jobs.length, 2);
+  assert.equal(readCursor(memoryCursorPath(t.sid)), fs.statSync(t.transcript).size);
+  // A save the person asks for now is sent, and its report says why it was refused.
+  say(t, 4);
+  const saved = await memoryHandOff("save", t.payload, { view: offView(t.payload), dispatch: f.dispatch });
+  assert.equal(saved.status, "sent");
+  assert.equal(f.jobs.length, 3);
 });
 
 test("a hand-off that throws before its flusher starts releases the lease and keeps the cursor", async () => {

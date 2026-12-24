@@ -7,8 +7,8 @@
 // recorded.
 //
 //   node run-ledger-session.mjs --plugin claude-code|codex --server <url>
-//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions
-//     [--branch <name>] --report <file>
+//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels
+//     [--branch <name>] [--readns <ns> --readkey <key>] --report <file>
 //
 // LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1).
 // Scenario `ledger`: a prompt, a permission
@@ -35,6 +35,15 @@
 // `starts`, then a prompt; under Claude Code the agent asks the person one
 // question with AskUserQuestion, which the person answers, and the run's
 // decisions are read after it (`decisions: {asked}`); then the session's end.
+//
+// Scenario `labels`: a session start; under Claude Code, the headers helper of
+// the session's MCP connection (its headers, without the token, are the
+// report's `helper`); a prompt; the memory `--readkey` of `--readns`, read as
+// the agent reads it through its connection, under the run the helper names
+// (`read`, memory.get's answer); a reply; a second prompt and a second reply
+// that changes the working-memory note. The report's `prompts` holds, for each
+// prompt, what each of its hooks printed ([{script, stdout}]). A request the
+// server refused carries its `status` and `answer` in `requests`.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -53,10 +62,11 @@ const CX = path.join(CC, "..", "codex-plugin");
 export const ORIGIN = "https://github.com/loom-e2e/app.git";
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:record-\w+|flush)-\d+-\d+\.json$/;
-const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions"];
+const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels"];
 const USAGE =
   "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
-  "--scenario ledger|overlap-a|overlap-b|questions [--branch <name>] --report <file>";
+  "--scenario ledger|overlap-a|overlap-b|questions|labels [--branch <name>] [--readns <ns> --readkey <key>] " +
+  "--report <file>";
 // The question of the `questions` scenario and the label the person picks.
 const ASKED = {
   question: "Which retry policy should the export job use?",
@@ -102,8 +112,11 @@ async function recorder(target) {
           headers,
           body: ["GET", "HEAD"].includes(req.method) ? undefined : body,
         });
+        const answer = Buffer.from(await r.arrayBuffer());
+        entry.status = r.status;
+        if (r.status >= 400) entry.answer = answer.toString("utf8");
         res.writeHead(r.status, { "content-type": r.headers.get("content-type") || "application/json" });
-        res.end(Buffer.from(await r.arrayBuffer()));
+        res.end(answer);
       } catch {
         res.writeHead(502);
         res.end();
@@ -194,6 +207,8 @@ async function main() {
         }),
   });
   const outputs = {};
+  // What each hook of the last event printed.
+  let printed = [];
   // Claude Code's transcript rows; Codex hands the hooks none, and they read the turn journal.
   const row = (type, message) => {
     const at = new Date().toISOString();
@@ -215,6 +230,7 @@ async function main() {
     for (const d of done) {
       if (d.code !== 0 || d.stderr.trim()) throw new Error(`${d.script} ${event}: exit ${d.code} ${d.stderr}`);
     }
+    printed = done.map((d) => ({ script: d.script, stdout: d.stdout }));
     const stdout = done.map((d) => d.stdout).join("");
     outputs[event] = (outputs[event] || "") + stdout;
     return stdout;
@@ -224,13 +240,16 @@ async function main() {
   const codes = {};
   const decisions = {};
   const starts = [];
+  const prompts = [];
+  let helper = null;
+  let served = null;
   let active = null;
   let runId = "";
   // An op asked of the server straight, not through the session's recorder.
-  const ask = async (op, body) => {
+  const ask = async (op, body, headers = {}) => {
     const r = await fetch(new URL(`/v1/${op}`, opts.server), {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers },
       body: JSON.stringify({ org: opts.org, namespace: opts.namespace, ...body }),
     });
     return r.ok ? await r.json() : {};
@@ -316,6 +335,42 @@ async function main() {
   };
 
   try {
+    if (opts.scenario === "labels") {
+      await fire("SessionStart", { source: "startup" });
+      if (!cx) {
+        // Claude Code opens the session's MCP connection with the headers its helper prints.
+        const helperScript = path.join(plugin, "bin", "loom-mcp-headers.mjs");
+        const { Authorization: _token, ...headers } = JSON.parse(
+          execFileSync(process.execPath, [helperScript], { env, cwd: box.cwd, encoding: "utf8" }),
+        );
+        helper = headers;
+      }
+      const turn = async (prompt) => {
+        await fire("UserPromptSubmit", { prompt });
+        prompts.push(printed);
+        if (!cx) row("user", { role: "user", content: prompt });
+        await drained(box, rec);
+      };
+      const reply = async (text) => {
+        if (!cx)
+          row("assistant", {
+            id: randomUUID(),
+            model: "claude-e2e",
+            role: "assistant",
+            content: [{ type: "text", text }],
+          });
+        await fire("Stop", { stop_hook_active: false, last_assistant_message: text });
+        await drained(box, rec);
+      };
+      await turn("write up the release plan");
+      // The agent reads the restricted memory through its connection, under the connection's run.
+      const run = helper?.["X-Loom-Run-Id"] ? { "x-loom-run-id": helper["X-Loom-Run-Id"] } : {};
+      served = await ask("memory.get", { namespace: opts.readns, agent: "seed", memory_key: opts.readkey }, run);
+      await reply("The release plan follows the train in the notes.");
+      await turn("and the rollback steps");
+      await reply("Rollback reverts the last train.");
+      return;
+    }
     if (opts.scenario === "questions") {
       // One notice for the person a start: those due before the questions' go first.
       for (let i = 0; i < 5; i++) starts.push(await fire("SessionStart", { source: "startup" }));
@@ -408,6 +463,9 @@ async function main() {
         marks,
         decisions,
         starts,
+        prompts,
+        helper,
+        read: served,
       }),
     );
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

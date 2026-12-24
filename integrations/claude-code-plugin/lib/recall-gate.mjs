@@ -11,7 +11,7 @@
 //   {t, e: "subagent"}                  a subagent started, whether or not it got memory
 import { agentMode, envSwitch, planeEnabled, promptContextOn, redactSecrets, resolveToken } from "./loom-client.mjs";
 import { recallArm } from "./recall-labels.mjs";
-import { runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
+import { readRunId, runLedgerEnabled } from "./run-hook.mjs";
 import { appendLog, readLog } from "./session-log.mjs";
 import { noRecallNow, offView } from "./session-switches.mjs";
 
@@ -196,14 +196,15 @@ export function recallLine({ notes, calls, errors, silent, pauses, pausedUntil }
   return `Recall this session: ${parts.join(", ")}.`;
 }
 
-/** The headers of a hook's request for memory: the session's run and what started the
+/** The headers of a hook's request for memory: the run the session's hook writes cite,
+ *  so what the read served labels them, else the session's own (readRunId); what started the
  *  recall (`trigger`, a word of RECALL_TRIGGERS in server/core/recall_labels.py), labels of
  *  its ledger row and never a filter; its `cause`, the end of a file's path in the
  *  checkout or a failed command's program and subcommand, when no part of it is a secret
  *  and a header can carry it; and every repository the checkout answers to (`repoIds`,
  *  checkoutRepoIds), by which a pack leaves out another repository's memories. */
 export function recallHeaders(payload, { trigger, cause = "", repoIds = [] }) {
-  const runId = sessionRunId(payload.session_id);
+  const runId = readRunId(payload.session_id);
   // Judged whole: a cut could leave the end of a secret that no pattern knows.
   const end = redactSecrets(cause) === cause ? cause.slice(-CAUSE_CHARS) : "";
   return {

@@ -190,24 +190,42 @@ is JSON on stdin.
   own prompt.
 - **A hook write cites the session's run.** Under Claude Code the
   working-memory note and scratchpad lines, the session brief, the
-  observations, a crystallize and the conversation turns send
-  `derived_from_run: cc-<session_id>` once the session's run began
+  observations, a crystallize, the conversation turns and the memory windows
+  send as `derived_from_run` the run Claude Code's MCP connection reads under
   (`runCitation` in `lib/run-hook.mjs`), so a namespace that labels writes
-  from their reads labels them from the session's reads. A server that does
-  not label an op ignores the field. `LOOM_RUN_LEDGER=off`, or a run that did
-  not begin, sends none. Codex's hooks send none: they follow their token's
-  rule by declaration. A target whose `label_person_writes` setting is on
-  refuses a write that cites no run, 422 `derivation_required`. The hook
-  drops that write, never sends it again, and notes the namespace for the
-  session (`derivation` state), so the session's later hook writes skip it
-  and a flusher moves its cursor past the window. The next prompt the model
-  answers says so once per namespace and cause on the machine: under Claude
-  Code a system message that names the cause (the run ledger off, or a run
-  that did not begin), under Codex a `Tell the user once:` line in the
-  prompt's context, naming the setting and Namespace settings → Governance,
-  where an admin turns it off. A repository row (the test report, command
-  conventions, command cost) declares `labels: []`: it holds what the hooks
-  measured in the checkout.
+  from their reads labels them from what the session read. The headers
+  helper notes that run under the session it opens the connection for
+  (`noteConnectionRun`); a `/clear` or a resume inside the client keeps the
+  connection, so SessionStart hands the note to the new session
+  (`startConnectionRun`), which then cites the run of the session it
+  cleared. The run is cited once its begin was answered, and still after the
+  session ends. The reads recorded under it are the connection's tool calls
+  and the hooks' memory reads that send it as `X-Loom-Run-Id` (prompt and
+  subagent recall, the prompt rows, the file lookups), from the run's begin
+  on: the SessionStart primer is read before the run begins and labels no
+  write. A server that does not label an op ignores the field.
+  No run is cited, each for its own cause, with `LOOM_RUN_LEDGER=off`, before
+  the run's begin was answered, after the server refused it, when the
+  connection reads under no run of the session (its helper missed the
+  session's context), and for a run the server answered 422
+  `derivation_unknown`: that write is sent once more without it, and the
+  session cites the run no more. Codex's hooks send none: they follow their
+  token's rule by declaration.
+  A target whose `label_person_writes` setting is on refuses a write that
+  cites no run, 422 `derivation_required` naming that setting. The hook drops
+  that write and notes the op, the namespace and the cause for the session
+  (`derivation` state); while the session cites no run for the same cause the
+  op sends that namespace nothing more and a flusher moves its cursor past
+  the window, and a run that begins later lifts a refusal noted before it. A
+  `derivation_required` that names no setting refuses that write alone. A
+  memory save the person asked for is still sent, and its report says why it
+  was not stored. The next prompt the model answers says so once per
+  namespace and cause on the machine, naming what was not stored, the setting
+  and the cause: under Claude Code a system message, under Codex a
+  `Tell the user once:` line in the prompt's context, which also names
+  Namespace settings → Governance, where an admin turns the setting off. A
+  repository row (the test report, command conventions, command cost)
+  declares `labels: []`: it holds what the hooks measured in the checkout.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
