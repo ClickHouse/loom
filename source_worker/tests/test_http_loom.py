@@ -14,6 +14,8 @@ import httpx
 import pytest
 from loom_source_worker._startup import read_token
 from loom_source_worker.loom_client import (
+    BATCH_TIMEOUT_S,
+    REQUEST_TIMEOUT_S,
     ClaimLost,
     HttpLoom,
     LoomError,
@@ -205,7 +207,8 @@ _ANSWERED = {"results": []}
 
 async def test_only_a_batch_carries_an_idempotency_key() -> None:
     """Fails when a batch is sent without its key in the `Idempotency-Key` header, or
-    another op with one."""
+    another op with one, or when a batch is not given as long as its op takes to answer
+    (a batch cut short would be sent again while its first call still runs)."""
     server = _Server(
         httpx.Response(200, json=_ANSWERED),
         httpx.Response(200, json={"status": "stored"}),
@@ -219,25 +222,32 @@ async def test_only_a_batch_carries_an_idempotency_key() -> None:
 
     keys = [request.headers.get("Idempotency-Key") for request in server.requests]
     assert keys == ["k:1", None, None]
+    reads = [request.extensions["timeout"]["read"] for request in server.requests]
+    assert reads == [BATCH_TIMEOUT_S, REQUEST_TIMEOUT_S, REQUEST_TIMEOUT_S]
 
 
-async def test_a_batch_whose_key_still_runs_is_waited_out_once() -> None:
-    """Fails when a 503 that says the key's first call still runs is not waited out by
-    its `Retry-After`, is sent again under another key, or is waited out twice."""
+async def test_a_batch_whose_key_still_runs_is_asked_again_until_its_op_could_end() -> None:
+    """Fails when a 503 that says the key's first call still runs is sent again under
+    another key, is asked again faster than doubling waits (each ask spends a write of
+    the namespace's rate), gives up before that call has had as long as its op takes,
+    or is waited out for ever."""
     running = httpx.Response(
         503,
         headers={"Retry-After": "1"},
         json={"detail": {"code": "IDEMPOTENT_IN_PROGRESS", "message": "no", "in_progress": True}},
     )
     waits: list[float] = []
-    server = _Server(running, httpx.Response(200, json=_ANSWERED))
+    server = _Server(running, running, running, httpx.Response(200, json=_ANSWERED))
 
     assert await _loom(server, lambda: "token", waits).put_batch(_BATCH, key="k:1") == _ANSWERED
-    assert waits == [1]
-    assert [request.headers["Idempotency-Key"] for request in server.requests] == ["k:1"] * 2
+    assert waits == [1, 1, 2]
+    assert [request.headers["Idempotency-Key"] for request in server.requests] == ["k:1"] * 4
 
+    waits.clear()
     with pytest.raises(RateLimited):
-        await _loom(_Server(running, running), lambda: "token").put_batch(_BATCH, key="k:2")
+        await _loom(_Server(*[running] * 11), lambda: "token", waits).put_batch(_BATCH, key="k:2")
+    assert waits == [1, 1, 2, 4, 8, 16, 32, 64, 52, 1]
+    assert sum(waits[:-1]) == BATCH_TIMEOUT_S
 
 
 @pytest.mark.parametrize("failures", [1, 2])
