@@ -103,6 +103,7 @@ from server.knowledge.domain import (
     mark_notes,
     provenance,
     rolling,
+    section_split,
     source_fields,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -1123,10 +1124,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     from server.knowledge.app import catalog_fetch, source_access
 
     _check_call(input)
-    # Before any read: an unknown field name is refused alike for every address. The names
-    # are an item's, a read of one document's and `deferred`, which every item keeps: a
-    # call of several reads each item as a call of one with the same `fields`.
-    keep = _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
+    keep = fetch_projection(input)
     if input.items is not None:
         return await _items_answer(input, keep)
     address = catalog_fetch.card_of(input)
@@ -1138,7 +1136,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
-    _check_document(input, past=past)
+    check_document(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
@@ -1176,11 +1174,11 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                 _discussion(input, row, start),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
-                _facets(input, row),
+                _facets(input, row, output),
             )
             output.synced_from, output.authority = evidence
             _without_machine_text(input, output, row, turn_map)  # before the marks' lines
-            # explained over the text the answer serves, the turns it leaves out cut too
+            # judged and explained over the text the answer serves, its cut turns left out
             output.facets, output.facet_explain = facet_reads.item_facets(
                 facets, row, output._hidden_cuts
             )
@@ -1396,7 +1394,8 @@ def _without_machine_text(
     turns, `_discussion`), a turn that states no kind taking the document's
     (`row.author_kind`), or the whole text of a document one of them wrote that has no
     map to cut by (another document, a map that is missing or unread); `machine_omitted`
-    counts the turns, or 1 for a whole document."""
+    counts the turns, or 1 for a whole document. A cut that reaches the frontmatter
+    leaves `properties` out (`_frontmatter_cut`)."""
     served = output._served
     if input.machine_authored != "exclude" or row is None or served is None:
         return
@@ -1413,6 +1412,19 @@ def _without_machine_text(
     output.content, output.body_total = served.text, len(served.text)
     output.line_count = doc_lines.line_count(served.text)
     output.machine_omitted = len(ranges) if turn_map is not None else 1
+    if _frontmatter_cut(row.content, served.cuts):
+        output.properties = None
+
+
+def _frontmatter_cut(content: str, cuts: Sequence[tuple[int, int]]) -> bool:
+    """Whether a range of `cuts` (stored-text offsets) reaches into the frontmatter at the
+    start of `content`, its `---` lines included: an answer that leaves it out serves no
+    property, the text they are read from being cut, whole or in part."""
+    body = section_split.frontmatter_end(content)
+    # The newline that ends the closing line is no part of it: a passage just past the
+    # frontmatter is cut with the line break before it.
+    end = body - 1 if body and content[body - 1] == "\n" else body
+    return any(start < end for start, _ in cuts)
 
 
 async def _verify_own(
@@ -1481,12 +1493,22 @@ async def _discussion(
     return found, turn_map
 
 
-async def _facets(input: KnowledgeGetInput, row: DocumentRow) -> facet_reads.FacetsRead | None:
-    """The served row's facet values, with what explains them when asked
+async def _facets(
+    input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput
+) -> facet_reads.FacetsRead | None:
+    """The served row's facet values, with what explains them when asked, and what judges
+    them when `output` leaves hidden passages out or `_without_machine_text` may cut the
+    row's text: with `exclude`, a meeting's or chat's turns, or a machine's whole text
     (`facet_reads.read_facets`). A failed read answers without them, and `degraded` names
     `facets_unread`."""
+    cut = bool(output._hidden_cuts) or (
+        input.machine_authored == "exclude"
+        and bool(discussion_hits.kind_of(row) or ifc.machine_authored(row.author_kind))
+    )
     try:
-        return await facet_reads.read_facets(row, explain=input.explain == "facets")
+        return await facet_reads.read_facets(
+            row, explain=input.explain == "facets", leaves_text_out=cut
+        )
     except Exception as e:  # noqa: BLE001 — a failed facet read must not fail the get
         degradations.partial("knowledge.get", "facets_unread", error_summary(e))
         return None
@@ -1513,14 +1535,25 @@ async def _items_answer(
     return await fetch_items.handle_items(input, handle_knowledge_get, keep)
 
 
+def fetch_projection(input: KnowledgeGetInput) -> frozenset[str] | None:
+    """The fields a `knowledge.get` answer keeps (`read_projection.resolve`), refusing an
+    unknown name before any read, alike for every address. The names are an item's, a
+    read of one document's and `deferred`, which every item keeps: a call of several reads
+    each item as a call of one with the same `fields`."""
+    return _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
+
+
 def _check_call(input: KnowledgeGetInput) -> None:
-    """Refuse, before any read, the documents a call names (`_check_items`) and `fresh`
-    where no read serves it (`_check_fresh`)."""
-    _check_items(input)
-    _check_fresh(input)
+    """Refuse, before any read, the documents a call names (`check_items`) and `fresh`
+    where no read serves it (`check_fresh`); price a read with `fresh`, which waits on its
+    sources, as its own shape."""
+    check_items(input)
+    check_fresh(input)
+    if input.fresh:
+        note_budget_shape(fresh_reads.FRESH_SHAPE)
 
 
-def _check_items(input: KnowledgeGetInput) -> None:
+def check_items(input: KnowledgeGetInput) -> None:
     """Refuse a call that names no document, one that names `items` beside a field of a
     read of one document, one that names more than `knowledge_fetch_max_items` (with
     `links`, `knowledge_links_traverse_max_seeds`) and an item's range a read of one
@@ -1555,10 +1588,10 @@ def _check_items(input: KnowledgeGetInput) -> None:
         _check_chars(one)
 
 
-def _check_fresh(input: KnowledgeGetInput) -> None:
+def check_fresh(input: KnowledgeGetInput) -> None:
     """Refuse `fresh` at a past time, and over more documents than
-    `knowledge_fetch_fresh_max_items`, before any read; price a read with it, which waits
-    on its sources, as its own shape."""
+    `knowledge_fetch_fresh_max_items`, before any read. It records nothing: a card write
+    checks an example's call with it (`catalog_probe.check_before_read`)."""
     if not input.fresh:
         return
     if input.known_as_of is not None or input.revision is not None:
@@ -1569,7 +1602,6 @@ def _check_fresh(input: KnowledgeGetInput) -> None:
         raise LimitExceededError(
             field="fresh", setting="knowledge_fetch_fresh_max_items", limit=limit, sent=sent
         )
-    note_budget_shape(fresh_reads.FRESH_SHAPE)
 
 
 def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool], ...]:
@@ -1590,9 +1622,10 @@ def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool],
     )
 
 
-def _check_document(input: KnowledgeGetInput, *, past: bool) -> None:
+def check_document(input: KnowledgeGetInput, *, past: bool) -> None:
     """Refuse, before any read, what a read of one document cannot serve of the turns,
-    `lines`, `chars` and `machine_authored` it names."""
+    `lines`, `chars` and `machine_authored` it names; `past` when it names `known_as_of`
+    or `revision`."""
     _check_turns(input, past=past)
     _check_lines(input)
     _check_chars(input)
@@ -1700,7 +1733,9 @@ def _living(
     section's heading line, each telling a writer to leave a section an open draft of the
     document changes (from `reads`), and, when its links were read too, the decisions it
     rests on (from a parse record of its text), the documents it was built from, the
-    documents it replaces and the one that replaces it."""
+    documents it replaces and the one that replaces it. A frontmatter the answer leaves
+    out (`_frontmatter_cut`) declares none of them: `rests_on` stays null and `replaces`
+    keeps only the documents a write's field named."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1738,7 +1773,8 @@ def _living(
     output.stale_sections = marks_read.mark_outs(
         doc, owner=noted, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
-    if page.rests_on is not None and index is not None:  # read from a record of this text
+    declared = not _frontmatter_cut(row.content, output._hidden_cuts)
+    if page.rests_on is not None and index is not None and declared:  # a record of this text
         decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
         output.rests_on = decision_mark_reads.rests_on_out(
             page.rests_on, decided, page.decisions, doc_namespace=row.namespace, hints=page.hints
@@ -1746,7 +1782,7 @@ def _living(
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)
-        output.replaces = list(doc.replaces)
+        output.replaces = [r for r in doc.replaces if declared or r.declared_by == "field"]
 
 
 async def document_copy(
@@ -1839,6 +1875,43 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     return row
 
 
+# What `readable_heads` answers of a mirrored copy, as of a namespace's own document.
+_LABEL_COLUMNS = ("namespace", "input_namespaces", "reach_removed")
+
+
+async def readable_heads(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The namespace and label columns (`documents.head_reach`) of the live documents
+    `knowledge.get` serves the caller at `source_uris`, read together and without noting
+    them as served (a write's label reads them, `server.memory.app.labels`): the
+    namespace's own, else the admitted copy of a mirror the namespace marks; an address
+    that holds neither is left out. Raises `StampsUnread` when what the namespace withholds
+    could not be read (`copy_freshness.served` with `strict`), and `LabelStateUnavailable`
+    when a mirror's check could not be read, so a document the caller may read is never
+    answered as missing."""
+    # not served: the label reads the rows' namespace and label columns
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.knowledge.app import source_access, source_documents
+    from server.knowledge.store import documents as documents_repo
+
+    served = await copy_freshness.served(org, namespace, source_uris, strict=True)
+    heads = await documents_repo.head_reach(org, namespace, served)
+    scope = await label_scope.scope(org, [namespace])
+    found = {u: r for u, r in heads.items() if label_scope.admits(r, scope)}
+    missing = [u for u in source_uris if u not in found]
+    if missing:
+        plan = await source_access.prepare(org, [namespace])
+        if plan.marked:
+            for uri in missing:
+                checked = await source_documents.get(plan, namespace, uri)
+                if checked is None and (plan.failed or plan.unread):
+                    raise LabelStateUnavailable("A mirrored copy's access check could not be read.")
+                if checked is not None:
+                    found[uri] = {c: getattr(checked.row, c) for c in _LABEL_COLUMNS}
+    return list(found.values())
+
+
 def _get_output(
     row: DocumentRow | None,
     source_uri: str,
@@ -1850,9 +1923,10 @@ def _get_output(
 ) -> KnowledgeGetOutput:
     """The answer of a read of `row`, held in `namespace` (a mirrored copy's, which is
     the reader's; '' for the row's own): the one place a row's text is served, without the
-    passages the original hid unless `include_hidden` (a person's read). The text is
-    whole; with `paged`, `_fit_page` serves the span and page asked and lists the passages
-    and counts the controls of that page alone."""
+    passages the original hid unless `include_hidden` (a person's read), and without
+    `properties` when one of them lies in the frontmatter (`_frontmatter_cut`). The text
+    is whole; with `paged`, `_fit_page` serves the span and page asked and lists the
+    passages and counts the controls of that page alone."""
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
     s = hidden_reads.served(
@@ -1872,7 +1946,9 @@ def _get_output(
         title=row.title,
         description=row.description,
         content=s.text,
-        properties=None if mirrored else dict(read_frontmatter(row.content).properties),
+        properties=None
+        if mirrored or _frontmatter_cut(row.content, s.cuts)
+        else dict(read_frontmatter(row.content).properties),
         tags=public_tags(row.tags) if mirrored else row.tags,
         metadata=metadata,
         ingested_at=row.ingested_at,

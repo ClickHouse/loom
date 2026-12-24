@@ -1508,6 +1508,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "context_lines). Use after context.offload, or when a working-memory "
         "block names a blob key. Returns found=false when the blob expired."
     ),
+    "session.receipt": (
+        "What one coding session cost (the agent's own model, Loom's requests, Loom's "
+        "background work) and the memories it was served, with what became of each. Every "
+        "session of a namespace you administer, your own elsewhere. Calls of a client that "
+        "declares no session, such as Codex, are not in a receipt."
+    ),
+    "session.list": (
+        "The coding sessions you may see, latest activity first and paged: your own, or "
+        "everyone's in a namespace you name and administer; by repository or branch."
+    ),
     "session.brief_save": (
         "Save where this line of work stands so a later session (after a "
         "compaction, tomorrow, a teammate, another client) can resume it. Pass "
@@ -2318,8 +2328,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "their own code calls; aggregates only, for one repository, a group or all."
     ),
     "code.agent_sessions": (
-        "The coding-agent sessions on the code index you may see, latest first and paged: "
-        "everyone's on repositories you maintain, your own elsewhere, each with its counts."
+        "The coding-agent sessions in the repositories you read, latest first and paged, each "
+        "with its counts: everyone's on repositories you maintain, your own elsewhere; those "
+        "that used only memory follow the memory namespace they ran in."
     ),
     "code.session_timeline": (
         "One coding-agent session's code calls and code hook decisions in order, paged, "

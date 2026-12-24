@@ -754,10 +754,15 @@ When Loom retires memories on its own, each path that retired rows records them 
 - a value update (`value_update`);
 - a keep in review of a session memory in the writer's own namespace, which retires the
   writer's older rows at its key that the Review page showed it replaces
-  (`kept_in_review`).
+  (`kept_in_review`);
 - a `decision.record` that names other decisions in `supersedes`, which retires their rows
   the caller may retire: the namespace's and the caller's own (`decision_supersedes`,
-  [superseding a decision](../tasks-and-decisions.md#superseding-a-decision)).
+  [superseding a decision](../tasks-and-decisions.md#superseding-a-decision));
+- the namespace's automatic clean-up, which expires a memory agents reported as misleading
+  or never used (`clean_up_misleading`, `clean_up_unused`,
+  [automatic clean-up](./retention-and-erasure.md#automatic-clean-up)). Nothing replaces
+  such a memory: its entry has no `superseded_by`, and `detail` holds why it was taken, as
+  "Misled 3 times, used once".
 
 A write that retires rows through several paths leaves one record per path, and a path
 that retires more than 200 rows splits them across several records. A record names each
@@ -828,8 +833,8 @@ owed the same way.
 
 [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
 lists the records of the last 30 days (or since `since`), one row per retired memory,
-newest record first: its ids, keys and identity, the reason, `unconfirmed` and the
-conflict resolver's `judge_*` fields. A token narrowed to one session, or to its own user
+newest record first: its ids, keys and identity, the reason, the clean-up's `detail`,
+`unconfirmed` and the conflict resolver's `judge_*` fields. A token narrowed to one session, or to its own user
 without a pin, is refused, since the op takes no `user_id` or `session_id`; any other token
 pinned to one user (`read_user_id`) gets only that user's rows. A page holds about `limit` rows (50 by
 default): a record is never split across pages, and one whose rows the read scope leaves
@@ -850,9 +855,17 @@ since". A row shows as restored only while
 Undo whose restore failed still offers Undo, and so does a row whose state could not be
 read: a repeat Undo of a restored row answers restored.
 
+A memory the automatic clean-up expired shows its `detail` as the reason and "Nothing
+replaced it" in place of the row it is behind. It offers Undo while `memory.statuses` reads
+it `expired` or `deleted`, reads "Restored" once it is live again, and "Can no longer be
+restored" when it is deleted and its record is 14 days old. It offers nothing while its
+state is not known.
+
 #### Undo
 
-The tab's Undo calls `memory.restore` with `if_superseded_by`: the row comes back, and
+For a memory the clean-up expired, the tab's Undo calls `memory.touch` with `clear_expiry`
+until the expiry sweep deletes it, and `memory.restore` after. For every other row it calls
+`memory.restore` with `if_superseded_by`: the row comes back, and
 `memory.unsupersede` is recorded, only while it is still retired behind the memory the
 record names; a row deleted, revived or retired again since shows "Changed since". When
 the record cannot be written, the Undo fails and nothing is restored. When the restore's

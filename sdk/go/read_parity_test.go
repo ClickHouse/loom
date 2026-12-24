@@ -142,6 +142,12 @@ var parityCalls = map[string]parityCall{
 	"search.query": typedCall(func(ctx context.Context, c *Client, in SearchQueryInput) (*SearchQueryOutput, error) {
 		return c.LoomSearch.Query(ctx, in.Query, WithInput(in))
 	}),
+	"session.list": typedCall(func(ctx context.Context, c *Client, in SessionListInput) (*SessionListOutput, error) {
+		return c.Session.List(ctx, WithInput(in))
+	}),
+	"session.receipt": typedCall(func(ctx context.Context, c *Client, in SessionReceiptInput) (*SessionReceiptOutput, error) {
+		return c.Session.Receipt(ctx, WithInput(in))
+	}),
 	"tracker.contract": typedCall(func(ctx context.Context, c *Client, in TrackerContractInput) (*TrackerContractOutput, error) {
 		return c.Tracker.Contract(ctx, WithInput(in))
 	}),

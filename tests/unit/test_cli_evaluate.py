@@ -291,6 +291,25 @@ def test_part_two_outside_the_container_writes_nothing(
     assert not fake.posts
 
 
+@pytest.mark.parametrize("storage", ["chdb", "clickhouse"], ids=["lite-shell", "plain-shell"])
+def test_part_two_under_loom_lite_says_it_does_not_run_there(
+    fake: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    storage: str,
+) -> None:
+    """A server `loom lite` started carries its `lite:<port>` label, which a shell does not,
+    and part two would open the stores the server holds: the line says why, not where a
+    container would run it. A shell with none of Lite's settings knows it by the label."""
+    fake.label = "lite:7777"
+    monkeypatch.setattr(settings, "storage", storage)
+    connects: list[object] = []
+    monkeypatch.setattr(evaluate, "run_control_connected", lambda *a, **_: connects.append(a))
+    assert _run("--part-two") == 2
+    assert capsys.readouterr().err == evaluate.NOT_UNDER_LITE + "\n"
+    assert not fake.posts and not connects
+
+
 @pytest.mark.parametrize(
     "off", ["code_ingest_enabled", "code_self_service_enabled", "memory_code_links_enabled"]
 )

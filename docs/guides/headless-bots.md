@@ -744,6 +744,29 @@ writes can be labelled with what it read. Three things follow for a bot:
   `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
   it writes; once it has written, its run is marked incomplete and its reply is served.
 
+### Declaring what a write came from
+
+A bot's write carries what its run read. When the run read nothing, or the content came
+from elsewhere, the write says so:
+
+- `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
+  `memory.pin` or `knowledge.upsert` that declares nothing after reading nothing is
+  refused 422 `derivation_required`; a `memory.set` is stored with `label_checked: false`.
+- `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
+- `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
+  read-only companion bot's.
+- `derived_from: ["memory:<namespace>/<key>", "knowledge:<namespace>/<source_uri>", ...]`
+  for the memories and documents a memory write was built from (`knowledge.upsert` takes
+  its source documents in its own `derived_from`).
+
+The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
+`labels` and `derived_from_run`; every field is on `agent.client`.
+
+A write whose label names a namespace that not every reader of the target reads is
+refused 422 `label_too_wide` with `cause: unstored` and the namespaces it names: write
+from content every reader of the target may read.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules.
+
 ## 5. Read mirrored documents
 
 A mirrored source's copies are read by the people each copy's access list names. A bot

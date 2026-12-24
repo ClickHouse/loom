@@ -704,7 +704,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `set_changed` | `bool \| None` | True when the text a continuation read is not the text its first page read (the document changed): the pages do not join, and `complete` is false. |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only Whether a legal hold preserves the document: it can't be deleted or moved. |
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
-| `facets` | `dict[str, list[str]] \| None` | The item's current facet values by field, each list sorted: the values its source's profile read of it. |
+| `facets` | `dict[str, list[str]] \| None` | The item's current facet values by field, each list sorted: the values its source's profile read of it, but none read from text the answer leaves out. |
 | `facet_explain` | `list[KnowledgeFacetExplain] \| None` | With `explain: "facets"`: one entry per facet value, naming its rule and where it came from. |
 | `items` | `list[FetchItemOut] \| None` | With `items`: each document in the order the call named it, its `namespace` the one it was read in; the answer then holds `found` (true when any item was found), `source_uri` '', `truncated`, `cut` and the `audience` sent, and with `links`… |
 | `graph` | `Graph \| None` | Links, answered to a request that sent `links` The links the caller may read, walked from the document or from every item: each item read and each item reached as nodes, each logical link once as an edge. |
@@ -1662,7 +1662,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `namespace` | `str` | required | The namespace or collection the documents live in; a person's own (personal-…, single sign-on u-&lt;name>-&lt;hash>, col-me-…, or one claimed at sign-up) is refused. |
 | `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. |
 | `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `github` (the issues of repositories a read-only GitHub App installation reads), `linear` (a project tracker's project documents, or its teams' issues with their comments, projects… |
-| `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive and github, for linear 1-20 projects, 1-100 teams or one workspace, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, recursive (default false… |
+| `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive and github, for linear 1-20 projects, 1-100 teams or one workspace, for notion 1-20 pages and databases or one workspace with up to 100 exclusions, and 1-50 for… |
 | `links` | `list[str] \| None` | `None` | Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK). |
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default docs, slides, pdf, pptx). |
@@ -3103,7 +3103,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 
 ## `knowledge.upsert`
 
-Same fields as knowledge.add.
+The fields of knowledge.add, and what the write declares it came from beside what its run recorded.
 
 `POST /v1/knowledge.upsert` · MCP `loom_knowledge_upsert` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 
@@ -3134,6 +3134,9 @@ Same fields as knowledge.add.
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:&lt;16 hex> (this namespace), &lt;namespace>/decision:&lt;16 hex> or memory:&lt;namespace>/decision:&lt;16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -3150,6 +3153,8 @@ Same fields as knowledge.add.
 | `draft_id` | `str` | With `draft`: the draft that holds this write; with a conflict over your open draft, that draft. '' otherwise. |
 | `content_sha256` | `str` | That draft's content_sha256: send it as expected_draft_sha256 on your next write of this document. |
 | `last_decision` | `LastDecisionOut \| None` | Under Agent drafts: what became of your last draft of this document within 30 days (published, rejected with the person's note, or outdated); null for none. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |

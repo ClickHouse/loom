@@ -115,18 +115,20 @@ KnowledgeReads = Sequence[str] | Exception | None
 
 
 async def _plan(
-    _input: SearchInput,
+    request: SearchInput,
     *,
     parked: Any = None,
     served: Any = None,
     knowledge: KnowledgeReads = ("pub",),
 ) -> Any:
-    """A search.query plan of what is held now, by relevance, with no named set of
-    namespaces, whose knowledge section reads `knowledge`."""
+    """A search.query plan of `request` for what is held now, by relevance, with no named
+    set of namespaces, whose knowledge section reads `knowledge`."""
     scope: Any = knowledge
     if knowledge is not None and not isinstance(knowledge, Exception):
         scope = SimpleNamespace(namespaces=list(knowledge))
     return SimpleNamespace(
+        input=request,
+        namespace=request.namespace,
         view="full",
         order="relevance",
         instants=None,

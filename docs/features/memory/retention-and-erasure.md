@@ -190,11 +190,12 @@ Under the Postgres authority no TTL deletes memory, and the sweep acts on every 
 row.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
-new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. With `memory_keys`, an agent's
-touch leaves each [protected memory](conflicts-and-refusal.md#protected-memories) it would
-end sooner, and lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one
-sweep for a namespace on demand, with `dry_run`. An edit to other fields keeps a live
-expiry.
+new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
+row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of a deleted
+memory. With `memory_keys`, an agent's touch leaves each
+[protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
+lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
+namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -616,9 +617,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 376 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 379 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `377_erasure_receipts.sql`
+holds erasures from the last time any build before migration `380_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -976,6 +977,14 @@ flowchart TD
   deletes the alias rows they own. A user erasure leaves them: they are catalogue rows,
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
+- **Entity pairs.** The suggestions the entity suggestion pass writes and the decisions
+  admins make on them (`loom.entity_pairs`) name entity addresses, never a user's words
+  ([the suggestion pass](../../architecture/entity-identity.md#the-suggestion-pass)). A
+  namespace erasure deletes them (`entity_pairs.delete`). A user erasure keeps them, so
+  which pairs are decided does not change: `entity.erase_person` writes each row the
+  user decided or revoked again with that principal as `<erased>` and its words empty,
+  matched by the user's spellings as for usage labels, then deletes the older versions
+  that still name them.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
   takes every consent whose person is the user, or that the user set or revoked, under
   any spelling the directory ties to them, and a namespace erasure every consent that
@@ -1111,7 +1120,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`377_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`380_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -2038,8 +2047,63 @@ at once. The expiry sweep then removes it, and for 14 days `memory.restore` brin
 memories by age and takes `--demote` only: `may_expire` is false there and `why_not` says
 why.
 
+In the dashboard, the [Clean up tab](../dashboard.md#clean-up) of Memories lists the same
+groups and expires the selected memories or lowers their confidence.
+
 A script does the same with `memory.apply`: send each row's `memory_key` and
 `version_text` in `target.rows` under the row's `agent`, `user_id` and `session_id`.
+
+### Automatic clean-up
+
+An admin can have Loom expire misleading memories on its own, once a day. The setting is
+the namespace's `clean_up_auto`:
+
+| Value                   | What the pass expires                                           |
+| ----------------------- | --------------------------------------------------------------- |
+| `''` (the default)      | nothing                                                         |
+| `misleading`            | memories of the `misleading` group                              |
+| `misleading_and_unused` | those first, then memories of the `unused` group, in one budget |
+
+```bash
+loom namespace set team clean_up_auto=misleading --apply
+```
+
+In the dashboard it is **Clean up automatically** in the namespace's settings, on the
+**General** tab.
+
+The pass (`memory_clean_up`, every `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` seconds, a day by
+default) expires at most 50 memories in a UTC day in each namespace. A pass takes up to 500
+namespaces; when more are left, or its time is over, the next pass goes on from there
+`LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` seconds later (300 by default). Of the memories the
+report lists it takes only those a machine captured: source class `extracted`, `observed` or
+`derived`, with no expiry of their own. A memory a person wrote or changed is left alone.
+It takes no memory twice: the version it writes carries the tag `clean-up:taken`, which only
+the server sets, so a memory you bring back stays. Consolidation leaves such a memory out
+too. A copy of it does not carry the tag.
+
+The audit row comes first. A `memory.auto_supersede` record with the reason
+`clean_up_misleading` or `clean_up_unused` names every memory of the turn with the report's
+words in `detail`, and nothing expires when that row cannot be written. A memory that changes
+between the record and its expiry, or whose expiry cannot be written, is left as it is, and
+later passes leave it alone while the record is under 30 days old. The actor is
+`worker:memory_clean_up`.
+
+An expired memory leaves search and recall at once. Until the expiry sweep deletes it,
+`memory.statuses` and `memory.list` answer `expired: true` for it, and `memory.touch` with
+`clear_expiry: true` brings it back; after that `memory.restore` does, for 14 days. **Undo**
+in the Review queue's
+[Auto-resolved tab](./conflicts-and-refusal.md#the-auto-resolved-tab) picks the right one.
+`memory.list` with `deleted_only: true` lists the deleted memories and the expired ones
+together, newest first.
+
+A namespace that removes memories by age, by its own `retention_days`, its org's default or
+`LOOM_RETENTION_MEMORY_DAYS`, cannot turn the clean-up on: `namespace.register` answers 422
+`RETENTION_APPLIES`. Where a retention is set later, the pass leaves the namespace alone and
+counts it as `skipped_retention`. A restricted namespace is read only on a deployment that
+serves restricted namespaces, and each turn there is audited. The pass waits until every
+live server runs `377_private_notes_gate.sql`, since an older build can drop the tag.
+
+### Memories nobody reads
 
 `memory.health` (viewer) reports how many live rows nobody has read. A row is
 `silent` when it has no recall credit and no served read in the last

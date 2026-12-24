@@ -340,14 +340,14 @@ class _Dependencies:
             and a["anchored_commit"]
             and await self.files.has(a["anchored_commit"])
         ]
-        called, indexed = await self._called(known)
+        called, indexed, placed = await self._called(known)
         spare = self.files.versions_left // 2
         read: list[tuple[LinkRow, dict[Place, ChangedCallee], list[Change]]] = []
         for a in known:
             if self.files.versions_left <= spare and (read or a["path"] != known[0]["path"]):
                 left = max((k["path"] for k in known if k["path"] < a["path"]), default=after)
                 break
-            places = await self._callees_with_own_file(a, called, indexed, head)
+            places = await self._callees_with_own_file(a, called, indexed, placed, head)
             changes = await self._changes_of(a, places, head)
             if changes is not None:
                 changed = {c.now for c in changes}
@@ -373,13 +373,17 @@ class _Dependencies:
         await store.write_deps(rows, head)
         return left
 
-    async def _called(self, links: Sequence[LinkRow]) -> tuple[Called, frozenset[str]]:
+    async def _called(
+        self, links: Sequence[LinkRow]
+    ) -> tuple[Called, frozenset[str], frozenset[Place]]:
         """What the code of `links` calls or reads under the ids the index holds at their
-        places, utilities left out, and those ids."""
+        places, utilities left out, those ids, and the places that hold one."""
         linked = sorted({(a["path"], a["qualified_name"]) for a in links})
         ids = await code.symbol_ids_at(self.org, self.cns, linked, members=True)
         indexed = frozenset(symbol_id for some in ids.values() for symbol_id in some)
-        return await self._calls_of(indexed, sorted({path for path, _ in linked})), indexed
+        placed = frozenset(ids)
+        called = await self._calls_of(indexed, sorted({path for path, _ in linked}))
+        return called, indexed, placed
 
     async def _calls_of(self, callers: Set[str], paths: Sequence[str]) -> Called:
         """What the definitions with the ids `callers` call or read, utilities left out. Of
@@ -401,20 +405,29 @@ class _Dependencies:
         return Called(_by_caller(edges), at)
 
     async def _callees_with_own_file(
-        self, a: LinkRow, called: Called, indexed: frozenset[str], head: str
+        self,
+        a: LinkRow,
+        called: Called,
+        indexed: frozenset[str],
+        placed: frozenset[Place],
+        head: str,
     ) -> list[Place]:
         """`_callees` of `a`, with what its definition, and what is declared inside it,
         calls under the ids its own file has at `head` that are not among `indexed`, those
         `called` read. Two C, C++ or Go files that define one name with one signature
         share an id (`_shares_ids`), whose row names one of them (`_definition_called`):
-        the index holds no id at the other's place. The loop of `_backfill` asks, so the
-        read of the file counts against its budget. The calls of an id are read once for
-        the links of one file, whichever of them asks first: a class and each of its
-        methods ask for some of the same ids. A file of tests is not read: the read of
-        calls leaves out their call sites."""
+        the index holds no id at the other's place. Files of other languages may too
+        (`_definition_called`), so the file of any other link is read when the index holds
+        no id at the link's place (`placed`). A link on a class that holds its own id there
+        is not read, so the calls of a method whose id's row names another file are not
+        followed until a range finds them. The loop of `_backfill` asks, so the read of the
+        file counts against its budget. The calls of an id are read once for the links of
+        one file, whichever of them asks first: a class and each of its methods ask for
+        some of the same ids. A file of tests is not read: the read of calls leaves out
+        their call sites."""
         path, name = a["path"], a["qualified_name"]
         places = _callees(a, called)
-        if not _shares_ids(path) or is_test_path(path):
+        if is_test_path(path) or (not _shares_ids(path) and (path, name) in placed):
             return places
         prints = await self._prints(head, path) or {}
         own = {i for p in prints.values() if _inside(p.name, name) for i in p.ids}
@@ -565,17 +578,24 @@ class _Dependencies:
         return path, prints
 
     async def _definition_called(self, path: str, place: Place, end: str) -> Place:
-        """The definition that code in `path` calls where the index says `place`. Two C,
-        C++ or Go files may each define a function of one name and signature: they share an
-        id (`_shares_ids`), whose row names one of the files, and each file calls its own. A
-        Go file that defines it builds only where the other does not, and nothing calls
-        `init`. A Go file whose directory has another package scope (`go_dir_scope`) is in
-        another package, and its names hold that scope (`go_scope`), so no id of the two is
-        the same and neither file is read. Two directories may have one scope: the root and
-        `root/`, or `a/b/` and `a.b/`."""
-        if path == place[0] or not _shares_ids(path):
+        """The definition that code in `path` calls where the index says `place`. Two files
+        may each define a function of one qualified name and signature: they share an id,
+        whose row names one of the files, and each file calls its own. A definition of
+        `path` has that id only under the qualified name of `place`, which `_prints` keys by
+        `local_name(place[1], path)`, so the two files are read only where that is the name
+        `place` has in its own file. C and C++ names never hold the file, so two C or C++
+        files always are. Other names hold a module or package scope that two files can
+        share: `web/app.service.ts` and `web/app/service.ts`, `lib/index.mjs` and
+        `lib/index.cjs`, or a TypeScript file and the Go package of the same directory path.
+        A Go file that defines it builds only where the other does not, and nothing calls
+        `init`. Of two Go files, one whose directory has another package scope
+        (`go_dir_scope`) is in another package, and its names hold that scope (`go_scope`),
+        so no id of the two is the same and neither file is read, though the local names of
+        `a/` and `a/b/` may match. Two directories may have one scope: the root and `root/`,
+        or `a/b/` and `a.b/`."""
+        if path == place[0] or local_name(place[1], path) != _local(place):
             return place
-        if language(path) == "go" and _go_scope(path) != _go_scope(place[0]):
+        if language(path) == language(place[0]) == "go" and _go_scope(path) != _go_scope(place[0]):
             return place
         own = (await self._prints(end, path) or {}).get(_local(place))
         named = (await self._prints(end, place[0]) or {}).get(_local(place))

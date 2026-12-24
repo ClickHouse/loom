@@ -93,6 +93,7 @@ from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
@@ -106,6 +107,7 @@ from server.knowledge.app import (
     source_search,
     vector_ivf_maintenance,
 )
+from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
@@ -159,7 +161,7 @@ from server.memory.app import (
     decision_versions_read,
     run_reads,
 )
-from server.memory.store import MemoryRow, entity_records, history
+from server.memory.store import Identity, MemoryRow, entity_records, history, label_heads_by_keys
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
 
@@ -555,19 +557,16 @@ async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     ]
 
 
-async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
-    """The read under every write of a tombstone (`documents._refuse_held`), which calls
-    the store's reads itself: the namespace's active holds, sent and then answered as one
-    hold that names a source, and the head tags of the address written. Both statements
-    read at sequential consistency."""
+def _hold_on_a_source(namespace: str, source: str) -> dict[str, Any]:
+    """The row of one active hold of `namespace` in `org-a` that names `source`."""
     at = datetime(2026, 1, 1)
-    hold = {
+    return {
         "org": "org-a",
-        "namespace": "team",
+        "namespace": namespace,
         "hold_no": 1,
         "state": "active",
         "reason": "",
-        "targets": [("source", "api", "")],
+        "targets": [("source", source, "")],
         "placed_by": "",
         "placed_at": at,
         "updated_by": "",
@@ -578,6 +577,14 @@ async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
         "version": 1,
     }
 
+
+async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
+    """The read under every write of a tombstone (`documents._refuse_held`), which calls
+    the store's reads itself: the namespace's active holds, sent and then answered as one
+    hold that names a source, and the head tags of the address written. Both statements
+    read at sequential consistency."""
+    hold = _hold_on_a_source("team", "api")
+
     async def one_hold(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
         await _active_rows(org, namespace, ch=ch)
         return [hold]
@@ -587,6 +594,26 @@ async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
         patch.setattr(legal_holds, "active_rows", one_hold)
         await documents._refuse_held([row])  # type: ignore[list-item]
     assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _held_documents_by_address(client: _SettingsRecorder) -> None:
+    """The read by address a source's pass asks beside a batch it rewrites or purges (the
+    app's `legal_holds.held_documents`): the namespace's active holds, sent and then
+    answered as one hold that names a source, and the head tags of the addresses asked.
+    Both statements read at sequential consistency."""
+    hold = _hold_on_a_source("a", "plans")
+
+    async def one_hold(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
+        await _active_rows(org, namespace, ch=ch)
+        return [hold]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(legal_holds, "active_rows", one_hold)
+        assert await legal_holds_app.held_documents("org-a", "a", ["doc://made-up/one"]) == {}
+    holds, tags = (sql for sql, _ in client.sent)
+    assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
+    assert tags.startswith("SELECT source_uri, arrayFilter(x -> startsWith(x, 'source:')")
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -1176,6 +1203,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
     "tombstone hold check": _tombstone_hold_check,
+    # The read by address beside a batch a source's pass rewrites or purges.
+    "held documents by address": _held_documents_by_address,
     "erasure catalog walk": _catalog_walk,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
@@ -1750,6 +1779,19 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A run's record labels its writes: its begin row, its levels and its markers.
     "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
+    # The heads of the memories and documents a write cites decide its label.
+    "label heads of cited memories": lambda c: label_heads_by_keys(
+        Identity(org="acme", namespace="team", agent="*", user_id="*", session_id="*"),
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 # The decisions of a session saga that read rows another replica may have written.
 _ACROSS_REPLICAS = ("erasure recovery carried head", "open session sagas", "session resume start")

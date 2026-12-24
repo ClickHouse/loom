@@ -345,6 +345,8 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ident = Identity(org=ORG, namespace=NS, agent=c["agent"], user_id=c["user_id"], session_id="-")
     as_of = _AS_OF if c["as_of"] else None
     await M.get_many_by_keys(ident, ["k1", "k2"], ch=ch, scope=WHOLE_NAMESPACE)
+    # What a write's label reads of the memories it cites.
+    await M.label_heads_by_keys(ident, ["k1", "k2"], ch=ch, scope=WHOLE_NAMESPACE)
     await M.get_by_key(
         ident,
         "k1",

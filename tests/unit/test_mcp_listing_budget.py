@@ -782,15 +782,16 @@ def test_roster_sizes_derive_from_the_registry():
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
 # its `contains` description, the 28 of its sentence on reading a document hit without
 # `next` whole, the 6 of `knowledge.cut.next` in its paging rule, the 4 each
-# of `vocabulary` and `private_notes` among `loom_context_pack`'s `only_sections`, and the
+# of `vocabulary` and `private_notes` among `loom_context_pack`'s `only_sections`, the
 # 101 of memory.set's `stage` and `only_for` with the sentence that names them: how an agent
-# saves an idea or a one-off without making it a rule.
-CODING_CEILING_END = 10_605
+# saves an idea or a one-off without making it a rule, and the 77 of its `private`: how an
+# agent keeps a person's own note out of the team's memory, and what tells it that it did not.
+CODING_CEILING_END = 10_682
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_603
+CODING_CEILING = 10_680
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_479
-CORE_CODE_CEILING = 8_948
+CORE_CEILING = 5_607
+CORE_CODE_CEILING = 9_076
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -817,13 +818,13 @@ CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 # the `links` description gains when `links.derived` is served.
 CONTEXT_FETCH_HEADROOM = 20
 CONTEXT_CEILING = 3_112
-CORE_CONTEXT_CEILING = 7_396
-CORE_CODE_CONTEXT_CEILING = 10_866
-CODING_CONTEXT_CEILING = 12_808
+CORE_CONTEXT_CEILING = 7_524
+CORE_CODE_CONTEXT_CEILING = 10_994
+CODING_CONTEXT_CEILING = 12_885
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 9,054 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 9_072
+# in the compact shapes, measured at 9,084 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 9_102
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -944,6 +945,13 @@ def test_listing_budget_chars_over_four():
     # memory.set's `stage` and `only_for`, with the sentence of its text that names them
     # (101 tokens; 92 on the atomic listing, whose text does not), on every listing here:
     # an agent saves an idea or a one-off without making it a rule.
+    # memory.set's `private` (77 tokens), on every listing here, the coding and the atomic
+    # one: an agent keeps a person's own note out of the team's memory, and tells the
+    # person when the answer does not say it did.
+    # memory.set's `labels` field (51 tokens), on every listing here, the core listings with
+    # `context` and the atomic one: a bot whose run recorded no read names where its content
+    # came from, or `[]` for content from outside Loom. The coding listing, at its end-state
+    # ceiling, leaves it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -978,7 +986,7 @@ def test_listing_budget_chars_over_four():
     # run.complete's `memories_misled`, and its text on the calls that only report (64
     # tokens): an agent says which memory sent it the wrong way, and one whose run its
     # plugin or application ends must know it reports rather than closes.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_925
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_052
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1489,8 +1497,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `loom_context_pack`'s `only_sections` values `vocabulary` (3 tokens) and
     # `private_notes` (4 tokens).
     # `loom_search`'s paging rule names `knowledge.cut.next` (6 tokens).
-    # memory.set's `stage` and `only_for`, with the sentence that names them (101 tokens).
-    assert _tok({"tools": union}) <= 13_382
+    # memory.set's `stage` and `only_for`, with the sentence that names them (101 tokens),
+    # and its `private` (77 tokens).
+    assert _tok({"tools": union}) <= 13_459
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

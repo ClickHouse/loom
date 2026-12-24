@@ -48,6 +48,7 @@ from server.insights.api import ops_compliance as compliance
 from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
+from server.insights.api import ops_session as coding_session
 from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.insights.api import ops_usage as usage
@@ -149,6 +150,7 @@ _OPERATION_MODULES = (
     conflicts,
     erasure,
     cost,
+    coding_session,
     usage,
     analysis,
     sql_access,

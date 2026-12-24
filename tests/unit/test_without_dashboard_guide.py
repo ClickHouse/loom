@@ -158,7 +158,10 @@ _NO_VIEW = {
     "parity": "replays recorded reads against a server and checks thresholds; no page shows a replay",
 }
 # The operation of each family whose reason is that it has no dashboard control.
-_NO_VIEW_OPS = {"rename-plan": "code.rename_plan", "pr": "decision.pr_block"}
+_NO_VIEW_OPS = {
+    "rename-plan": "code.rename_plan",
+    "pr": "decision.pr_block",
+}
 
 
 def _text(page: Path) -> str:

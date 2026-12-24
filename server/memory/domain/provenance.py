@@ -262,6 +262,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:copy-rule-runs",
         CURATOR_ACTOR,
         "process:embedding-rebuild",
+        # The entity suggestion pass's suggestion rows.
+        "process:entity-resolution",
         "process:erasure",
         # The rewrite of a document whose held value an admin released or purged.
         "process:held-values",

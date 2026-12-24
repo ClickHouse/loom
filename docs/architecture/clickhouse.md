@@ -3467,16 +3467,21 @@ full of slow reads, and a slow download holds no slot a proof needs. Requests th
 for a proof share one, so four is the most proofs a process runs at any request rate; a
 proof waits for its slot inside the deadlines of the requests that wait for it.
 
-Best-effort work a request adds beside its own reads, such as the code ops' `lead` block,
-runs in a lane of its own (`best_effort()`). Its statements hold at most their kind's pool
-slots and never wait for a pool slot: a statement past them, or one that finds no slot free
-at once, raises `BusyError` before it is sent and the work reads as not done. Every claim
-caps the slots its caller's statements hold at once (`width`). For the `lead` block the
-kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool
-is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one call's width half of it, at least one: at
-the default pool size (64) 8 slots and 4, so two calls fit; below 16 slots one call takes
-them all. A statement past its caller's width waits for one of that caller's slots. What is
-left of the lane's deadline caps each statement's bound (the class default or a
+Best-effort work a request adds beside its own reads runs in a lane of its own
+(`best_effort()`). Its statements hold at most their kind's pool slots and never wait for a
+pool slot: a statement past them, or one that finds no slot free at once, raises `BusyError`
+before it is sent and the work reads as not done. Every claim caps the slots its caller's
+statements hold at once (`width`). There are two kinds: the code ops' `lead` block
+(`lead.lead_slots`) and the count of what an audience withheld from a `code.search` over
+several namespaces ([audiences and code](sharing.md#audiences-and-code),
+`search_fanout._count_slots`). Each kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at
+least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), apart from the
+other kind's, so best-effort work holds at most a quarter of a pool of 8 or more. One call's
+or one count's width is half its kind's slots, at least one, and a count's at most
+`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the default pool size (64) 8 slots and 4, so
+two calls or two counts fit; with a pool below 16 one call or count takes them all and a
+second is refused. A statement past its caller's width waits for one of that caller's slots.
+What is left of the lane's deadline caps each statement's bound (the class default or a
 `statement_timeout()`; an unbounded class gets what is left), on the server and in the
 client. A task that outlives the block, such as a load other requests join or a deferred
 write, runs outside the lane and its deadline (`shared_context()`). So do the fills awaited
@@ -3625,19 +3630,23 @@ namespace's vector index resets and the state read of a write an erasure overtoo
 state is Postgres's, and the boot's copy is the one sequential read of the ClickHouse
 table left), the audit verifier's walk (a window it closes holds every row Postgres
 published before the pass;
-[audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
-read after a restore and, under the Postgres authority, four more: the read that drops
-a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
-refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)), the
-originals sweep's ClickHouse read after its read of the unpublished commits
+[audit](../features/observability/audit.md#the-verifier-worker)), the facet read of a
+`knowledge.get` that explains its facets or may leave text out (the item's derivation
+record, then its facet values, which a derive writes before the record;
+[links](links.md#facets)), a knowledge delete's read after a restore and, under the
+Postgres authority, four more: the read that drops a knowledge head ClickHouse no longer
+holds, the erasure's read of the document ids it refuses afterwards
+([storage authority](storage-authority.md#knowledge-documents)), the originals sweep's
+ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
 conversation read in a namespace whose message state publication landed within the
 read-your-writes window
 ([conversation state](storage-layout.md#conversation-state)). They hold exactly on
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
-process to one replica; `loom doctor`'s `replica_consistency` line warns while
-`loom.tasks`, `loom.task_events`, `loom.document_blobs`, `loom.blob_uploads`,
-`loom.documents`, `loom.skills` or `loom.audit_log`, under the ClickHouse authority
+process to one replica, which covers each of them, the facet read included;
+`loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
+`loom.audit_log`, under the ClickHouse authority
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
@@ -3786,7 +3795,8 @@ reads of a namespace's legal holds that a deleting path asks before it deletes o
 holds, the namespaces with one, the erasures waiting at an address and the namespace a
 mirror belongs to, whose registry read is a Postgres statement under the Postgres
 authority), each a decision statement in the hold read that asks it, so for every
-caller, the check under a tombstone write among them
+caller, the check under a tombstone write and the read by address beside a rewrite or a
+version purge of a source's pass among them
 (`server/knowledge/store/legal_holds.py`), the directory read of a person's spellings,
 the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the

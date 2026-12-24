@@ -179,7 +179,7 @@ def row(*, stopped: bool = False) -> dict[str, Any]:
         "serving": int(
             bool(settings.serves_traffic)
             and not readiness.draining()
-            and not deployment_config.drift()
+            and not deployment_config.drifted()
             and not cell.gate_reason()
         ),
         "workers_lease": _workers_lease(),

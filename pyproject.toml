@@ -31,7 +31,13 @@ dependencies = [
   "python-dotenv>=1.2.0",
   # The YAML settings file (server/settings/_file.py); uvicorn[standard] pulls it in too.
   "pyyaml>=6.0",
-  "clickhouse-connect>=1.7", # older ones drop milliseconds (<1.2) or bind a naive datetime as local time
+  # server/core/remote_ch.py reads private names of both packages to hold a client of
+  # another ClickHouse to its address: the driver's `AsyncClient._backend` and that
+  # backend's `_new_session`, and aiohttp's `ClientSession._request`. The driver's floor
+  # is the release the module was written against, and the lock pins the releases
+  # tests/unit/test_remote_ch_follows_no_redirect.py checks it on: the lock and that test
+  # are the check. A release without those names builds no such client.
+  "clickhouse-connect>=1.14.0",
   "aiohttp>=3.10",           # clickhouse-connect's async client requires it
   "anyio>=4",                # a wait no cancellation cuts short: server.core.shielded
   "httpx[http2]>=0.27",

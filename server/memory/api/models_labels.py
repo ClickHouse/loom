@@ -1,0 +1,81 @@
+"""The fields a labelled write takes and answers (docs/architecture/labels.md).
+
+A write that stores content (`memory.set`, `memory.pin`, `knowledge.upsert`) may say what
+it came from beyond what its run recorded: a run it derives from (`derived_from_run`) and
+the namespaces of content its run did not record (`labels`, `[]` for content from outside
+Loom). The answer says whether the server computed the write's label (`label_checked`).
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Final
+
+from pydantic import BaseModel, Field, StringConstraints
+
+from server.core.naming import NAMESPACE_MAX_LEN
+from server.operations.base import MCP_HIDDEN
+
+# not a setting: the wire contract's bound on the references one memory write may cite,
+# the default of the documents' `knowledge_derived_from_max`
+DERIVED_FROM_REFS_MAX: Final = 50
+# not a setting: the wire contract's bound on the namespaces `labels` may name,
+# write_label_max_namespaces' upper bound
+LABELS_MAX: Final = 64
+
+LabelName = Annotated[str, StringConstraints(min_length=1, max_length=NAMESPACE_MAX_LEN)]
+# 'memory:<namespace>/<key>' or 'knowledge:<namespace>/<source_uri>'.
+DerivedRef = Annotated[
+    str,
+    StringConstraints(
+        min_length=10, max_length=1024, pattern=r"^(memory|knowledge):[^/\s]{1,128}/\S.*$"
+    ),
+]
+
+
+class LabelFields(BaseModel):
+    """What a write declares it came from, beside what its run recorded."""
+
+    derived_from_run: str = Field(
+        default="",
+        max_length=128,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "A run whose recorded reads this write derives from; they join its label. Default none."
+        ),
+    )
+    labels: list[LabelName] | None = Field(
+        default=None,
+        max_length=LABELS_MAX,
+        description=(
+            "Source namespaces beyond the run's reads; [] for content from outside Loom. "
+            "Default none."
+        ),
+    )
+    derived_from_complete: bool = Field(
+        default=False,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Declares that derived_from and labels name every source; refused 422 "
+            "declares_derivation_required. Default false."
+        ),
+    )
+
+
+class LabelReply(BaseModel):
+    """Whether the server computed the write's label."""
+
+    label_checked: bool | None = Field(
+        default=None,
+        description=(
+            "True when the server computed this write's label; false when it stored the "
+            "write without one (see label_unchecked_reason); null from a server that does "
+            "not label writes."
+        ),
+    )
+    label_unchecked_reason: str = Field(
+        default="",
+        description=(
+            "Why label_checked is false: derivation_required, the write declared no "
+            "derivation and its run read nothing."
+        ),
+    )

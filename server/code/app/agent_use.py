@@ -4,18 +4,21 @@ code.agent_sessions: the sessions of such a scope the caller may see.
 
 Any reader of the scope's namespaces sees its aggregates; no session id or actor is in
 the report. The session list holds every session on a namespace the caller maintains and
-the caller's own elsewhere, by a predicate in its statement. The statements run inside
+the caller's own elsewhere, by a predicate in its statement; the sessions that used only
+memory are merged into it (`memory_sessions`). The statements run inside
 what is left of the op's latency budget, and a scope too big for it answers 422
 SCOPE_TOO_LARGE naming how to narrow it, never a partial answer. A report is cached for
 60 s per caller, scope and minute; the session list is read on every page."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
-from contextlib import nullcontext
+from collections import Counter
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
@@ -28,9 +31,11 @@ from server.code.api.models_agent_use import (
 )
 from server.code.app import groups
 from server.code.app.blame import repo_siblings
-from server.code.app.call_identity import own_actor_spellings
+from server.code.app.call_identity import OwnPrincipals, own_principals
 from server.code.app.common import require_code_intel
+from server.code.app.memory_sessions import MemoryQuery, SessionPage, with_memory
 from server.code.app.reach import CodeReach, code_reach
+from server.code.app.run_links import repo_id_of_entry
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain import agent_use as report
 from server.code.domain.agent_use_cursor import Keyset, decode_keyset, encode_keyset
@@ -67,17 +72,28 @@ def _too_big(op: str) -> ScopeTooLargeError:
     )
 
 
-async def report_reads[T](op: str, reads: Callable[[], Awaitable[T]]) -> T:
-    """The report's statements inside what is left of `op`'s latency budget, at least
-    `_MIN_STATEMENT_S`; unbounded with no request bound. A statement past it is the scope's
-    size, which a resend of the same scope meets again: a 422 that names how to narrow it,
-    never the 504 or 500 the timeout would answer."""
+def _left_s(op: str) -> float | None:
+    """What is left of `op`'s latency budget, at least `_MIN_STATEMENT_S`; None with no
+    request bound."""
     left_s = request_time_left_s(op)
-    bound = (
-        nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_STATEMENT_S, left_s))
-    )
+    return None if math.isinf(left_s) else max(_MIN_STATEMENT_S, left_s)
+
+
+@contextmanager
+def _within_budget(op: str) -> Iterator[None]:
+    """Each statement inside gets what is left of `op`'s latency budget (`_left_s`)."""
+    left_s = _left_s(op)
+    bound = nullcontext() if left_s is None else statement_timeout(left_s)
+    with bound, stops_when_cut():
+        yield
+
+
+async def report_reads[T](op: str, reads: Callable[[], Awaitable[T]]) -> T:
+    """The report's statements inside what is left of `op`'s latency budget. A statement past
+    it is the scope's size, which a resend of the same scope meets again: a 422 that names
+    how to narrow it, never the 504 or 500 the timeout would answer."""
     try:
-        with bound, stops_when_cut():
+        with _within_budget(op):
             return await reads()
     except BackendTimeoutError as e:  # the client's deadline fired first
         raise _too_big(op) from e
@@ -98,7 +114,8 @@ class Scope:
     active repository first."""
 
     kind: ScopeKind
-    candidates: tuple[str, ...]  # every readable namespace of the scope
+    entries: tuple[RepoConfig, ...]  # every readable registry entry of the scope
+    candidates: tuple[str, ...]  # their namespaces
     listed: tuple[str, ...]  # the active namespaces code.agent_sessions lists
     repos: dict[str, list[str]]
     left_out: int  # active repositories not kept
@@ -194,6 +211,7 @@ async def resolve_scope(
         members_left_out = sum(1 for m in members if m in dropped)
     return Scope(
         kind=kind,
+        entries=tuple(cfgs),
         candidates=tuple(cands),
         listed=tuple(ns for nss in listed.values() for ns in nss),
         repos=kept,
@@ -258,7 +276,7 @@ _EMPTY_READ = _Read([], [], [], [], [], [], 0, 0, 0)
 async def _own_spellings(org: str) -> list[str] | None:
     """The caller's actor spellings; None when they could not be read."""
     try:
-        return await own_actor_spellings(org)
+        return (await own_principals(org)).actors
     except Exception as e:  # noqa: BLE001 — fail closed: aggregates only, no own sessions
         degradations.partial("identity", "own_actor_spellings_unread", e)
         return None
@@ -398,9 +416,10 @@ async def handle_code_agent_sessions(input: CodeAgentSessionsInput) -> CodeAgent
     namespaces = scope.namespaces
     admin_ns = sorted(reach.admin.intersection(namespaces))
     # Not caught: a failed alias read already narrows to the subject, so a raise is a fault.
-    own = await own_actor_spellings(org) if namespaces else []
+    own = await own_principals(org) if scope.candidates else OwnPrincipals([], [])
+    before = (after.at, after.sid) if after else None
     rows: list[report.SessionActivity] = []
-    if admin_ns or own:
+    if namespaces and (admin_ns or own.actors):
         rows = await report_reads(
             SESSIONS_OP,
             lambda: CodeRepo().session_list(
@@ -409,31 +428,68 @@ async def handle_code_agent_sessions(input: CodeAgentSessionsInput) -> CodeAgent
                 clients,
                 namespaces=namespaces,
                 admin_ns=admin_ns,
-                own=own,
-                after=(after.at, after.sid) if after else None,
+                own=own.actors,
+                after=before,
                 limit=input.limit + 1,
             ),
         )
-    page = rows[: input.limit]
+    asked = MemoryQuery(
+        org=org,
+        repo_ids=sorted({repo_id_of_entry(cfg) for cfg in scope.entries} - {""}),
+        # The scope is then that branch's one entry.
+        branch=scope.entries[0].git_branch if input.branch.strip() and scope.entries else "",
+        client=input.client,
+        window=window,
+        # Not the active ones alone: a session's code rows may be another client's, or of a
+        # repository a ceiling left out.
+        code_namespaces=list(scope.candidates),
+        code_admin=sorted(reach.admin.intersection(scope.candidates)),
+        own=own,
+    )
+    page = await _page(asked, rows, before, input.limit)
     next_cursor = ""
-    if len(rows) > input.limit:
-        last = Keyset(at=page[-1].last_ts, sid=page[-1].session_id, until=window.until)
-        next_cursor = encode_keyset(last, filters)
+    if page.next_at is not None:
+        at, sid = page.next_at
+        next_cursor = encode_keyset(Keyset(at=at, sid=sid, until=window.until), filters)
     empty = (
         ""
-        if after
+        if after or next_cursor
         else report.empty_reason(
-            page,
+            page.sessions,
             log_on=settings.code_trace_log_enabled,
             reachable=bool(scope.candidates),
             maintains=not reach.admin.isdisjoint(scope.seen),
         )
     )
-    mine = set(own)
-    set_code_span_attributes(kind="agent_sessions", results=len(page), truncated=scope.left_out)
+    mine = set(own.actors)
+    set_code_span_attributes(
+        kind="agent_sessions", results=len(page.sessions), truncated=scope.left_out
+    )
     return CodeAgentSessionsOutput(
-        sessions=[SessionRow(**asdict(s), own=s.actor in mine) for s in page],
+        sessions=[
+            SessionRow(**asdict(s), own=s.actor in mine, memories_served=page.served[s.session_id])
+            for s in page.sessions
+        ],
         next_cursor=next_cursor,
         visible=visible_sessions(scope, reach),
         empty_reason=empty,
     )
+
+
+async def _page(
+    asked: MemoryQuery,
+    code: list[report.SessionActivity],
+    before: report.Position | None,
+    limit: int,
+) -> SessionPage:
+    """The page of both kinds of session, or of the code half alone when the memory half
+    fails or takes longer than what is left of the op's budget."""
+    try:
+        # Its statements follow one another, so a bound on each does not bound the half.
+        async with asyncio.timeout(_left_s(SESSIONS_OP)):
+            with _within_budget(SESSIONS_OP):
+                return await with_memory(asked, code, before, limit)
+    except Exception as e:  # noqa: BLE001 — the sessions with code rows still list
+        degradations.partial("code_index", "memory_sessions_unread", e)
+        page, next_at = report.merge_sessions(code, (), None, limit)
+        return SessionPage(page, Counter(), next_at)

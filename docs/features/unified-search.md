@@ -1126,6 +1126,9 @@ working memory, profile, pins or a guide change.
   bytes with and without it. A read that fails or takes more than 300 ms prints none, and `degraded` says
   `private_notes_unread`.
 
+- What a line says of [a replaced decision its memory
+  names](./memory/history-and-provenance.md#a-name-a-replaced-decision-was-about), and the legend of those words, are
+  served on top of the section's budget and of `token_budget`, so they push no line out and cut no text.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
@@ -1149,7 +1152,8 @@ working memory, profile, pins or a guide change.
   key and agent, and its user and session where they are not `-`.
 - `tokens_estimate` and `fill_ratio` report budget pressure. `tokens_estimate` counts all of `rendered`;
   `fill_ratio` is the tokens without the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and
-  `vocabulary` sections over `token_budget`, so it is the same figure with and without them.
+  `vocabulary` sections over `token_budget`, so it is the same figure with and without them. Nor does it count what
+  the lines say of a replaced decision.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.

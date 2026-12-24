@@ -332,21 +332,28 @@ asserted or why it asserted none, and the totals add what the extractors matched
 dropped by reason (`match_out_of_range`, for example). With a key output, each item
 lists the first 20 keys a write would give its chunks, one for each key output of a
 match, with the characters each was matched at, and the totals count the key matches
-that give a key, those that give none (`key_too_long`, `key_capped`), the candidates in
-a hidden passage (`key_hidden`, counted before the exclusions, validators and repeats
-are checked) and the extractors whose scan stopped short (`key_read_in_part`); an item
-with a key is listed even when its links do not change. With a facet rule, each item
-lists its facet values under the change, added and removed ones first, up to 50, and
-what each facet rule dropped by reason, and the totals count `facets_added`,
-`facets_removed`, `facets_unchanged` and `facets_dropped`. A range check in a preview
-reads the highest number among the sampled items you can read. A dry run leaves a
-[read receipt](../architecture/read-receipts.md) of each item it lists, as a read of
-the item would. A writer of the namespace may preview a change, and a namespace
-administrator applies it. A refused rule names its place, such as
+that give a key, those that give none (`key_too_long`, `key_capped`), the candidates in a
+hidden passage the preview reads (a hidden slide or sheet, or one a person showed to
+agents; `key_hidden`, counted before the exclusions, validators and repeats are checked)
+and the extractors whose scan stopped short (`key_read_in_part`); an item with a key is
+listed even when its links do not change. With a facet rule, each item lists its facet
+values under the change, added and removed ones first, up to 50, and what each facet rule
+dropped by reason, and the totals count `facets_added`, `facets_removed`,
+`facets_unchanged` and `facets_dropped`. The preview reads each item as an agent reads
+it: a [hidden passage](../features/knowledge.md#hidden-text) no person showed to agents
+gives no match, link, key, facet value or count, and the characters a match or key names
+count in that text. Applying the change still derives links from the whole stored text,
+so the preview may list fewer links than a write under the change adds. The text a read
+serves joins the text either side of a passage it leaves out, so the preview can also
+show a link, key or facet value from a match across that place, which the write does not
+give. A range check in a preview reads the highest number among the sampled items you can
+read. A dry run leaves a [read receipt](../architecture/read-receipts.md) of each item it
+lists, as a read of the item would. A writer of the namespace may preview a change, and a
+namespace administrator applies it. A refused rule names its place, such as
 `profile.links[1].relation`. A change that sends neither `extractors` nor `container`
 does not check the stored extractors again, which passed when they were stored: it is
-refused only for a field rule that takes an extractor's id, or for turning
-`person_edges` off while an extractor names people.
+refused only for a field rule that takes an extractor's id, or for turning `person_edges`
+off while an extractor names people.
 
 The dry run also counts the stored items the apply's backfill would examine and names
 the profile classes whose digests change (`backfill`). A preview that changes no link,

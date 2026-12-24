@@ -92,6 +92,8 @@ class _TraceCH:
             return {"keys": ["k"]}
         if "location != ''" in sql:  # originals in an object store: none here
             return {"stored": 0, "elsewhere": 0}
+        if " AS v" in sql and "count()" not in sql:  # a step's cut, the server's clock
+            return {"v": 1}
         if "count()" not in sql:
             return None
         # The count after the postings step's delete of term rows: the delete is done at
@@ -183,7 +185,8 @@ class _TraceCH:
             self.versions += rows
             self.trace.setdefault(_STEP.get(), []).append(("INSERT", table))
 
-    async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        """The rows written: one for a rewrite, as one row lives per count."""
         if m := _ALTER.search(sql):
             entry = (m.group(2), m.group(1))
             # An update in place (`run_mutation`'s form) is done at the first poll: the rows
@@ -203,6 +206,7 @@ class _TraceCH:
                 self.rewritten.add((_STEP.get(), sql.split()[2], where))
         self.trace.setdefault(_STEP.get(), []).append(entry)
         self.executed.append(sql)
+        return int(sql.startswith("INSERT INTO ") and " SELECT " in sql)
 
 
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:

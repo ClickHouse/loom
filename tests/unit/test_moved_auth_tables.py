@@ -111,6 +111,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/service_accounts.py:agent_signup_tokens": (
             "pg:server.auth.pg_service_accounts.agent_signup_tokens"
         ),
+        "server/auth/service_accounts.py:_subjects_like": (
+            "pg:server.auth.pg_service_accounts.subjects_like"
+        ),
         "server/auth/service_accounts.py:_creator_row": (
             "pg:server.auth.pg_service_accounts.creator_row"
         ),

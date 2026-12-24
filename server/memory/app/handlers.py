@@ -127,6 +127,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+MEMORY_PIN = "memory.pin"
+
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
@@ -1058,11 +1060,17 @@ async def _read_flagged_fields(
         out.shared = copy is not None and copy["tombstoned_at"] is None
 
 
-async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:
+async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
+    """memory.pin over the wire: its label is computed as memory.set's is
+    (`write.handle_memory_set_op`)."""
+    return await handle_memory_pin(input, labelled=True)
+
+
+async def handle_memory_pin(input: MemorySetInput, *, labelled: bool = False) -> MemorySetOutput:
     """Explicit-save variant. Forces `pinned=True`; otherwise shares the
-    `memory.set` write path."""
+    `memory.set` write path, `labelled` as it takes it."""
     input.pinned = True
-    return await handle_memory_set(input, op="memory.pin", retry_what="the pin")
+    return await handle_memory_set(input, op=MEMORY_PIN, retry_what="the pin", labelled=labelled)
 
 
 async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
@@ -2613,6 +2621,9 @@ def _touch_rows(
         version = version_over(existing)
         # Mirror every persisted column; only the touch deltas override.
         overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
+        if input.clear_expiry:
+            # They told how and why the expiry just cleared would end the row.
+            overrides |= {"on_expire": "", "expire_reason": ""}
         if input.on_expire:
             overrides["on_expire"] = input.on_expire
         if input.expire_reason:
