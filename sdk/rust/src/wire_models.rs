@@ -20665,6 +20665,8 @@ pub struct DecisionRow {
     pub memory_key: String,
     #[serde(default = "default_decision_row_namespace")]
     pub namespace: String,
+    #[serde(default = "default_decision_row_source_class")]
+    pub source_class: String,
     #[serde(default = "default_decision_row_memory_id")]
     pub memory_id: String,
     #[serde(default = "default_decision_row_content_sha256")]
@@ -151699,6 +151701,9 @@ fn default_decision_row_check_flags() -> Vec<CheckFlagOut> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_decision_row_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_decision_row_memory_id() -> String {

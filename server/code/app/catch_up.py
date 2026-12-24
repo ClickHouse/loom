@@ -453,7 +453,7 @@ def _decisions(
             memory_key=key[1],
             namespace=trunk,
             kind=row_kind(d),
-            line=str(d.get("line") or "")[:300],
+            line=str(d.get("line") or ""),
         )
         refs.append(ref.model_dump())
     return [*refs, *run_links.run_decision_refs(runs, seen, _DECISIONS - len(refs), versions)]

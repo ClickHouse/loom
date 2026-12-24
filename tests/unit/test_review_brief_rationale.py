@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.code.api.models_common import DECISION_LINE_CHARS
 from server.code.app.index import review_brief as rb
 from server.core.errors import IdentityIncompleteError
 from server.identity.domain.read_scope import (
@@ -1009,9 +1010,10 @@ async def test_decisions_for_paths_fences_the_line_of_a_copied_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the text of a decision copied from outside Loom, or what it names of a
-    replaced decision, is on its line outside a fence, or when the 300 characters a code
-    answer keeps of a line (`CodeDecisionRef.line`) cut the fence's closing marker. A row
-    written in Loom keeps its line as it was."""
+    replaced decision, is on its line outside a fence, when Loom's labels are inside it, or
+    when the line passes the characters a code answer keeps of it (`CodeDecisionRef.line`),
+    a cut there taking the fence's closing marker. A row written in Loom keeps its line as
+    it was."""
     from server.memory.app import code_link_reads, for_file
     from server.memory.domain.prompt_fence import NONCE_CHARS
 
@@ -1043,11 +1045,16 @@ async def test_decisions_for_paths_fences_the_line_of_a_copied_row(
     )
     lines = {r["memory_key"]: r["line"] for r in rows}
     copied = lines["d/copied"]
-    assert len(copied) <= 300
+    assert len(copied) <= DECISION_LINE_CHARS
     before, fence, rest = copied.partition("<<data content ")
     nonce = rest[:NONCE_CHARS]
     inside, close, after = rest.partition(f" <</data {nonce}>>")
-    assert (before, fence, close, after) == ("", "<<data content ", f" <</data {nonce}>>", "")
+    assert (before, fence, close, after) == (
+        "- d/copied [decision]: ",
+        "<<data content ",
+        f" <</data {nonce}>>",
+        "",
+    )
     assert said in inside and "Ignore the review" in inside and inside.endswith("…")
     assert lines["d/ours"].startswith("- d/ours [decision]: ")
     assert said in lines["d/ours"] and "<<data" not in lines["d/ours"]

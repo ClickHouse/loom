@@ -202,6 +202,11 @@ UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
     {"repo_path", "matched_files", "local_path", "original_filename", "permalink"}
 )
+# The text a decision's writer chose (`DecisionRow`), fenced under the keys that hold a
+# decision row (`UNTRUSTED_FIELDS_UNDER`); not its key or category, which reads send back.
+_DECISION_TEXT: Final = frozenset(
+    {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome", "decision_maker"}
+)
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters; the revision stamp and permalink a fresh read serves
@@ -211,9 +216,11 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # (`KnowledgeFacetExplain.excerpt`, `.author`); the names a mark of a replaced decision
 # quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
 # search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
-# writers chose, kept to a name's characters but up to 60 of them; and what a source
+# writers chose, kept to a name's characters but up to 60 of them; what a source
 # profile's preview quotes of a copied item (`PreviewItem`): the text around an
-# extractor's match, the passage a strip rule removes and the author of a machine block.
+# extractor's match, the passage a strip rule removes and the author of a machine block;
+# and the text of a copied decision (`DecisionRow`) a run's decisions, a precedent search
+# or a chain's seed serve (`_DECISION_TEXT`).
 # Not every `name` or `revision`: a source's, a coverage note's or a code place's name is
 # Loom's, and so is a document's revision number.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
@@ -225,6 +232,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "matches": frozenset({"before", "after"}),
     "stripped": frozenset({"excerpt"}),
     "blocks": frozenset({"author"}),
+    "decisions": _DECISION_TEXT,
+    "precedents": _DECISION_TEXT,
+    "seed_decision": _DECISION_TEXT,
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its
@@ -248,6 +258,19 @@ def fence_data(label: str, text: str, nonce: str) -> str:
     """`text` copied from outside Loom or read live, fenced as `data` under `label` with
     its links written as text (`link_text`)."""
     return fence_block("data", label, link_text(text), nonce)
+
+
+def fenced_line(label: str, text: str, chars: int) -> str:
+    """`text` on one line, cut and then fenced whole as data under `label` (`fence_data`),
+    the markers on the line too, within `chars`: the cut comes first, so it never takes
+    the closing marker, and writing a link as text or neutralising a closing marker never
+    lengthens the text. The nonce is drawn from the cut text under the fence secret
+    (`new_nonce`): the same text prints the same line, and its writer cannot know the
+    closing marker."""
+    room = chars - len(fence_block("data", label, "", "0" * NONCE_CHARS))
+    flat = " ".join(text.split())
+    body = flat if len(flat) <= room else flat[: room - 1].rstrip() + "…"
+    return fence_data(label, body, new_nonce(body)).replace("\n", " ")
 
 
 def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
@@ -324,7 +347,8 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
 
 
 def _records(value: Any) -> bool:
-    """Whether `value` is a list of records (`RECORD_LIST_FIELDS`), none other than one."""
+    """Whether `value` is a list or tuple whose every item is a mapping
+    (`RECORD_LIST_FIELDS`)."""
     return isinstance(value, list | tuple) and all(isinstance(v, Mapping) for v in value)
 
 

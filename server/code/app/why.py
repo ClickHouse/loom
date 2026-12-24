@@ -362,7 +362,7 @@ async def _related(org: str, trunk: str, path: str) -> list[CodeDecisionRef] | N
             memory_key=str(d["memory_key"]),
             namespace=trunk,
             kind=row_kind(d),
-            line=str(d.get("line") or "")[:300],
+            line=str(d.get("line") or ""),
         )
         for d in read.served
     ]

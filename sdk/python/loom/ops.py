@@ -11702,6 +11702,7 @@ class DecisionRow(TypedDict, total=False):
     check_flags: NotRequired[list["CheckFlagOut"]]
     memory_key: Required[str]
     namespace: NotRequired[str]
+    source_class: NotRequired[str]
     memory_id: NotRequired[str]
     content_sha256: NotRequired[str]
     version: NotRequired[int]

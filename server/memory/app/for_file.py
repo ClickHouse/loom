@@ -337,14 +337,14 @@ def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, 
     return list(places.items())[:_FIX_PLACES]
 
 
-def _fix_lead(hit: dict[str, Any], text: str) -> str:
-    """What opens a fix record's capped line when the cut falls before the end of what its
-    "Fixed in" clause says was changed, so that its cause does not read as a defect the
-    file still has: `fixed earlier in` the clause's definitions the row's links are at
-    (trunk has then shown the change, `code_links.change_shown`); that a fix is recorded,
-    with its commit, and not seen when no link is at one; and only that a fix is recorded
-    when the links cannot tell, because the clause was not read to its end or a link may
-    be older than the change (`fix_record.respelled`). '' for any other row."""
+def _fix_lead(hit: dict[str, Any], text: str, *, chars: int = _LINE_CHARS) -> str:
+    """What opens a fix record's line, capped at `chars`, when the cut falls before the end
+    of what its "Fixed in" clause says was changed, so that its cause does not read as a
+    defect the file still has: `fixed earlier in` the clause's definitions the row's links
+    are at (trunk has then shown the change, `code_links.change_shown`); that a fix is
+    recorded, with its commit, and not seen when no link is at one; and only that a fix is
+    recorded when the links cannot tell, because the clause was not read to its end or a
+    link may be older than the change (`fix_record.respelled`). '' for any other row."""
     tags = hit.get("tags") or []
     if not fix_record.is_fix_record(hit) or fix_record.opens_fixed(text):
         return ""
@@ -354,7 +354,7 @@ def _fix_lead(hit: dict[str, Any], text: str) -> str:
         return ""  # a row someone tagged by hand: its text states no fix
     # The clause is all in the text read: no cut, or what follows the clause is there.
     read = bool(through) and (not cut or len(through) < len(text))
-    if read and _one_line(text, _LINE_CHARS).startswith(" ".join(through.split())):
+    if read and _one_line(text, chars).startswith(" ".join(through.split())):
         return ""  # the line itself says where the fix was
     before = "; before the fix: "
     commit = session_change.commit_of(tags)[:12]
@@ -422,10 +422,19 @@ def _names_writer(hit: dict[str, Any], home: str, st: _Stage) -> bool:
     return bool(_event(hit).get("writer")) or (_is_team(hit, home) and bool(st.printed))
 
 
-def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence: bool) -> str:
+def _body(
+    hit: dict[str, Any],
+    st: _Stage,
+    *,
+    decision: bool,
+    whole: bool,
+    fence: bool,
+    text_chars: int | None = None,
+) -> str:
     """The row's label and its served text (`served_label.text` of the decoded value) on
     one line, the text capped unless the row prints whole (`whole` lets a decision or
-    constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
+    constraint do so), and at `text_chars` whatever `whole` says when that is given
+    (`listing_line`), a fix record's capped line behind its lead (`_fix_lead`); a
     decision's source follows it whole, so the citation still resolves through
     knowledge.get. The label, and after it what the row names of a replaced decision
     (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
@@ -435,11 +444,12 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     lead = ""
-    if whole and _is_whole(hit):
+    if whole and _is_whole(hit) and text_chars is None:
         text = " ".join(value.split())
     else:
-        lead = _fix_lead(hit, value)
-        text = _one_line(lead + value, _LINE_CHARS)
+        cut = _LINE_CHARS if text_chars is None else text_chars
+        lead = _fix_lead(hit, value, chars=cut)
+        text = _one_line(lead + value, cut)
     names = replaced_names.lead(hit)
     if fence and _copied(hit):
         text, names = _fenced_on_line(text, " ".join(lead.split()), names), ""
@@ -510,7 +520,13 @@ def _marker(hit: dict[str, Any], *, show_decision: bool) -> str:
 
 
 def _team_line(
-    hit: dict[str, Any], now: datetime, st: _Stage, *, decision: bool, fence: bool
+    hit: dict[str, Any],
+    now: datetime,
+    st: _Stage,
+    *,
+    decision: bool,
+    fence: bool,
+    text_chars: int | None = None,
 ) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
@@ -523,7 +539,7 @@ def _team_line(
     alice, …)`, and its value is cut at the line length, a decision or constraint included:
     the request did not name the namespace, and the line's id and namespace read the row.
     A private note of the caller's prints so too, headed `Your note (…)`.
-    `fence` fences a copied row's text (`_body`)."""
+    `fence` fences a copied row's text and `text_chars` cuts it (`_body`)."""
     named = bool(hit.get("taken_up"))
     ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
     parts = [
@@ -548,7 +564,7 @@ def _team_line(
         kind = "Decision" if decision else "Team rule"
     head = f"{kind} ({who})" if who else kind
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
-    body = _body(hit, st, decision=decision, whole=not named, fence=fence)
+    body = _body(hit, st, decision=decision, whole=not named, fence=fence, text_chars=text_chars)
     return _with_checks(f"- {head}{marks}: {body} [id: {hit['memory_key']}]", hit)
 
 
@@ -632,11 +648,13 @@ def _row_line(
     *,
     whole: bool = True,
     fence: bool,
+    text_chars: int | None = None,
 ) -> str:
-    """A row's line in the block; `fence` fences a copied row's text (`_body`)."""
+    """A row's line in the block; `fence` fences a copied row's text and `text_chars` cuts
+    it (`_body`)."""
     decision = _is_decision(h)
     if _is_team(h, home):
-        return _team_line(h, now, st, decision=decision, fence=fence)
+        return _team_line(h, now, st, decision=decision, fence=fence, text_chars=text_chars)
     # A refuted or set-aside row prints no `[decision]` marker: its label says what it is.
     marks = _marker(h, show_decision=decision and not st.not_current)
     marks += _status_notes(h, decision=decision)
@@ -645,7 +663,7 @@ def _row_line(
         marks += f" (superseded by {_key_named(newer)})"
     # An out-of-date row the caller did not write names its writer: it is theirs to fix.
     by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
-    body = _body(h, st, decision=decision, whole=whole, fence=fence)
+    body = _body(h, st, decision=decision, whole=whole, fence=fence, text_chars=text_chars)
     return _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}", h)
 
 
@@ -663,27 +681,36 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
     return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}")'
 
 
-# What fencing a copied row's listing line whole adds to it (`listing_line`).
-_LINE_FENCE_ROOM = len(
-    prompt_fence.fence_block("data", "content", "", "0" * prompt_fence.NONCE_CHARS)
-)
+# The shortest cut of a copied row's text that its listing line prints after Loom's labels:
+# room for a fix record's lead (`_FIX_LEAD_CHARS`), which no cut reaches into, and some text.
+_LISTING_TEXT_MIN = _FIX_LEAD_CHARS + 30
 
 
 def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     """A row as the block prints it, its value cut at the line length even for a decision
-    or constraint: for a listing over several files that keeps its own budget. The line
-    of a row copied from outside Loom holds its text and what it names of a replaced
-    decision, which writers chose, so it is fenced whole as data on every transport, on
-    one line (`prompt_fence.fence_data`), as the block fences such a row's text. It is
-    cut first, so the fenced line takes at most `chars` and a cut there never takes the
-    closing marker. Any other line is left as it is."""
+    or constraint, within `chars`: for a listing over several files that keeps its own
+    budget. On every transport, a row copied from outside Loom has its text, and what it
+    names of a replaced decision, fenced as data after Loom's labels and warnings, as the
+    block prints it (`_fenced_on_line`), at the longest cut, at most the block's, that keeps
+    the line within `chars`, so no cut takes the closing marker. When the labels leave the
+    text less than `_LISTING_TEXT_MIN`, the line is fenced whole (`prompt_fence.fenced_line`).
+    Any other line is cut at `chars`."""
     home = str(hit.get("namespace") or "")
-    line = _row_line(hit, naive_utc_now(), home, _stage_of(hit), whole=False, fence=False)
+    now, st = naive_utc_now(), _stage_of(hit)
+
+    def line(cut: int | None, *, fence: bool) -> str:
+        return _row_line(hit, now, home, st, whole=False, fence=fence, text_chars=cut)
+
     if not _copied(hit):
-        return line
-    # Writing a link as text and neutralising a closing marker never lengthen the body.
-    body = _one_line(line, chars - _LINE_FENCE_ROOM)
-    return prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body)).replace("\n", " ")
+        return line(None, fence=False)[:chars]
+    # A line grows with its text's cut: the longest cut whose line fits.
+    low, high = _LISTING_TEXT_MIN, _LINE_CHARS
+    while low < high:
+        mid = (low + high + 1) // 2
+        low, high = (mid, high) if len(line(mid, fence=True)) <= chars else (low, mid - 1)
+    if len(fitted := line(low, fence=True)) <= chars:
+        return fitted
+    return prompt_fence.fenced_line("content", line(None, fence=False), chars)
 
 
 class _RowMark(NamedTuple):

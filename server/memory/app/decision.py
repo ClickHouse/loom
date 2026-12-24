@@ -27,6 +27,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
@@ -142,10 +143,10 @@ async def _decision_rows(
     sims: Mapping[str, float],
     heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
-    """The decisions read from `recs` with their writers' live rows' ids and trust fields:
-    one `trust_fields` call for the page, over `heads` (`writer_heads` of `recs`, read
-    here when None). A record with no head serves `memory_id` '', and its origin from its
-    edges when the extractor wrote it."""
+    """The decisions read from `recs` with their writers' live rows' ids, the class of a
+    row copied from outside Loom, and trust fields: one `trust_fields` call for the page,
+    over `heads` (`writer_heads` of `recs`, read here when None). A record with no head
+    serves `memory_id` '', and its origin from its edges when the extractor wrote it."""
     from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
     from server.memory.app.write import served_sha256
 
@@ -165,6 +166,8 @@ async def _decision_rows(
             continue
         row.memory_id, row.version = str(head.memory_id), head.version
         row.content_sha256 = served_sha256(head)
+        if head.source_class in UNTRUSTED_CLASSES:
+            row.source_class = head.source_class
         apply_trust(row, trust.get(row.memory_id))
     return rows
 

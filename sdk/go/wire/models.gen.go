@@ -7910,6 +7910,7 @@ type DecisionRow struct {
 	CheckFlags      *[]CheckFlagOut    `json:"check_flags,omitempty"`
 	MemoryKey       string             `json:"memory_key"`
 	Namespace       *string            `json:"namespace,omitempty"`
+	SourceClass     *string            `json:"source_class,omitempty"`
 	MemoryID        *string            `json:"memory_id,omitempty"`
 	ContentSHA256   *string            `json:"content_sha256,omitempty"`
 	Version         *int64             `json:"version,omitempty"`

@@ -35,6 +35,10 @@ WORKING_DELETED_MAX = 200
 # not a setting: a bound of the answer's `overlay_changes`, which a client reads from the op's
 # output schema; `overlay_changes_more` counts the rest
 CHANGES_MAX = 200
+# not a setting: the most characters of a decision's line a code answer cites
+# (`CodeDecisionRef.line`), which the op's output schema publishes; a fenced line fits in
+# it whole
+DECISION_LINE_CHARS = 300
 
 
 class _CodeIdentity(BaseModel):
@@ -145,9 +149,9 @@ class CodeDecisionRef(BaseModel):
     # path-linked row.
     namespace: str
     kind: Literal["decision", "constraint"] = "decision"
-    # The row's line as `memory.for_file` lays it out, at most 300 characters. The line of
-    # a row copied from outside Loom is fenced whole on every transport, fence included.
-    line: Annotated[str, CONTENT] = Field(default="", max_length=300)
+    # The row's line as `memory.for_file` lays it out (a run's: `scenario -> outcome`), at
+    # most 300 characters. Copied text on it is fenced on every transport, fence included.
+    line: Annotated[str, CONTENT] = Field(default="", max_length=DECISION_LINE_CHARS)
     via: Literal["path", "run"] = "path"
     # The run that recorded it; '' for a path-linked row.
     run_id: str = ""

@@ -414,7 +414,7 @@ def _decisions_by_path(read: RationaleRead, paths: set[str]) -> dict[str, list[d
             memory_key=str(d["memory_key"]),
             namespace=read.trunk,
             kind=rb.row_kind(d),
-            line=str(d.get("line") or "")[:300],
+            line=str(d.get("line") or ""),
         ).model_dump()
         for path in on:
             out.setdefault(path, []).append(ref)

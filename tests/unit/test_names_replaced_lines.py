@@ -262,7 +262,8 @@ def test_a_file_block_has_the_same_rows_with_and_without_marks(copied: bool) -> 
     assert "more" in plain[-1]
     assert [line.replace(f"{SAID}. ", "") for line in marked if REPLACED_PART not in line] == plain
     assert sum(REPLACED_PART in line for line in marked) == 1
-    assert sum("<<data content " in line for line in marked) == (len(plain) - 3 if copied else 0)
+    printed = sum(line.startswith("- setup/") for line in plain)
+    assert sum("<<data content " in line for line in marked) == (printed if copied else 0)
 
 
 @pytest.fixture
