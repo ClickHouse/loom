@@ -571,6 +571,23 @@ describe("the Stewardship tab", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it.each([
+    ["", "Review memory refunds by an unnamed writer"],
+    ["-", "Review memory refunds"],
+  ])("keeps a linked writer %j distinct from another schedule for the same key", async (agent, label) => {
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      items: [item("refunds", { agent: "-" }), item("refunds", { agent: "" })],
+    });
+    window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=refunds&target_agent=${agent}`);
+    seed("admin");
+    render(<StewardshipPanel />);
+    const first = within(await screen.findByRole("table", { name: "Owners & review dates" })).getAllByRole("row")[1];
+    expect(first).toHaveAttribute("aria-current", "true");
+    expect(within(first).getByRole("button", { name: label })).toBeVisible();
+    await waitFor(() => expect(first.querySelector("[data-row-open]")).toHaveFocus());
+  });
+
   // Fails when a document's link marks the memory of the same key, or a link with no agent
   // misses a document, whose agent is `-`.
   it("tells a document from a memory of the same key", async () => {

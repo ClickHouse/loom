@@ -152,7 +152,7 @@ export function StewardshipDialog({
             </Button>
           )}
           {target.kind === "memory" && target.agent !== "-" && (
-            <p className="m-0 break-all text-sm text-text-muted">Written by {target.agent}</p>
+            <p className="m-0 break-all text-sm text-text-muted">Written by {target.agent || "an unnamed writer"}</p>
           )}
           {readError ? (
             isOpAbsent(readError) ? (

@@ -1282,7 +1282,7 @@ Use a recurring review for information that people still act on and that can go 
 date. For example, a support team might check its refund policy every 90 days. A summary
 of one support call rarely needs another review.
 
-In **Review queue → Owners & review dates**, a namespace admin selects **Add for review**,
+In **Review queue → Browse → Owners & review dates**, a namespace admin selects **Add for review**,
 finds the shared memory or document and chooses the owner and interval. The same settings
 are in the item's **Owners & review dates** menu. Saving an interval adds that item to
 the queue. Age, use and conflicts never add items automatically. A backup owner covers

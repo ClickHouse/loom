@@ -73,7 +73,7 @@ const HEADERS = [
 const NONE: StewardshipItem[] = [];
 
 // A memory key and a document address can be spelled alike: the kind is part of the key.
-const rowKey = (i: StewardshipItem) => `${i.target_kind}/${i.agent ?? "-"}/${i.target_key}`;
+const rowKey = (i: StewardshipItem) => targetKey(targetOf(i));
 const isDocument = (i: StewardshipItem) => i.target_kind === "document";
 /** What an item is, in a sentence about it. */
 const noun = (i: StewardshipItem) => (isDocument(i) ? "document" : "memory");
@@ -91,7 +91,7 @@ const targetOf = (i: StewardshipItem): ItemTarget =>
  *  key differ by their agent. */
 function targetKey(t: StewardTarget): string {
   if (t.kind === "namespace") return "namespace";
-  return t.kind === "memory" ? `memory/${t.agent}/${t.key}` : `document/${t.uri}`;
+  return JSON.stringify(t.kind === "memory" ? [t.kind, t.agent, t.key] : [t.kind, t.uri]);
 }
 
 const NONE_YET = <span className="text-text-muted">—</span>;
@@ -183,11 +183,14 @@ export function StewardshipPanel() {
   const listed = list?.items ?? NONE;
   const namedKind = useUrlParam(STEWARDSHIP_ITEM_KEYS[0]);
   const namedKey = useUrlParam(STEWARDSHIP_ITEM_KEYS[1]);
-  const namedAgent = useUrlParam(STEWARDSHIP_ITEM_KEYS[2]) || "-";
+  const namedAgent = useUrlParam(STEWARDSHIP_ITEM_KEYS[2]) ?? "-";
   const named = namedKind !== null && namedKey !== null;
   const selected = named
     ? (listed.find(
-        (i) => i.target_kind === namedKind && i.target_key === namedKey && (i.agent || "-") === namedAgent,
+        (i) =>
+          i.target_kind === namedKind &&
+          i.target_key === namedKey &&
+          (isDocument(i) || (i.agent ?? "-") === namedAgent),
       ) ?? null)
     : null;
   const selectedKey = selected ? rowKey(selected) : null;
@@ -393,6 +396,9 @@ export function StewardshipPanel() {
                             />
                           )}
                           {!!item.agent && item.agent !== "-" && <AgentBadge agent={item.agent} />}
+                          {!isDocument(item) && item.agent === "" && (
+                            <Badge text="Unnamed writer" state="neutral" size="sm" />
+                          )}
                           {item.state === "missing" && (
                             <TipTarget tip={isDocument(item) ? DOCUMENT_UNAVAILABLE_WHY : UNAVAILABLE_WHY}>
                               <Badge text={stateLabel("missing")} state="neutral" size="sm" />
@@ -465,7 +471,7 @@ export function StewardshipPanel() {
                             <Button
                               type="secondary"
                               htmlType="button"
-                              aria-label={`Review ${noun(item)} ${item.target_key}${item.agent && item.agent !== "-" ? ` by ${item.agent}` : ""}`}
+                              aria-label={`Review ${noun(item)} ${item.target_key}${!isDocument(item) && item.agent != null && item.agent !== "-" ? ` by ${item.agent || "an unnamed writer"}` : ""}`}
                               onClick={() => setReviewing(targetOf(item))}
                             >
                               Review

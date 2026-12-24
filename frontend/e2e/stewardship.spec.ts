@@ -514,37 +514,43 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
   const item = {
     target_kind: "memory",
     target_key: "refunds",
-    agent: "support",
+    agent: "-",
     steward: "owner@example.com",
     review_every_days: 90,
     state: "never_reviewed",
   };
   let writes = 0;
   await page.route("**/v1/stewardship.list", (route) => {
-    const items = route.request().postDataJSON().mine ? [] : [item];
-    return route.fulfill({ json: { items, counts: { total: 1 }, truncated: false } });
+    const items = route.request().postDataJSON().mine ? [] : [{ ...item, agent: "" }, item];
+    return route.fulfill({ json: { items, counts: { total: 2 }, truncated: false } });
   });
   await page.route("**/v1/memory.list", (route) =>
     route.request().postDataJSON().limit !== 12
       ? route.fallback()
       : route.fulfill({
-          json: { entries: [{ memory_key: "refunds", agent: "support", user_id: "-", session_id: "-" }] },
+          json: { entries: [{ memory_key: "refunds", agent: "-", user_id: "-", session_id: "-" }] },
         }),
   );
   await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: { found: true, item } }));
+  let writer: string | undefined;
+  await page.route("**/v1/memory.get", (route) => {
+    writer = route.request().postDataJSON().agent;
+    return route.fulfill({ json: { ...MEMORY, memory_key: "refunds", agent: writer } });
+  });
   await page.route("**/v1/stewardship.assign", (route) => {
     writes++;
     return route.fulfill({ json: { changed: false, item } });
   });
   await page.goto("/admin/review_queue?tab=stewardship");
-  const review = page.getByRole("button", { name: "Review memory refunds by support" });
+  const review = page.getByRole("button", { name: "Review memory refunds", exact: true });
   await expect(review).toBeVisible();
+  await expect(page.getByRole("button", { name: "Review memory refunds by an unnamed writer" })).toBeVisible();
   await page.getByRole("button", { name: "Mine", exact: true }).click();
   await expect(review).toHaveCount(0);
   for (const action of ["Cancel", "Save"]) {
     await page.getByRole("button", { name: "Add for review" }).click();
     const choose = page.getByRole("dialog", { name: "Add for review" });
-    await choose.getByRole("button", { name: /refunds.*support/ }).click();
+    await choose.getByRole("button", { name: "refunds", exact: true }).click();
     const form = page.getByRole("dialog", { name: "Owner & review date · refunds" });
     await expect(form.getByRole("combobox", { name: "Review owner" })).toHaveValue(item.steward);
     await form.getByRole("button", { name: action, exact: true }).click();
@@ -556,5 +562,11 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
   }
   await expect(review).toBeVisible();
   expect(new URL(page.url()).searchParams.get("target_key")).toBe("refunds");
+  expect(new URL(page.url()).searchParams.get("target_agent")).toBe("-");
+  const selected = page.getByRole("row").filter({ hasText: "Selected" });
+  await expect(selected.getByRole("button", { name: "Review memory refunds", exact: true })).toBeVisible();
+  await review.click();
+  await expect(page.getByRole("region", { name: "Content under review" })).toContainText(MEMORY.value);
+  expect(writer).toBe("-");
   expect(writes).toBe(0);
 });
