@@ -79,6 +79,14 @@ def test_encode_page_and_handles_round_trip() -> None:
     assert sp.parse_handle("") is None
 
 
+@pytest.mark.parametrize("offset", ["\u00b2", "\u0663"])
+def test_a_handle_whose_offset_is_not_ascii_digits_names_no_page(offset: str) -> None:
+    """Fails when the offset is read with `str.isdigit` alone, which passes digits `int`
+    refuses and digits `make_handle` never writes: the handle would raise out of the read,
+    or name a page, where any other malformed handle names none."""
+    assert sp.parse_handle(f"page/abc@{offset}") is None
+
+
 @pytest.mark.asyncio
 async def test_store_page_writes_a_namespace_scoped_json_blob_with_a_ttl() -> None:
     ch = BlobClient()
