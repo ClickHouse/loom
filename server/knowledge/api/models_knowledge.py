@@ -1879,8 +1879,9 @@ class DocumentAnswer(FetchEvidence):
     synced_from: SyncedFrom | None = None
     # The scalar values of the document's YAML frontmatter, as text, by key: up to
     # knowledge_frontmatter_properties_max keys (32 by default) of 64 characters, values
-    # of up to 256. None for a copy of a source and on an `identified` answer, which
-    # returns no text.
+    # of up to 256. None for a copy of a source, on an `identified` answer, which returns
+    # no text, and when the answer leaves out text of the frontmatter: a hidden passage, or
+    # under `machine_authored: exclude` a document a machine wrote or a turn one wrote.
     properties: Annotated[dict[str, str] | None, CONTENT] = None
     # Where the document's text is changed. Null, as `write_note` and `stale_sections`
     # are, when not found and on a read with `known_as_of` or `revision`: the three
@@ -1901,11 +1902,14 @@ class DocumentAnswer(FetchEvidence):
     # when none does.
     replaced_by: ReplacedByOut | None = None
     # The documents this one replaces, each with who declared it and whether it is still
-    # live, as you may know of them; [] when it replaces none, null when not read.
+    # live, as you may know of them; [] when it replaces none, null when not read. When
+    # the answer leaves out text of the frontmatter, as for `properties`, only the
+    # documents a write's `replaces` field named.
     replaces: list[ReplacesOut] | None = None
     # The decisions this document rests on, in frontmatter order, as you may know of
     # them; [] when it names none, null when its marks or its links were not read
     # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
+    # Null too, as `properties` is, when the answer leaves out text of the frontmatter.
     rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.
@@ -2011,8 +2015,8 @@ class DocumentAnswer(FetchEvidence):
     hold_ids: list[str] | None = None
 
     # The item's current facet values by field, each list sorted: the values its source's
-    # profile read of it. Absent when it has none, and on a read with `known_as_of` or
-    # `revision`.
+    # profile read of it, but none read from text the answer leaves out. Absent when it
+    # has none, and on a read with `known_as_of` or `revision`.
     facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # With `explain: "facets"`: one entry per facet value, naming its rule and where it
     # came from. Absent otherwise.

@@ -85,7 +85,7 @@ from bench.bench_namespaces import (
     register_bench_namespace_sync,
     remember_bench_namespace,
 )
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 from server.core.ch import get_client, set_query_tag
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import usage
@@ -163,7 +163,7 @@ class TierScore(NamedTuple):
 
 
 def fact_rows(facts: Iterable[Fact]) -> list[Row]:
-    tags = (repo_tag(OWN_REMOTE),)
+    tags = (reference_tag(OWN_REMOTE),)
     return [Row(fact["key"], "fact", fact["text"], tags=tags) for fact in facts]
 
 
@@ -175,7 +175,7 @@ def distractor(fact: Fact, kind: str) -> Row:
     if kind == "one_off":
         return row._replace(only_for="session", session=f"one-off-{fact['id']}")
     if kind == "sibling":
-        return row._replace(tags=(repo_tag(OTHER_REMOTE),))
+        return row._replace(tags=(reference_tag(OTHER_REMOTE),))
     return row
 
 

@@ -219,9 +219,11 @@ def _key_input(
 def rows_matcher(
     stored: StoredProfile, rows: Sequence[DocumentRow]
 ) -> Callable[[DeriveInput], KeyRun]:
-    """`key_spans` over the input of one of the stored `rows`, with the passages its
-    stored text hides (`hidden_text.row_ranges`), as `document_keys` reads it: a dry
-    run's key step, which runs beside the contributors."""
+    """`key_spans` over the input of one of `rows`, with the passages its text holds
+    (`hidden_text.row_ranges`) giving no key, as `document_keys` reads a stored row: a
+    dry run's key step, which runs beside the contributors. The dry run passes each row
+    as a read serves it (`source_profile._as_served`): its text without the passages a
+    read leaves out, and the spans of the passages it keeps at their offsets there."""
     # An ingested file's row is absent: its chunks hold its artifact's keys, none of a
     # key output.
     hidden = {r.source_uri: hidden_text.row_ranges(r) for r in rows if not r.format}

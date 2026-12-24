@@ -98,6 +98,8 @@ class NotReapplied(_Out):
     entry: int  # the row's place in its record
     seq: int  # in the store that holds the record; 0 for an outbox row the journal lacked
     kind: str
+    # The request id the change was made under, as its record's column names it: a caller
+    # may send one on every call, so it names no one change (that is the body's write id).
     change_id: str
     committed_at: datetime
     fields: list[str]  # the fields the change widened

@@ -1012,7 +1012,7 @@ The namespace's shared definitions and whether each is governed.
 
 ## `memory.delete`
 
-WHAT: Tombstone a memory by key (14-day recovery in the dashboard).
+WHAT: Tombstone a memory by key (no undo: its value stays refused).
 
 `POST /v1/memory.delete` · MCP `loom_memory_delete` · role `writer` · idempotent · audited · stable
 
@@ -1989,7 +1989,7 @@ List memory keys under this identity, optionally filtered.
 | `preview_chars` | `int` | `2048` | The preview length the caller shows. |
 | `sort_by` | `Literal['recency', 'score']` | `'recency'` | `recency` (newest first) or `score` (the most helpful first, by what readers reported: use, citations and evidence, less harm; then the newest). |
 | `quotas` | `dict[str, int] \| None` | `None` | With `sort_by: score`, the most entries per memory type (`{"principle": 5}`); a type not named, or at 0, is uncapped. |
-| `include_tombstoned` | `bool` | `False` | Also return tombstoned rows (within the 14d grace window) for recovery views. |
+| `include_tombstoned` | `bool` | `False` | Also return tombstoned rows; memory.restore brings one back within 14 days unless its value is refused. |
 | `include_duplicates` | `bool` | `False` | `status='duplicate'` rows are skipped (their canonical is in the same scan) unless asked for. |
 | `include_superseded` | `bool` | `False` | `status='superseded'` rows (a later write replaced them) are skipped unless asked for; a served entry carries its `status`. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial) are skipped unless asked for; `memory.proposals` lists them with their graded counts. |
@@ -2007,7 +2007,8 @@ List memory keys under this identity, optionally filtered.
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `protected`, `instruction_refs`, the scope fields and the code state. |
+| `deleted_only` | `bool` | `False` | Only deleted rows within the 14-day grace window, and rows past an expiry that deletes them (`expired`), newest first whatever `sort_by` says. |
+| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope fields and the code state. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -2258,7 +2259,7 @@ WHAT: Save a standing fact and protect it.
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. |
-| `private` | `bool` | `False` | Save it as the person's private note about `namespace`, the team's: the memory is stored in the person's own namespace, which the answer names, and never in the team's. |
+| `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -2746,7 +2747,7 @@ Reverse an automatic retirement or a withdrawal when no refusal blocks the value
 | `version` | `int \| None` | Version of the restored row, or of the already-live row on a no-op. |
 | `expired` | `bool` | Surfaces "you missed the window" cleanly rather than 404-ing. |
 | `redacted` | `bool` | True when the deleted row's text was redacted: there is nothing to bring back. |
-| `from_status` | `str` | What the row was restored FROM: "tombstoned" (a delete undone) or "superseded" (an automatic retirement reversed). |
+| `from_status` | `str` | What the row was restored FROM: "tombstoned" (a tombstone with no refusal, such as an expiry, a decision retired with its document, a conflict drop, a duplicate resolve or a withdrawal) or "superseded" (an automatic retirement reversed). |
 
 ## `memory.search`
 
@@ -3055,7 +3056,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. |
-| `private` | `bool` | `False` | Save it as the person's private note about `namespace`, the team's: the memory is stored in the person's own namespace, which the answer names, and never in the team's. |
+| `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -3194,6 +3195,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
 | `learning_candidates` | `int` | Rules the assistant stated about itself that wrote to the learnings queue: a new candidate or this session's support of one (a session restating a rule it already backs counts 0). |
 | `adopted` | `int` | Stored undecided memories this capture's user turns decided: each a new version of that memory (an adoption, memory.history shows both), not a new row. |
+| `dropped_private` | `int` | Extracted facts not written because they repeat one of the caller's private notes, which the team does not get. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while memory_extract_agent_learnings is off or with a `source_class`, and `proposed` and `expire_offered_before` outside the caller's own namespace. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
@@ -3428,9 +3430,9 @@ Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear
 | `memory_key` | `str` | `''` | One key to touch; send it or `memory_keys`, not both. |
 | `memory_keys` | `list[str]` | *(computed)* | Many keys of the same identity in one call — one read, one loom.memory insert, one batched embedding re-emit. |
 | `ttl_seconds` | `int \| None` | `None` | New expiry this many seconds from now; send it or `clear_expiry: true`, not both. |
-| `clear_expiry` | `bool` | `False` | "never expire" — expires_at becomes NULL. |
+| `clear_expiry` | `bool` | `False` | "never expire" — expires_at becomes NULL, and the row's `on_expire` and `expire_reason` go with it. |
 | `on_expire` | `Literal['', 'tombstone', 'demote', 'anonymize']` | `''` | Optionally re-declare the post-action alongside the new expiry. |
-| `expire_reason` | `str` | `''` | Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's reason. |
+| `expire_reason` | `str` | `''` | Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's reason, unless `clear_expiry` drops it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

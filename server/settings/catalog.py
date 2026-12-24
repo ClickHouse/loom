@@ -322,7 +322,9 @@ class AuthSettings(BaseModel):
     # (`server.auth.single_user`); under another, it names its org. Under
     # either, a code call that names no org takes code_org, or over MCP, when
     # it names no namespace either, its connection's code scope
-    # (X-Loom-Code-Scope); never the install's org.
+    # (X-Loom-Code-Scope); never the install's org. With neither, a read of
+    # one repository over MCP on a single-user server takes the org that
+    # holds every configured repository.
     # identity_provider=single-user forces auth off regardless.
     auth_required: bool = True
     # Where a call without a token that names no namespace lands on a single-user
@@ -1206,7 +1208,8 @@ class ClickHouseSettings(BaseModel):
     ch_batched_insert_wait_max_ms: Annotated[int, LIVE] = Field(default=50, gt=0, le=1000)
     # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the
     # write-mark timer's flush and the read-receipt sender's inserts, which no request
-    # waits on, except run.retract_credit while a tick is already sending.
+    # waits on, except run.retract_credit, and a run.complete that waits for its labels,
+    # while a tick is already sending.
     ch_batched_insert_background_wait_max_ms: Annotated[int, LIVE] = Field(
         default=200, gt=0, le=5000
     )
@@ -1455,7 +1458,8 @@ class CodeSettings(BaseModel):
     # and no-op on a namespace without a git_head watermark or pending work.
     # --- repositories ---
     # The scalar repository entry's loom org; empty is never a default for a code.*
-    # request, which then must name its own.
+    # request, which then must name its own, but for a read of one repository over MCP
+    # with no token on a single-user server (`auth_required`).
     code_org: str = ""
     # The scalar entry's code namespace, used by a code.* request or `loom code` command
     # that names none; empty = the request must name one.
@@ -1876,6 +1880,7 @@ class CodeSettings(BaseModel):
     code_ingest_lanes: int = Field(default=1, ge=1, le=8)
     # Worker processes of a `loom code backfill` index phase that passes no
     # `--workers`. 0 = sized from the host's CPUs and free memory and the run's files.
+    # A LOOM_STORAGE=chdb run always uses one process.
     code_backfill_workers: int = Field(default=0, ge=0)
     # --- vector table compaction ---
     # A bulk `loom code` pass that wrote at least this many chunk rows ends by
@@ -3899,6 +3904,12 @@ class KnowledgeSettings(BaseModel):
     # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
     # one document's extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
+    # The smallest page a source's listing asks for after a page failed with a server error
+    # or no answer; at this size a failing page is asked again at the same size.
+    knowledge_page_size_floor: Annotated[int, LIVE] = Field(default=1, ge=1, le=100)
+    # Times one failing listing page is asked again, each at half the size before and never
+    # below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once.
+    knowledge_page_retries: Annotated[int, LIVE] = Field(default=6, ge=0, le=10)
     # Seconds the source governance worker waits after a pass that left work it could do
     # at once (what a released legal hold let go beyond one pass's share); a pass with
     # nothing left waits the worker's 900 s interval.
@@ -4055,6 +4066,18 @@ class KnowledgeSettings(BaseModel):
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
+    # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
+    # open suggestion is dropped and counted.
+    knowledge_entity_suggestions_max: Annotated[int, LIVE] = Field(
+        default=10_000, ge=100, le=1_000_000
+    )
+    # Suggestions a name-only entity mention gets at most, 1 to 10, best name score first.
+    knowledge_entity_name_candidates_max: Annotated[int, LIVE] = Field(default=4, ge=1, le=10)
+    # Seconds between entity suggestion passes, 60 to 86,400.
+    knowledge_entity_resolution_interval_seconds: int = Field(default=300, ge=60, le=86_400)
+    # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
+    # left a namespace a full window or stopped at its deadline (1 to 300).
+    knowledge_entity_resolution_behind_interval_seconds: int = Field(default=15, ge=1, le=300)
     # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
     # and named in `applied`.
     knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
@@ -4860,6 +4883,13 @@ class MemorySettings(BaseModel):
     memory_expiry_sweep_interval_seconds: int = 300
     # Expired rows one sweep pass applies.
     memory_expiry_sweep_batch_size: int = 500
+    # Seconds between passes of the automatic clean-up, which expires at most 50 memories a
+    # UTC day in each namespace that turned it on (`clean_up_auto`).
+    memory_clean_up_interval_s: int = Field(default=86400, ge=3600)
+    # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a
+    # pass that left namespaces for the next one: 500 done, or the pass's time over (1 to
+    # 3600).
+    memory_clean_up_behind_interval_s: int = Field(default=300, ge=1, le=3600)
     # `demote` multiplies confidence by this factor, never below
     # `memory_expiry_demote_floor`.
     memory_expiry_demote_factor: float = 0.5
@@ -7813,10 +7843,15 @@ class ProviderSettings(ModelSettings):
         return "" if host in self.gateway_hosts() else host or "(none)"
 
     def gateway_refusal(
-        self, changes: Mapping[str, Any] | None = None, *, local_llm_root: str = ""
+        self,
+        changes: Mapping[str, Any] | None = None,
+        *,
+        local_llm_root: str = "",
+        hosts: bool = True,
     ) -> str:
         """Why these settings, with `changes` (a dashboard configuration) over
-        them, would send a model call off the gateway; "" when none would."""
+        them, would send a model call off the gateway; "" when none would.
+        Without `hosts`, a refusal names the setting and not the host it found."""
         why = self.gateway_required_by()
         if not why:
             return ""
@@ -7842,11 +7877,13 @@ class ProviderSettings(ModelSettings):
                         if field == "local_llm_base_url"
                         else "the saved embedding base URL"
                     )
-                return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not {host}"
+                found = f", not {host}" if hosts else ""
+                return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS{found}"
         host = self.off_gateway(v["inference_token_url"]) if v["inference_token_url"] else ""
         if host:
+            found = f"{host}, " if hosts else ""
             return (
-                f"LOOM_INFERENCE_GATEWAY_HOSTS does not list {host}, the host of "
+                f"LOOM_INFERENCE_GATEWAY_HOSTS does not list {found}the host of "
                 "LOOM_INFERENCE_TOKEN_URL: the token exchange goes to the gateway too"
             )
         for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
@@ -10521,6 +10558,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (15 ms) and the clock read (4 ms). Under the Postgres authority the claim is a row
     # lease, and the save's measured p50 rose by about 25 ms.
     "session.brief_save": 800,
+    # Priced, not measured: about ten reads of one session's rows through the session and run
+    # indexes, its cost and its memories side by side.
+    "session.receipt": 800,
+    # Priced, not measured: the caller's rows of the 30-day run state table and one count of
+    # the page's receipts.
+    "session.list": 300,
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,

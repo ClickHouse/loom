@@ -28,7 +28,7 @@ from server.code.api.models_agent_use import (
 )
 from server.code.app import groups
 from server.code.app.blame import repo_siblings
-from server.code.app.call_identity import own_actor_spellings
+from server.code.app.call_identity import own_principals
 from server.code.app.common import require_code_intel
 from server.code.app.reach import CodeReach, code_reach
 from server.code.app.spans import set_code_span_attributes
@@ -258,7 +258,7 @@ _EMPTY_READ = _Read([], [], [], [], [], [], 0, 0, 0)
 async def _own_spellings(org: str) -> list[str] | None:
     """The caller's actor spellings; None when they could not be read."""
     try:
-        return await own_actor_spellings(org)
+        return (await own_principals(org)).actors
     except Exception as e:  # noqa: BLE001 — fail closed: aggregates only, no own sessions
         degradations.partial("identity", "own_actor_spellings_unread", e)
         return None
@@ -398,7 +398,7 @@ async def handle_code_agent_sessions(input: CodeAgentSessionsInput) -> CodeAgent
     namespaces = scope.namespaces
     admin_ns = sorted(reach.admin.intersection(namespaces))
     # Not caught: a failed alias read already narrows to the subject, so a raise is a fault.
-    own = await own_actor_spellings(org) if namespaces else []
+    own = (await own_principals(org)).actors if namespaces else []
     rows: list[report.SessionActivity] = []
     if admin_ns or own:
         rows = await report_reads(

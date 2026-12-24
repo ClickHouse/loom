@@ -1871,14 +1871,25 @@ def test_a_host_called_with_no_key_is_a_runtime_problem(monkeypatch: pytest.Monk
     assert len(_endpoint_problems(s, model_endpoints_seen=other, endpoint_names="hosts")) == 2
 
 
-def test_a_closed_sql_surface_is_a_warning_that_names_its_cause(
+def test_a_closed_sql_surface_is_a_warning_that_names_its_cause_where_shown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = _settings(monkeypatch)
     for closed in (None, ""):
-        problems = collect_problems(s, HealthState(env={}, sql_surface_closed=closed))
-        assert "sql_surface_unprovisioned" not in _codes(problems)
-    state = HealthState(env={}, sql_surface_closed="the role holds CREATEROLE")
-    problem = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
-    assert problem.severity == "warn" and problem.message.endswith("the role holds CREATEROLE")
-    assert "`loom migrate`" in problem.fix
+        for shown in (False, True):
+            state = HealthState(env={}, sql_surface_closed=closed, sql_surface_cause_shown=shown)
+            assert "sql_surface_unprovisioned" not in _codes(collect_problems(s, state))
+    cause = "the role holds CREATEROLE"
+    hidden = _by_code(
+        collect_problems(s, HealthState(env={}, sql_surface_closed=cause)),
+        "sql_surface_unprovisioned",
+    )
+    assert (hidden.severity, hidden.message) == ("warn", "The SQL surface's views admit no row.")
+    assert hidden.fix.startswith("Run `loom migrate`") and "`loom doctor`" in hidden.fix
+    state = HealthState(env={}, sql_surface_closed=cause, sql_surface_cause_shown=True)
+    shown = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
+    assert (shown.severity, shown.message) == (
+        "warn",
+        f"The SQL surface's views admit no row: {cause}",
+    )
+    assert shown.fix.startswith("Act on the cause above, then run `loom migrate`")

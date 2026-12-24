@@ -712,3 +712,93 @@ def test_a_recording_source_reads_no_thread(w: GovWorld, chat: Chat) -> None:
     w.docs_of(src, 2, days_old=40)
     _pass()
     assert w.count("thread page") == 0 and chat.writes == []
+
+
+def test_a_hold_placed_after_the_pass_read_its_holds_keeps_the_thread_as_it_is(
+    w: GovWorld, chat: Chat
+) -> None:
+    """The thread leg reads the holds by address beside each chunk of threads it is about
+    to rewrite: a thread a hold covers at that read is left as it is, with no purge owed."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 35, 2])
+    # Placed once the pass has read the namespace's holds and the page of threads.
+    w.before["load current"] = lambda: w.held.__setitem__(NS, HeldSet({}, {uri: (7,)}))
+    tally, _ = _pass()
+    assert tally.shortened == 0
+    assert chat.writes == [] and chat.purges == []
+    assert "message 1.0" in chat.heads[uri].text
+    assert "purge_owed" not in w.detail(src)
+    assert w.count("held set") == 2  # the pass's own read, then the one beside the chunk
+
+
+def test_a_hold_placed_while_a_thread_is_written_keeps_its_earlier_versions(
+    w: GovWorld, chat: Chat
+) -> None:
+    """Each purge call of the pass reads the holds by address before it: an address a hold
+    covers at that read keeps every version below its head, its purge stays owed in the
+    governance row, and the visit after the hold is gone runs it."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 2])
+    # Placed after the read beside the chunk, while the thread is written.
+    w.before["upsert"] = lambda: w.held.__setitem__(NS, HeldSet({}, {uri: (7,)}))
+    _, ctx = _pass()
+    assert len(chat.writes) == 1 and chat.purges == []
+    assert w.detail(src)["purge_owed"] == {uri: 2}
+    assert ctx.failures == []
+    # The pass's own read, the one beside the chunk, the one beside the purge.
+    assert w.count("held set") == 3
+    w.held[NS] = HeldSet({}, {})
+    w.now += gov.RECHECK_AFTER
+    _pass()
+    assert chat.purges == [{"uris": [uri], "below_revision": {uri: 2}, "vectors": "now"}]
+    assert "purge_owed" not in w.detail(src) and len(chat.writes) == 1
+
+
+def test_a_hold_placed_after_the_pass_read_its_holds_keeps_an_owed_purge_waiting(
+    w: GovWorld, chat: Chat
+) -> None:
+    """A purge an earlier visit owes reads the holds by address before its call too: an
+    address a hold covers at that read is not purged and stays owed."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [20, 2])  # within retention: only the owed purge is left
+    w.row(src, purge_owed={uri: 1})
+
+    def place() -> None:
+        w.held[NS] = HeldSet({}, {uri: (7,)})
+
+    # Placed before the owed purge's head read, once the pass has read the holds.
+    w.before["held set"] = lambda: w.before.__setitem__("head facts", place)
+    _pass()
+    assert w.held[NS] == HeldSet({}, {uri: (7,)})
+    assert chat.purges == []
+    assert w.detail(src)["purge_owed"] == {uri: 1}
+    assert w.count("held set") == 2  # the pass's own read, then the one beside the purge
+
+
+def test_holds_unread_beside_a_page_rewrite_nothing(w: GovWorld, chat: Chat) -> None:
+    """Holds that cannot be read beside a chunk of threads rewrite none of it and owe no
+    purge: the visit ends as a failed one, noted on the pass."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 2])
+    w.before["load current"] = lambda: w.held.__setitem__(NS, None)
+    _, ctx = _pass()
+    assert chat.writes == [] and chat.purges == []
+    assert "message 1.0" in chat.heads[uri].text
+    assert "purge_owed" not in w.detail(src)
+    assert [(what, kind) for what, kind, _ in ctx.failures] == [
+        ("source governance", "HoldsUnreadable")
+    ]
+
+
+def test_holds_unread_beside_a_purge_keep_it_owed(w: GovWorld, chat: Chat) -> None:
+    """Holds that cannot be read beside a purge call purge none of its addresses: each
+    stays owed in the governance row, and the failure is noted on the pass."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 2])
+    w.before["upsert"] = lambda: w.held.__setitem__(NS, None)
+    _, ctx = _pass()
+    assert len(chat.writes) == 1 and chat.purges == []
+    assert w.detail(src)["purge_owed"] == {uri: 2}
+    assert [(what, kind) for what, kind, _ in ctx.failures] == [
+        ("source governance thread purge", "HoldsUnreadable")
+    ]

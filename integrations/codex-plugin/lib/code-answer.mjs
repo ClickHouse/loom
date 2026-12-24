@@ -78,3 +78,12 @@ export function codeResponsePaths(body, { max = 50 } = {}) {
   for (const group of rows(body.candidate_sites?.groups)) take(group?.sites);
   return [...out].slice(0, max);
 }
+
+/** The paths a task briefing (code.context_pack) gives lines of, each once: its answer is
+ *  one text, which `render` in server/code/app/index/task_pack.py writes. A file it names
+ *  without a line is left out. None for another answer. */
+export function briefingPaths({ source, context }) {
+  if (source !== "task") return [];
+  const places = String(context).matchAll(/^- (?:(.+?):\d+-\d+(?: `.*)?|`.*` \((.+):\d+\))$/gm);
+  return [...new Set([...places].map(([, found, caller]) => found ?? caller))];
+}

@@ -82,9 +82,11 @@
 // the launcher does itself is the ledger's, keeping the run's begin and
 // counting which store a tool call saved to, and memory's: noting the files a
 // tool call read or edited in the recall mode `topic`, reading the test
-// report at SessionEnd for the cost of a run that outlived its command, and
+// report at SessionEnd for the cost of a run that outlived its command,
 // noting the runs of a shell command for the repository's command conventions
-// and what a slow one took for its command cost.
+// and what a slow one took for its command cost, and noting what a prompt and a
+// tool call name, and the memories a Loom tool served, for the run's likely used
+// keys.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -108,6 +110,7 @@ import {
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { hostText } from "../lib/host-text.mjs";
+import { likelyUsedLib } from "../lib/recall-gate.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
@@ -495,6 +498,10 @@ async function hook(script, event, client) {
   if (event === "PostToolUse" && !off && planeEnabled("memory") && promptRecallMode() === "topic") {
     (await import("../lib/session-paths.mjs")).notePaths(payload);
   }
+  // What the prompt or the call mentions and which memories the call served, for the keys
+  // the run's close reports as likely used (lib/likely-used.mjs).
+  if (!off && prompt) (await likelyUsedLib())?.noteSpoken(payload.session_id, sent.prompt);
+  if (!off && event.startsWith("PostToolUse")) (await likelyUsedLib())?.noteAgentCall(payload);
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request. An off session's copy runs only for the
   // run's mark and its turn and wait (OFF_RECORDERS). Whether a tool call is

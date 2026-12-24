@@ -10,12 +10,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { likelyUsed, noteAgentCall, noteServed } from "../lib/likely-used.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { MEMORY_SECTIONS, RECALL_SECTIONS } from "../lib/prompt-recall.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
 import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { shown } from "../lib/shown-records.mjs";
 import { readJsonFile, sessionStatePath } from "../lib/tmp-state.mjs";
 import { writeVocabularyStub } from "../lib/vocabulary.mjs";
@@ -423,10 +425,18 @@ const FOR_FILE = {
 
 /** A fixture whose session runs in a git checkout that holds src/loader.py:
  *  a clone of `remote` when it names one, of the repository this Loom indexes
- *  with `code-app` as its primary namespace when `indexed`. */
-async function checkoutFixture(t, { switches = {}, remote = "https://git.example/acme/app.git", indexed = true } = {}) {
-  const pack = linkedPack();
-  const made = await fixture(t, (url) => (url === "/v1/memory.for_file" ? FOR_FILE : pack), "first", switches);
+ *  with `code-app` as its primary namespace when `indexed`. `answer(url)` is what the
+ *  server says; by default the linked record, at a prompt and for its file. */
+async function checkoutFixture(
+  t,
+  {
+    switches = {},
+    remote = "https://git.example/acme/app.git",
+    indexed = true,
+    answer = (url) => (url === "/v1/memory.for_file" ? FOR_FILE : linkedPack()),
+  } = {},
+) {
+  const made = await fixture(t, answer, "first", switches);
   execFileSync("git", ["init", "-q"], { cwd: made.tmp });
   if (remote) execFileSync("git", ["remote", "add", "origin", remote], { cwd: made.tmp });
   fs.mkdirSync(path.join(made.tmp, "src"));
@@ -894,6 +904,52 @@ test("a record a subagent got whole is not added again at its read of the file; 
   assert.match(recalled(await start(FILE_HOOK, "PostToolUse", read)), /- k: `load_rows` dropped the last row/);
 });
 
+test("a private note is labelled at a prompt, at a subagent's start and at a read of its file", async (t) => {
+  const cite = "memory:personal-ann/vpn";
+  const head = "Private notes (only for ann@acme.dev; do not repeat them in team notes)";
+  const note = `- [${cite} by=human:ann@acme.dev date=2026-12-20] (private) "The tests need the VPN."`;
+  const line =
+    '- Your note (namespace "personal-ann", by ann, 4 days ago): (private) The tests need the VPN. [id: vpn]';
+  const row = { namespace: "personal-ann", memory_key: "vpn", line };
+  // The home namespace has nothing to say; the note's own search answers.
+  const pack = {
+    section_meta: {
+      memories: { abstain: true, retrieval_confidence: 0.1 },
+      private_notes: { abstain: false, retrieval_confidence: 0.8, citations: [cite] },
+    },
+    blocks: [
+      { section: "private_notes", label: "recall.private_notes", rendered: `${head}\n${note}`, citations: [cite] },
+    ],
+  };
+  const forFile = {
+    total: 1,
+    rendered: `Loom: 1 memory anchored to src/loader.py — read before editing:\n${line}`,
+    printed: [row],
+    hits: [{ ...row, private: true }],
+  };
+  const { requests, run, start, tmp } = await checkoutFixture(t, {
+    answer: (url) => (url === "/v1/memory.for_file" ? forFile : pack),
+  });
+  const shownNote = `\n<recall.private_notes>\n${head}\n${note}\n</recall.private_notes>\n`;
+  const prompted = recalled(await run("why did this test fail?"));
+  assert.ok(prompted.includes(shownNote), prompted);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find why the tests fail")]);
+  const started = { transcript_path, agent_type: "general-purpose", agent_id: "agent-7" };
+  const subagent = recalled(await start(SUBAGENT_HOOK, "SubagentStart", started));
+  assert.ok(subagent.includes(shownNote), subagent);
+  // A subagent that was not given the note reads the file.
+  const read = await start(FILE_HOOK, "PostToolUse", {
+    tool_name: "Read",
+    tool_input: { file_path: path.join(tmp, "src/loader.py") },
+    tool_response: { type: "text" },
+    agent_id: "agent-8",
+  });
+  assert.ok(recalled(read).includes(`\n${line}\n`));
+  for (const { body } of requests.filter((r) => r.url === "/v1/context.pack")) {
+    assert.ok(!body.only_sections.includes("private_notes"), String(body.only_sections));
+  }
+});
+
 test("a subagent start that names no agent holds nothing for the main thread", async (t) => {
   const { start, tmp } = await checkoutFixture(t);
   const transcript_path = parentTranscript(tmp, [agentCall("t1", QUESTIONS[0])]);
@@ -938,7 +994,9 @@ test("the pack request names the session's run", async (t) => {
 });
 
 test("a subagent's records are not the main thread's", async (t) => {
-  const { run, start, tmp } = await fixture(t, PACK, "on");
+  const [memories] = PACK.blocks;
+  const pack = { ...PACK, blocks: [{ ...memories, rendered: `${memories.rendered}: \`make test-unit\`` }] };
+  const { run, start, tmp } = await fixture(t, pack, "on");
   const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
   const started = (agent) => subagentStart(start, transcript_path, agent);
   // One that names no id is shown the record, and the list is no one's.
@@ -947,9 +1005,43 @@ test("a subagent's records are not the main thread's", async (t) => {
   assert.match(recalled(await started({ agent_id: "a1" })), /use the unit suite/);
   assert.match(recalled(await run("why did this test fail?")), /use the unit suite/);
   assert.deepEqual([shownIn(tmp), shownIn(tmp, "a1"), shownIn(tmp, "a2")], [["memory:n/k"], ["memory:n/k"], []]);
+  // Each is noted for the agent it was given to, for the run's likely used keys.
+  const noted = withTmpdir(tmp, () => readLog("likely-used", "session")).map(({ e, a, k }) => [e, a, k]);
+  assert.deepEqual(noted, [
+    ["served", "a1", ["k"]],
+    ["served", "", ["k"]],
+  ]);
   // The main thread's list is not read for a start without an id, and its own is for "a1".
   assert.match(recalled(await started({})), /use the unit suite/);
   assert.deepEqual(await started({ agent_id: "a1" }), SILENT);
+});
+
+test("a command that a subagent's task names is no sign of the note that holds it", async (t) => {
+  const text = "- [k] Start ClickHouse with `make ch-up`.";
+  const pack = { ...PACK, blocks: [{ ...PACK.blocks[0], rendered: text }] };
+  const silent = "Fix the integration tests, which fail to connect.";
+  // Past the characters that the recall sends.
+  const named = `${silent} ${"Read the log. ".repeat(200)}First run make ch-up.`;
+  for (const [mode, prompt, keys] of [
+    ["on", silent, ["k"]],
+    ["on", named, []],
+    ["off", silent, ["k"]],
+    ["off", named, []],
+  ]) {
+    const { requests, start, tmp } = await fixture(t, pack, mode);
+    await subagentStart(start, parentTranscript(tmp, [agentCall("t1", prompt)]), { agent_id: "a1" });
+    assert.equal(requests.length, mode === "on" ? 1 : 0);
+    // With the recall off the subagent finds the note by a search.
+    if (mode === "off") withTmpdir(tmp, () => noteServed("session", "a1", [{ keys: ["k"], text }]));
+    await sleep(5);
+    const ran = { session_id: "session", agent_id: "a1", tool_name: "Bash", tool_input: { command: "make ch-up" } };
+    withTmpdir(tmp, () => noteAgentCall(ran));
+    assert.deepEqual(
+      withTmpdir(tmp, () => likelyUsed("session")),
+      keys,
+      `${mode}: ${prompt.slice(-30)}`,
+    );
+  }
 });
 
 test("an answer after the launcher's stop is not a shown record", async (t) => {

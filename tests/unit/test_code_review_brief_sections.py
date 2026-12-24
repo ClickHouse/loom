@@ -4727,6 +4727,23 @@ def test_review_brief_builder_imports_no_handler_or_operation() -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_an_open_brief_holds_every_field_of_a_working_trees_answer() -> None:
+    """The builder imports no wire model, so the keys it copies from its impact read are
+    tied here to the answer's fields and to what `working_disclosure` writes."""
+    from server.code.api.models_common import _WorkingTreeOut
+    from server.code.app.index import pr_overlay as po
+
+    fields = po.working_disclosure({PATHS[0]: po.BUSY}, (), known=True)
+    assert tuple(fields) == po.WORKING_FIELDS == tuple(_WorkingTreeOut.model_fields)
+    inp = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
+    calls = _ImpactCalls(overlay=True, overlay_head_sha="a" * 40, **fields)
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    assert {k: payload[k] for k in fields} == fields
+
+
 class _FailingRepo(_Repo):
     """`_Repo` whose `failing` read raises; the merge ledger has no row."""
 

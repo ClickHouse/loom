@@ -75,8 +75,10 @@ from server.memory.app import (
     link_suggestions,
     stewardship,
 )
+from server.memory.app.clean_up import misleading_memories
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
+from server.memory.app.names_replaced_worklist import list_names_replaced
 from server.memory.app.provenance import acting_actor
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
 from server.memory.app.user_corrections_worklist import contradicted_by_users
@@ -96,6 +98,8 @@ from server.memory.domain.worklist import (
     KINDS,
     LEARNING,
     LINK_SUGGESTION,
+    MISLEADING_MEMORY,
+    NAMES_REPLACED,
     RUNS_EXAMINED,
     STALE_SECTION,
     STALE_TERM,
@@ -372,6 +376,7 @@ LISTERS: dict[str, Lister] = {
     DOCUMENT_DRAFT: document_drafts_waiting,
     LEARNING: _learnings,
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
+    MISLEADING_MEMORY: misleading_memories,
     "question": open_questions_for,
     "report": open_reports,
     "review": _reviews,
@@ -381,6 +386,7 @@ LISTERS: dict[str, Lister] = {
     STALE_SECTION: stale_sections,
     STALE_TERM: stale_terms,
     UPSTREAM_CHANGED: list_upstream_changed,
+    NAMES_REPLACED: list_names_replaced,
 }
 
 # The kinds whose lister answers every caller of a namespace the same: one read of such
@@ -388,8 +394,9 @@ LISTERS: dict[str, Lister] = {
 # the calls of one caller only, so a lister that reads its caller is left out:
 # `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
 # shows an admin more seeders than a caller below, `LINK_SUGGESTION` shows a held row's
-# suggestions only to who sees the held row, and `CHANGE_REQUEST` counts the memories the
-# caller may read.
+# suggestions only to who sees the held row, `CHANGE_REQUEST` counts the memories the
+# caller may read, `MISLEADING_MEMORY` lists the rows in the caller's read scope, and
+# `NAMES_REPLACED` reads its rows in the caller's label scope.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         CHANNEL_PENDING_NOTICE,

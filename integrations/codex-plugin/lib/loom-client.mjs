@@ -1572,9 +1572,10 @@ const SECRET_VALUE_RES = [
 // the prefix of the literal (`b"…"`, `u8"…"`, `r#"…"#`, `@"…"`). An `f` is not one: such a
 // literal mostly holds an expression. Of a literal in three quotes the first line with text
 // counts, and none does below a line that ends in a colon: that is a docstring (`class Token:`).
+// The literal is only looked at, so an assignment in the text it holds is found as well.
 const SECRET_LITERAL_RE = new RegExp(
   String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*(?:u8|[bru]{1,2}|[L@])?#?)` +
-    String.raw`((?<!:[^\S\n]*\n\s*r?)(?:"""\s*[^"\n]*|'''\s*[^'\n]*)|"[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`)`,
+    String.raw`(?=((?<!:[^\S\n]*\n\s*r?)(?:"""\s*[^"\n]*|'''\s*[^'\n]*)|"[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`))`,
   "gi",
 );
 // A bare value that is no call, member or index: `token=ab12cd34`, not `token = read(2)`.
@@ -1583,6 +1584,29 @@ const PLACEHOLDER_RE = /\$\{|\{\{|<|%s|%\(|example|changeme|placeholder|your-/i;
 const isRealSecret = (value) =>
   value.length >= 8 && /[a-z]/i.test(value) && /\d/.test(value) && !PLACEHOLDER_RE.test(value);
 
+// The files that take a bare word as it is: a shell script, and a Go template, whose text is
+// mostly the YAML or the settings it renders.
+const BARE_WORDS_RE = /\.(?:sh|sh\.in|bash|bats|command|dash|ksh|mksh|tmux|tool|zsh|tpl|tmpl|gotmpl)$/i;
+/** A notebook with its code as the kernel reads it: in the file each line is a JSON string,
+ *  so a quote in it is escaped. */
+const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, char) => char ?? "\n");
+
+// A Lua long string where SECRET_LITERAL_RE looks for a literal: whole when it holds no
+// bracket, else its opener alone, so a long string inside it is found as well. A `[[`
+// elsewhere, in a quoted string or a comment, opens none, and a `]]` can close two indexes:
+// a quote in `token[ids[1]] = "…"` would part the name from its literal.
+const LUA_LITERAL_RE = /([=:>]\s*)\[(=*)\[(?:([^[\]]*)\]\2\])?/g;
+const luaText = (text) =>
+  text.replace(LUA_LITERAL_RE, (_, before, level, body) => `${before}"""${body === undefined ? "" : `${body}"`}`);
+
+/** `text` of the file at `path` with its literals in the quotes SECRET_LITERAL_RE reads, where
+ *  the format writes others: a notebook, Lua's `[[…]]`, a jsonnet text block. */
+function plainQuotes(text, path) {
+  if (/\.ipynb$/i.test(path)) return notebookText(text);
+  if (/\.lua$/i.test(path)) return luaText(text);
+  return /\.(?:jsonnet|libsonnet)$/i.test(path) ? text.replace(/([=:>]\s*)\|\|\|-?/g, '$1"""') : text;
+}
+
 /** Whether source `text`, the file at `path`, holds a secret: the shapes redactSecrets
  *  takes out, less what only looks like one in source. That removes a value it is unsure
  *  of (`token = read()`, `password: str`) and costs a word; here the whole file would be
@@ -1590,13 +1614,13 @@ const isRealSecret = (value) =>
  *  and a digit among them, that is no placeholder. Best effort, as redactSecrets is.
  *  sdk/testdata/secret_vectors.json holds the cases. */
 export function holdsSecret(text, { path = "", token = foundToken().token } = {}) {
-  const s = String(text ?? "");
+  const s = plainQuotes(String(text ?? ""), path);
   if (token && token.length >= 8 && s.includes(token)) return true;
   if (WHOLE_SECRET_RES.some((re) => s.search(re) >= 0) || redactJwts(s) !== s) return true;
   const values = (re) => [...s.matchAll(re)].map((m) => (m[2] ?? m[0].slice(m[1].length)).trim());
   if (SECRET_VALUE_RES.flatMap(values).some(isRealSecret)) return true;
-  // A shell expands what starts with these, and takes any other bare word as it is.
-  const expanded = /\.(?:ba)?sh$/i.test(path) ? /^"?[$(`]/ : null;
+  // A shell expands what starts with these.
+  const expanded = BARE_WORDS_RE.test(path) ? /^"?[$(`]/ : null;
   const literals = values(SECRET_LITERAL_RE)
     .filter((v) => !expanded?.test(v))
     .map((v) => v.replace(/^["'`]+|["'`]$/g, "").trim());

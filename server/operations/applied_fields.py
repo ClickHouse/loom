@@ -90,13 +90,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     # A server that does not restrict names `classification` and stores nothing of it, and
-    # one that does not keep the memory protection names it.
+    # one that does not keep the memory protection or the automatic clean-up names it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",
+        "clean_up_auto": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -370,10 +371,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
-    # A server a release behind stores a one-off as a rule that applies everywhere and an
-    # open idea as decided, and names both fields in `ignored_args`.
-    "memory.pin": {"only_for": "", "stage": ""},
-    "memory.set": {"only_for": "", "stage": ""},
+    # A server a release behind stores a one-off as a rule that applies everywhere, an
+    # open idea as decided and a private note in the team's namespace, and names the fields
+    # in `ignored_args`. Python raises `PrivateNotKept` for the note.
+    "memory.pin": {"only_for": "", "private": "", "stage": ""},
+    "memory.set": {"only_for": "", "private": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

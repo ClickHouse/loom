@@ -6,7 +6,8 @@
 // to do, when it ended and what the agent said last; they never say which
 // memories the agent relied on (memories_used stays the agent's own report
 // through run.complete): a guess there would poison the signal the ledger
-// exists to clean.
+// exists to clean. What they judge from the agent's commands goes under its own
+// name, memories_likely_used, which ranks nothing (lib/likely-used.mjs).
 
 import os from "node:os";
 import path from "node:path";
@@ -247,7 +248,7 @@ export function retainFor(env = process.env) {
  *  keys and no `extras`; any other carries which store it saved to,
  *  `storeWrites` (lib/store-writes.mjs's storeWritesAtEnd, which the caller
  *  loads so that this module's other importers do not), and the fields of
- *  `extras` (the session's checks and commits), of which `recall`
+ *  `extras` (the session's checks, commits and likely used keys), of which `recall`
  *  (lib/recall-gate.mjs's recallRecord) goes in the metadata. */
 export function completeBody(
   scope,
@@ -316,24 +317,22 @@ export function appendRecalledStash(sessionId, keys, tmp = os.tmpdir()) {
   return merged.length;
 }
 
-/** The memory keys a Loom tool result served, whatever the envelope: a
- *  loom_search structured payload (`memory.results[].memory_key`), a
- *  memory.get result (`memory_key` when found), or a bare results list. */
-export function servedMemoryKeys(body) {
-  const out = [];
-  const take = (rows) => {
-    if (!Array.isArray(rows)) return;
-    for (const r of rows) {
-      const k = r && typeof r === "object" ? r.memory_key : null;
-      if (typeof k === "string" && k && !k.startsWith("chunk:")) out.push(k);
-    }
-  };
-  if (!body || typeof body !== "object") return out;
+/** The memories a Loom tool result served, whatever the envelope: the rows of a
+ *  loom_search structured payload or of a bare results list, the person's private
+ *  notes beside them (`private: true`), or a memory.get result when found. */
+export function servedMemoryRows(body) {
+  if (!body || typeof body !== "object") return [];
   const b = body.structuredContent && typeof body.structuredContent === "object" ? body.structuredContent : body;
-  take(b.memory && b.memory.results);
-  take(b.results);
-  if (b.found && typeof b.memory_key === "string" && b.memory_key) out.push(b.memory_key);
-  return [...new Set(out)];
+  const lists = [b.memory?.results, b.memory?.private_results, b.results, b.private_results];
+  return [...lists.filter(Array.isArray).flat(), ...(b.found ? [b] : [])].filter(
+    (row) => typeof row?.memory_key === "string" && row.memory_key && !row.memory_key.startsWith("chunk:"),
+  );
+}
+
+/** The keys of those memories that the run may name: no private note's. */
+export function servedMemoryKeys(body) {
+  const rows = servedMemoryRows(body).filter((row) => !row.private);
+  return [...new Set(rows.map((row) => row.memory_key))];
 }
 
 /** The last assistant text block in transcript JSONL objects; "" when none.

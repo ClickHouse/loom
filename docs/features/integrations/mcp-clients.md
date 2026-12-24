@@ -281,10 +281,11 @@ To bind Codex to one repository, give the project its
 A plain MCP connection does not say which repository its client works in. Until you bind
 it:
 
-- **Code reads** that name no `namespace` run on the server's default repository, else on
-  the only repository the token reads, and each answer starts by saying so. A token that
-  reads several repositories, on a server with no default, is refused
-  ([the order](../../reference/mcp.md#sessions-and-identity)).
+- **Code reads** that name no `namespace` run on the server's default repository, when
+  the token reads it, else on the only repository the token reads, and each answer starts
+  by saying so. A token that reads several repositories and no default is refused
+  ([the order](../../reference/mcp.md#sessions-and-identity)). A single-user server
+  answers a call without a token from its default or its only repository.
 - **`loom_search`** leaves out the repository's documents and decisions.
 - **`memory.set`** adds no `repo:` tag, the one that ties a memory to the repository.
 
@@ -390,6 +391,27 @@ http_headers = { "X-Loom-Code-Scope" = "acme/code-myrepo" }
 
 Codex merges this table into the one in your own `config.toml`, so the
 [`output_token_limit` tables](#codex-without-the-plugin) there still apply.
+
+**OpenCode** 2.x, in `opencode.json` at the project root. The entry follows
+[OpenCode's documentation](https://opencode.ai/docs/mcp-servers/) and has not been loaded
+in the client:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "loom": {
+        "type": "remote",
+        "url": "https://loom.example.com/mcp?toolset=coding",
+        "headers": {
+          "Authorization": "Bearer {env:LOOM_API_KEY}",
+          "X-Loom-Code-Scope": "acme/code-myrepo"
+        }
+      }
+    }
+  }
+}
+```
 
 **Any other client**: add the header to its project file if it has one that takes headers
 ([the table below](#other-editors-and-agents) names the files). Otherwise tell the agent,

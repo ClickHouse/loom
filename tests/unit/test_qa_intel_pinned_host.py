@@ -12,6 +12,7 @@ import pytest
 
 import server.tracker.domain.sources as qs
 import server.tracker.store.source.qa_intel as qi
+from server.core import remote_ch
 from server.settings import settings
 from tests.unit._hosts import resolves
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
@@ -62,9 +63,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["built"].append(kw)
         return _Client()
 
-    import clickhouse_connect
-
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _client)
+    monkeypatch.setattr(remote_ch, "driver_client", _client)
     yield state
     qi.reset_for_tests()
 
@@ -145,13 +144,11 @@ async def test_concurrent_first_reads_share_one_client(wired, monkeypatch) -> No
     (every extra one was dropped unclosed)."""
     import asyncio
 
-    import clickhouse_connect
-
     async def _slow_client(**kw: Any) -> Any:
         wired["built"].append(kw)
         await asyncio.sleep(0.01)
         return _Client()
 
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _slow_client)
+    monkeypatch.setattr(remote_ch, "driver_client", _slow_client)
     await asyncio.gather(*(qi.query_rows("SELECT 1") for _ in range(8)))
     assert len(wired["built"]) == 1

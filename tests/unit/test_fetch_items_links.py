@@ -100,7 +100,7 @@ async def test_every_next_is_accepted_and_reads_on_until_every_item_is_read(
 
     while arguments is not None:
         inp = KnowledgeGetInput(org=ORG, **arguments)
-        document_reads._check_items(inp)  # what the server refuses before any read
+        document_reads.check_items(inp)  # what the server refuses before any read
         out = (await fetch_items.handle_items(inp, reader(read), None)).model_dump(mode="json")
         graphs.append("graph" in out)
         cut = out.get("cut")

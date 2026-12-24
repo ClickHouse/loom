@@ -214,7 +214,8 @@ The sections of `context.pack` are `skills`, `other_namespaces`, `working_memory
 `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`, `memories`,
 `procedures`, `knowledge`, `conversations` and `runs`, each listed under its own name when
 the request asked for it. The `vocabulary` section has no leg: it reads the namespace's
-own terms, not a search. A request narrowed to one user or session does not run
+own terms, not a search. Neither has `private_notes`: a leg would tell every caller of a
+section only one person is served. A request narrowed to one user or session does not run
 `skills`, `other_namespaces`, `namespace_health` or `mentor`, which are not listed, nor
 `conversations` or `runs`, which are listed `skipped` with `identity`. A section without
 the words it searches by is listed `skipped` with `no_query`: `memories` outside a startup
@@ -344,16 +345,13 @@ serve mirrored copies; the memory leg, the memories of one user (`user_id` other
 `-`), when a namespace it reads holds one the search would serve. A `code.search` over
 several namespaces or a repository group counts the lexical candidates of the namespaces
 the audience cut, at most 200 each, and its `code` leg is `partial` with `audience`
-whatever comes of the count; it names `code_index: audience_uncounted` in `degraded` when
-the count fails or does not finish inside the fan-out's deadline. The count reads the
-first 32 lexemes of the question alone, with its template headings stripped when it has
-more than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes. While the lexical leg's trim is
-off (that setting at 0, or a question that has at most that many lexemes with the
-identifiers `expand` adds), the leg searches the first 32 lexemes of the question and
-those identifiers, and the count is a lower bound, since the vector leg's candidates are
-not counted. With the trim on, the leg searches the rarest lexemes instead, so the count
-can be higher or lower than what the leg would have read there
-([audiences and code](../architecture/sharing.md#audiences-and-code)).
+whatever comes of the count; it names `code_index: audience_uncounted` in `degraded`
+when the search runs no lexical leg (`legs="vector"`), when a statement of the count
+finds the ClickHouse slots for best-effort work busy, or when the count fails or does
+not finish inside the fan-out's deadline. Except for a symbol-shaped question or a
+refused `pattern`, the count is a lower bound on what the search would have read there
+whenever the vector leg would fill its pool of 200, and otherwise for a search without
+`expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
 
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |

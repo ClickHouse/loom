@@ -21,6 +21,7 @@ so neither a caller's input nor the client library's own setting checks decide i
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import re
@@ -449,6 +450,22 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
         }
         for r in results
     ]
+
+
+# ---- the TLS item (2)
+
+
+def plain_off_loopback(secure: bool, address: str) -> bool:
+    """Whether a connection to `address` would go in plain text to an address that is not
+    loopback: the rule of item 2, at the checklist and at every later connection. An IPv4
+    address carried in an IPv6 one (`::ffff:a.b.c.d`) is judged as the IPv4 address the
+    connection goes to: Python releases differ on the carrier's own `is_loopback`."""
+    if secure:
+        return False
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_loopback
 
 
 # ---- the golden item
