@@ -4,10 +4,9 @@ from __future__ import annotations
 
 
 def keys_holding(table: str, key_columns: str, filters: str) -> str:
-    """The keys of `table` that hold a version matching `filters`, read without FINAL.
-
-    In the PREWHERE of a FINAL read it narrows the merge to those keys, so `key_columns`
-    must be sort-key columns: a key's versions then pass or fail it together."""
+    """The term that keeps the rows whose key (`key_columns`) holds a version of `table`
+    matching `filters`, the keys found without FINAL. Over sort-key columns every version
+    of a key passes or fails it together, so it may sit in a FINAL read's PREWHERE."""
     return f"({key_columns}) IN (SELECT {key_columns} FROM {table} WHERE {filters})"
 
 

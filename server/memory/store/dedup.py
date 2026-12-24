@@ -437,14 +437,13 @@ async def canonical_rows_by_ids(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[CanonicalRow]:
-    """The live ACTIVE rows behind a set of `duplicate_of` ids, one per id:
-    the canonical that answers for a hidden duplicate.
-    Returns nothing for an id whose row is gone or no longer active, so the
-    caller drops the duplicate without a substitute. Malformed ids are
-    skipped rather than bound, and the rest are bound one form field of ids per statement.
-    A canonical outside `scope` or the request's label scope is not returned: to this read
-    it is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by
-    id scopes its row.
+    """The live ACTIVE rows behind a set of `duplicate_of` ids, one per id: the canonical
+    that answers for a hidden duplicate. Returns nothing for an id whose row is gone or no
+    longer active, so the caller drops the duplicate without a substitute. Malformed ids are
+    skipped rather than bound, and the rest are bound one form field of ids per statement. A
+    canonical outside `scope` or the request's label scope is not returned: to this read it
+    is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by id
+    scopes its row.
 
     memory_id is outside the sort key, so `FINAL` by it alone merges every granule its
     bloom filter keeps, all columns read. The PREWHERE narrows the merge to the keys that

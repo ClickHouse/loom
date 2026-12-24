@@ -106,7 +106,7 @@ async def test_an_id_held_under_two_keys_is_served_from_the_key_whose_head_is_li
 
 async def test_an_id_whose_key_another_id_now_heads_is_not_served() -> None:
     """Two first writes of one key race and each mints an id: the newer one heads the key,
-    and the older one reads as gone, as under `FINAL` before the parts merge."""
+    so the older one reads as gone though its row stays until the parts merge."""
     versions = (_version("a", _ID, 1, "lost"), _version("a", _OTHER, 2, "won"))
     assert await _served(*versions) == []
 
