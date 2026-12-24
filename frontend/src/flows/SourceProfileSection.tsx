@@ -12,6 +12,7 @@ import type { ExtractorDefault, KnowledgeSourceDetail } from "../lib/knowledgeSo
 import {
   canonicalJson,
   changedKeys,
+  type PreviewBlock,
   type PreviewItem,
   type PreviewLink,
   type PreviewMatch,
@@ -156,13 +157,60 @@ function Facets({ item }: { item: PreviewItem }) {
   );
 }
 
+/** What the change's strip rules would remove from an item's stored text: each passage's
+ *  rule, characters and first characters; nothing when no strip rule ran. */
+function Stripped({ item }: { item: PreviewItem }) {
+  const strips = item.stripped ?? [];
+  if (strips.length === 0) return null;
+  return (
+    <div>
+      <span className="text-text-muted">Stripped: </span>
+      <ul aria-label={`Stripped from ${item.source_uri}`}>
+        {strips.map((st) => (
+          <li key={`${st.start}:${st.rule}`} className="break-all font-mono whitespace-pre-wrap">
+            {`${st.rule} [${st.start}, ${st.end}) ${fmtInt(st.chars)} chars: ${st.excerpt}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** How one previewed block reads: why it is ignored, or whether its author counts. */
+const blockState = (b: PreviewBlock) =>
+  b.state === "valid" ? (b.trusted ? "counts" : "untrusted") : (b.reason ?? b.state);
+
+/** The machine blocks the change's block rules read in an item, each with its author and
+ *  whether it counts; nothing when no block rule ran. */
+function Blocks({ item }: { item: PreviewItem }) {
+  const blocks = item.blocks ?? [];
+  if (blocks.length === 0) return null;
+  return (
+    <div>
+      <span className="text-text-muted">Blocks: </span>
+      <ul aria-label={`Blocks in ${item.source_uri}`}>
+        {blocks.map((b, i) => (
+          <li key={`${i}:${b.block}`} className="break-all font-mono">
+            {`${b.block} by ${b.author || "unknown author"}: ${blockState(b).replaceAll("_", " ")}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** "2 items need a fetch": the sampled items a changed strip rule left lacking text. */
+export const refetchLine = (n: number) =>
+  `${fmtInt(n)} ${n === 1 ? "item needs" : "items need"} a fetch: a changed strip rule removed text it now keeps`;
+
 /** An item's drops past its facet rules', which `Facets` lists. */
 const linkDrops = (dropped: Readonly<Record<string, number>> | undefined) =>
   Object.fromEntries(Object.entries(dropped ?? {}).filter(([k]) => !k.startsWith(FACET_DROP)));
 
-/** A dry run's answer: how many items it read, how many the apply would re-derive, the
- *  rule changes, the totals and each listed item's extractor matches, keys, links, added
- *  (+), rewritten (~) and removed (-), and facet values. */
+/** A dry run's answer: how many items it read, how many the apply would re-derive, how
+ *  many need a fetch, the rule changes, the totals and each listed item's extractor
+ *  matches, keys, links, added (+), rewritten (~) and removed (-), facet values, stripped
+ *  passages and machine blocks. */
 function Preview({ preview }: { preview: ProfilePreview }) {
   const rules = Object.entries(preview.rules ?? {}).flatMap(([key, changes]) =>
     (["added", "removed", "changed"] as const)
@@ -174,6 +222,7 @@ function Preview({ preview }: { preview: ProfilePreview }) {
     <div className="space-y-1 text-xs">
       <p className="text-sm font-semibold">{previewedLine(preview.sampled)}</p>
       {!!preview.backfill?.items && <p>{backfillLine(preview.backfill.items)}</p>}
+      {!!preview.totals?.refetch && <p>{refetchLine(preview.totals.refetch)}</p>}
       {rules.length > 0 && (
         <ul aria-label="Rule changes">
           {rules.map((line) => (
@@ -219,11 +268,16 @@ function Preview({ preview }: { preview: ProfilePreview }) {
                   ),
               )}
               <Facets item={item} />
+              <Stripped item={item} />
+              <Blocks item={item} />
+              {item.refetch && <div className="text-text-muted">Only a fetch makes this item whole.</div>}
             </li>
           ))}
         </ul>
       )}
-      {preview.truncated && <p className="text-text-muted">More items, links, facets or keys than listed.</p>}
+      {preview.truncated && (
+        <p className="text-text-muted">More items, links, facets, keys, strips or blocks than listed.</p>
+      )}
     </div>
   );
 }
