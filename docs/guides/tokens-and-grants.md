@@ -882,9 +882,9 @@ ends its reach there and one you gain extends it. It also searches your [connect
 accounts](../architecture/document-sources.md#connected-accounts) live as you, and reads
 the live sources that read upstream as a person ([whom a leg runs
 as](../architecture/live-broker.md#whom-a-leg-runs-as)). Your sign-in session alone
-reads your own MCP worker sources live, their copies, and the owner's details of your
-sources in `knowledge.source.list` and `knowledge.source.inspect`. Narrow it as any
-token: name namespaces and a role for each, set an expiry, and turn off **Search my
+reads your own MCP worker sources live and their copies, and sees the owner-only details
+of your sources in `knowledge.source.list` and `knowledge.source.inspect`. Narrow it as
+any token: name namespaces and a role for each, set an expiry, and turn off **Search my
 connected accounts live** (`--no-live-accounts`, `live_accounts: false`). A token minted
 with live accounts off, or by a server that does not sign the claim, reads no connected
 account live. When it was asked on, the default, a server a release behind answers no

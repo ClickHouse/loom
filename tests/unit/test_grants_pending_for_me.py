@@ -292,6 +292,50 @@ async def test_a_flat_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("creator_ranks", [{}, {"other": 2}, {"other": 3}], ids=str)
+async def test_a_delegated_flat_admin_is_shown_no_request_on_a_namespace_with_no_admin(
+    monkeypatch: pytest.MonkeyPatch, creator_ranks: dict[str, int]
+) -> None:
+    """A delegated `*` token keeps its flat `admin` claim whatever its creator holds now,
+    and the real gate admits it at admin only where its creator holds admin on that
+    namespace (`authz._check_delegated`), which nobody holds on a namespace with no admin.
+    So the request there is not listed to it, whether its creator holds no grant, a
+    writer grant or an admin grant elsewhere in the org."""
+    from unittest.mock import AsyncMock
+
+    import server.identity.app.namespace_classification as nc
+    from server.auth import delegation
+    from server.core import grant_cache
+
+    _wire(
+        monkeypatch,
+        _token(
+            subject="sa:bot",
+            roles=(Role.ADMIN,),
+            is_service_account=True,
+            creator="human:carol",
+            issued_at=1,
+        ),
+        [_request("orphan", "bob", datetime(2026, 9, 18, 12))],
+        admitted=set(),
+    )
+    _real_gate(monkeypatch)
+    monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
+
+    async def _maps(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(dict(creator_ranks) if subject == "human:carol" else {})
+
+    monkeypatch.setattr(grant_cache, "grant_map", _maps)
+    nc.reset()
+    nc._cache[ORG] = (1e12, frozenset())
+    try:
+        out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    finally:
+        nc.reset()
+    assert out.rows == []
+
+
+@pytest.mark.asyncio
 async def test_a_platform_admin_is_shown_the_requests_but_not_a_repositorys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

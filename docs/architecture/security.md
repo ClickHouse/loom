@@ -157,10 +157,18 @@ ordinary delegation never copies it, and the assistant's answer token keeps it o
 it keeps `reads_as_creator`, from a caller that carries it. The connected account's checks
 run as they run for the person's session (`connected_accounts.reading_subject`): the
 creator's standing, a disconnected or replaced account, and the token's revocation each
-refuse. Connecting an account, and adding, changing the items of, probing and retiring
-its sources, stay with the person's own session, as do their MCP worker sources' live
-reads and copies, and the owner's details of their sources in `knowledge.source.list` and
-`knowledge.source.inspect` (`connected_accounts.own_subject`).
+refuse. Every act a person takes as the owner of an account or a source runs through
+`connected_accounts.own_subject`, which takes their own sign-in session alone: connecting
+an account; adding a connected source, changing its items and probing it; reading their
+MCP worker sources live and their copies; the owner's details of their sources in
+`knowledge.source.list` and `knowledge.source.inspect`; and the controls
+`connected_sources.require_operator` checks, which are an MCP worker source's pause and
+resume (`_set_paused`) and refresh (`_request_worker_refresh`), a connected source's sync
+(`_require_syncable`), and the removal (`require_manager`) and exclusion list
+(`source_exclusions.py`) of either. A token that administers the namespace takes those
+`require_operator` controls as its administrator, whoever owns the source. Setting a
+connected source's `rate_budget` always needs the owner's session (`_require_rate_owner`,
+through `_Caller.owner`), from an owner who also administers the namespace.
 
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
