@@ -412,10 +412,10 @@ export interface CodeActions {
   ) => void;
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
-  /** The card stored a repository option (its Markdown files as documents, its PR decision
-   *  switches, its audience grants), or the server refused an audience grants save: read the
-   *  repositories again. */
-  onRepoOptionChanged?: () => void;
+  /** Reads the repositories again: after the card stores a repository option (its Markdown
+   *  files as documents, its PR decision switches, its audience grants), and after the server
+   *  refuses an audience grants call. */
+  onReread?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
   trackerSources?: TrackerSource[];
@@ -1069,7 +1069,7 @@ export const RepositoryCard = memo(function RepositoryCard({
             <TrackerLine card={card} busy={anyBusy} code={code} record={record} trackerNote={trackerNote} />
             {trunk?.audience_grants && (
               <FacetRow icon="users" label="Audience grants">
-                <RepoAudienceGrants trunk={trunk} busy={anyBusy} reread={() => code.onRepoOptionChanged?.()} />
+                <RepoAudienceGrants trunk={trunk} busy={anyBusy} reread={() => code.onReread?.()} />
               </FacetRow>
             )}
             {settings && (
@@ -1081,7 +1081,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                 prDecisions={prDecisions}
                 onPrDecisionsSaved={(answer) => {
                   setStoredSwitches(answer);
-                  code.onRepoOptionChanged?.();
+                  code.onReread?.();
                 }}
               />
             )}
@@ -1108,7 +1108,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                     onSaved={(answer) => {
                       // What the save replaced: the row, and the answer the card showed over it.
                       if (row) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, documents] });
-                      code.onRepoOptionChanged?.();
+                      code.onReread?.();
                     }}
                   />
                 )}
