@@ -326,6 +326,16 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
     return op, model.model_validate(args)
 
 
+def check_before_read(payload: BaseModel) -> None:
+    """Raise ValidationError for an expected call's input that its model takes and its
+    op's handler refuses before any read: a `knowledge.get` that names no document, or
+    `items` that call refuses (`document_reads.check_items`). The card write refuses such
+    a call (`catalog_admin._check_calls`); the probe sends it, and the handler's 422
+    flags the card."""
+    if isinstance(payload, KnowledgeGetInput):
+        document_reads.check_items(payload)
+
+
 def _refusal(e: Exception) -> str | None:
     """`call_refused:<CODE>` of a read refused for the example's sake: a 4xx other than
     429, or a plain reader's PermissionError. None for one the service could not serve, a
