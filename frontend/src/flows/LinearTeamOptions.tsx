@@ -78,9 +78,7 @@ export function LinearPrivateTeamsFixed({ access }: { access: PrivateAccess | ""
       <p className="text-sm">
         <span className="font-medium">{WORDS.legend}:</span> {privateTeamsWords(access)}
       </p>
-      <p className="text-xs text-text-muted">
-        {WORDS.fixed} {access === "namespace" ? WORDS.withdraw : WORDS.change}
-      </p>
+      <p className="text-xs text-text-muted">{access === "namespace" ? WORDS.withdraw : WORDS.change}</p>
     </div>
   );
 }
