@@ -281,7 +281,7 @@ def _guarded(run: Run) -> str:
 
 def _shipped(run: Run, *argv: str, expected: str = "") -> None:
     """`loom <argv>`, the shipped command, with this run's token. What it prints is shown
-    only when it fails, under `expected`, by default its exit code."""
+    only when it fails, after `expected` (by default `loom <command> exits 0`)."""
     parser = argparse.ArgumentParser(prog="loom")
     register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(argv)
@@ -352,7 +352,7 @@ PART_ONE = (
 def _not_beside_the_server(run: Run, health: dict[str, Any]) -> str:
     """Why part two cannot run here, '' when it can. Nothing is written. Under Loom Lite
     (this shell's `LOOM_STORAGE=chdb`, or a server `loom lite` labelled `lite:<port>`) it
-    never can: it opens the stores the server holds."""
+    never can: it opens in this process the stores the server holds."""
     if settings.storage == "chdb" or str(health.get("instance_label") or "").startswith(
         LITE_LABEL_PREFIX
     ):

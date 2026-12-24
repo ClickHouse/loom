@@ -73,8 +73,8 @@ WARN_SHARE: Final = 0.8
 # not a setting: the point past which a dry run warns of a cold load, not a limit on
 # one; the seconds are an estimate at the fixed `COLD_LOAD_BYTES_PER_SECOND`
 WARN_COLD_LOAD_SECONDS: Final = 60
-# not a setting: the 7 days `vector_index.WRITTEN_7D` counts over (`INTERVAL 7 DAY`);
-# the rate divides by them
+# not a setting: the 7 days `server.knowledge.store.vector_index.WRITTEN_7D` counts over
+# (`INTERVAL 7 DAY`); `dead_row_cadence` divides by them for the write rate
 _WEEK_SECONDS: Final = 7 * 86400
 
 # The warnings' sentences; each names no method id.

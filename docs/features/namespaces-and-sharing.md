@@ -1227,7 +1227,8 @@ reports, stale
 verifications, reviews, meeting and chat decisions,
 proposals, link suggestions, change requests, duplicates, learnings, drafted answers,
 skill drafts, document drafts, suite drafts, extractor audits, channels waiting for their
-notice, questions, corrections, then memories that name something of a replaced decision, so
+notice, channels a propose item offered, questions, corrections, then memories that name
+something of a replaced decision, so
 what is served wrong comes first, then what waits unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are

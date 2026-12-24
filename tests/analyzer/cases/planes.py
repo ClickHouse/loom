@@ -980,8 +980,8 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.delete_copies(ORG, NS, model=MODEL, cid=2, ch=ch)
     await C.moved_keys(ORG, NS, model=MODEL, to=2, after=(0, "", 0, 0), rows=10, ch=ch)
     await C.delete_moved(ORG, NS, model=MODEL, cid=1, keys=[key], ch=ch)
-    # `_resume` re-centres the clusters it split, not the new ones. More ids send more
-    # statements of the same text (`mean_batches`), so one id renders the shape.
+    # `_resume` passes the clusters it split as `cids`, one array parameter, so one id
+    # renders the shape.
     await C.survivor_means(
         ORG,
         NS,
