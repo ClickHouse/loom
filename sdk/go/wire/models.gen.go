@@ -13468,27 +13468,28 @@ type KnowledgeSourceCheckInput struct {
 
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput struct {
-	IgnoredArgs   *[]string                      `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string             `json:"did_you_mean,omitempty"`
-	Mirrored      *bool                          `json:"mirrored,omitempty"`
-	Degraded      *[]string                      `json:"degraded,omitempty"`
-	Audience      Optional[string]               `json:"audience,omitempty"`
-	Name          string                         `json:"name"`
-	Reachable     *bool                          `json:"reachable,omitempty"`
-	Documents     *int64                         `json:"documents,omitempty"`
-	More          *bool                          `json:"more,omitempty"`
-	Sample        *[]string                      `json:"sample,omitempty"`
-	Checked       *int64                         `json:"checked,omitempty"`
-	Sampled       *bool                          `json:"sampled,omitempty"`
-	Summary       *string                        `json:"summary,omitempty"`
-	CheckedAt     *string                        `json:"checked_at,omitempty"`
-	Channels      *[]KnowledgeSourceChannel      `json:"channels,omitempty"`
-	Participants  *string                        `json:"participants,omitempty"`
-	MissingScope  *string                        `json:"missing_scope,omitempty"`
-	MissingScopes *[]KnowledgeSourceMissingScope `json:"missing_scopes,omitempty"`
-	Users         Optional[int64]                `json:"users,omitempty"`
-	Repositories  *[]KnowledgeSourceRepository   `json:"repositories,omitempty"`
-	Checks        *[]KnowledgeSourceCheck        `json:"checks,omitempty"`
+	IgnoredArgs    *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                          `json:"mirrored,omitempty"`
+	Degraded       *[]string                      `json:"degraded,omitempty"`
+	Audience       Optional[string]               `json:"audience,omitempty"`
+	Name           string                         `json:"name"`
+	Reachable      *bool                          `json:"reachable,omitempty"`
+	Documents      *int64                         `json:"documents,omitempty"`
+	More           *bool                          `json:"more,omitempty"`
+	Sample         *[]string                      `json:"sample,omitempty"`
+	Checked        *int64                         `json:"checked,omitempty"`
+	Sampled        *bool                          `json:"sampled,omitempty"`
+	Summary        *string                        `json:"summary,omitempty"`
+	CheckedAt      *string                        `json:"checked_at,omitempty"`
+	Channels       *[]KnowledgeSourceChannel      `json:"channels,omitempty"`
+	Participants   *string                        `json:"participants,omitempty"`
+	MissingScope   *string                        `json:"missing_scope,omitempty"`
+	MissingScopes  *[]KnowledgeSourceMissingScope `json:"missing_scopes,omitempty"`
+	Users          Optional[int64]                `json:"users,omitempty"`
+	UsersEstimated *bool                          `json:"users_estimated,omitempty"`
+	Repositories   *[]KnowledgeSourceRepository   `json:"repositories,omitempty"`
+	Checks         *[]KnowledgeSourceCheck        `json:"checks,omitempty"`
 }
 
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
@@ -14007,18 +14008,19 @@ type KnowledgeSourcePrivateAccess struct {
 
 // KnowledgeSourceProbe is a model used by Loom operations.
 type KnowledgeSourceProbe struct {
-	Documents     *int64                         `json:"documents,omitempty"`
-	More          *bool                          `json:"more,omitempty"`
-	Sample        *[]string                      `json:"sample,omitempty"`
-	Checked       *int64                         `json:"checked,omitempty"`
-	Sampled       *bool                          `json:"sampled,omitempty"`
-	Channels      *[]KnowledgeSourceChannel      `json:"channels,omitempty"`
-	Participants  *string                        `json:"participants,omitempty"`
-	MissingScope  *string                        `json:"missing_scope,omitempty"`
-	MissingScopes *[]KnowledgeSourceMissingScope `json:"missing_scopes,omitempty"`
-	Users         Optional[int64]                `json:"users,omitempty"`
-	Repositories  *[]KnowledgeSourceRepository   `json:"repositories,omitempty"`
-	Checks        *[]KnowledgeSourceCheck        `json:"checks,omitempty"`
+	Documents      *int64                         `json:"documents,omitempty"`
+	More           *bool                          `json:"more,omitempty"`
+	Sample         *[]string                      `json:"sample,omitempty"`
+	Checked        *int64                         `json:"checked,omitempty"`
+	Sampled        *bool                          `json:"sampled,omitempty"`
+	Channels       *[]KnowledgeSourceChannel      `json:"channels,omitempty"`
+	Participants   *string                        `json:"participants,omitempty"`
+	MissingScope   *string                        `json:"missing_scope,omitempty"`
+	MissingScopes  *[]KnowledgeSourceMissingScope `json:"missing_scopes,omitempty"`
+	Users          Optional[int64]                `json:"users,omitempty"`
+	UsersEstimated *bool                          `json:"users_estimated,omitempty"`
+	Repositories   *[]KnowledgeSourceRepository   `json:"repositories,omitempty"`
+	Checks         *[]KnowledgeSourceCheck        `json:"checks,omitempty"`
 }
 
 // KnowledgeSourcePropose is a model used by Loom operations.

@@ -101,8 +101,6 @@ from server.knowledge.app import (
     discussion_writes,
     document_removals,
     document_state,
-    mirrors,
-    private_sync,
     screening,
     slack_sources,
     source_gate,
@@ -147,7 +145,6 @@ from server.knowledge.store import discussion_turns, document_purge, documents, 
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as store
 from server.settings import settings
-from server.workers.status import set_worker_identity
 
 log = logging.getLogger("loom.knowledge.source_sync")
 
@@ -528,19 +525,13 @@ async def _mirrored_turn(
     own state live; `state` is the namespace row, which holds only its request. The
     listing row that `source_access.ReadPlan` requires of every copy is written with the
     start `_member_lists` vouches for, and only with no publication owed."""
-    await sync.require_current(src)
-    mirror = await mirrors.ensure_mirror(
-        src.org, src.namespace, still_current=functools.partial(sync.require_current, src)
-    )
-    detail = await source_sync_mirror.own_state(src, mirror, json_object(state.get("detail", "")))
-    src = replace(src, mirror=mirror)
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
-        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+    async with source_sync_mirror.in_mirror(src, state) as (src, detail, _stamp):
         # A head whose row ClickHouse does not have yet is not among the copies the turn
         # reads, so one owed then leaves the listing vouching for nothing.
-        owed = await documents.publications_owed(src.org, mirror, mirror_uri_suffix(src.source_id))
+        suffix = mirror_uri_suffix(src.source_id)
+        owed = await documents.publications_owed(src.org, src.mirror, suffix)
         result, t = await _turn(src, detail, run)
-        result.mirror = mirror
+        result.mirror = src.mirror
         if t is not None:
             await source_sync_mirror.write_listing(
                 t.src, t.cycle, result, owed=owed, vouched=t.vouched

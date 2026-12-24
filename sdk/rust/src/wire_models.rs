@@ -69302,6 +69302,8 @@ pub struct KnowledgeSourceProbe {
     pub missing_scopes: Vec<KnowledgeSourceMissingScope>,
     #[serde(default = "default_knowledge_source_probe_users")]
     pub users: Option<Integer>,
+    #[serde(default = "default_knowledge_source_probe_users_estimated")]
+    pub users_estimated: bool,
     #[serde(default = "default_knowledge_source_probe_repositories")]
     pub repositories: Vec<KnowledgeSourceRepository>,
     #[serde(default = "default_knowledge_source_probe_checks")]
@@ -72325,6 +72327,8 @@ pub struct KnowledgeSourceCheckOutput {
     pub missing_scopes: Vec<KnowledgeSourceMissingScope>,
     #[serde(default = "default_knowledge_source_check_output_users")]
     pub users: Option<Integer>,
+    #[serde(default = "default_knowledge_source_check_output_users_estimated")]
+    pub users_estimated: bool,
     #[serde(default = "default_knowledge_source_check_output_repositories")]
     pub repositories: Vec<KnowledgeSourceRepository>,
     #[serde(default = "default_knowledge_source_check_output_checks")]
@@ -163366,6 +163370,9 @@ fn default_knowledge_source_probe_missing_scopes() -> Vec<KnowledgeSourceMissing
 fn default_knowledge_source_probe_users() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_probe_users_estimated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_repository_id() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -163385,7 +163392,7 @@ fn default_knowledge_source_probe_checks() -> Vec<KnowledgeSourceCheck> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_add_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"users_estimated\":false,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_add_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -163516,6 +163523,9 @@ fn default_knowledge_source_check_output_missing_scopes() -> Vec<KnowledgeSource
 }
 fn default_knowledge_source_check_output_users() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_check_output_users_estimated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_check_output_repositories() -> Vec<KnowledgeSourceRepository> {
     serde_json::from_str("[]").expect("schema default")
@@ -165320,7 +165330,7 @@ fn default_knowledge_source_rotate_output_crawl_proof() -> Option<KnowledgeSourc
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"users_estimated\":false,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_rotated_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -165485,7 +165495,7 @@ fn default_knowledge_source_update_output_author_tag_types() -> Option<Vec<Strin
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"users_estimated\":false,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_update_output_copies() -> String {
     serde_json::from_str("\"\"").expect("schema default")

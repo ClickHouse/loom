@@ -211,6 +211,7 @@ from server.knowledge.domain import (
     hidden_text,
     kinds,
     machine_blocks,
+    recording_scope,
     rolling,
     slack_follow,
     source_fields,
@@ -271,6 +272,7 @@ from server.knowledge.domain.sources import (
     private_slack,
     prompt_not_before,
     propose_item,
+    recording_mirrored,
     served,
     slack_mirrored,
     source_key,
@@ -1887,6 +1889,11 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         from server.knowledge.app import source_sync_slack
 
         return source_sync_slack.turn
+    if recording_mirrored(src):
+        # Before the folder mirror's turn, which cannot list a meeting.
+        from server.knowledge.app import source_sync_recording
+
+        return source_sync_recording.turn
     if mirror_synced(src):
         from server.knowledge.app import source_sync_mirror
 
@@ -4159,7 +4166,15 @@ async def _write_state(
         unfollowed = follow_item(fresh.items) is None
         proposing = propose_item(fresh.items) is not None
         if _mirrored(src):
-            await _write_mirrored_state(src, read, turn, current, mirror_row, unfollowed=unfollowed)
+            await _write_mirrored_state(
+                src,
+                read,
+                turn,
+                current,
+                mirror_row,
+                unfollowed=unfollowed,
+                stale=stale_walk_keys(fresh),
+            )
             return
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
@@ -4385,6 +4400,7 @@ async def _write_mirrored_state(
     mirror_row: dict[str, str],
     *,
     unfollowed: bool = False,
+    stale: tuple[str, ...] = (),
 ) -> None:
     """`_write_state` for a mirrored source: codes in the namespace row, the rest under
     the mirror. A turn that failed before it knew its mirror, or that raised (its
@@ -4396,10 +4412,14 @@ async def _write_mirrored_state(
     `disabled` record of a turn that ended `upstream_disabled`. It keeps the upstream
     hold the turn recorded too, the dependency and its times, so a pass skips the source
     as it skips a namespace source (`_upstream_held`). A source that holds no follow item
-    as registered now (`unfollowed`) keeps its follow keys cleared in both rows."""
+    as registered now (`unfollowed`) keeps its follow keys cleared in both rows. A
+    recording source's walk keeps its progress there too (`recording_scope.SHOWN_KEYS`),
+    days, counts and times that name no user, and one that lists meeting ids now keeps no
+    key of a walk by scope in either row (`stale`, from `stale_walk_keys`). The mirror row
+    keeps the turn's stamp."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
-    kept = (*REQUEST_KEYS, HINTED_AT, PENDING_OLDEST)
+    kept = (*REQUEST_KEYS, HINTED_AT, PENDING_OLDEST, *recording_scope.SHOWN_KEYS)
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     ok_at = _ok_at(stored, turn, now)
@@ -4416,6 +4436,13 @@ async def _write_mirrored_state(
         shown[HINTED_AT] = turn.kind_state[HINTED_AT]
     if PENDING_OLDEST in turn.kind_state:
         shown[PENDING_OLDEST] = turn.kind_state[PENDING_OLDEST]
+    # A recording walk's progress, kept until a turn walks again: never its cursor or a
+    # user.
+    shown.update({k: v for k, v in turn.kind_state.items() if k in recording_scope.PROGRESS_KEYS})
+    if "window_cursor" in turn.kind_state:
+        shown.update(recording_scope.window_shown(turn.kind_state["window_cursor"]))
+    for key in stale:
+        shown.pop(key, None)
     # A channel waiting for its notice shows in the namespace row by its waiting time
     # alone, for the incident that names the source: never a private channel's id or name.
     since = shown.pop(PENDING_OLDEST, None)
@@ -4436,12 +4463,19 @@ async def _write_mirrored_state(
             slack_follow.clear_follow_state(detail)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
+        for key in stale:
+            detail.pop(key, None)
+        # The turn's stamp, moved as a namespace source's is: a turn that lists changes
+        # since its last listing reads it (`source_sync_mirror.in_mirror`).
+        stamp = mirror_row.get("state_value", "")
+        if turn.complete:
+            stamp = max(turn.newest, stamp if valid_stamp(stamp) else "")
         await store.write_state(
             src.org,
             turn.mirror,
             src.source_id,
             source_id=src.source_id,
-            state_value="",
+            state_value=stamp,
             detail=detail,
         )
     await store.write_state(

@@ -4048,6 +4048,12 @@ class KnowledgeSettings(BaseModel):
     # value as 50,000. A repository's checked-in documents and a source assigned to a
     # worker stay at most 200,000 whatever the value.
     knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=500_000, ge=1)
+    # Most active users the account of a recording source with an account scope may have,
+    # excluded users included. An account with more is refused at add and check, and ends
+    # each turn `too_many_users`, writing and retiring nothing.
+    knowledge_recording_account_max_users: Annotated[int, LIVE] = Field(
+        default=10_000, ge=1, le=1_000_000
+    )
     # Bytes the upload parts of one chat archive import may hold together; a dry run past it
     # is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes.
     knowledge_source_archive_max_bytes: Annotated[int, LIVE] = Field(default=21_474_836_480, ge=1)

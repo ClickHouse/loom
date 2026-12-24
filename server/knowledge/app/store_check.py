@@ -67,6 +67,7 @@ from server.knowledge.store import store_check as check_store
 from server.knowledge.store.store_check import CheckRow, StoredCheck, Transcript
 from server.llm import customer
 from server.observability import metrics
+from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
@@ -562,8 +563,8 @@ async def _user_known(lane: Lane, token: str, user: str, until: float) -> bool:
 
 async def _series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:
     """Which meetings the store shows, by the source's scope: its meeting ids
-    (`_meeting_series`) or the users it reads (`_user_series`). A config this build does
-    not read → NOTHING."""
+    (`_meeting_series`), the users it reads (`_user_series`) or the account's
+    (`_account_series`). A config this build does not read → NOTHING."""
     rs = recording_scope.stored_or_none(src.config)
     if rs is None:
         raise _Stop(NOTHING)
@@ -572,6 +573,8 @@ async def _series(src: KnowledgeSource, lane: Lane, token: str, until: float) ->
             return await _meeting_series(src, lane, token, until)
         case "users":
             return await _user_series(src, rs, lane, token, until)
+        case "account":
+            return await _account_series(src, rs, lane, token, until)
         case _:  # a scope added later has its own series here before it type-checks
             assert_never(rs.scope)
 
@@ -588,6 +591,34 @@ async def _user_series(
         if series.hosts[key]:
             return series
     raise _Stop(NOTHING)
+
+
+async def _account_series(
+    src: KnowledgeSource, rs: RecordingScope, lane: Lane, token: str, until: float
+) -> _Series:
+    """The account's active users, listed when a slice opens up to the walk's bound, each
+    known to the store, the excluded ones left out as the walk leaves them; none →
+    NOTHING. A transcript of a user the listing does not name (one who left the account,
+    or past the bound) is asked about by its meeting, as an id list's other meetings are.
+    _Stop as for `_listing`."""
+    if pass_context.stop_requested() or not await lane.pacer.wait(until):
+        raise _Stop(TIME)
+    try:
+        listing = await recording.list_users(
+            token, max_users=int(settings.knowledge_recording_account_max_users)
+        )
+    except recording.RateLimited:
+        raise _Stop(RATE) from None
+    except recording.CredentialRefused:
+        raise _Stop(REFUSED) from None
+    except (recording.VendorError, recording.PageTokenExpired):
+        raise _Stop(UNKNOWN) from None
+    ex = rs.exclude_users
+    ids = (u.id for u in listing.users if u.id and not {u.id, u.email} & ex)
+    users = dict(recording_scope.walk_order(src.source_id, ids, ex))
+    if not users:
+        raise _Stop(NOTHING)
+    return _Series(ids=(), visible={}, by_uuid={}, users=users, hosts=dict.fromkeys(users, True))
 
 
 async def _meeting_series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:

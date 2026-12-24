@@ -17,8 +17,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
 from server.knowledge.domain.slack import ANSWER_APP_AUTHOR, EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
+from server.knowledge.domain.sources import KnowledgeSource, recording_mirrored
 from server.memory.domain.lineage import ITEM_TYPES
 
 # The migration that creates the controls tables; tests/unit/test_source_controls.py ties
@@ -112,6 +114,16 @@ def not_governable(name: str) -> BadConfigError:
         f"namespace; source {name!r} keeps its copies elsewhere.",
         reason="not_governable",
     )
+
+
+def retention_not_governable(src: KnowledgeSource) -> BadConfigError:
+    """The refusal of retention, the store check or recording links on a source whose
+    copies do not live in the namespace. A recording source kept for each meeting's
+    attendees answers with the sentence its add form shows, since exclusion rules and
+    legal holds do apply to it."""
+    if recording_mirrored(src):
+        return BadConfigError(recording_scope.ATTENDEES_ONLY_TEXT, reason="not_governable")
+    return not_governable(src.name)
 
 
 def kind_not_ready(kind: str) -> BadConfigError:

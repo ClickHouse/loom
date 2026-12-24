@@ -20,7 +20,12 @@ import pytest
 
 from server.clients import recording
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import recording_discovery, source_sync
+from server.knowledge.app import (
+    recording_discovery,
+    recording_summaries,
+    source_sync,
+    source_sync_recording,
+)
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
@@ -322,6 +327,173 @@ def test_a_user_gone_in_the_first_window_is_not_asked_in_the_later_ones(
         ORDER[2],
     ] * 2
     assert _detail(world, NAME)["users_not_found"] == 1
+
+
+# an account
+
+
+def _account(**config: Any) -> KnowledgeSource:
+    return dataclasses.replace(
+        _scoped(),
+        config={"provider": "zoom", "scope": "account", "audience": "namespace"} | config,
+    )
+
+
+def _staff(store: RecordingStore, n: int) -> list[str]:
+    """`n` more active users of the account, by store user id."""
+    ids = [f"s-{k}" for k in range(n)]
+    for k, user in enumerate(ids):
+        store.add_user(user, f"staff{k}@example.com")
+    return ids
+
+
+@pytest.mark.parametrize("total", [True, False], ids=["total", "no-total"])
+def test_an_account_over_the_bound_ends_the_turn_before_any_listing_and_keeps_its_place(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+    total: bool,
+) -> None:
+    """An account of 14 active users against a bound of 10 lists no meeting, writes and
+    retires nothing and keeps its cursor: the store's total answers in one users request,
+    and without one the listing stops once 11 users were read."""
+    world.sources = [_account()]
+    store.add_meeting("u-0", store.meeting("m-kept", _days_ago(3)))
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-kept"]
+    cursor = _detail(world, NAME)["window_cursor"]
+    _staff(store, 11)
+    store.add_meeting("u-1", store.meeting("m-new", _days_ago(1)))
+    store.page_size, store.answers_total = 1, total
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 10)
+    store.requests.clear()
+    world.upserts.clear()
+    out = asyncio.run(source_sync.run_sync(full=True))
+    assert store.listings() == [] and world.upserts == [] and store.downloads() == []
+    assert (out.changed, out.removed) == (0, 0) and _written(world) == ["m-kept"]
+    assert len(store.user_listings()) == (1 if total else 11)
+    detail = _detail(world, NAME)
+    assert detail["status"] == "too_many_users"
+    assert "more than 10 active users" in detail["error"]
+    assert "knowledge_recording_account_max_users" in detail["error"]
+    assert detail["window_cursor"] == cursor
+
+
+def test_an_account_whose_credential_cannot_list_its_users_names_the_scope(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """Fails when the turn asks the store for the account's users without the scope that
+    lists them, whose 403 names no scope, or lists, writes or retires anything."""
+    world.sources = [_account()]
+    store.add_meeting("u-0", store.meeting("m-kept", _days_ago(3)))
+    asyncio.run(source_sync.run_sync())
+    cursor = _detail(world, NAME)["window_cursor"]
+    store.scopes = " ".join(s for s in store.scopes.split() if s not in recording.USER_LIST_SCOPES)
+    store.requests.clear()
+    world.upserts.clear()
+    out = asyncio.run(source_sync.run_sync(full=True))
+    assert store.user_listings() == [] and store.listings() == [] and world.upserts == []
+    assert (out.changed, out.removed) == (0, 0) and _written(world) == ["m-kept"]
+    detail = _detail(world, NAME)
+    assert detail["status"] == "credential_invalid"
+    assert detail["error"] == recording_scope.USERS_SCOPE_TEXT.format(
+        scope=recording.USER_LIST_SCOPES[0]
+    )
+    assert detail["window_cursor"] == cursor
+
+
+def test_an_account_over_the_bound_sweeps_no_summary_and_adds_no_link(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn ends at the bound: neither the sweep of orphaned summaries, which retires
+    copies, nor the links leg, which asks the store and writes maps, runs after it."""
+    ran: list[str] = []
+
+    async def _links_on(*_: Any) -> tuple[bool, bool]:
+        return True, False  # links on, not following the store
+
+    async def _links_first(*_: Any) -> dict[str, Any]:
+        return {"applied": False, "stored": True, "cursor": ""}
+
+    def _spy(name: str, answer: Any) -> Any:
+        async def _call(*_: Any) -> Any:
+            ran.append(name)
+            return answer
+
+        return _call
+
+    monkeypatch.setattr(source_sync_recording, "_switches", _links_on)
+    monkeypatch.setattr(source_sync_recording, "_links_first", _links_first)
+    monkeypatch.setattr(recording_summaries, "sweep_orphans", _spy("sweep", 0))
+    monkeypatch.setattr(source_sync_recording, "_links_on_leg", _spy("links", {}))
+    world.sources = [_account()]
+    asyncio.run(source_sync.run_sync())
+    assert ran == ["sweep", "links"]  # a turn under the bound runs both
+    ran.clear()
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 2)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert _detail(world, NAME)["status"] == "too_many_users" and ran == []
+
+
+def test_an_account_at_the_bound_is_walked_by_store_user_id(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    staff = _staff(store, 7)
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 10)
+    world.sources = [_account(backfill_days=30)]
+    store.add_meeting("s-0", store.meeting("m-staff", _days_ago(2)))
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-staff"]
+    listed = [user for user, *_ in store.listings()]
+    walked = [
+        u
+        for _, u in recording_scope.walk_order(
+            SOURCE_ID, ["u-0", "u-1", "u-2", *staff], frozenset()
+        )
+    ]
+    assert listed == walked
+    detail = _detail(world, NAME)
+    assert (detail["status"], detail["users_total"]) == ("ok", 10)
+
+
+def test_an_account_leaves_out_the_users_it_excludes_by_email_or_by_id(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    world.sources = [_account(exclude_users=[USERS[0].upper(), "u-1"], backfill_days=30)]
+    for n in range(3):
+        store.add_meeting(f"u-{n}", store.meeting(f"m-{n}", _days_ago(3)))
+    asyncio.run(source_sync.run_sync())
+    assert {user for user, *_ in store.listings()} == {"u-2"}
+    assert _written(world) == ["m-2"]
+    assert _detail(world, NAME)["users_total"] == 1
+
+
+def test_an_inactive_user_is_not_read_and_an_account_turn_cut_by_the_pass_bound_goes_on(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store.add_user("u-away", "away@example.com", status="inactive")
+    world.sources = [_account(backfill_days=90)]
+    order = [
+        u for _, u in recording_scope.walk_order(SOURCE_ID, ["u-0", "u-1", "u-2"], frozenset())
+    ]
+    uncut = source_sync.Pass.cut_by
+    _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, NAME)
+    assert (detail["users_walked"], detail["users_total"]) == (1, 3)
+    monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert store.listings()[0][0] == order[1]
+    assert "u-away" not in {user for user, *_ in store.listings()}
 
 
 # progress and position
@@ -978,3 +1150,29 @@ def test_a_meeting_found_by_user_without_the_participant_scope_is_written_with_n
         "unavailable",
         recording.PARTICIPANTS_SCOPE_NAMED,
     )
+
+
+def test_a_meeting_stopped_and_started_found_in_an_account_is_one_document(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """Both transcript files of an instance an account user's listing names are read into
+    one document, in their order."""
+    world.sources = [_account(backfill_days=30)]
+    started = datetime.now(UTC) - timedelta(days=3)
+    meeting = store.meeting("m-1", started.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    first = meeting["recording_files"][0]
+    second = {**first, "id": "t-m-1-b", "download_url": "https://files.zoom.us/rec/download/m-1b"}
+    second["recording_start"] = (started + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    meeting["recording_files"].append(second)
+    store.add_meeting("u-0", meeting)
+    store.texts = {
+        "m-1": "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAda North: We keep the hash join.\n",
+        "m-1b": "WEBVTT\n\n00:00:05.000 --> 00:00:08.000\nGrace West: Back after the stop.\n",
+    }
+    asyncio.run(source_sync.run_sync())
+    uri = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    assert list(world.docs) == [uri]
+    doc, tm = world.docs[uri], world.turn_maps[uri]
+    assert tm.recording_files == 2
+    assert doc["content"].index("We keep the hash join.") < doc["content"].index("Back after")

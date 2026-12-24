@@ -264,6 +264,8 @@ async def _run_probe(c: Candidate, limit: float) -> tuple[ProbeStatus, str]:
         # The store answered, but not for a person the source reads: a check answers it
         # unreachable and releases nothing.
         return "failed", "unknown_user"
+    if source_probes.users_scope_refusal(found) is not None:
+        return "failed", "credential_refused"  # it cannot list the account's users
     return "ok", ""
 
 

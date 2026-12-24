@@ -13057,6 +13057,7 @@ export interface KnowledgeSourceProbe {
   /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
   missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
+  users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
 }
@@ -13176,6 +13177,7 @@ export interface KnowledgeSourceCheckOutput {
   /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
   missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
+  users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
 }

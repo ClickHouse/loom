@@ -2513,6 +2513,25 @@ it had, a new owner's erasure included, since the registry keeps them. The migra
 that enables the refusal first looks for namespaces of the reserved form, registered or
 holding rows, and refuses to run, naming them, if it finds any.
 
+A `recording` source whose audience is each meeting's attendees writes into the mirror
+too. Its turn runs there under the mirror's worker identity, its own state is kept under
+the mirror by source id with the stamp of its last complete listing, which an `ids`
+scope lists from, and the namespace row holds only its request and its walk's progress.
+Each copy is stored at the meeting's address followed by `#<source id>` (`mirror_uri`),
+so two such sources of one namespace keep their own copy of a meeting, and its list names
+the host, the participants with an email and the source's groups, which admit nobody,
+since no group membership is read for the source. A list's emails stay the meeting's
+attendees once read, and its groups are the one part that can go stale: every turn that
+opens the meeting store on the source's credential first brings each stored copy's groups
+to the source's, a batch at a time as the folder turn rewrites a list, then records the
+listing row with its start, a turn cut short after that included. A list left unwritten
+or a publication owed holds the row back. The source's own state keeps a digest of the
+groups the last rewrite of every list left, and a turn whose groups match it records the
+row without reading a list: every copy, those it wrote included, names them already. A
+turn whose groups do not match clears the digest before it writes a copy. A turn whose
+credential the store refuses, or whose account is over the user bound, records none:
+either stops the source until an admin acts, and its copies lapse with it.
+
 A [permission list](#the-permission-list) is stored only in a mirror: in any other
 namespace every reader of the namespace would read the document. The row builder
 (`build_document_row`) refuses a row that carries a list outside a mirror with 422

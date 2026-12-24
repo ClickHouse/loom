@@ -5588,3 +5588,212 @@ def test_only_a_namespace_administrator_is_shown_the_people_a_source_reads(
     assert shown == [{"provider": "zoom", "scope": "users", "backfill_days": 90}] * 2
     with acting_as(_auth(Role.ADMIN)):
         assert asyncio.run(answers()) == [config] * 2
+
+
+# ------------------------------------------------------------------ a recording source of an account
+
+ACCOUNT = {"provider": "zoom", "scope": "account", "audience": "namespace"}
+ZOOM_KEY = json.dumps({"account_id": "acc", "client_id": "zc", "client_secret": "zs"})
+
+
+@pytest.fixture
+def account_store(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The meeting store the real probe reads, with three active users."""
+    import httpx
+
+    from server.clients import recording
+    from tests.fixtures.recording_store import RecordingStore
+
+    store = RecordingStore()
+    for n, email in enumerate([*PEOPLE[:2], "alan@example.com"]):
+        store.add_user(f"u-{n}", email)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(store.answer_slowly))
+    monkeypatch.setattr(recording, "get_client", lambda: client)
+    monkeypatch.setattr(source_probes, "probe", REAL_PROBE)
+    return store
+
+
+def _add_account(config: dict[str, Any] = ACCOUNT, **kw: Any) -> KnowledgeSourceAddInput:
+    attested = config | {"participants_notified": True}
+    return _add(name="calls", kind="recording", config=attested, credential=ZOOM_KEY, **kw)
+
+
+def test_an_account_needs_an_audience_and_the_statement_before_any_store_request(
+    fake: _Store, scoped: dict[str, Any], account_store: Any
+) -> None:
+    unnamed = {"provider": "zoom", "scope": "account", "participants_notified": True}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add_calls(unnamed, credential=ZOOM_KEY)))
+    assert refused.value.to_detail()["reason"] == "audience_required"
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add_calls(ACCOUNT, credential=ZOOM_KEY)))
+    detail = refused.value.to_detail()
+    assert detail["reason"] == "notice_required" and detail["notice"] == _scope_notice(ACCOUNT)
+    assert "by everyone in the account" in detail["notice"]
+    assert account_store.requests == [] and (ORG, NS, "calls") not in fake.rows
+
+
+@pytest.mark.parametrize("total", [True, False], ids=["total", "no-total"])
+def test_an_account_over_the_bound_is_refused_at_add_before_any_listing(
+    fake: _Store,
+    scoped: dict[str, Any],
+    account_store: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    total: bool,
+) -> None:
+    """Fourteen active users against a bound of ten: the store's total refuses in one
+    users request, and without one the users listing stops once eleven were read."""
+    for k in range(11):
+        account_store.add_user(f"s-{k}", f"staff{k}@example.com")
+    account_store.page_size, account_store.answers_total = 1, total
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 10)
+    for dry_run in (True, False):
+        account_store.requests.clear()
+        with pytest.raises(BadConfigError) as refused:
+            asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=dry_run)))
+        detail = refused.value.to_detail()
+        assert detail["reason"] == "too_many_users"
+        assert "more than 10 active users" in detail["message"]
+        assert "knowledge_recording_account_max_users" in detail["message"]
+        assert "Ask a platform admin" in detail["message"]
+        assert account_store.listings() == []
+        # The first page, or the walk capped one past the bound, its first page read once.
+        assert len(account_store.user_listings()) == (1 if total else 11)
+        assert (ORG, NS, "calls") not in fake.rows
+
+
+def test_an_account_whose_credential_cannot_list_its_users_is_refused_naming_the_scope(
+    fake: _Store, scoped: dict[str, Any], account_store: Any
+) -> None:
+    """Fails when an account add or rotation whose credential lacks the user-listing scope
+    answers a refused credential, or asks the store for the account's users, or when a
+    check answers it reachable."""
+    from server.clients import recording
+    from server.knowledge.domain import recording_scope
+
+    granted = account_store.scopes
+    lacking = " ".join(s for s in granted.split() if s not in recording.USER_LIST_SCOPES)
+    named = recording_scope.USERS_SCOPE_TEXT.format(scope=recording.USER_LIST_SCOPES[0])
+    account_store.scopes = lacking
+    for dry_run in (True, False):
+        with pytest.raises(BadConfigError) as refused:
+            asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=dry_run)))
+        detail = refused.value.to_detail()
+        assert (detail["reason"], detail["message"]) == ("users_scope_required", named)
+    assert account_store.user_listings() == [] and (ORG, NS, "calls") not in fake.rows
+    account_store.scopes = granted
+    asyncio.run(app.handle_knowledge_source_add(_add_account()))
+    account_store.scopes = lacking
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert not checked.reachable and named in checked.summary
+    before = fake.rows[(ORG, NS, "calls")]
+    rotate = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="calls", credential=ZOOM_KEY)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_rotate(rotate))
+    assert refused.value.to_detail()["reason"] == "users_scope_required"
+    assert fake.rows[(ORG, NS, "calls")] == before
+
+
+def test_a_dry_run_of_an_account_counts_its_users_and_samples_the_first_one_read(
+    fake: _Store, scoped: dict[str, Any], account_store: Any
+) -> None:
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    account_store.add_meeting("u-1", account_store.meeting("m-1", now, topic="Weekly sync"))
+    config = ACCOUNT | {"exclude_users": [PEOPLE[0]]}
+    dry = asyncio.run(app.handle_knowledge_source_add(_add_account(config, dry_run=True)))
+    assert dry.probe is not None
+    assert (dry.probe.users, dry.probe.users_estimated) == (2, False)
+    assert (dry.probe.documents, len(dry.probe.sample)) == (1, 1)
+    assert [user for user, *_ in account_store.listings()] == ["u-1"]
+    assert account_store.user_listings() == [""]
+
+
+@pytest.mark.parametrize("total", [True, False], ids=["total", "no-total"])
+def test_an_account_probe_reads_one_users_page_when_the_store_answers_a_total(
+    fake: _Store,
+    scoped: dict[str, Any],
+    account_store: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    total: bool,
+) -> None:
+    """Scaled down tenfold: each store request takes 0.1 s against a probe bound of 2 s,
+    the store's request budget left out. An account of 9,000 users answers in a token
+    exchange, one users page and one listing when the store answers its total; without
+    one, the 30 pages of its users pass the bound."""
+    from server.clients import _vendor
+
+    async def _no_draw(what: str, documented: Any = None) -> None:
+        return None
+
+    for k in range(9_000 - 3):
+        account_store.add_user(f"s-{k}", f"staff{k}@example.com")
+    account_store.answers_total = total
+    account_store.latency_s = 0.1
+    monkeypatch.setattr(_vendor, "draw", _no_draw)
+    monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
+    if not total:
+        with pytest.raises(ValidationError) as refused:
+            asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=True)))
+        detail = refused.value.to_detail()
+        assert detail["code"] == "SOURCE_UNREACHABLE"
+        assert "did not answer within 2 s" in detail["message"]
+        return
+    dry = asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=True)))
+    assert dry.probe is not None and dry.probe.users == 9_000
+    assert account_store.user_listings() == [""] and len(account_store.listings()) == 1
+
+
+def test_a_check_of_an_account_says_about_when_it_may_count_excluded_people(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add_account(ACCOUNT | {"exclude_users": ["u-x"]})))
+
+    async def _probe(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        return source_probes.Probe(documents=12, users=9_000, users_estimated=True)
+
+    monkeypatch.setattr(source_probes, "probe", _probe)
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert (checked.users, checked.users_estimated) == (9_000, True)
+    assert checked.summary.startswith("reads the meetings of about 9000 people;")
+
+    async def _over(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        return source_probes.Probe(documents=0, over_bound=10)
+
+    monkeypatch.setattr(source_probes, "probe", _over)
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert not checked.reachable and "more than 10 active users" in checked.summary
+
+
+def test_an_update_never_changes_who_reads_a_recording_source_s_copies(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    from server.knowledge.domain import recording_scope
+
+    asyncio.run(app.handle_knowledge_source_add(_add_account()))
+    attendees = ACCOUNT | {"audience": "participants", "participants_notified": True}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attendees)))
+    detail = refused.value.to_detail()
+    assert detail["reason"] == "audience_change"
+    assert detail["message"] == recording_scope.AUDIENCE_CHANGE_TEXT
+    assert fake.rows[(ORG, NS, "calls")].config == ACCOUNT
+
+
+def test_an_account_or_an_audience_waits_for_the_fleet_that_reads_it(
+    fake: _Store, scoped: dict[str, Any], account_store: Any
+) -> None:
+    from server.knowledge.app import source_gates
+    from server.knowledge.domain import recording_scope
+
+    gate = recording_scope.RECORDING_AUDIENCE_MIGRATION
+    attendees = BY_SCOPE | {"audience": "participants", "audience_groups": ["team@example.com"]}
+    for config in (ACCOUNT, attendees, BY_SCOPE | {"audience": "participants"}):
+        assert source_gates.gate_of("recording", [], {}, config) == gate
+    scoped["ready"] = False
+    with pytest.raises(OverloadedError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add_account()))
+    assert refused.value.to_detail()["retry_after_s"] == 30
+    assert scoped["asked"] == [gate] and account_store.requests == []
+    assert (ORG, NS, "calls") not in fake.rows
