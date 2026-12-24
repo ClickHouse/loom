@@ -1014,11 +1014,9 @@ class ReplyBudget:
     # Whether the transport fences copied text and adds the note on the markers (MCP, for
     # every client); a handler that fits its own answer measures it fenced only then.
     fences_copied_text: bool = False
-    # Whether the transport writes the coverage sentence of an answer at another time on a
-    # line before its JSON; a handler that fits its own answer counts that line only then.
-    # MCP's text block (`lean_results.tool_text`) does both, so MCP sets both: they stay
-    # two fields so each measure names what it counts, the fence of a copied document and
-    # the coverage line of any read at another time.
+    # Whether the transport writes the coverage sentence of a read at another time on a line
+    # before its JSON. MCP sets it beside `fences_copied_text`: `lean_results.tool_text`
+    # writes both.
     writes_coverage_line: bool = False
     # How the transport writes an answer's JSON-mode dump before it sends it (`as_sent`):
     # MCP's, with the empty values it leaves out dropped, for a call that does not keep the

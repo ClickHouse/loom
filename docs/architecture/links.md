@@ -1582,7 +1582,7 @@ the page is then fitted with the graph in place. The graph is measured as dumped
 each continuation in it as the reply names it (`item_links_read.graph_chars`): over MCP
 a continuation names a tool, and through `loom_op` it is longer than its dump. A read of
 several fits its items beside the least graph the answer serves, measured the same way:
-the items read and no link with the `reply_budget` cut and its `next`, and the graph
+the items read and no link, cut with the room's reason and its `next`, and the graph
 then takes what the items leave. A graph cut to the budget serves the items read and the
 most links that fit; one that fits not even the items read is refused with
 `ReplyBudgetTooSmallError`, as a graph alone that fits no link is. The least budget a

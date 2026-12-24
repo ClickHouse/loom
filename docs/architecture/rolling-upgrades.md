@@ -19316,20 +19316,23 @@ in ClickHouse as before.
 806. **A `knowledge.get` page leaves its text the least page, and over MCP its graph's
      continuations and a past read's passages are measured as sent** (no migration; no
      stored form, wire field or setting differs). Over MCP N measures each continuation
-     in the graph of a read with `links` as the listing names it, which through `loom_op`
-     is 34 characters longer than its dump, so N cuts a graph with many node cuts shorter
-     than N-1, which can leave the page too little room and refuse it with
-     `reply_budget_too_small`, and in a read of several documents N holds that much more
-     room for the least graph, so its items take less of the budget than N-1's. A least
-     budget N names measures every continuation at the widest `reply_chars`, so it is
-     larger than N-1's and serves the call sent back with it. Over MCP N measures a page
-     of the passages of a past read beside the rest of the answer as the reply sends it,
-     and each passage of a copied document as dumped and fenced, so an explained call's
-     page of such passages fits, where N-1's page is cut again by the transport and the
-     passages it leaves out are not served by the next page, and a lean call's page holds
-     fewer passages than N-1's. On both transports N refuses a budget that leaves a page
-     less than 256 characters of room, as the reply escapes the text, unless the rest of
-     the span fits, with `reply_budget_too_small` and the least budget that serves such a
+     in the graph of a read with `links` as the listing names it, which through
+     `loom_op` is 34 characters longer than its dump, so N cuts a graph with many node
+     cuts shorter than N-1, where N-1, measuring it as dumped, can leave the page too
+     little room and refuse it with `reply_budget_too_small`, and in a read of several
+     documents N holds that much more room for the least graph, so its items take less
+     of the budget than N-1's. A graph-alone continuation (`graph.cut.next`) that N-1
+     named under a tight budget can be refused when it reaches N, which measures each
+     continuation in the graph as rendered, while N-1 serves it. A least budget N names
+     measures every continuation at the widest `reply_chars`, so it is larger than N-1's
+     and serves the call sent back with it. Over MCP N measures a page of the passages
+     of a past read beside the rest of the answer as the reply sends it, and each
+     passage of a copied document as dumped and fenced, so an explained call's page of
+     such passages fits, where N-1's page is cut again by the transport and the passages
+     it leaves out are not served by the next page, and a lean call's page holds fewer
+     passages than N-1's. On both transports N refuses a budget that leaves a page less
+     than 256 characters of room, as the reply escapes the text, unless the rest of the
+     span fits, with `reply_budget_too_small` and the least budget that serves such a
      page; N-1 serves a page of the few characters left, so at the default
      `mcp_reply_max_chars` N refuses a copied meeting of about 625 to 628 participants
      with no person keys, which N-1 serves in pages of fewer than 256 characters. Each

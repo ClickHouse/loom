@@ -513,11 +513,11 @@ def _held(
     """What the answer takes beside the items it serves, at most, under `budget`, the
     call's: every item deferred, the cut that reads them all, with `walk` how it served
     the links and the least graph it serves (the items read and no link), measured as
-    `_graph_room` fits it, and room for what the sent reply adds, the rest measured as
-    the reply is (`_sent_size`). Every continuation names `reply_chars` at the widest a
-    call may send (`item_links_read.widest_continuations`), so the least budget a refusal
-    names serves the call when it is sent back as `reply_chars`, whatever its digits, and
-    the least graph fits beside the items."""
+    `_graph_room` fits it, and room for what the sent reply adds, as the reply is measured
+    (`_sent_size`). Every continuation names `reply_chars` at the widest a call may send
+    (`item_links_read.widest_continuations`), so the least budget a refusal names serves
+    the call when it is sent back as `reply_chars`, whatever its digits, and the least
+    graph fits beside the items."""
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = _answer(input, [], items, budget, max_items)
     if walk is None:
