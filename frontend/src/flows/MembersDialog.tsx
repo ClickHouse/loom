@@ -39,8 +39,14 @@ import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
 import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
 import { DryRunConfirm } from "./namespaceSettings/DryRunConfirm";
-import { requireApplied, unknownToServer } from "../lib/notApplied";
-import { PUBLIC_CHANGED_LINE, PUBLIC_DRY_RUN_TITLE, PUBLIC_GRANT_ACTION, PUBLIC_TYPED } from "../lib/publicGrantWords";
+import { NotAppliedError, unknownToServer } from "../lib/notApplied";
+import {
+  PUBLIC_CHANGED_LINE,
+  PUBLIC_DRY_RUN_TITLE,
+  PUBLIC_GRANT_ACTION,
+  PUBLIC_SUBJECT,
+  PUBLIC_TYPED,
+} from "../lib/publicGrantWords";
 import { PUBLIC_COLLECTION_REASON, publicGrantAllowed } from "../lib/role";
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
@@ -167,8 +173,23 @@ function withheldWords(w: Withheld | "unsupported" | null, name: string): string
   return lines.join("");
 }
 
-/** What a public grant's dry run counts, one line each, with its places by title. A count
- *  this dashboard has no words for is shown by name. */
+/** Why a place's rows stay withheld from a public grant, by the removal rule they were
+ *  written under: everyone in the org read the namespace they came from, by a grant to
+ *  everyone or as org-readable code. */
+const WITHHELD_RULE_WORDS: Readonly<Record<string, string>> = {
+  everyone: "written from places shared with everyone in the org",
+  org_readable: "written from code everyone in the org reads",
+};
+
+/** A place's withheld rows by rule (`by_rule`), in words, a rule with no words by its name;
+ *  a rule no count has estimated yet adds nothing. */
+const byRuleWords = (byRule: Readonly<Record<string, number>> = {}): string[] =>
+  Object.entries(byRule).flatMap(([rule, n]) =>
+    n > 0 ? [`${fmtInt(n)} ${WITHHELD_RULE_WORDS[rule] ?? `by rule ${rule.replaceAll("_", " ")}`}`] : [],
+  );
+
+/** What a public grant's dry run counts, one line each, with its places by title and each
+ *  place's withheld rows by rule. A count this dashboard has no words for is shown by name. */
 export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => string): string[] {
   const named = new Set(["items_readable", "rows_readable", "shadow_rows_withheld"]);
   const names = p.feeding_sources.map((f) => f.name);
@@ -178,10 +199,10 @@ export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => 
     names.length
       ? `Sources that write into it: ${andList(p.feeding_sources_truncated ? [...names, "more"] : names)}.`
       : "No source writes into it.",
-    ...p.lapsed_withheld.map(
-      (w) =>
-        `${rowsWords({ rows: w.rows, counted: w.counted !== false })} in ${title(w.namespace)} ${w.rows === 1 ? "stays" : "stay"} withheld from readers outside the org.`,
-    ),
+    ...p.lapsed_withheld.map((w) => {
+      const rules = byRuleWords(w.by_rule);
+      return `${rowsWords({ rows: w.rows, counted: w.counted !== false })} in ${title(w.namespace)} ${w.rows === 1 ? "stays" : "stay"} withheld from readers outside the org${rules.length ? `: ${andList(rules)}` : ""}.`;
+    }),
     ...(p.lapsed_withheld_truncated ? ["More places hold such rows than shown."] : []),
     ...(p.shadow_rows_withheld
       ? [
@@ -194,11 +215,16 @@ export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => 
   ];
 }
 
+// A server without `dry_run` or `preview_sha256` refuses the key (422 `UNKNOWN_ARGUMENT`) and
+// changes nothing, so an answer never names one as not applied: that refusal is the grant
+// not applied.
+const PUBLIC_NOT_APPLIED = { governance: true, labels: { subject: "a grant readable outside the org" } };
+
 /** Grant readable outside the org…: a grant of the collection to `public`, as viewer, after a
  *  dry run of what it opens, confirmed with the dry run's hash. `allowed`: the caller is a
  *  collection admin who is also an org admin, or a platform admin; anyone else sees the
  *  control disabled with who may use it. A restricted collection is refused by the server,
- *  in its words. */
+ *  in its words, and a server a release behind as not applied. */
 function PublicGrant({
   org,
   namespace,
@@ -214,16 +240,17 @@ function PublicGrant({
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState<{ hash: string; lines: string[]; counts: PublicGrantCounts } | null>(null);
   const id = { org, namespace };
-  const opts = { governance: true };
+
+  /** One create of the grant to the public, which a server a release behind refuses. */
+  const send = (opts: { dryRun?: boolean; previewSha256?: string }) =>
+    createGrant(id, PUBLIC_SUBJECT, "viewer", opts).catch((e: unknown) => {
+      throw unknownToServer(e, "dry_run") || unknownToServer(e, "preview_sha256")
+        ? new NotAppliedError("grants.create", ["subject"], PUBLIC_NOT_APPLIED)
+        : e;
+    });
 
   const dryRun = async () => {
-    const answer = requireApplied(
-      "grants.create",
-      await createGrant(id, "public", "viewer", { dryRun: true }),
-      ["dry_run"],
-      opts,
-    );
-    const p = answer.preview;
+    const p = (await send({ dryRun: true })).preview;
     if (!p) throw new Error("This server answered no dry run; nothing was granted.");
     const title = await placeTitles(
       org,
@@ -245,13 +272,7 @@ function PublicGrant({
   };
 
   const confirm = async (hash: string) => {
-    const answer = requireApplied(
-      "grants.create",
-      await createGrant(id, "public", "viewer", { previewSha256: hash }),
-      ["preview_sha256"],
-      opts,
-    );
-    const a = answer.applied;
+    const a = (await send({ previewSha256: hash })).applied;
     toast(
       a
         ? `Readable outside the org: ${fmtCount(a.items_readable, "item")} and ${fmtCount(a.rows_readable, "row")}.`
@@ -546,7 +567,7 @@ export function MembersDialog({
     // Enter while an add is in flight would make a second invitation and email.
     if (!subj || busy === "__add__") return;
     // A grant to the public takes its dry run first, which its own control runs.
-    if (isCollection && subj.toLowerCase() === "public") {
+    if (isCollection && subj.toLowerCase() === PUBLIC_SUBJECT) {
       setErr(PUBLIC_TYPED);
       return;
     }
@@ -616,7 +637,7 @@ export function MembersDialog({
     const who = subjectLabel(subject, org);
     // The grant to everyone is no member: removing it narrows the collection to who is named.
     const toEveryone = subject === "everyone";
-    const toPublic = subject === "public";
+    const toPublic = subject === PUBLIC_SUBJECT;
     // A revoke of everyone or the public hides, in place, what was written from here into
     // places they read: a dry run counts it first, with the row busy so a second click starts
     // no second count. Sign-in off serves every request.
@@ -920,7 +941,7 @@ export function MembersDialog({
                   </div>
                   {canManage && !namesMe(r, me) ? (
                     <>
-                      {r.subject === "public" ? (
+                      {r.subject === PUBLIC_SUBJECT ? (
                         // The public holds viewer only, granted after a dry run of its own.
                         <span className="px-2 text-xs capitalize text-text-muted">{roleWord(r.role)}</span>
                       ) : (
@@ -975,7 +996,7 @@ export function MembersDialog({
         )}
       </div>
 
-      {isCollection && rows !== null && !rows.some((r) => r.subject === "public" && r.status === "active") && (
+      {isCollection && rows !== null && !rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active") && (
         <PublicGrant
           org={org}
           namespace={namespace}

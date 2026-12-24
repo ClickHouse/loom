@@ -913,7 +913,9 @@ there. The controls show only to those the `code.repo.set_access` gate admits on
   When another change had moved the list since the card was read, the card names the
   entries the save put back or took away, so the maintainer can undo it. A save that would
   put back **Public: readable outside the org** after another change removed it stores
-  nothing, and the card shows the stored list.
+  nothing: the server answers it as the dry run of that addition, or refuses it from a
+  maintainer who may not add it. After that answer, and after any other refusal, the card
+  reads the repositories again and shows the stored list.
 - **Grant readable outside the org…** is offered to a maintainer who is also an org admin,
   and to a platform admin; anyone else sees it disabled, with the reason. It runs the dry
   run on the list stored at that moment and shows the code chunks, files and rows written

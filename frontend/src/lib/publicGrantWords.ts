@@ -2,6 +2,9 @@
 // collection's Share dialog and a repository's audience grants. A public grant is "readable
 // outside the org"; a link-shared item is another thing, and none of these words names a link.
 
+/** The subject a public grant names, as the server spells it in a collection's grants and a
+ *  repository's audience grants. */
+export const PUBLIC_SUBJECT = "public";
 /** A public grant as a members list, the sharing header and an audience grants list name it. */
 export const PUBLIC_LABEL = "Public: readable outside the org";
 /** The control that adds a public grant: a dry run, then its confirm. */

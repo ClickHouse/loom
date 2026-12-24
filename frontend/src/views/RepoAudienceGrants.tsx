@@ -8,7 +8,9 @@
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
  * the list stored now, then its confirm with the dry run's hash, offered by
  * `publicGrantAllowed`. A list the deployment's repository configuration sets is read-only.
- * A server a release behind refuses the call, and the card says it was not applied.
+ * A server a release behind refuses the call, and the card says it was not applied. After a
+ * refusal the card reads the repositories again, as one can rest on a list another change
+ * moved.
  */
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -28,15 +30,15 @@ import {
   PUBLIC_DRY_RUN_TITLE,
   PUBLIC_GRANT_ACTION,
   PUBLIC_RESTRICTED_REASON,
+  PUBLIC_SUBJECT,
   PUBLIC_TYPED,
 } from "../lib/publicGrantWords";
 import { hasOrgAdminClaim, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
 import { useStore } from "../lib/state";
 
 const OP = "code.repo.set_access";
-const PUBLIC = "public";
-// A server without `dry_run` or `preview_sha256` refuses the key, so an answer can name only
-// the list as not applied.
+// A server without `dry_run` or `preview_sha256` refuses the key (422 `UNKNOWN_ARGUMENT`) and
+// changes nothing, so an answer never names one as not applied: only the list.
 const SENT = ["audience_grants"];
 const APPLIED = { governance: true };
 
@@ -86,7 +88,7 @@ export function movedLine(read: readonly string[], before: readonly string[], af
   const did = [
     ...(restored.length ? [`restored ${andList(restored)}`] : []),
     ...(removed.length
-      ? [`removed ${andList(removed.map((g) => (g === PUBLIC ? "the grant readable outside the org" : g)))}`]
+      ? [`removed ${andList(removed.map((g) => (g === PUBLIC_SUBJECT ? "the grant readable outside the org" : g)))}`]
       : []),
   ];
   return did.length ? `Another change had moved the list since it was read: this save ${did.join(", and ")}.` : null;
@@ -107,22 +109,22 @@ function EntryName({ entry }: { entry: string }) {
 export function RepoAudienceGrants({
   trunk,
   busy,
-  onSaved,
+  reread,
 }: {
   /** The trunk's row, whose grants every branch that takes its readers reads. */
   trunk: CodeRepoSummary;
   /** Another write of the card is out. */
   busy: boolean;
-  /** The op stored a change: read the repositories again. */
-  onSaved: () => void;
+  /** Reads the repositories again: after a stored change, and after a refusal. */
+  reread: () => void;
 }) {
   const whoami = useStore((s) => s.whoami);
   const directAdmin = useStore(
     (s) =>
       !!s.myNamespaces?.some((m) => m.namespace === trunk.namespace && m.role === "admin" && m.status !== "pending"),
   );
-  // The list the server answered last, kept over the row it changed until the repositories
-  // are read again.
+  // The list the server answered last, kept over the row it changed until a read lists
+  // another list.
   const [stored, setStored] = useState<{ over: string; grants: string[] } | null>(null);
   const [adding, setAdding] = useState("");
   const [saving, setSaving] = useState(false);
@@ -133,6 +135,9 @@ export function RepoAudienceGrants({
 
   const served = trunk.audience_grants ?? [];
   const key = served.join("\n");
+  // A read that lists anything but the list the save replaced is newer than the save's answer,
+  // which goes during render, so a list that later returns to the replaced one reads as served.
+  if (stored && stored.over !== key) setStored(null);
   const grants = stored?.over === key ? stored.grants : served;
   const config = trunk.audience_grants_source === "config";
   const restricted = trunk.classification === "restricted";
@@ -160,7 +165,9 @@ export function RepoAudienceGrants({
   /** Shows `list`, the one the server holds, until the repositories are read again. */
   const show = (list: string[]) => setStored({ over: key, grants: list });
 
-  /** Runs `call` as the card's one write: the controls wait, and a refusal shows beside them. */
+  /** Runs `call` as the card's one write: the controls wait, and a refusal shows beside them.
+   *  A refusal can rest on a list another change moved (a 403 for a `public` the save puts
+   *  back), so the repositories are read again and the card shows what is stored. */
   const write = async (call: () => Promise<void>) => {
     setSaving(true);
     setError(null);
@@ -169,6 +176,7 @@ export function RepoAudienceGrants({
       await call();
     } catch (e) {
       setError(humanizeError(e));
+      reread();
     } finally {
       setSaving(false);
     }
@@ -185,7 +193,7 @@ export function RepoAudienceGrants({
       setMoved(movedLine(grants, answer.previous_audience_grants, answer.audience_grants));
       toast("Saved the audience grants", "ok");
       setAdding("");
-      onSaved();
+      reread();
     });
 
   /** The dry run of adding `public` to `from`, the list shown. Its answer names the list
@@ -195,7 +203,7 @@ export function RepoAudienceGrants({
   const dryRun = async (from: readonly string[]) => {
     let base = from;
     for (let tries = 0; tries < 2; tries++) {
-      const next = [...base, PUBLIC];
+      const next = [...base, PUBLIC_SUBJECT];
       const answer = await send(next, { dryRun: true });
       const now = answer.audience_grants;
       const p = answer.audience_preview;
@@ -205,7 +213,7 @@ export function RepoAudienceGrants({
       }
       show(now);
       // Another change made it readable outside the org already.
-      if (now.includes(PUBLIC)) return setPreview(null);
+      if (now.includes(PUBLIC_SUBJECT)) return setPreview(null);
       base = now;
     }
     throw new Error(PUBLIC_CHANGED_LINE);
@@ -216,13 +224,13 @@ export function RepoAudienceGrants({
     toast(answer.audience_applied ? appliedLine(answer.audience_applied) : "Saved the audience grants", "ok");
     show(answer.audience_grants);
     setPreview(null);
-    onSaved();
+    reread();
   };
 
   const group = adding.trim();
   const add = () => {
     if (!group || addReason) return;
-    if (group.toLowerCase() === PUBLIC) setError(PUBLIC_TYPED);
+    if (group.toLowerCase() === PUBLIC_SUBJECT) setError(PUBLIC_TYPED);
     else void save([...grants, group]);
   };
   return (
@@ -269,7 +277,7 @@ export function RepoAudienceGrants({
               Add group
             </Button>
           </Unavailable>
-          {!grants.includes(PUBLIC) && (
+          {!grants.includes(PUBLIC_SUBJECT) && (
             <Unavailable reason={publicReason}>
               <Button
                 type="secondary"
