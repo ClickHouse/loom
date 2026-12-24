@@ -118,6 +118,11 @@ const row = (name: string) => {
   return el.closest<HTMLElement>(".list-row") as HTMLElement;
 };
 
+// The Repositories hint's whole sentence: it names the page and no number of repositories.
+const REPOSITORIES_HINT =
+  /^Repositories are joined from the Repositories page, each with its issues & PRs when a record covers it, read-only\.$/;
+const repositoriesHint = () => screen.getByRole("button", { name: "Repositories page" }).parentElement as HTMLElement;
+
 describe("Namespaces in your org: the rows", () => {
   it("Create namespace is the page header's primary, and the page passes axe", async () => {
     const { container } = render(<Browse />);
@@ -569,14 +574,14 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
     }
   });
 
-  it("points a granted repository the page does not list to Repositories, and counts it", async () => {
+  it("points a granted repository the page does not list to Repositories, and shows the Repositories hint", async () => {
     const before = [...mine];
     mine.push({ ...mine[1], namespace: "code-private", kind: "code" });
     try {
       render(<Browse />);
       await screen.findByText("Support team runbooks");
-      // Browse lists no repository here: the hint's count comes from the granted one.
-      expect(screen.getByText(/1 repository available/)).toBeInTheDocument();
+      // Browse lists no repository here: the granted one is what shows the hint.
+      expect(repositoriesHint()).toHaveTextContent(REPOSITORIES_HINT);
       await userEvent.type(screen.getByRole("textbox", { name: "Search namespaces" }), "code-private");
       expect(await screen.findByText(/is a repository/)).toHaveTextContent(
         "code-private is a repository you read: open it in Repositories.",
@@ -587,14 +592,14 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
     }
   });
 
-  it("counts a requested repository the page does not list, and still sends its name to Repositories", async () => {
+  it("shows the Repositories hint for a requested repository the page does not list, and still sends its name to Repositories", async () => {
     const before = [...mine];
     mine.push({ ...mine[1], namespace: "code-private", kind: "code", status: "pending" });
     try {
       render(<Browse />);
       await screen.findByText("Support team runbooks");
-      // Repositories lists a requested repository too, so the hint counts it.
-      expect(screen.getByText(/1 repository available/)).toBeInTheDocument();
+      // Repositories lists a requested repository too, so the hint shows for it.
+      expect(repositoriesHint()).toHaveTextContent(REPOSITORIES_HINT);
       await userEvent.type(screen.getByRole("textbox", { name: "Search namespaces" }), "code-private");
       expect(await screen.findByText(/is a repository/)).toHaveTextContent(
         "code-private is a repository: join or request it from Repositories.",
@@ -649,5 +654,26 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
     expect(joinNamespace).toHaveBeenCalledWith("acme", "secret-ops", { role: "viewer" });
     // The card names the deferred text, so it leaves a render after the box empties.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Request access" })).toBeNull());
+  });
+});
+
+describe("Namespaces in your org: the Repositories hint", () => {
+  it("shows only when a namespace of kind code is known, and states no number of repositories", async () => {
+    const first = render(<Browse />);
+    await screen.findByText("Support team runbooks");
+    expect(screen.queryByRole("button", { name: "Repositories page" })).toBeNull();
+    first.unmount();
+    browse.push(
+      { ...browse[1], namespace: "code-loom", kind: "code", guide_summary: "" },
+      { ...browse[1], namespace: "code-docs", kind: "code", guide_summary: "" },
+    );
+    try {
+      render(<Browse />);
+      await screen.findByText("Support team runbooks");
+      // A namespace of kind code is not a repository entry: only the Repositories page lists those.
+      expect(repositoriesHint()).toHaveTextContent(REPOSITORIES_HINT);
+    } finally {
+      browse.splice(-2);
+    }
   });
 });

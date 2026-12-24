@@ -155,13 +155,14 @@ export function Browse() {
   const [guideNs, setGuideNs] = useState<string | null>(null);
   const [sqlAccessNs, setSqlAccessNs] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
-  // Repository names (listed and the caller's own): the hint's count and the search's pointer.
+  // Names of kind code (listed and the caller's own): any one shows the Repositories hint, and a
+  // typed one is pointed there. They are not counted: the Repositories page lists repository
+  // entries, and a namespace of kind code may have none.
   const [browseRepos, setBrowseRepos] = useState<string[]>([]);
   const repoNames = useMemo(
     () => [...new Set([...browseRepos, ...(mineRows ?? []).filter((r) => isCodeKind(r.kind)).map((r) => r.namespace)])],
     [browseRepos, mineRows],
   );
-  const repoCount = repoNames.length;
   const setView = useStore((s) => s.setView);
   const navigate = useStore((s) => s.navigate);
   const whoami = useStore((s) => s.whoami);
@@ -300,14 +301,13 @@ export function Browse() {
   ];
   const managedCode = adminNs.filter((r) => isCodeKind(r.kind));
   const managedTracker = adminNs.filter((r) => isTrackerKind(r.kind));
-  const repoHint = repoCount > 0 && (
+  const repoHint = repoNames.length > 0 && (
     <div className="text-xs text-text-muted">
       Repositories are joined from the{" "}
       <Link component="button" type="button" size="sm" onClick={() => setView("code")}>
         Repositories page
-      </Link>{" "}
-      — {repoCount} repositor{repoCount === 1 ? "y" : "ies"} available, each with its issues & PRs when a record covers
-      it, read-only.
+      </Link>
+      , each with its issues & PRs when a record covers it, read-only.
     </div>
   );
   const managedProps = {
