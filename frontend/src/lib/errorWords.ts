@@ -387,8 +387,11 @@ function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   return withTail(text, retryTail(err, read));
 }
 
-/** Include the request id once. Inline callers supply their own lead-in by default.
- *  A standalone alert keeps the full sentence with `bare: false`. */
+/** The line for an error and, when the failure carried one, its request id once, since the
+ *  line may ask the reader to send it. By default the bare words, for a caller with its own
+ *  lead-in ("Couldn't load …:"); with `bare: false`, `humanizeError`'s whole sentence, for an
+ *  alert with no lead-in of its own. A read passes `read`; without it the line keeps the
+ *  write warning, as `humanizeError` does. */
 export function errorLine(err: unknown, opts: HumanizeOptions = {}): string {
   const rid = errorRequestId(err);
   const text = humanizeError(err, { ...opts, bare: opts.bare ?? true });

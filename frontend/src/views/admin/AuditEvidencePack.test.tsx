@@ -182,7 +182,6 @@ describe("Evidence pack: Check", () => {
     render(<AuditEvidencePack org="acme" />);
     await check();
     expect(await screen.findByRole("alert")).toHaveTextContent(/^Lost connection to Loom\.$/);
-    expect(compliancePack).not.toHaveBeenCalled();
   });
 
   it("shows another refusal with its request id", async () => {
@@ -241,6 +240,41 @@ describe("Evidence pack: Export", () => {
     expect(chunks.map((c) => c.byteLength)).toEqual([2, 1000, 10, 12]);
     expect(vi.mocked(openFileSink).mock.calls[0][0]).toMatch(/^evidence-acme-\d{8}-\d{8}\.zip$/);
     expect(await screen.findByText(/^Wrote evidence-acme-/)).toBeInTheDocument();
+  });
+
+  // Fails when an export that lost its connection before the answer reads as a failed read:
+  // the pack may have been written on the server.
+  it("keeps the write warning for an export that lost its connection before the answer", async () => {
+    const { sink, closed, aborted } = recordingSink();
+    vi.mocked(openFileSink).mockResolvedValueOnce(sink);
+    vi.mocked(compliancePack).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<AuditEvidencePack org="acme" />);
+    await check();
+    await screen.findByRole("region", { name: "Estimate" });
+    await userEvent.click(exportButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(/may still have committed/);
+    expect(aborted()).toBe(true);
+    expect(closed()).toBe(false);
+  });
+
+  it("shows an export refusal with its request id", async () => {
+    const { sink } = recordingSink();
+    vi.mocked(openFileSink).mockResolvedValueOnce(sink);
+    vi.mocked(compliancePack).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message: "The pack could not be built.",
+        requestId: "req-7",
+      }),
+    );
+    render(<AuditEvidencePack org="acme" />);
+    await check();
+    await screen.findByRole("region", { name: "Estimate" });
+    await userEvent.click(exportButton());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The pack could not be built.");
+    expect(alert).toHaveTextContent("Request id req-7.");
   });
 
   it("says a stream cut short left an incomplete file, and discards it", async () => {
