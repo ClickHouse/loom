@@ -3,7 +3,7 @@
   "sites": {
     "integrations/claude-code-plugin/hooks/loom-code-note.mjs:<dynamic>:d01eea44fbbf147fa791:1": {
       "category": "delivery",
-      "reason": "Asks code.callers, code.callees, code.impact, code.outline, code.symbol or code.verify_citations again, only with the person's own `working_tree: send` and on the record: the arguments of the agent's own call, with the text of up to 20 changed source files in working_files and paths in working_deleted. Each op is marked session_content or names both fields in session_content_fields (test_session_content_senders.py), and lib/code-note.mjs leaves out a file that holds a secret."
+      "reason": "Asks code.callers, code.callees, code.impact, code.outline, code.symbol or code.verify_citations again, only with the person's own `working_tree: send` and on the record: the arguments of the agent's own call, or those a `loom_op` call names for the op (codeCall, lib/code-answer.mjs), with the text of up to 20 changed source files in working_files and paths in working_deleted. Each op is marked session_content or names both fields in session_content_fields (test_session_content_senders.py), and lib/code-note.mjs leaves out a file that holds a secret."
     },
     "integrations/claude-code-plugin/hooks/loom-file-context.mjs:<dynamic>:189fed4059d30c4ce851:1": {
       "category": "delivery",
@@ -175,7 +175,7 @@
     },
     "integrations/codex-plugin/hooks/loom-code-note.mjs:<dynamic>:d01eea44fbbf147fa791:1": {
       "category": "delivery",
-      "reason": "Asks code.callers, code.callees, code.impact, code.outline, code.symbol or code.verify_citations again, only with the person's own `working_tree: send` and on the record: the arguments of the agent's own call, with the text of up to 20 changed source files in working_files and paths in working_deleted. Each op is marked session_content or names both fields in session_content_fields (test_session_content_senders.py), and lib/code-note.mjs leaves out a file that holds a secret."
+      "reason": "Asks code.callers, code.callees, code.impact, code.outline, code.symbol or code.verify_citations again, only with the person's own `working_tree: send` and on the record: the arguments of the agent's own call, or those a `loom_op` call names for the op (codeCall, lib/code-answer.mjs), with the text of up to 20 changed source files in working_files and paths in working_deleted. Each op is marked session_content or names both fields in session_content_fields (test_session_content_senders.py), and lib/code-note.mjs leaves out a file that holds a secret."
     },
     "integrations/codex-plugin/hooks/loom-file-context.mjs:<dynamic>:189fed4059d30c4ce851:1": {
       "category": "delivery",
@@ -599,13 +599,14 @@
     }
   },
   "reviewed_source_sha256": {
-    "integrations/claude-code-plugin/hooks/loom-code-note.mjs": "2ed8da6204aec155ed4be9132e6ab56ff485687fea1f88d619afc2d0ff11fada",
+    "integrations/claude-code-plugin/hooks/loom-code-note.mjs": "eaaf7ade5f31ab1ed88c1eff99074ffe5e240e74c560582e1c8cbcb5cbc5400e",
     "integrations/claude-code-plugin/hooks/loom-file-context.mjs": "a459849ae5c24f59ad0266ea67dd7df74272f4dc3ae734b4beda6e612674df17",
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
     "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "5905892861fba300e6a2bf2378faf647077b980e6f2a1a9b7239506e32cf82d3",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
+    "integrations/claude-code-plugin/lib/code-answer.mjs": "cf35ad29957e45e15d01089b9eda99962053f92d6aac0265d733e7b4f8e5ee71",
     "integrations/claude-code-plugin/lib/code-note.mjs": "1688ccf1d7ffc4432f5c9ddc09c6566d0bc8990af888c0548c3c78347e0fff6c",
     "integrations/claude-code-plugin/lib/code-policy.mjs": "cb019111dcef805cdc736387c28aec505bb51662765b5814b0ab4becd76f00c5",
     "integrations/claude-code-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
@@ -629,13 +630,14 @@
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "003cd08a2d97d0ed12bdeeaad0bc5039bcea4a694fe55677cfc5d495499c6206",
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
     "integrations/claude-code-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
-    "integrations/codex-plugin/hooks/loom-code-note.mjs": "2ed8da6204aec155ed4be9132e6ab56ff485687fea1f88d619afc2d0ff11fada",
+    "integrations/codex-plugin/hooks/loom-code-note.mjs": "eaaf7ade5f31ab1ed88c1eff99074ffe5e240e74c560582e1c8cbcb5cbc5400e",
     "integrations/codex-plugin/hooks/loom-file-context.mjs": "a459849ae5c24f59ad0266ea67dd7df74272f4dc3ae734b4beda6e612674df17",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
     "integrations/codex-plugin/hooks/loom-session-start.mjs": "5905892861fba300e6a2bf2378faf647077b980e6f2a1a9b7239506e32cf82d3",
     "integrations/codex-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
+    "integrations/codex-plugin/lib/code-answer.mjs": "cf35ad29957e45e15d01089b9eda99962053f92d6aac0265d733e7b4f8e5ee71",
     "integrations/codex-plugin/lib/code-note.mjs": "1688ccf1d7ffc4432f5c9ddc09c6566d0bc8990af888c0548c3c78347e0fff6c",
     "integrations/codex-plugin/lib/code-policy.mjs": "cb019111dcef805cdc736387c28aec505bb51662765b5814b0ab4becd76f00c5",
     "integrations/codex-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// loom-code-note — PostToolUse on the Loom code tools, and PreCompact.
+// loom-code-note — PostToolUse on the Loom code tools and `loom_op`, and PreCompact.
 //
 // A code answer holds the text of the indexed commit. This hook compares the files the
 // answer names, and for a list of callers the files it does not name, with the checkout,
@@ -39,7 +39,7 @@ import {
   workingTreeWord,
 } from "../lib/code-note.mjs";
 import { onceNotice } from "../lib/attention.mjs";
-import { answerBody, briefingPaths, codeOp, codeResponsePaths } from "../lib/code-answer.mjs";
+import { answerBody, briefingPaths, codeCall, codeResponsePaths } from "../lib/code-answer.mjs";
 import { gitMs, localChanges, servedCommit, worktreeEntries } from "../lib/code-policy.mjs";
 import {
   checkoutRemote,
@@ -81,6 +81,7 @@ const NO_LINES = new Set([
   "code.bisect_candidates",
   "code.test_home",
   "code.rename_plan",
+  "code.repo.set_documents",
 ]);
 
 /** The namespace a call that names none is answered from: the MCP connection's, which is
@@ -155,10 +156,9 @@ async function main() {
   if (!planeEnabled("code")) return undefined;
   const payload = await readStdinJson();
   if (EVENT === "PreCompact") return forgetSeen(payload.session_id);
-  const op = codeOp(payload.tool_name);
+  const { op, input } = codeCall(payload) ?? {};
   const body = op && !NO_LINES.has(op) ? answerBody(payload.tool_response) : null;
   if (!body) return undefined;
-  const input = payload.tool_input || {};
   const paths = [...codeResponsePaths(body, { max: Infinity }), ...briefingPaths(body)];
   const isList = givesList(op, input, body);
   // An answer that found nothing is asked again too: an edited file may define the name.

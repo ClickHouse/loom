@@ -1,14 +1,21 @@
-// What a hook reads of a Loom code tool's call: the op the tool names, the answer's
-// body and the files it points at.
+// What a hook reads of a code question to Loom: the op it asks, with its arguments, the
+// answer's body and the files it points at.
 
 import { isErrorEvent } from "./after-tool.mjs";
 import { isLoomTool, resultObjects } from "./mentor-hint.mjs";
 
-/** The op of a Loom code tool, whatever the client's prefix (`code.symbol` for
- *  `mcp__…__loom_code_symbol`), "" for any other tool. */
-export function codeOp(toolName) {
-  const name = isLoomTool(toolName) && /(?:^|__)loom_code_([a-z_]+)$/.exec(toolName);
-  return name ? `code.${name[1]}` : "";
+/** The code op a tool call asks, and the arguments it gives that op: a Loom code tool's
+ *  own, whatever the client's prefix (`code.symbol` for `mcp__…__loom_code_symbol`), or
+ *  the ones a `loom_op` call names, read as the server reads them (`route`,
+ *  server/transport/mcp_op.py). null for any other call. */
+export function codeCall({ tool_name, tool_input: given }) {
+  const tool = isLoomTool(tool_name) && /(?:^|__)loom_(op|code_[a-z_]+)$/.exec(tool_name)?.[1];
+  if (!tool) return null;
+  const [asked, input] = tool === "op" ? [given?.op, given?.arguments || {}] : [tool, given || {}];
+  const name = typeof asked === "string" && /^code[._]([a-z_.]+)$/.exec(asked.trim())?.[1];
+  if (!name || typeof input !== "object" || Array.isArray(input)) return null;
+  const op = `code.${name}`;
+  return { op, input };
 }
 
 /** The body of a tool's answer, out of the MCP result that carries it; null for an

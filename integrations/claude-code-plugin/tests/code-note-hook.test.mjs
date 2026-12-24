@@ -20,6 +20,8 @@ const NOWHERE = "0123456789abcdef0123456789abcdef01234567";
 const NEWER = (file) =>
   `Loom: the lines for ${file} are from the indexed commit; you have a newer version. Go by your file, not these lines.`;
 
+const LOOM_TOOL = "mcp__plugin_clickhouse-loom_loom__";
+
 function git(dir, ...args) {
   const identity = ["-c", "user.email=t@t", "-c", "user.name=t"];
   return execFileSync("git", [...identity, ...args], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] })
@@ -81,8 +83,8 @@ async function session(t, serve) {
   const index = (asOf) => seed(dir, { asOf });
   index(sha);
 
-  async function run(event, payload, more = {}) {
-    const child = spawn(process.execPath, [HOOK, event], { env: { ...env, ...more } });
+  async function run(event, payload, more = {}, args = []) {
+    const child = spawn(process.execPath, [HOOK, event, ...args], { env: { ...env, ...more } });
     let out = "";
     child.stdout.on("data", (d) => {
       out += d;
@@ -92,10 +94,10 @@ async function session(t, serve) {
     if (!serve) assert.deepEqual(requests, []);
     return out ? JSON.parse(out) : null;
   }
-  const answered = (files, { body = {}, tool = "symbol", input = { name: "f" }, env: more, ...payload } = {}) => {
+  const answered = (files, { body = {}, tool = "symbol", input = { name: "f" }, env: more, args, ...payload } = {}) => {
     const answer = { definitions: files.map((p) => ({ path: p })), ...body };
-    const call = { tool_name: `mcp__plugin_clickhouse-loom_loom__loom_code_${tool}`, tool_input: input };
-    return run("PostToolUse", { ...call, tool_response: { structuredContent: answer }, ...payload }, more);
+    const call = { tool_name: `${LOOM_TOOL}loom_code_${tool}`, tool_input: input };
+    return run("PostToolUse", { ...call, tool_response: { structuredContent: answer }, ...payload }, more, args);
   };
   const ask = async (...args) => (await answered(...args))?.hookSpecificOutput.additionalContext ?? "";
   return { dir, tmp, env, entry, sha, seed, index, requests, answered, ask, compact: () => run("PreCompact", {}) };
@@ -336,6 +338,73 @@ test("with consent the question is asked once more with the edited files, and th
   });
   assert.equal(headers["x-loom-repo"], `repo:${repoIdentity("https://github.com/x/y").id}`);
 });
+
+for (const [client, server, args] of [
+  ["Claude Code", LOOM_TOOL, []],
+  ["Codex", "mcp__loom__", ["codex"]],
+]) {
+  const routed = (op, input) => ({ tool_name: `${server}loom_op`, tool_input: { op, arguments: input } });
+
+  test(`under ${client} an answer got through loom_op gets the line of the tool itself`, async (t) => {
+    const { dir, ask } = await session(t);
+    write(dir, "a.py", "a = 2\n");
+    write(dir, "b.py", "b = refresh()\n");
+    const input = { name: "refresh" };
+    const list = { tool: "callees", input, body: { edges: [{ path: "a.py" }] }, args };
+    const line = await ask([], { ...list, agent_id: "direct" });
+    assert.ok(line.startsWith(`${NEWER("a.py")}\nLoom: 1 file you changed is not in this list: b.py.`), line);
+    assert.equal(await ask([], { ...list, ...routed("code.callees", input), agent_id: "op" }), line);
+    const cited = { body: { definitions: [], citations: [{ path: "a.py", line: 1 }] }, args };
+    const text = { text: "a.py:1" };
+    assert.equal(await ask([], { ...cited, tool: "verify_citations", input: text, agent_id: "cite" }), NEWER("a.py"));
+    assert.equal(
+      await ask([], { ...cited, ...routed("code_verify_citations", text), agent_id: "cite-op" }),
+      NEWER("a.py"),
+    );
+    // The rules for an answer that gets no line read the op's own name and arguments.
+    assert.equal(await ask([], { ...list, ...routed("code.callees", { ...input, namespace: "code-other" }) }), "");
+    const documents = { body: { definitions: [], paths: ["a.py"] }, args };
+    assert.equal(await ask([], { ...documents, ...routed("code.repo.set_documents", { namespace: "code-x" }) }), "");
+  });
+
+  test(`under ${client} a loom_op call that asks no code question prints and sends nothing`, async (t) => {
+    const { dir, requests, answered } = await session(t, () => UNCHANGED);
+    write(dir, "a.py", "a = 2\n");
+    for (const tool_input of [
+      { op: "memory.search", arguments: { query: "a" } },
+      { arguments: { name: "f" } },
+      { op: "code.callees", arguments: '{"name": "f"}' },
+      undefined,
+    ]) {
+      const over = { tool_name: `${server}loom_op`, tool_input, args, env: SEND };
+      assert.equal(await answered(["a.py"], over), null, JSON.stringify(tool_input));
+    }
+    assert.deepEqual(requests, []);
+  });
+
+  test(`under ${client} a question asked through loom_op is asked again with its own arguments`, async (t) => {
+    const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, edges: [{ path: "a.py", line: 1 }] }));
+    write(dir, "a.py", "a = 2\n");
+    const input = { name: "refresh", depth: 1 };
+    const over = { ...routed("code_callees", input), body: { edges: [{ path: "a.py", line: 1 }] }, args, env: SEND };
+    assert.equal(await ask([], over), NO_DIFFERENCE("1 file"));
+    assert.deepEqual(
+      requests.map(({ op, body }) => ({ op, body })),
+      [
+        {
+          op: "code.callees",
+          body: {
+            ...input,
+            org: "o",
+            namespace: "code-x",
+            working_files: { "a.py": "a = 2\n" },
+            working_deleted: [],
+          },
+        },
+      ],
+    );
+  });
+}
 
 test("an answer that found nothing is checked too, and an outline only against its own file", async (t) => {
   const { dir, requests, ask } = await session(t, () => UNCHANGED);

@@ -3103,8 +3103,9 @@ same commit, so a fetch that moves it recomputes the base. The server's lists ar
 the same way per server, namespace and commit pair (`code-changed`). `git status` runs on
 every call, so an edit is seen at once and no cached answer lags it.
 
-`loom-code-note` reads the same state after a Loom code answer, to name the files whose
-lines are not the checkout's (`lib/code-note.mjs`). By default it makes no request: with `offline`,
+`loom-code-note` reads the same state after a Loom code answer, also one asked through
+`loom_op`, to name the files whose lines are not the checkout's (`lib/code-note.mjs`).
+By default it makes no request: with `offline`,
 a base that only the server can compare counts when an earlier call left its list in the
 cache, and is otherwise `unknown` with cause `not_asked`, which is not cached, so the next
 read still asks. The state's `mine` lists the files that changed on the checkout's side
