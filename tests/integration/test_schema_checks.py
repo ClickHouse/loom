@@ -695,6 +695,9 @@ def _seed_the_designed_size(team: _Team, keys: list[str]) -> None:
             "start": start,
             "results": _DESIGNED_RESULTS,
         },
+        # One result can hold 200 findings. Keep the insert's working set bounded
+        # without changing the number of rows or the settings of the measured reads.
+        settings={"max_block_size": 8192, "max_threads": 1},
     )
 
 
