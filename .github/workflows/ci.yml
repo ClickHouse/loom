@@ -5,6 +5,7 @@ on:
   push:
     branches: [main, "release/**"]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     branches: [main, "release/**"]
   workflow_dispatch:
     inputs:
@@ -13,15 +14,16 @@ on:
         required: true
         type: string
 
-# A new push to a pull request cancels its superseded run. On main or a
-# release/X.Y line one run at a time runs to completion, and the newest waiting
-# push replaces an older waiting one, so runs keep pace with the merge rate and a
-# failure names the merges since the last finished run. A dispatched run (the
-# translation publisher reads the run for its exact commit) and a re-run of a
-# push run (which must neither take a waiting push's place nor be cancelled by
-# the next push) each keep a group of their commit's own.
+# A merged PR's close event points at the base branch. Use the PR number
+# so closing a PR cancels its checks and leaves the base branch running.
+# Branch pushes keep one running and the latest waiting. Dispatches and
+# reruns of a push need their exact commit and keep a separate group.
 concurrency:
-  group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.run_attempt != '1')) && github.sha || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.number) ||
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.run_attempt != '1')) && github.sha ||
+      github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job only reads the repository; none needs a write scope.
@@ -37,6 +39,7 @@ env:
 
 jobs:
   validate-ref:
+    if: github.event.action != 'closed'
     name: validate requested commit
     runs-on: ubuntu-latest
     timeout-minutes: 2
