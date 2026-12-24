@@ -2576,11 +2576,18 @@ async def _render(
     """`messages` from the retention `cutoff` on as a document, without those of the
     authors the source excludes (`slack_domain.excluded_author`); a thread's author is the
     writer of its parent, `messages[0]`, whether the cut kept it or not, and a thread an
-    excluded author started keeps the replies others wrote. With `strict` a name lookup
-    that fails raises ParticipantsUnreadable instead of showing the id."""
+    excluded author started keeps the replies others wrote. With `strict` a failed lookup
+    of a member the document shows raises ParticipantsUnreadable instead of showing an id."""
     kept = _within(messages, cutoff)
-    people = await t.users.resolve(slack_domain.mentioned(kept), strict=strict)
     excluded = t.exclude_authors
+    drop = functools.partial(slack_domain.excluded_author, entries=excluded) if excluded else None
+    ids = slack_domain.mentioned(kept)
+    if strict and drop is not None:
+        # An excluded author's words are never written, so their lookup may fail.
+        shown = slack_domain.mentioned([m for m in kept if not drop(m)])
+        people = await t.users.resolve(shown, strict=True) | await t.users.resolve(ids - shown)
+    else:
+        people = await t.users.resolve(ids, strict=strict)
     rendered = slack_domain.render(
         kept,
         item_type=item_type,
@@ -2589,9 +2596,7 @@ async def _render(
         team_url=t.auth.url,
         thread_ts=thread_ts,
         people=people,
-        drop=functools.partial(slack_domain.excluded_author, entries=excluded)
-        if excluded
-        else None,
+        drop=drop,
         starter=messages[0] if thread_ts and messages else None,
     )
     if rendered is not None:
@@ -4035,11 +4040,19 @@ class _ArchiveSide:
             judged = self._day(channel_id, item, people)
         if judged.reason is not None:
             return judged
-        stored = await self._stored(channel_id, item, judged.kept, people)
-        if stored is None:  # an entry erased the document at this address whole
-            return Judged("excluded: person", dropped=judged.dropped)
-        text, judged.kept_out = stored
-        if text is not None and await self._refused(text):
+        policy = _turn_policy()
+        refuse = policy.policy == "refuse"  # a masked or held value is still written
+        if await self._keeps_out():
+            stored = await self._stored(channel_id, item, judged.kept, people)
+            if stored is None:  # an entry erased the document at this address whole
+                return Judged("excluded: person", dropped=judged.dropped)
+            text, judged.kept_out = stored
+            refused = refuse and await asyncio.to_thread(_screen_refuses, policy, text)
+        else:
+            refused = refuse and await asyncio.to_thread(
+                self._render_refused, policy, channel_id, item, judged.kept
+            )
+        if refused:
             return Judged("secret_refused", dropped=judged.dropped, kept_out=judged.kept_out)
         return judged
 
@@ -4127,44 +4140,32 @@ class _ArchiveSide:
         item: ArchiveItem,
         kept: tuple[Mapping[str, Any], ...],
         people: Mapping[str, Person],
-    ) -> tuple[str | None, int] | None:
-        """The text the write would store of `kept`, and the messages the namespace's
-        keep-out entries remove from it by the rule the write applies
-        (`discussion_writes.as_stored`), with no write, audit row or wait row; None when
-        the write stores nothing, an entry having erased the document at the address
-        whole. `kept` holds no message of an excluded author (`_without_excluded`), so the
-        render leaves out what `_render` does; it runs off the event loop. With no entry
-        the text is rendered only for a refuse policy, members shown by id, so no name is
-        looked up: no name holds a credential, and the verdict is the one the write
-        reaches. With one, members are named as the write names them: from `people`, the
-        judge's lookup for the rules, else `_named`."""
-        if not await self._keeps_out():
-            if _turn_policy().policy != "refuse":
-                return None, 0  # a masked or held value is still written
-            rendered = await asyncio.to_thread(self._rendered, cid, item, kept, {})
-            return (rendered.text if rendered is not None else None), 0
+    ) -> tuple[str, int] | None:
+        """Under a keep-out entry, the text the write would store of `kept` and the turns
+        the entries remove from it (`discussion_writes.as_stored`), with no write, audit
+        row or wait row; None when an entry erased the document at the address whole.
+        Members are named as the write names them: from `people`, the judge's lookup for
+        the rules, else `_named`."""
         t = self.t
         people = people or await self._named(kept)
         rendered = await asyncio.to_thread(self._rendered, cid, item, kept, people)
         if rendered is None:
-            return None, 0
-        if item.kind == "thread":
-            f = _thread_item(t, cid, item.thread_ts, str(kept[-1]["ts"]))
-        else:
-            f = _day_file(t, cid, item.day, kept)
-        title = str(f["name"])
-        meta = slack_domain.rendered_meta(
-            rendered,
-            item_id=str(f["id"]),
-            address=item.uri,
-            title=title,
-            channel_id=cid,
-            channel_name=t.name(cid),
-            thread_ts=item.thread_ts,
+            return "", 0  # nothing to store: the write refuses the item, keeping no one out
+        f = self._listing_item(cid, item, kept)
+        # `as_stored` reads the item's text, turn map, title and meta, never its keys.
+        out = _outgoing(
+            t, f, item.uri, rendered, h="", read_at=t.now, reply_count=0, listing_sha256=""
         )
-        chat = DiscussionItem(meta, title, rendered.text, rendered.turn_map, {})
-        stored, kept_out = await discussion_writes.as_stored(t.src, chat)
+        stored, kept_out = await discussion_writes.as_stored(t.src, out.item)
         return None if stored is None else (stored.text, kept_out)
+
+    def _listing_item(
+        self, cid: str, item: ArchiveItem, kept: Sequence[Mapping[str, Any]]
+    ) -> dict[str, Any]:
+        """The item's listing item, as the write composes it from the messages it keeps."""
+        if item.kind == "thread":
+            return _thread_item(self.t, cid, item.thread_ts, str(kept[-1]["ts"]))
+        return _day_file(self.t, cid, item.day, kept)
 
     async def _named(self, messages: Sequence[Mapping[str, Any]]) -> Mapping[str, Person]:
         """The people `messages` show, every lookup answered: a rule compares names, and a
@@ -4180,7 +4181,9 @@ class _ArchiveSide:
         kept: tuple[Mapping[str, Any], ...],
         people: Mapping[str, Person],
     ) -> Rendered | None:
-        """`kept` rendered as the write renders the item, uncounted in the turn's figures."""
+        """`kept` rendered as the write renders the item, uncounted in the turn's figures.
+        `kept` holds no message of an excluded author (`_without_excluded`), so the render
+        leaves out what `_render` does."""
         return slack_domain.render(
             kept,
             item_type="slack_thread" if item.kind == "thread" else "slack_channel_day",
@@ -4192,13 +4195,18 @@ class _ArchiveSide:
             starter=item.messages[0] if item.kind == "thread" else None,
         )
 
-    async def _refused(self, text: str) -> bool:
-        """Whether the policy this turn's writes screen under refuses the text the write
-        would store, scanned off the event loop as a write's screen is."""
-        policy = _turn_policy()
-        if policy.policy != "refuse":
-            return False  # a masked or held value is still written
-        return await asyncio.to_thread(_screen_refuses, policy, text)
+    def _render_refused(
+        self,
+        policy: screening.ScreenPolicy,
+        cid: str,
+        item: ArchiveItem,
+        kept: tuple[Mapping[str, Any], ...],
+    ) -> bool:
+        """Whether `policy` refuses the render of `kept` under no keep-out entry, rendered
+        and scanned in one worker thread. Members are shown by id: no name holds a
+        credential, so the verdict is the one the write reaches."""
+        rendered = self._rendered(cid, item, kept, {})
+        return rendered is not None and _screen_refuses(policy, rendered.text)
 
     async def write(
         self, channel_id: str, item: ArchiveItem, judged: Judged, *, job_id: str
@@ -4262,11 +4270,11 @@ class _ArchiveSide:
         """The item as live sync composes it: its listing item, its render, its reply
         count and its listing key. A thread renders its messages from retention's cut on,
         its root's writer its author, as a thread's write does; a channel-day renders the
-        messages the judge kept. Under a keep-out entry every name is read, as the judge
-        read them, and one that cannot be read pauses the leg."""
+        messages the judge kept. Under a keep-out entry every name the document shows is
+        read, as the judge read them, and one that cannot be read pauses the leg."""
         t, strict = self.t, await self._keeps_out()
+        f = self._listing_item(cid, item, judged.kept)
         if item.kind == "thread":
-            f = _thread_item(t, cid, item.thread_ts, str(judged.kept[-1]["ts"]))
             cutoff = await _rewrite_cutoff(t, item.uri)
             with _paused_unread():
                 rendered = await _render(
@@ -4280,7 +4288,6 @@ class _ArchiveSide:
                 )
             return f, rendered, _reply_count(item.messages), ""
         kept = judged.kept
-        f = _day_file(t, cid, item.day, kept)
         with _paused_unread():
             rendered = await _render(t, cid, kept, "slack_channel_day", "", strict=strict)
         # A name not read is looked up again by a later listing, as a live day's is.

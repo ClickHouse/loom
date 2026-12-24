@@ -100,9 +100,7 @@ def _imported(
     leg.confirm(job)
     _turn(world, src, monkeypatch)
     assert leg.row(job).state == "done"
-    run = ArchiveCounts.from_json(leg.row(job).counts)
-    run.extra.pop("changed_channels", None)
-    return preview, run
+    return preview, leg.run_counts(job)
 
 
 def test_a_credential_is_masked_under_redact_and_never_embedded(

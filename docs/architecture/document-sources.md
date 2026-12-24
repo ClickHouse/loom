@@ -4336,7 +4336,9 @@ same order (the channel-days each day file plans, then the threads rooted on tha
 under the same rules, and writes each document they keep by live sync's own write of a
 thread or channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's
 actor, the source's tag, the names the export holds and the job's id in
-`source_import_job`. Each write reads the address's head first, under either
+`source_import_job`. A member-access source's private channel is written in the
+namespace's mirror with the access list of the channel's members, as its live copies
+are. Each write reads the address's head first, under either
 storage authority: a copy this job wrote counts as written with no second write, which
 makes a resumed day file exact; any other copy holds the address (`exists_live`,
 `already_imported`), and a copy another writer holds refuses it (`write_refused`). A

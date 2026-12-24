@@ -3,8 +3,9 @@ the real `discussion_writes.write_item` (docs/architecture/document-sources.md, 
 import"): a kept-out person's messages are stored as the placeholder, each document still
 written, and counted `excluded: person` with no id of theirs anywhere in the job, the
 preview counting what the run stores. A document the entry erased whole is neither
-planned nor written while it still names the person, and a name the write cannot read
-again pauses the import. Removing the entry later brings none of their messages into an
+planned nor written while it still names the person, and a name the document shows that
+the write cannot read again pauses the import, while one only an excluded author's left-out
+posts hold does not. Removing the entry later brings none of their messages into an
 imported copy, and a second import of the export writes nothing. A legal hold keeps the
 person's messages and counts none, and a credential only in a kept-out message refuses
 nothing."""
@@ -41,9 +42,9 @@ from tests.unit.slack_fake import SCOPES, TEAM
 from tests.unit.test_knowledge_source_slack import DESIGN, _added, _turn, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
-from tests.unit.test_knowledge_source_sync_slack import BEN, _Docs, _msg, _thread, _ts
+from tests.unit.test_knowledge_source_sync_slack import BEN, _answer, _Docs, _msg, _thread, _ts
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
-from tests.unit.test_knowledge_source_sync_slack_archive import LINKS, OLD, Leg
+from tests.unit.test_knowledge_source_sync_slack_archive import LINKS, OLD, Leg, _excluding
 from tests.unit.test_knowledge_source_sync_slack_archive import leg as leg
 from tests.unit.test_slack_speaker_suppression import _person, _suppressor, _Writes
 
@@ -159,12 +160,6 @@ def _imported(
     return src, job, preview
 
 
-def _run_counts(leg: Leg, job: Any) -> ArchiveCounts:
-    counts = ArchiveCounts.from_json(leg.row(job).counts)
-    counts.extra.pop("changed_channels", None)
-    return counts
-
-
 @pytest.mark.parametrize(
     "person", [{"slack_user_ids": [BEN]}, {"emails": [BEN_EMAIL]}], ids=["member_id", "email"]
 )
@@ -175,7 +170,7 @@ def test_a_kept_out_person_is_not_written_and_is_counted_without_their_id(
 
     assert preview.skipped == {"excluded: person": 5}
     assert (preview.documents, preview.messages) == (3, 7)
-    assert _run_counts(leg, job).to_json() == preview.to_json()
+    assert leg.run_counts(job).to_json() == preview.to_json()
     # Every document is written, Ben's messages each the placeholder.
     assert sorted(kept_out.stored) == sorted(BENS)
     for uri, bodies in BENS.items():
@@ -244,7 +239,7 @@ def test_a_document_the_entry_erased_whole_is_neither_planned_nor_written(
     assert preview.skipped == {"excluded: person": 6}
     assert (preview.documents, preview.messages) == (2, 8)
     assert leg.row(job).state == "done" and T2_URI not in kept_out.stored
-    assert _run_counts(leg, job).to_json() == preview.to_json()
+    assert leg.run_counts(job).to_json() == preview.to_json()
 
 
 def test_a_name_the_write_cannot_read_again_pauses_the_import(
@@ -273,6 +268,27 @@ def test_a_name_the_write_cannot_read_again_pauses_the_import(
     assert kept_out.stored == {}
 
 
+def test_a_name_only_an_excluded_author_holds_may_stay_unread_at_the_write(
+    world: _World, leg: Leg, kept_out: KeptOut, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _excluding(monkeypatch)
+    src = _added(world, links=LINKS)
+    _export(world)
+    world.slack.threads[(DESIGN, _ts(T1_AT))][0].update(_answer(T1_AT, "Returns too."))
+    world.suppressor = _suppressor(_person(emails=[BEN_EMAIL]))
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    # Every name the documents show was read by the preview; the app's, never shown, fails.
+    world.slack.queue("users.info", httpx.Response(500, json={"ok": False}))
+    _turn(world, src, monkeypatch)
+
+    assert world.slack.answers["users.info"] == []
+    assert (leg.row(job).state, leg.row(job).paused_reason) == ("done", "")
+    (text,) = kept_out.stored[T1_URI]
+    assert "Returns too." not in text and text.count(PLACEHOLDER) == 2
+
+
 @pytest.mark.parametrize("kept_out", [(4,)], indirect=True)
 def test_a_source_hold_keeps_the_person_and_counts_none(
     world: _World, leg: Leg, kept_out: KeptOut, monkeypatch: pytest.MonkeyPatch
@@ -281,7 +297,7 @@ def test_a_source_hold_keeps_the_person_and_counts_none(
     _, job, preview = _imported(world, leg, monkeypatch, person={"slack_user_ids": [BEN]})
 
     assert "excluded: person" not in preview.skipped and preview.documents == 3
-    assert _run_counts(leg, job).to_json() == preview.to_json()
+    assert leg.run_counts(job).to_json() == preview.to_json()
     for uri, bodies in BENS.items():
         (text,) = kept_out.stored[uri]
         assert PLACEHOLDER not in text and all(b in text for b in bodies)  # a hold wins
@@ -320,7 +336,7 @@ def test_a_credential_only_in_a_kept_out_message_is_not_refused(
         assert preview.skipped == {"excluded: person": 5}
         (text,) = kept_out.stored[T1_URI]
         assert KEY not in text and text.count(PLACEHOLDER) == 2
-    assert _run_counts(leg, job).to_json() == preview.to_json()
+    assert leg.run_counts(job).to_json() == preview.to_json()
 
 
 def test_the_count_keys_are_the_reason_names(
