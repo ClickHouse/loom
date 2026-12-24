@@ -7,7 +7,9 @@ cancel of an older lap applied, a resume that never tries again what the lap gav
 on, a state that grows without bound, a failed pass kept once a write moved its item or
 no derive of it waits, an item counted unprocessed twice, an idle source's past its
 bounds included, or an org's alias row that reads a flag as a time or holds an item's
-address."""
+address; a check for items a build that derives from the stored text derived that runs
+before the gate or more than once an hour, or that reads again what a lap's end or its
+last read covered, or nothing a state that build wrote leaves."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from server.knowledge.domain.item_derive import (
     MAX_ATTEMPTS,
     REPAIR_EVERY_S,
     RETRY_KEPT,
+    TEXT_CHECK_MARGIN_S,
     AliasOrgRow,
     Control,
     DeriveState,
@@ -26,10 +29,14 @@ from server.knowledge.domain.item_derive import (
     behind,
     due,
     repair_due,
+    text_check_due,
+    text_check_since,
     wire_state,
 )
 from server.knowledge.domain.source_profile import (
     FACETS_CLASS,
+    SERVED_TEXT,
+    TEXT_CLASS,
     SourceProfile,
     class_digests,
     digest_text,
@@ -295,6 +302,27 @@ def test_repair_is_due_once_an_hour_for_an_idle_source() -> None:
     assert repair_due(st, NOW + REPAIR_EVERY_S)
     st.retry = ["kb://a"]
     assert not repair_due(st, NOW + 2 * REPAIR_EVERY_S)
+
+
+def test_the_served_text_check_reads_past_the_later_of_its_read_and_the_lap_end() -> None:
+    """Once the gate opens, at most once an hour; it reads record versions past the
+    later of its last read and the last lap's end, less its margin, and from the lap's
+    end once a build that does not know its fields wrote the state."""
+    st = _idle()
+    served = {**LINKS, TEXT_CLASS: SERVED_TEXT}
+    assert not text_check_due(st, LINKS, NOW)
+    assert text_check_due(st, served, NOW)
+    st.text_checked_at = NOW
+    assert not text_check_due(st, served, NOW + REPAIR_EVERY_S - 1)
+    assert text_check_due(st, served, NOW + REPAIR_EVERY_S)
+    ns, margin = 1_000_000_000, TEXT_CHECK_MARGIN_S * 1_000_000_000
+    st.finished_at = NOW - 10
+    assert text_check_since(st) == int((NOW - 10) * ns) - margin
+    st.text_checked_to = int(NOW * ns)
+    assert text_check_since(st) == int(NOW * ns) - margin
+    earlier = {k: v for k, v in st.stored().items() if not k.startswith("text_checked")}
+    assert text_check_since(DeriveState.of(earlier, SID)) == int((NOW - 10) * ns) - margin
+    assert text_check_since(DeriveState(SID)) == 0
 
 
 def test_an_org_alias_row_round_trips_and_holds_no_address() -> None:

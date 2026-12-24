@@ -6695,9 +6695,9 @@ they say. Agents never read a marked passage:
   `properties` and `rests_on` null, and only the documents a write's `replaces` field
   named in `replaces`, when the text it serves leaves part of the frontmatter out.
 - A source profile reads the text without it: no link, mention or facet value comes
-  from it, so `knowledge.get` with `links` or its `facets` name nothing only the
-  passage states. A key output reads none of a passage, even one a person showed to
-  agents, so no chunk holds a key from one. The profile's dry run
+  from it, so neither the `links` nor the `facets` of a `knowledge.get` name anything
+  only the passage states. A key output reads none of a passage, even one a person
+  showed to agents, so no chunk holds a key from one. The profile's dry run
   (`knowledge.source.update` with `dry_run`) plans each item the same way, so it lists
   what a write would give.
 

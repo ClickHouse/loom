@@ -1511,18 +1511,21 @@ so the first check after a lap reads them. The failed passes of the addresses a 
 spans that it does not find are dropped, since no derive of theirs waits, and so are a
 retried address's failed passes at a revision other than its live one: an item the lap
 gave up on that a later write derived keeps no entry. Once every replica derives from
-the text a read serves ([rolling upgrade](#rolling-upgrade)), the check first looks for
-a live item whose `current` record at its revision is behind on the `text` part alone
-(`behind_on_alone`): one a build that derives from the stored text derived after the lap
-ended, as after a rollback below the gate. Finding one starts a catch-up lap. An item
-behind on another class too, such as one whose rewrite a lap gave up on, starts none, so
-no lap starts again at every check. That read joins the source's live copies with its
-namespace's records, as the lap's end check does, and stops at the first item it finds,
-so a source with none reads both whole. A settled source costs one state read and its
-org's profile read a pass, and at most once an hour its turn lease, a read of its rows,
-that read once the gate is open, the check and a state write; it reads no text. The
-pass's state read leaves out each state's failed passes and all but the first address to
-try again, which decide nothing it reads them for; a page reads its source's rows whole.
+the text a read serves ([rolling upgrade](#rolling-upgrade)), an idle source is also
+checked, at most once an hour, for items a build that derives from the stored text
+derived after the lap ended, as after a rollback below the gate (`_Page.unstamped`). The
+check reads, with no FINAL, up to 100 items with a record version the source wrote past
+the later of its last read and the lap's end, less an hour, that reads `current` without
+the `text` part. For those it finds it reads their live keys and newest records, as a
+lap's page does, and an item behind there, or a full page, starts a catch-up lap. A
+record from before that bound, such as one of an item the lap gave up on, is not read
+again. The read's PREWHERE reads the version and source name of each of the namespace's
+records, and its other columns only where a record passes. A check that fails waits its
+hour as one that ran, and the repair still runs. A settled source costs one state read
+and its org's profile read a pass, and at most once an hour its turn lease, a read of
+its rows, that check, the repair's check and a state write; it reads no text. The pass's
+state read leaves out each state's failed passes and all but the first address to try
+again, which decide nothing it reads them for; a page reads its source's rows whole.
 
 **Cancel and resume.** A namespace administrator cancels a running lap, or resumes a
 cancelled one, with `derivation` (`cancel` or `resume`) on `knowledge.source.update`,
@@ -1848,15 +1851,17 @@ census, the erasure steps and the purge already cover the tables, so a row a lat
 writes is erased by this one ([rule 602](rolling-upgrades.md#the-rules)). A build that
 predates `links` names the field in `ignored_args` and answers no graph.
 
-A build whose derive reads the text a read serves stamps a `text` part on each
-derivation record it writes (`text=served`), and reads a record without one as behind,
-only once every live replica runs migration 381 (`SERVED_TEXT_MIGRATION`), which holds
-no statement (`item_links_write.served_open`, whose answer each process keeps 30
-seconds). Until then it digests a profile as an earlier build does, so neither marks the
-other's records behind, and a derive the earlier build runs can still link, mention or
-give a facet value from what a hidden passage states. Once the gate opens, every item
-derived before reads behind, and the `knowledge_item_derive` pass starts a catch-up lap
-of every source, which derives each of them again
+A build whose derive reads the text a read serves stamps a `text` part on every
+derivation record it writes (`text=served`), whatever its gate reads, and reads a record
+without one as behind only once every live replica runs migration 381
+(`SERVED_TEXT_MIGRATION`), which holds no statement (`item_links_write.served_open`,
+whose answer each process keeps 30 seconds). To an earlier build the part is a class
+outside its digests: it does not compare it, and a record it writes holds none. Until
+the gate opens neither build marks the other's records behind, and a derive the earlier
+build runs can still link, mention or give a facet value from what a hidden passage
+states. Once the gate opens, every item the earlier build derived reads behind, and the
+`knowledge_item_derive` pass starts a catch-up lap of every source, which derives each
+of them again
 ([re-deriving after a profile change](#re-deriving-after-a-profile-change)); a sync turn
 of a source whose turns compare their copies ([writing links](#writing-links)) derives
 the copies it lists first, up to 2,000 a turn. Each derive retracts what a passage gave,
@@ -1867,10 +1872,12 @@ key step dropped every match whose span overlaps a passage, so no key holds a pa
 text, and an item takes this build's keys at its next write. After a rollback below the
 gate the earlier build ignores the parts already stamped, and a record it writes holds
 none. Once the gate reopens, the sources' laps already target the part, so the profile
-check starts no lap. The repair check of each idle source, at most an hour later, finds
-a live item behind on the part alone (`item_derive.behind_on_alone`) and starts a
-catch-up lap, which derives each such item again; a sync turn of a source whose turns
-compare their copies may derive one first ([rule 749](rolling-upgrades.md#the-rules)).
+check starts no lap. The hourly check of each idle source
+([re-deriving after a profile change](#re-deriving-after-a-profile-change)) reads the
+source's record versions written since its last read or the lap's end, finds such an
+item and starts a catch-up lap, which derives each of them again; a sync turn of a
+source whose turns compare their copies may derive one first
+([rule 749](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

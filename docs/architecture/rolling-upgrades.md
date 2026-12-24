@@ -17560,34 +17560,39 @@ in ClickHouse as before.
      chunk at offsets into the stored text. While N-1 serves, a derive it runs can link,
      mention or give a facet value from what a passage states, or from a match that
      reads into one, and N's next derive of the item retracts it. N stamps the `text`
-     part of a derivation record (`text=served`), and reads a record without one as
-     behind, only once every live replica runs this version
-     (`item_links_write.served_open`, kept 30 seconds a process); until then both builds
-     digest a profile alike, so neither marks the other's records behind. Once it opens,
-     `knowledge_item_derive` starts a catch-up lap of each source, which derives every
-     item derived before again, and whose `derivation` answers `catch_up` with `done`
-     and `total` until it ends; a sync turn of a source whose turns compare their copies
-     derives up to 2,000 of the copies it lists first. A process whose answer still
-     reads closed takes no page of a lap that targets the part. Chunk keys are not keyed
-     again: N-1's key step dropped every match whose span overlaps a passage, so no key
-     holds a passage's text; a key whose match read into one beside it, or that N would
-     read across a cut passage, is replaced at the item's next write. Before the gate
-     opens, `knowledge.get` with `links` or `facets` can name what a passage states,
-     though no read serves its text; no read filters such rows, since a link row holds
-     no offset that would tell which text it came from. A rollback below the gate leaves
-     the stamped parts, which N-1 does not compare; a record N-1 writes holds none. Once
-     the gate reopens, the sources' laps already target the part, so the profile check
-     starts no lap; the repair check of each idle source, at most once an hour, finds a
-     live item whose record is behind on the part alone (`item_derive.behind_on_alone`,
-     a join of the source's live copies with its namespace's records that stops at the
-     first) and starts a catch-up lap, which derives each such item again. An item
-     behind on another class too, such as one whose rewrite a lap gave up on, starts no
-     lap. No wire field changes, and a dry run on N lists what N's write gives.
-     `tests/unit/test_source_profile_extractors.py`,
+     part on every derivation record it writes (`text=served`), whatever its gate reads,
+     and reads a record without one as behind only once every live replica runs this
+     version (`item_links_write.served_open`, kept 30 seconds a process). N-1 reads the
+     part as a class outside its digests: it does not compare it, and a record it writes
+     holds none, so until the gate opens neither build marks the other's records behind.
+     Once it opens, `knowledge_item_derive` starts a catch-up lap of each source, which
+     derives every item derived before again, and whose `derivation` answers `catch_up`
+     with `done` and `total` until it ends; a sync turn of a source whose turns compare
+     their copies derives up to 2,000 of the copies it lists first. A process whose
+     answer still reads closed takes no page of a lap that targets the part. Chunk keys
+     are not keyed again: N-1's key step dropped every match whose span overlaps a
+     passage, so no key holds a passage's text; a key whose match read into one beside
+     it, or that N would read across a cut passage, is replaced at the item's next
+     write. Before the gate opens, `knowledge.get` with `links` or `facets` can name
+     what a passage states, though no read serves its text; no read filters such rows,
+     since a link row holds no offset that would tell which text it came from. A
+     rollback below the gate leaves the stamped parts, which N-1 does not compare; a
+     record N-1 writes holds none. Once the gate reopens, the sources' laps already
+     target the part, so the profile check starts no lap. An idle source's check, at
+     most once an hour (`_Page.unstamped`), reads with no FINAL up to 100 items with a
+     record version the source wrote past the later of its last read and the lap's end,
+     less an hour, without the part (`item_links.unstamped_since`); an item behind at
+     its newest record, or a full page, starts a catch-up lap, which derives each such
+     item again. A record from before that bound, such as one of an item a lap gave up
+     on, is not read again. The check's time and read bound are state fields N-1 drops
+     when it writes the state, and the check then reads from the lap's end; a check that
+     fails waits its hour. No wire field changes, and a dry run on N lists what N's
+     write gives. `tests/unit/test_source_profile_extractors.py`,
      `tests/unit/test_source_profile_facets.py`,
-     `tests/unit/test_knowledge_writes_keys.py`, `tests/unit/test_item_derive_pass.py`
-     and `tests/unit/test_item_derive_store_sql.py` check N's derive, keys and
-     re-derive; the mixed-version gate does not check this rule.
+     `tests/unit/test_knowledge_writes_keys.py`, `tests/unit/test_item_derive_pass.py`,
+     `tests/unit/test_item_derive_domain.py` and
+     `tests/unit/test_item_links_store_sql.py` check N's derive, keys and re-derive; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

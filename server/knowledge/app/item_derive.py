@@ -65,6 +65,7 @@ from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.item_derive import (
     BUSY,
     RETRY_KEPT,
+    TEXT_CHECK_ITEMS,
     AliasOrgRow,
     Control,
     DeriveState,
@@ -72,13 +73,14 @@ from server.knowledge.domain.item_derive import (
     behind,
     due,
     repair_due,
+    text_check_due,
+    text_check_since,
     wire_state,
 )
 from server.knowledge.domain.item_links import AliasReason, LiveAlias
 from server.knowledge.domain.legal_holds import source_names_of
 from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
-    TEXT_CLASS,
     ProfileUnreadable,
     StoredProfile,
     class_digests,
@@ -373,9 +375,9 @@ async def _source_lease(src: KnowledgeSource) -> AsyncIterator[None]:
 async def _source_page(w: _Work, figures: Tally, exhausted: Callable[[], bool]) -> bool:
     """One page of the source's lap, or its repair check, with its state and control rows
     read again under the lease, whose holder alone writes the state; the state filed when
-    it changed. A repair check that finds a record without the `text` part the lap
-    targeted (`_Page.unstamped`) starts a catch-up lap instead. Whether the lap has more
-    page work."""
+    it changed. An idle source's check for items a build that derives from the stored
+    text derived (`_Page.unstamped`) starts a catch-up lap when it finds one. Whether the
+    lap has more page work."""
     src = w.src
     namespace, tag = home(src)
     key, control_key = item_derive_keys(src)
@@ -386,9 +388,9 @@ async def _source_page(w: _Work, figures: Tally, exhausted: Callable[[], bool]) 
     now = time.time()
     st, work, started = due(was, control, w.profile.version, w.wanted, now)
     page = _Page(namespace, tag, w, st, figures)
-    if not work and repair_due(st, now) and await page.unstamped():
+    if not work and text_check_due(st, w.wanted, now) and await page.unstamped(now):
         st.start(Phase.CATCH_UP, w.profile.version, w.wanted, now)
-        st.checked_at, work, started = now, True, True
+        work = started = True
     if started:
         st.total = await store.live_count(src.org, namespace, tag)
     lost = sum(st.unprocessed.values())
@@ -706,20 +708,44 @@ class _Page:
         if st.swept and not st.retry:
             st.finish(time.time())
 
-    async def unstamped(self) -> bool:
-        """Whether a live item's `current` record lacks the `text` part every record holds
-        once every replica derives from the text a read serves, and is behind on nothing
-        else (`store.behind_on_alone`): one a build that derives from the stored text wrote
-        after this source's lap ended, as after a rollback below the gate, which no lap
-        would find, since the lap's target holds the part already. An item behind on
-        another class too, such as one whose rewrite the lap gave up on, starts no lap, so
-        no lap starts again at every check. At most once per REPAIR_EVERY_S of an idle
-        source; none before the gate."""
-        if TEXT_CLASS not in self.work.wanted:
+    async def unstamped(self, now: float) -> bool:
+        """Whether a build that derives from the stored text derived an item of the
+        source since the last check, as one does after a rollback below the gate: no lap
+        finds it, since the lap's target holds the `text` part already. A read, with no
+        FINAL, of up to TEXT_CHECK_ITEMS items with a record version past
+        `text_check_since` without the part, then, for those found, their live keys and
+        newest records, as a lap's page reads them: an item behind there, or a full page,
+        starts a catch-up lap. A failed check waits its hour as one that ran, so the
+        repair still runs; it logs the source, never an address."""
+        st, src = self.st, self.work.src
+        st.text_checked_at = now
+        try:
+            with sequential_reads():
+                uris = await item_links_write.unstamped_since(
+                    src, self.namespace, since=text_check_since(st), limit=TEXT_CHECK_ITEMS
+                )
+                found = bool(uris) and await self._behind_among(uris)
+        except Exception as e:  # noqa: BLE001 — a failed check must not hold the repair
+            if not mirror_synced(src):
+                log.warning(
+                    "%s: %s: the served-text check failed: %s",
+                    WORKER,
+                    _cursor_of(src),
+                    error_summary(e),
+                )
             return False
-        org, ns, tag = self.work.src.org, self.namespace, self.tag
-        with sequential_reads():
-            return await store.behind_on_alone(org, ns, tag, self.work.wanted, TEXT_CLASS)
+        st.text_checked_to = int(now * 1_000_000_000)
+        return found
+
+    async def _behind_among(self, uris: Sequence[str]) -> bool:
+        """Whether `uris` fill the check's page, or one of them is a live item behind at
+        its newest record."""
+        if len(uris) >= TEXT_CHECK_ITEMS:
+            return True
+        org, ns = self.work.src.org, self.namespace
+        live = await store.keys_at(org, ns, self.tag, uris)
+        recs = await item_links_store.derivation_records(org, ns, [k.source_uri for k in live])
+        return any(behind(recs.get(k.source_uri), k.revision, self.work.wanted) for k in live)
 
     async def repair(self, now: float) -> None:
         """An idle source's check for derives a failed wave left `pending`, a deleted

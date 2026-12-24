@@ -20,9 +20,10 @@ failure that leaves a record `current` over tombstoned links; a record statement
 retracts an item whose rows landed after the tombstones read; a retry that leaves the end
 rows of a cut attempt's tombstone live; a retry that writes again a page a cut attempt
 finished. A source's pending items are those whose newest record reads pending, and it
-holds items while one reads pending or current. The facet reads answer the newest
-version of each key for the owners asked, and an item's live values by field and value.
-Skips without the clickhouse binary."""
+holds items while one reads pending or current; the items with a record version it wrote
+past a bound that reads current without a digest part are read with no FINAL. The facet
+reads answer the newest version of each key for the owners asked, and an item's live
+values by field and value. Skips without the clickhouse binary."""
 
 from __future__ import annotations
 
@@ -50,6 +51,7 @@ from server.knowledge.store.item_links import (
     live_owned,
     pending_items,
     retract_source_rows,
+    unstamped_since,
 )
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
@@ -686,3 +688,43 @@ async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
     await _retract(ch)
     assert not await holds_items(ORG, "pub", "docs", ch=ch)
     assert await pending("docs", 10, failed_since=6) == []
+
+
+async def test_the_records_written_since_a_version_without_a_part_read_with_no_final(
+    tmp_path: Path,
+) -> None:
+    """The items with a record version the source wrote past the bound that reads
+    `current` without the part, a version a later one replaced included, since the read
+    has no FINAL and the caller reads each item's newest record; not a version at the
+    bound or before it, a pending one, one holding the part before another class's, or
+    another source's, namespace's or org's. The limit bounds the answer."""
+    ch = item_link_rows.kept(tmp_path)
+    part = "text=served"
+
+    def record(uri: str, digest: str, version: int, **kw: Any) -> dict[str, Any]:
+        row = derivation(uri, version=version, **{"source_name": "docs", **kw})
+        return {**row, "profile_digest": digest}
+
+    await _seed(
+        ch,
+        "item_derivations",
+        [
+            record("kb://docs/a.md", "links=a1", 5),
+            record("kb://docs/b.md", "links=a1", 5),
+            record("kb://docs/b.md", f"links=a1;{part}", 6),
+            record("kb://docs/c.md", "links=a1", 3),
+            record("kb://docs/d.md", f"{part};zz=b2", 5),
+            record("kb://docs/e.md", "links=a1", 5, state="pending"),
+            record("kb://docs/f.md", "links=a1", 5, source_name="other"),
+            record("kb://docs/g.md", "links=a1", 5, ns="team"),
+            {**record("kb://docs/h.md", "links=a1", 5), "org": "globex"},
+        ],
+    )
+
+    async def since(bound: int, limit: int = 10) -> list[str]:
+        found = await unstamped_since(ORG, "pub", "docs", part, since=bound, limit=limit, ch=ch)
+        return sorted(found)
+
+    assert await since(3) == ["kb://docs/a.md", "kb://docs/b.md"]
+    assert await since(5) == []
+    assert len(await since(3, limit=1)) == 1

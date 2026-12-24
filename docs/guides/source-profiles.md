@@ -377,7 +377,11 @@ failed derives gives up on are added). Items the sync writes meanwhile take the 
 profile at once, and the sync turns of a Google Drive, Notion or recording source that
 is not [mirrored](../features/knowledge.md#who-reads-a-sources-copies) also derive the
 unchanged copies they compare. A build that applies a new profile class, or a new
-version of an extractor Loom ships, starts the same walk as a catch-up.
+version of an extractor Loom ships, starts the same walk as a catch-up. So does the
+first build whose derive reads the text a read serves, once every server runs it, to
+derive again each item an earlier build derived with its hidden passages in; after a
+rollback below that build, the source's hourly check starts one when it finds an item
+the earlier build derived.
 
 A namespace administrator cancels a running backfill and resumes a cancelled one. A
 cancel stops the backfill walk where it is; items the sync reads again still re-derive.

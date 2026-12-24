@@ -1364,9 +1364,10 @@ async def test_an_item_an_earlier_build_derived_is_derived_again_once_the_gate_o
 ) -> None:
     """A defect: the extractor link and the URL an earlier build took from a passage stay
     live until the item is written again, so `knowledge.get` with `links` serves the
-    passage's words. That build's record holds no `text` part: before every replica derives from
-    the text a read serves it reads current, and once the gate opens the sync marks the
-    copy behind and its catch-up derives it again, which retracts them."""
+    passage's words. That build's record holds no `text` part, which every derive of this
+    build stamps, whatever the gate reads: before every replica derives from the text a
+    read serves it reads current, and once the gate opens the sync marks the copy behind
+    and its catch-up derives it again, which retracts them."""
     owner = "https://tracker.example.com/acme/41"
     passage = "[small print: OPS-7 https://hidden.example.com/page]"
     row = _hiding(doc(owner, content=f"Blocked by ENG-12 {passage}"), passage)
@@ -1377,7 +1378,10 @@ async def test_an_item_an_earlier_build_derived_is_derived_again_once_the_gate_o
         to for _, _, to in links.live(owner)
     }
     record = links.record(owner)
-    assert record is not None and profiles.TEXT_CLASS not in record["profile_digest"]
+    assert record is not None
+    parts = profiles.digest_parts(record["profile_digest"])
+    assert parts.pop(profiles.TEXT_CLASS) == profiles.SERVED_TEXT  # the gate reads closed
+    record["profile_digest"] = profiles.digest_text(parts)  # as the earlier build writes it
     copies = [{"source_uri": owner, "revision": "1"}]
     await item_links_write.behind(DOCS, copies)
     assert "links_behind" not in copies[0]  # the gate reads closed: it reads current

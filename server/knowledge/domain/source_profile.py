@@ -403,10 +403,11 @@ def key_kinds(p: SourceProfile) -> list[str]:
 
 
 def with_text(digests: Mapping[str, str], served: bool) -> dict[str, str]:
-    """`digests` with the `text` part at SERVED_TEXT when `served`: what a derive stamps
-    and what a record must hold to be current once every live replica derives from the
-    text a read serves. Before that the part is neither stamped nor compared: no record
-    holds it while a build that derives from the stored text may still derive one."""
+    """`digests` with the `text` part at SERVED_TEXT when `served`: what every derive of
+    this build stamps, and what a record must hold to be current once every live replica
+    derives from the text a read serves. Before that the part is not compared, so a
+    record a build that derives from the stored text wrote, which holds none, reads as
+    current as one this build wrote."""
     return {**digests, TEXT_CLASS: SERVED_TEXT} if served else dict(digests)
 
 

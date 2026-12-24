@@ -1,10 +1,9 @@
 """Statements of the re-derivation of a source's stored items after a profile change
 (`server.knowledge.app.item_derive`): its state and control rows in
 `loom.code_index_state`, the pages of a source's live document keys it walks in address
-order, the lap's total, the lap-end check for records still behind, the repair's check
-for a record behind on one class alone, and the alias catch-up's pages of a namespace's
-documents. No page reads text; the state rows are written by
-`sources.write_backfill_state`."""
+order, the lap's total, the lap-end check for records still behind, and the alias
+catch-up's pages of a namespace's documents. No page reads text; the state rows are
+written by `sources.write_backfill_state`."""
 
 from __future__ import annotations
 
@@ -35,15 +34,6 @@ _LIVE_COPIES: Final = (
     "AND superseded_at IS NULL AND has(tags, {tag:String}) AND actor = {actor:String}"
 )
 _KEY_COLUMNS: Final = "SELECT source_uri, revision "
-# The records of the namespace's items that read `current` with every class digest of
-# `digests` and no part of a class of `absent`.
-_CURRENT_RECORDS: Final = (
-    f"SELECT source_uri, revision FROM {DERIVATION_TABLE} FINAL "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'current' "
-    "AND arrayAll(c -> has(splitByChar(';', profile_digest), c), {digests:Array(String)}) "
-    "AND NOT arrayExists(p -> has({absent:Array(String)}, splitByChar('=', p)[1]), "
-    "splitByChar(';', profile_digest))"
-)
 
 
 class KeyRow(NamedTuple):
@@ -210,7 +200,12 @@ async def behind_uris(
         "SELECT d.source_uri AS source_uri, d.revision AS revision "
         "FROM (SELECT source_uri, revision " + _LIVE_COPIES + " AND source_uri > {after:String}"
         ") AS d "
-        f"LEFT ANTI JOIN ({_CURRENT_RECORDS} AND source_uri > {{after:String}}) AS r "
+        f"LEFT ANTI JOIN (SELECT source_uri, revision FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String} "
+        "AND state = 'current' "
+        "AND arrayAll(c -> has(splitByChar(';', profile_digest), c), {digests:Array(String)}) "
+        "AND NOT arrayExists(p -> has({absent:Array(String)}, splitByChar('=', p)[1]), "
+        "splitByChar(';', profile_digest))) AS r "
         "ON d.source_uri = r.source_uri AND d.revision = r.revision "
         "ORDER BY d.source_uri LIMIT {n:UInt32}",
         params={
@@ -225,42 +220,6 @@ async def behind_uris(
         },
     )
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
-
-
-async def behind_on_alone(
-    org: str,
-    namespace: str,
-    tag: str,
-    wanted: Mapping[str, str],
-    cls: str,
-    *,
-    ch: _CHClient | None = None,
-) -> bool:
-    """Whether a live document of the source has a `current` record at its revision that
-    `behind_uris` reads behind on the class `cls` alone: it holds every other non-empty
-    class digest of `wanted` and no part of a class `wanted` digests to '', and not
-    `cls`'s part. A lap of `wanted` derives such an item and stamps the part; an item
-    behind on another class too, such as one whose rewrite the lap gave up on, is not
-    one. The namespace's current records are read whole, and the live documents up to
-    the first such item."""
-    digests = [f"{c}={d}" for c, d in sorted(wanted.items()) if d and c != cls]
-    absent = sorted(c for c, d in wanted.items() if not d)
-    row = await (ch or _default_client()).query_one(
-        "SELECT 1 AS held FROM (SELECT source_uri, revision " + _LIVE_COPIES + ") AS d "
-        f"INNER JOIN ({_CURRENT_RECORDS} "
-        "AND NOT has(splitByChar(';', profile_digest), {part:String})) AS r "
-        "ON d.source_uri = r.source_uri AND d.revision = r.revision LIMIT 1",
-        params={
-            "org": org,
-            "ns": namespace,
-            "tag": tag,
-            "actor": SYNC_WORKER_ACTOR,
-            "digests": digests,
-            "absent": absent,
-            "part": f"{cls}={wanted[cls]}",
-        },
-    )
-    return row is not None
 
 
 async def directory_orgs(*, ch: _CHClient | None = None) -> list[str]:

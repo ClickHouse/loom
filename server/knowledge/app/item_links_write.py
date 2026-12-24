@@ -89,6 +89,8 @@ from server.knowledge.domain.source_profile import (
     EXTRACTORS_CLASS,
     FACETS_CLASS,
     KEYS_CLASS,
+    SERVED_TEXT,
+    TEXT_CLASS,
     SourceProfile,
     StoredProfile,
     class_digests,
@@ -229,9 +231,10 @@ async def may_hold_rows() -> bool:
 async def served_open() -> bool:
     """True once every live replica derives from the text a read serves
     (SERVED_TEXT_MIGRATION), read at most once per `machines.FLEET_CACHE_S` per process;
-    False on any read error (`fleet_at` fails closed). From then on a derive stamps the
-    `text` part and a record without it reads behind (`with_text`), so the sync's
-    catch-up and a catch-up lap derive again every item an earlier build derived."""
+    False on any read error (`fleet_at` fails closed). From then on a record without the
+    `text` part, which every derive of this build stamps, reads behind (`with_text`), so
+    the sync's catch-up and a catch-up lap derive again every item an earlier build
+    derived."""
     return await fleet_at_cached(SERVED_TEXT_MIGRATION)
 
 
@@ -1092,9 +1095,11 @@ async def _derive(
         s: _WORKER_COPY_PROFILE if s in workers else stored.get(s, _DEFAULT_PROFILE) for s in named
     }
     # each source's class digests once, however many of its items the wave derives, with
-    # the `text` part once every replica derives from the text a read serves
-    served = bool(classes) and await served_open()
-    digests = {s: with_text(class_digests(p.profile, classes), served) for s, p in profiles.items()}
+    # the `text` part whatever the gate reads, since the derive reads the text a read
+    # serves; to a build that does not, the part is a class outside its digests, which it
+    # neither compares nor keeps when it derives the item again
+    stamp = bool(classes)
+    digests = {s: with_text(class_digests(p.profile, classes), stamp) for s, p in profiles.items()}
     tally = _TALLY.get()
     for ns, derived in _by_namespace(items).items():
         # each source's extractors (compiled in a worker thread) and known numbers once
@@ -1625,6 +1630,19 @@ async def pending_of(
     (`store.pending_items`)."""
     return await store.pending_items(
         src.org, namespace, _record_key(src), limit=limit, after=after, failed_since=failed_since
+    )
+
+
+async def unstamped_since(
+    src: KnowledgeSource, namespace: str, *, since: int, limit: int
+) -> list[str]:
+    """Up to `limit` items in `namespace`, where the source's copies live, with a record
+    version the source wrote past `since` (ns) that reads `current` without the `text`
+    part (`store.unstamped_since`): one a build that derives from the stored text wrote.
+    A version a later one replaced may be among them."""
+    part = f"{TEXT_CLASS}={SERVED_TEXT}"
+    return await store.unstamped_since(
+        src.org, namespace, _record_key(src), part, since=since, limit=limit
     )
 
 

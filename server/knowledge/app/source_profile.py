@@ -988,15 +988,15 @@ def _rows(
 
 
 async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
-    """What storing `sent` merged over the source's profile would do, with nothing written: the
-    rule ids it adds, removes and changes, and the links it would add, rewrite (a new
-    authority, trust entry or attributes) and remove on up to PREVIEW_ITEMS stored items
-    the caller may read, drawn in a stable order from twice as many
-    (`sample_source_uris`), with each item's extractor matches, their spans and a little
-    context either side, the keys a write under the change would give its chunks, by the
-    write path's matcher (`key_outputs.key_spans`), and the facet values it would add,
-    remove and keep, with the values its facet rules drop. Each item is planned as a
-    write's derive plans it, over the text a read serves
+    """What storing `sent` merged over the source's profile would do, with nothing
+    written: the rule ids it adds, removes and changes, and the links it would add,
+    rewrite (a new authority, trust entry or attributes) and remove on up to
+    PREVIEW_ITEMS stored items the caller may read, drawn in a stable order from twice
+    as many (`sample_source_uris`), with each item's extractor matches, their spans and
+    a little context either side, the keys a write under the change would give its
+    chunks, by the write path's matcher (`key_outputs.key_spans`), and the facet values
+    it would add, remove and keep, with the values its facet rules drop. Each item is
+    planned as a write's derive plans it, over the text a read serves
     (`item_links_write.served_text`), its keys over that text with no passage shown
     (`key_outputs.key_text`), and every span is an offset into the served text: a
     passage a read leaves out gives no match, link, key, facet value or count. An item
