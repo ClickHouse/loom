@@ -759,9 +759,12 @@ repository's or collection's name points to Repositories or Documents instead.
 **Invite** on a namespace you manage opens its members on the add field. The field takes
 a person's login handle, which their account menu shows under **Signed in as**, an
 email, or a service account `sa:<name>`. A collection's **Share** also takes a group
-`group:<id>`, an agent `agent:<id>` or `everyone`. A login handle that owns no active
-namespace and holds no live grant is refused. An email is granted at once only when it
-is verified for an account; any other email gets an
+`group:<id>`, an agent `agent:<id>` or `everyone`, and its
+**Grant readable outside the org…**, enabled for a collection admin who is also an org
+admin and for a platform admin, runs a dry run before its confirm; `public` typed into the
+field points to it ([public grants](namespaces-and-sharing.md#public-grants)). A login
+handle that owns no active namespace and holds no live grant is refused. An email is
+granted at once only when it is verified for an account; any other email gets an
 [invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
 copy, and each link stays shown through later adds while the members dialog or the
 Access tab stays open, until its invitation is cancelled: Loom keeps only its hash. When

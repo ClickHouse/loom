@@ -3,14 +3,15 @@
  * (`group:<id>`), or `public`, that read the repository under an audience, each with who set
  * it, and a line saying who may set them. Whoever the op's gate admits on the trunk adds and
  * removes groups, each change one call that sends the whole list (`code.repo.set_access`
- * with `audience_grants` alone); a save that another change had moved the list under names
- * what it put back or took away. On a restricted repository only an org admin with a direct
+ * with `audience_grants` alone). On a restricted repository only an org admin with a direct
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
  * the list stored now, then its confirm with the dry run's hash, offered by
- * `publicGrantAllowed`. A list the deployment's repository configuration sets is read-only.
- * A server a release behind refuses the call, and the card says it was not applied. After a
- * refusal the card reads the repositories again, as one can rest on a list another change
- * moved.
+ * `publicGrantAllowed`. A save or a confirm that another change had moved the list under
+ * names what it put back or took away. A list the deployment's repository configuration sets
+ * is read-only.
+ * A server a release behind refuses the call, and the card says it was not applied. After
+ * any refusal, a confirm's and its dry run's included, the card reads the repositories
+ * again, as one can rest on a list another change moved.
  */
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -165,18 +166,24 @@ export function RepoAudienceGrants({
   /** Shows `list`, the one the server holds, until the repositories are read again. */
   const show = (list: string[]) => setStored({ over: key, grants: list });
 
-  /** Runs `call` as the card's one write: the controls wait, and a refusal shows beside them.
-   *  A refusal can rest on a list another change moved (a 403 for a `public` the save puts
-   *  back), so the repositories are read again and the card shows what is stored. */
+  /** Runs `call`, reading the repositories again when it is refused: a refusal can rest on a
+   *  list another change moved (a 403 for a `public` the save puts back, a confirm's
+   *  `preview_changed`), and the card then shows what is stored. */
+  const rereadOnRefusal = (call: () => Promise<void>) =>
+    call().catch((e: unknown) => {
+      reread();
+      throw e;
+    });
+
+  /** Runs `call` as the card's one write: the controls wait, and a refusal shows beside them. */
   const write = async (call: () => Promise<void>) => {
     setSaving(true);
     setError(null);
     setMoved(null);
     try {
-      await call();
+      await rereadOnRefusal(call);
     } catch (e) {
       setError(humanizeError(e));
-      reread();
     } finally {
       setSaving(false);
     }
@@ -219,11 +226,15 @@ export function RepoAudienceGrants({
     throw new Error(PUBLIC_CHANGED_LINE);
   };
 
+  /** Confirms the dry run that previewed `next`. The server checks the hash only while the
+   *  change adds `public`, so when another change made it public meanwhile, it stores `next`
+   *  unchecked, and the card names what that undid of the list the change moved. */
   const confirm = async (next: string[], hash: string) => {
     const answer = await send(next, { previewSha256: hash });
-    toast(answer.audience_applied ? appliedLine(answer.audience_applied) : "Saved the audience grants", "ok");
     show(answer.audience_grants);
     setPreview(null);
+    setMoved(movedLine(next, answer.previous_audience_grants, answer.audience_grants));
+    toast(answer.audience_applied ? appliedLine(answer.audience_applied) : "Saved the audience grants", "ok");
     reread();
   };
 
@@ -308,8 +319,8 @@ export function RepoAudienceGrants({
               </ul>
             }
             locked={busy}
-            confirm={(hash) => confirm(preview.next, hash)}
-            rerun={() => dryRun(grants)}
+            confirm={(hash) => rereadOnRefusal(() => confirm(preview.next, hash))}
+            rerun={() => rereadOnRefusal(() => dryRun(grants))}
             cancel={() => setPreview(null)}
           />
         </section>

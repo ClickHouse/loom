@@ -367,6 +367,8 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
     expect(await within(step).findByText("Access changed since the dry run. Run it again.")).toBeInTheDocument();
+    // The refused confirm reads the repositories again, as any refusal does.
+    expect(reread).toHaveBeenCalledTimes(1);
     await user.click(within(step).getByRole("button", { name: "Dry run" }));
     expect(await within(step).findByText("Rows written for no one user: 9")).toBeInTheDocument();
     expect(set.mock.calls.slice(2).map(([, , next, opts]) => [next, opts])).toEqual([
@@ -374,9 +376,9 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       [["group:ops", "public"], { dryRun: true }],
     ]);
     expect(screen.getByText("group:ops")).toBeInTheDocument();
-    expect(reread).not.toHaveBeenCalled();
+    expect(reread).toHaveBeenCalledTimes(1);
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
-    await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(2));
     expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["group:ops", "public"], {
       previewSha256: "c".repeat(64),
     });
@@ -396,6 +398,30 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     expect(screen.queryByText("group:eng")).toBeNull();
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["public"], { previewSha256: "d" }));
+  });
+
+  it("names what a confirm undid when another change made it public meanwhile, as the server then checks no hash", async () => {
+    signIn("org_admin");
+    const user = userEvent.setup();
+    set
+      .mockResolvedValueOnce(
+        answer({ audience_grants: ["group:x"], audience_preview: { ...COUNTS, preview_sha256: "e" } }),
+      )
+      // Another change removed group:x and added group:c and public: the confirm widens
+      // nothing, so the server stores the list it sends.
+      .mockResolvedValueOnce(
+        answer({ audience_grants: ["group:x", "public"], previous_audience_grants: ["group:c", "public"] }),
+      );
+    render(view({ audience_grants: ["group:x"] })());
+    await user.click(publicButton());
+    const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Another change had moved the list since it was read: this save restored group:x, and removed group:c.",
+    );
+    expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["group:x", "public"], { previewSha256: "e" });
+    expect(toast).toHaveBeenCalledWith("Saved the audience grants", "ok");
+    expect(reread).toHaveBeenCalledTimes(1);
   });
 
   it("opens no confirm when another change made it readable outside the org already", async () => {

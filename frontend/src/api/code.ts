@@ -433,8 +433,9 @@ export interface CodeRepoSetAudienceResult {
 }
 
 /** A maintainer sets the repository's audience grants on its trunk, the whole list in a call
- *  of its own. Adding `public` takes `dryRun` first, which stores nothing and answers the
- *  preview, then `previewSha256`, the preview's hash. */
+ *  of its own, as the server takes it, answered with fields no other access change carries:
+ *  hence a function apart from `setCodeRepoAccess`. Adding `public` takes `dryRun` first,
+ *  which stores nothing and answers the preview, then `previewSha256`, the preview's hash. */
 export async function setCodeRepoAudienceGrants(
   org: string,
   namespace: string,
