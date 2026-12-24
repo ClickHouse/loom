@@ -1486,6 +1486,7 @@
 3aef9513c5a9	SELECT source_uri, count() AS n FROM loom.document_link_targets WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {full:Array(String)} GROUP BY source_uri
 3afb688d5203	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
 3b0790a92476	SELECT toString(memory_id) AS mid, event_type FROM loom.memory_usage_events WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)} AND run_id = {run_id:String} AND eve
+3b0fd862ff88	SELECT name, any(path) AS path FROM ( SELECT arrayJoin(extractAllGroups(content, {reg_re:String}))[?] AS name, path FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND
 3b1707b85f61	SELECT source_uri, section_key, section_path, toString(mark_id) AS mark_id, toString(worst_state) AS worst_state, ifNull(oldest_alarm_at, opened_at) AS since FROM loom.document_open_marks FINAL WHERE
 3b188fa0b608	SELECT count() AS n FROM loom.item_derivations WHERE org = {org:String} AND lowerUTF8(user_id) IN {spellings:Array(String)} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom
 3b21919da465	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
@@ -3250,6 +3251,7 @@
 80aa6b2b3734	SELECT namespace, hold_no, placed_at, released_at, erased_at, version FROM loom.legal_holds FINAL WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND state = ? AND toStartOfSecond(placed_
 80b14c18a3ac	SELECT count() AS n FROM loom.code_scip_parts WHERE org = {org:String} AND namespace = {ns:String}
 80c3bd26af74	SELECT embedder_model, similar_p10, similar_p25, similar_p50, similar_p75, distractor_p50, distractor_p90, noise_floor, rerank_skip_above, hyde_fallback_threshold, query_rewrite_threshold, abstain_thr
+80c5f06bd005	SELECT path AS test_path, groupUniqArray(?)(name) AS names FROM ( SELECT path, arrayJoin(extractAllGroups(content, {call_re:String}))[?] AS name FROM loom.code_chunks FINAL WHERE org = {org:String} AN
 80cfa2f097df	SELECT org, namespace, agent, user_id, session_id, embedding_model, version, summary_text, key_facts, derived_from, at FROM (SELECT org, namespace, agent, user_id, session_id, embedding_model, version
 80d1071290dc	ALTER TABLE loom.memory_records DELETE WHERE (org = {org:String} AND user_id = {uid:String} AND tombstoned_at <= {cut:DateTime}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SET
 80dd4ed6d62d	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
@@ -5350,6 +5352,7 @@ d1d6b4b5b1be	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 d1e0bf991fe6	SELECT count() AS n FROM loom.blob_uploads WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ((namespace, toString(sha256)) IN {f_b0:Array(Tuple(String, String))})
 d1ec327c0162	ALTER TABLE loom.memory_user_corrections DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sy
 d1f1189588a9	SELECT session_ns FROM ( SELECT DISTINCT namespace AS session_ns FROM loom.code_hook_events WHERE org = {org:String} AND session_id = {sid:String} AND ts >= {since:DateTime64(?)} AND ts < {until:DateT
+d1fa5c8a99e7	-- The repository, remote, branch, paths, token, git proxy identity, base -- namespace and name stem of a removed row read empty. SELECT org, namespace, if(active, repo, ?) AS repo, if(active, git_rem
 d2167357a698	SELECT kind, name, status, code_refs FROM loom.namespace_ontology FINAL WHERE org = {org:String} AND namespace = {ns:String} AND notEmpty(code_refs)
 d218d1ecb995	SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, user_id, session_id, actor, memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with, cross_promote
 d21d4746d003	SELECT DISTINCT arrayStringConcat(arraySlice(splitByChar(?, path), ?, {depth:UInt32}), ?) AS head FROM loom.code_files FINAL WHERE org = {org:String} AND namespace = {ns:String} AND startsWith(path, {
