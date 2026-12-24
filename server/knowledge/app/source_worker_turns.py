@@ -276,6 +276,12 @@ def _turn_id(version: int, holder: str) -> str:
     return f"{version}.{holder}"
 
 
+def _same_registration(state: schedule.TurnState, version: int) -> bool:
+    """Whether the stored cursor is the registration's at row version `version`: a turn
+    of that version committed it. Another row version starts the listing over."""
+    return state.turn.startswith(f"{version}.")
+
+
 def _lost() -> ClaimLostError:
     return ClaimLostError("the claim is not current; claim the source's next turn")
 
@@ -593,8 +599,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
     src, config, items, state = started.found
     copies = started.copies
     mirrored = src.access == MIRRORED_ACCESS
-    # A cursor is the registration's it was stored for: another row version starts over.
-    same = state.turn.startswith(f"{src.version}.")
+    same = _same_registration(state, src.version)
     reason = conformance.qualify_due(started.detail, config.profile_digest, now=now)
     caps = conformance.capabilities_for(src, started.detail, admin=True)
     return KnowledgeSourceWorkerClaimOutput(
@@ -860,9 +865,8 @@ async def _commit(
         # Only a turn's last commit says it kept its cursor, so a turn counts once.
         after = schedule.cursor_noted(
             _profile_read(detail, input, full=full, claimed_at=turn.claimed_at),
-            checkpoint=input.checkpoint,
+            kept=_same_registration(state, src.version) and input.checkpoint == state.checkpoint,
             held=input.done and input.held,
-            now=now,
         )
         if input.done:
             after = schedule.ended(
@@ -878,6 +882,7 @@ async def _commit(
                 # A `selected` source's listing names each document it holds.
                 absence_checked=checked or turn.config.selection != "listed",
                 absent_held=absent.held > 0,
+                held=input.held,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(

@@ -10933,7 +10933,7 @@ export interface KnowledgeSourceSync {
   removed?: number;
   unconverted?: number;
   unconverted_reasons?: Record<string, number>;
-  /** Only for a source assigned to a worker subject: why the last sync pass's `failed` documents failed, documents by reason: the fetch's code (`protocol`, `denied`, */
+  /** Only for a source assigned to a worker subject: why the last sync pass's `failed` documents failed, documents by reason, each one of checks_required, denied, fo */
   failed_reasons?: Record<string, number>;
   /** How many of the source's files are given up for their size: past LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes 10 MiB, or a */
   too_large?: number;
@@ -12018,7 +12018,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   reader_stats?: Record<string, number> | null;
   /** With `done`, on a turn whose claim named `qualify`: the conformance report of the spec the turn ran, stored when its `spec_digest` is the assigned profile's dig */
   qualification?: KnowledgeSourceWorkerQualification | null;
-  /** With `done`, on a turn whose claim answered `cursor_hold_left` above 0: the turn kept its cursor on a page where a document failed with `upstream_unavailable` o */
+  /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left` */
   held?: boolean;
   /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol,  */
   failed_reasons?: Record<string, number>;

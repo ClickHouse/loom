@@ -93,7 +93,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple
 
 from . import field_profile
 from .budget import Pacer, Step
@@ -116,6 +116,7 @@ from .sync_types import (
 
 if TYPE_CHECKING:
     from .conformance.fake_upstream import Faults, Recorded
+    from .conformance.spec import Word
 
 log = logging.getLogger(__name__)
 
@@ -148,8 +149,8 @@ UPSTREAM_DISABLED = "upstream_disabled"
 # The capability words of a claim's `proven` that make a reader's removals evidence when
 # it says `removal_needs_proof`: its `gone` answers, and what its complete listing leaves
 # unnamed.
-REMOVAL_EVIDENCE = "removal_evidence"
-COMPLETE_ENUMERATION = "complete_enumeration"
+REMOVAL_EVIDENCE: Final[Word] = "removal_evidence"
+COMPLETE_ENUMERATION: Final[Word] = "complete_enumeration"
 # The codes of a fetch whose failure the next pass may not meet: the upstream fails or a
 # call passed its deadline. Each costs its document, as a code of ONE_DOCUMENT does.
 TRANSIENT: frozenset[ReaderCode] = frozenset({"upstream_unavailable", "timeout"})
@@ -632,7 +633,7 @@ class _Turn:
         self._counts["failed"] += 1
         self._failed_reasons[reason] += 1
 
-    def _removes(self, reader: SourceReader, word: str) -> bool:
+    def _removes(self, reader: SourceReader, word: Word) -> bool:
         """Whether the turn retires a copy on what `reader` reports of a removal, which
         `word` proves: a reader that needs no proof, or the claim names `word` proven."""
         return not reader.removal_needs_proof or word in self._proven
@@ -1166,7 +1167,9 @@ class _Turn:
             own = not e.follow_up
             if held and own and e.code in _ASKS_REMOVED and self._removes(reader, REMOVAL_EVIDENCE):
                 # A fetch that found nothing fails as any unreadable answer does; only
-                # the reader's own removal check says the document is gone.
+                # the reader's own removal check says the document is gone. It is paced
+                # as a call even when the reader answers from what it read, as a
+                # tombstone: the turn cannot tell, and it costs one share at most.
                 await self._step()
                 if await reader.removed(item.id, deadline=self._deadline) == "gone":
                     return "gone", moved

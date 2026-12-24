@@ -441,6 +441,7 @@ class _Permissioned:
     fetched, by document."""
 
     budgeted = True
+    removal_needs_proof = False
 
     def __init__(self) -> None:
         self.lists: dict[str, SyncAccess] = {}

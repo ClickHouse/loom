@@ -5,10 +5,13 @@ and commits nothing of the page it met."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
+import pytest
 from loom_source_worker import sync
 from loom_source_worker.sync import CONSECUTIVE_TRANSIENT_MAX, SyncLimits, TurnReport
+from loom_source_worker.sync_types import ReaderError
 from mapped_fakes import errored, tool_call
 from test_mcp_mapped_v2 import _mapping, _Pages, _reader, _Tools
 from test_sync_budget import _Shares, _Slow
@@ -154,6 +157,63 @@ async def test_a_failed_follow_up_is_counted_apart_and_proves_nothing() -> None:
         {"id": "two"},
     ]
     assert "one" in server.copies and "two" not in server.copies
+
+
+@pytest.mark.parametrize("code", sorted(sync.TRANSIENT))
+async def test_a_transient_failure_never_retires_a_copy(code: str) -> None:
+    """Fails when a fetch that failed for a reason the next pass may not meet makes the
+    turn ask whether the document was removed, or retires its copy, on a reader whose
+    removals the claim names proven."""
+    server = _Server()
+    server.proven = ["listing", sync.REMOVAL_EVIDENCE]
+    upstream = _Upstream({"a": "text a", "b": "text b"})
+    upstream.removal_needs_proof = True
+    upstream.fails, upstream.gone = {"a": code}, {"a"}
+    server.hold("a", "r0", "text old")
+    report = await _turn(server, upstream)
+    assert (report.counts["failed"], report.failed_reasons) == (1, {code: 1})
+    assert upstream.asked == [] and server.observed() == [] and "a" in server.copies
+
+
+Answer = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def _then_limited(answer: Answer) -> Answer:
+    """`answer` to a tool's first call, and the upstream's rate limit to each after it."""
+    calls = 0
+
+    def answered(arguments: dict[str, Any]) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise ReaderError("rate_limited")
+        return answer(arguments)
+
+    return answered
+
+
+@pytest.mark.parametrize("limited", ["get", "list"])
+async def test_a_rate_limit_met_by_a_removal_check_ends_the_turn(limited: str) -> None:
+    """Fails when the upstream's rate limit at the mapped reader's removal check, at its
+    second read of the document (`get`) or at the listing that shows the scope still
+    answers (`list`), reads as a removal it cannot tell and the turn reads on, or when
+    the turn commits a removal, a failed document or the cursor of the page it met."""
+    raw = _mapping()
+    raw["removed"] = {"mode": "fetch_not_found", "not_found": _GONE}
+    upstream, pages = _Pages(["d1", "d2", "d3"]), _Pages([])
+    pages.answers["get"] = lambda arguments: errored("Not found")
+    pages.answers["list"] = lambda arguments: upstream("list", arguments)
+    pages.answers[limited] = _then_limited(pages.answers[limited])
+    server = _Server()
+    server.proven = ["listing", sync.REMOVAL_EVIDENCE]
+    server.hold("d1", "r0", "Text d1.")
+    report = await _turn(server, _Backend(_reader(_Tools(pages), raw)))
+    assert (report.error, report.counts["failed"], report.failed_reasons) == (
+        "rate_limited",
+        0,
+        {},
+    )
+    assert server.observed() == [] and "d1" in server.copies and server.checkpoint == ""
 
 
 async def test_a_rate_limit_ends_the_turn_and_commits_nothing_of_its_page() -> None:

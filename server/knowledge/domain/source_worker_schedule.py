@@ -83,8 +83,10 @@ EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list cou
 # reason the next pass may not meet (`upstream_unavailable`, `timeout`); the turn after
 # them moves on, the document counted failed.
 CURSOR_HOLD_PASSES = 3  # not a setting: the claim op's wire contract
-# What a turn's commit says it did on a held cursor, `{"passes": <turns>, "at": <time>}`,
-# until a commit moves the cursor.
+# not a setting: how long after a turn that kept its cursor the next one starts, so an
+# upstream that failed for a moment can recover before the page is listed again.
+CURSOR_HOLD_WAIT_SECONDS = 60
+# The turns in a row that kept the stored cursor, until a commit moves it.
 _CURSOR_HELD = "cursor_held"
 # Why a turn counted a document `failed`: its fetch's code, a follow-up of its fetch that
 # failed, a text that is not UTF-8, or the server's refusal of its upload.
@@ -404,27 +406,29 @@ def fields_read(
     return after
 
 
+def _held_passes(detail: dict[str, Any]) -> int:
+    """The turns in a row that kept the stored cursor, CURSOR_HOLD_PASSES at most; a count
+    that does not read is none."""
+    return min(max(_number(detail.get(_CURSOR_HELD)), 0), CURSOR_HOLD_PASSES)
+
+
 def cursor_hold_left(detail: dict[str, Any]) -> int:
     """The turns that may still keep the stored cursor on a page with a document that
     failed for a reason the next pass may not meet: CURSOR_HOLD_PASSES, less those that
-    kept it since it last moved. A count that does not read is none."""
-    held = detail.get(_CURSOR_HELD)
-    passes = _number(held.get("passes")) if isinstance(held, dict) else 0
-    return CURSOR_HOLD_PASSES - min(max(passes, 0), CURSOR_HOLD_PASSES)
+    kept it since it last moved."""
+    return CURSOR_HOLD_PASSES - _held_passes(detail)
 
 
-def cursor_noted(
-    detail: dict[str, Any], *, checkpoint: str, held: bool, now: datetime
-) -> dict[str, Any]:
-    """The sync state `detail` once a commit carrying `checkpoint` landed, `held` when
-    the turn it ended kept its cursor: a cursor that moved drops the count of the turns
-    that kept it, and a turn that kept it adds one, CURSOR_HOLD_PASSES at most."""
+def cursor_noted(detail: dict[str, Any], *, kept: bool, held: bool) -> dict[str, Any]:
+    """The sync state `detail` once a commit landed, `kept` when it carries the cursor the
+    state stored for the same registration, and `held` when the turn it ended kept that
+    cursor: any other cursor drops the count of the turns that kept the stored one, and a
+    turn that kept it adds one, CURSOR_HOLD_PASSES at most."""
     after = dict(detail)
-    if checkpoint != _text(detail.get("checkpoint")):
+    if not kept:
         after.pop(_CURSOR_HELD, None)
     if held:
-        passes = min(CURSOR_HOLD_PASSES - cursor_hold_left(after) + 1, CURSOR_HOLD_PASSES)
-        after[_CURSOR_HELD] = {"passes": passes, "at": now.replace(microsecond=0).isoformat()}
+        after[_CURSOR_HELD] = min(_held_passes(after) + 1, CURSOR_HOLD_PASSES)
     return after
 
 
@@ -478,18 +482,21 @@ def ended(
     absence_cut: bool = False,
     absence_checked: bool = False,
     absent_held: bool = False,
+    held: bool = False,
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
     turn was claimed at `claimed_at` on row version `version`, `absence_cut` says its
     time cut the absence check of its complete listing, `absence_checked` that every
     copy the listing did not name was judged, by an absence check that ran to its end or
-    for a source whose listing names each document it holds, and `absent_held` that the
-    share guard holds the retirement of the copies it found absent. A full listing that
-    completes sweeps the record of the puts a required suite holds, and revoked access
-    clears it (`source_worker_held`). One read under a changed field profile clears the
-    mark when none of its turns noted a document unsent (`profile_noted`), every copy it
-    did not name was judged and its absence check retired every copy it found absent,
-    and otherwise clears the note, so the next listing is judged on its own."""
+    for a source whose listing names each document it holds, `absent_held` that the
+    share guard holds the retirement of the copies it found absent, and `held` that the
+    turn kept its cursor, so the next one waits CURSOR_HOLD_WAIT_SECONDS. A full listing
+    that completes sweeps the record of the puts a required suite holds, and revoked
+    access clears it (`source_worker_held`). One read under a changed field profile
+    clears the mark when none of its turns noted a document unsent (`profile_noted`),
+    every copy it did not name was judged and its absence check retired every copy it
+    found absent, and otherwise clears the note, so the next listing is judged on its
+    own."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
     was_full = claimed_full(
@@ -516,6 +523,9 @@ def ended(
         after["decided_version"] = version
     if status == FAILED:
         wait = timedelta(seconds=backoff_seconds(interval, after["failures"]))
+        after["not_before"] = (now + wait).replace(microsecond=0).isoformat()
+    elif held:
+        wait = timedelta(seconds=CURSOR_HOLD_WAIT_SECONDS)
         after["not_before"] = (now + wait).replace(microsecond=0).isoformat()
     if not error:
         # The gap is kept only between two stamps: a first verified turn writes no key,
@@ -662,6 +672,7 @@ def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
 __all__ = [
     "BLOCKED",
     "CURSOR_HOLD_PASSES",
+    "CURSOR_HOLD_WAIT_SECONDS",
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",

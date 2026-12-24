@@ -54,8 +54,7 @@ def test_a_held_turn_spends_a_pass_and_a_moved_cursor_gives_them_back(
         ops._commit(turn.claim, 1, checkpoint="page-3", held=True)
         ops._done(turn.claim, 2, checkpoint="page-3", listing="partial", held=True)
     assert left == [3, 2, 1, 0]
-    held = world.detail()["cursor_held"]
-    assert held == {"passes": schedule.CURSOR_HOLD_PASSES, "at": world.now.isoformat()}
+    assert world.detail()["cursor_held"] == schedule.CURSOR_HOLD_PASSES
 
     # A turn that does not keep it leaves the count as it was, and one that moves on
     # gives every pass back.
@@ -65,18 +64,38 @@ def test_a_held_turn_spends_a_pass_and_a_moved_cursor_gives_them_back(
     world.tick(ops.INTERVAL)
     turn = _next_claim(world)
     ops._done(turn.claim, checkpoint="page-4", listing="partial", held=True)
-    assert world.detail()["cursor_held"]["passes"] == 1
+    assert world.detail()["cursor_held"] == 1
     assert _next_claim(world).source.cursor_hold_left == 2
+
+
+def test_a_held_turn_has_the_next_one_wait(world: ops._World) -> None:
+    """Fails when the turn after one that kept its cursor is due at once, so the page is
+    listed again before the upstream could recover, or when a partial turn that kept
+    none waits."""
+    world.assign()
+    held = ops._done(ops._claim().claim, listing="partial", held=True)
+    assert held.next_due_s == schedule.CURSOR_HOLD_WAIT_SECONDS
+    assert ops._claim().status != "claimed"
+    world.tick(schedule.CURSOR_HOLD_WAIT_SECONDS)
+    assert ops._done(ops._claim().claim, listing="partial").next_due_s == 0
 
 
 def test_a_claim_of_a_rewritten_registration_holds_from_the_start(world: ops._World) -> None:
-    """Fails when the passes a cursor spent outlive the registration it was stored for:
-    the next turn starts the listing over."""
+    """Fails when the passes a cursor spent outlive the registration it was stored for,
+    at its claim or at the first commit of the new registration that keeps the cursor
+    where it starts: the next turn starts the listing over."""
     world.assign()
-    ops._done(ops._claim().claim, checkpoint="page-3", listing="partial", held=True)
-    assert _next_claim(world).source.cursor_hold_left == 2
+    claim = ops._claim().claim
+    ops._done(claim, listing="partial", held=True)
+    for _ in range(schedule.CURSOR_HOLD_PASSES - 1):
+        ops._done(_next_claim(world).claim, listing="partial", held=True)
+    assert world.detail()["checkpoint"] == ""
+    assert _next_claim(world).source.cursor_hold_left == 0
     world.assign(generation=2)
-    assert _next_claim(world).source.cursor_hold_left == schedule.CURSOR_HOLD_PASSES
+    rewritten = _next_claim(world)
+    assert rewritten.source.cursor_hold_left == schedule.CURSOR_HOLD_PASSES
+    ops._done(rewritten.claim, listing="partial", held=True)
+    assert _next_claim(world).source.cursor_hold_left == schedule.CURSOR_HOLD_PASSES - 1
 
 
 def test_a_commit_says_why_documents_failed_and_the_sync_block_shows_it(

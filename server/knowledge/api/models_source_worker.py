@@ -247,9 +247,9 @@ class KnowledgeSourceWorkerTurn(BaseModel):
         None, exclude_if=lambda qualify: qualify is None
     )
     # The capability words the conformance harness proved for the assigned profile's
-    # digest. A reader whose answers prove a removal only once proven retires a copy on
-    # its removal answers under `removal_evidence`, and on a complete listing that no
-    # longer names it under `complete_enumeration`.
+    # digest. A reader that says `removal_needs_proof` retires a copy on its `gone`
+    # answers only under `removal_evidence`, and on what a complete listing leaves
+    # unnamed only under `complete_enumeration`.
     proven: list[Word] = Field(default_factory=list)
     # The turns in a row that may still keep the cursor on a page where a document failed
     # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
@@ -567,11 +567,9 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     )
     held: bool = Field(
         False,
-        description="With `done`, on a turn whose claim answered `cursor_hold_left` above 0: "
-        "the turn kept its cursor on a page where a document failed with "
-        "`upstream_unavailable` or `timeout`, and the next turn lists that page again. Each "
-        "such turn spends one of the turns `cursor_hold_left` allows; a commit that moves the "
-        "cursor gives them all back.",
+        description="With `done`: the turn kept its cursor on a page where a document failed "
+        "with `upstream_unavailable` or `timeout`, spending one of the claim's "
+        "`cursor_hold_left`, so the next turn lists that page again.",
     )
     failed_reasons: _FailedReasons = Field(
         default_factory=dict,

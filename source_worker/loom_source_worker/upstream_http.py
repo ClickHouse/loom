@@ -85,7 +85,8 @@ class Answer:
             )
 
     def refuse(self) -> None:
-        """Raise for an answer that ends the turn: the origin asks for a wait, or fails."""
+        """Raise `rate_limited` for an answer that asks for a wait (`pace`), and
+        `upstream_unavailable` for a 5xx."""
         self.pace()
         if self.status >= 500:
             raise ReaderError("upstream_unavailable")

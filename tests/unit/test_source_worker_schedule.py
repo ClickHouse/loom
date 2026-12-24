@@ -232,23 +232,37 @@ def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None
 
 
 def test_a_held_cursor_counts_its_passes_until_it_moves() -> None:
-    """Fails when a held turn on an unmoved cursor adds no pass, when the passes go past
-    the bound, when a moved cursor keeps them, or when a stored count that does not read
+    """Fails when a held turn on the stored cursor adds no pass, when the passes go past
+    the bound, when another cursor keeps them, or when a stored count that does not read
     answers a claim a value outside the op's bounds."""
-    detail: dict[str, Any] = {"checkpoint": "page-3"}
+    detail: dict[str, Any] = {}
     left = []
     for _ in range(schedule.CURSOR_HOLD_PASSES + 1):
-        detail = schedule.cursor_noted(detail, checkpoint="page-3", held=True, now=NOW)
+        detail = schedule.cursor_noted(detail, kept=True, held=True)
         left.append(schedule.cursor_hold_left(detail))
     assert left == [2, 1, 0, 0]
-    assert detail["cursor_held"] == {"passes": schedule.CURSOR_HOLD_PASSES, "at": _iso(NOW)}
-    kept = schedule.cursor_noted(detail, checkpoint="page-3", held=False, now=NOW)
-    assert schedule.cursor_hold_left(kept) == 0
-    moved = schedule.cursor_noted(detail, checkpoint="page-4", held=False, now=NOW)
+    assert detail["cursor_held"] == schedule.CURSOR_HOLD_PASSES
+    assert schedule.cursor_hold_left(schedule.cursor_noted(detail, kept=True, held=False)) == 0
+    moved = schedule.cursor_noted(detail, kept=False, held=False)
     assert "cursor_held" not in moved
     assert schedule.cursor_hold_left(moved) == schedule.CURSOR_HOLD_PASSES
-    for stored in ("2", {"passes": "2"}, {"passes": True}, {"passes": -1}, {"passes": 9}):
+    assert schedule.cursor_noted(detail, kept=False, held=True)["cursor_held"] == 1
+    for stored in ("2", {"passes": 2}, True, -1, 9):
         assert 0 <= schedule.cursor_hold_left({"cursor_held": stored}) <= 3
+
+
+def test_a_turn_that_kept_its_cursor_waits_before_the_next() -> None:
+    """Fails when the turn after one that kept its cursor is due at once, so the page is
+    listed again before the upstream could recover, when it waits past the hold's wait,
+    or when a request does not start it at once."""
+    detail = _ended({}, listing="partial", error="", held=True)
+    state = schedule.turn_state(detail)
+    at = schedule.due_at(state, version=VERSION, interval=INTERVAL, now=NOW)
+    assert at == NOW + timedelta(seconds=schedule.CURSOR_HOLD_WAIT_SECONDS)
+    asked = schedule.turn_state(detail | {"requested_at": _iso(NOW)})
+    assert schedule.due_at(asked, version=VERSION, interval=INTERVAL, now=NOW) == NOW
+    partial = schedule.turn_state(_ended({}, listing="partial", error=""))
+    assert schedule.due_at(partial, version=VERSION, interval=INTERVAL, now=NOW) == NOW
 
 
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:

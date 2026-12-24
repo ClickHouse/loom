@@ -989,20 +989,22 @@ carries the upstream's answer (`rate_limit_answers`). A document it cut is not c
 **A held cursor.** A document that failed with `upstream_unavailable` or `timeout` may
 read at the next pass. When the claim answers `cursor_hold_left` above 0, the page it
 was on commits its removals with the checkpoint the page started from, the turn ends
-with `listing: partial`, and its last commit says `held`: the next turn lists the page
-again. The server counts the turns in a row that held one cursor and answers
-`cursor_hold_left` as 3 less that count, so after three of them the turn commits the
-page and moves on, the document counted failed until a listing names it again. A
-commit that moves the checkpoint gives the passes back, and a server that answers no
-`cursor_hold_left` holds no cursor.
+with `listing: partial`, and its last commit says `held`. The server starts the next
+turn a minute later, or at once on a request, and that turn lists the page again. The
+server counts the turns in a row that held one cursor and answers `cursor_hold_left`
+as 3 less that count, so after three of them the turn commits the page and moves on,
+the document counted failed until a listing names it again. A commit that moves the
+checkpoint gives the passes back, and a server that answers no `cursor_hold_left`
+holds no cursor. A full listing held on any page but its first goes on from that
+page's cursor, so, as for any listing that does not fit one turn, that pass reports no
+`absent`.
 
-After `over_cap` and
-`over_budget` the turn still updates what it can, reports removals and ends without an
-error. When an answer that asks for a wait ends the turn, the last commit has
-`listing: partial` and no error, so the next claim goes on from the checkpoint. While
-builds are replaced, one build may serve the claim and an older one answer a later op
-as unknown. That says nothing about the source, so the turn stops without its last
-commit and the source keeps its status.
+After `over_cap` and `over_budget` the turn still updates what it can, reports
+removals and ends without an error. When an answer that asks for a wait ends the turn,
+the last commit has `listing: partial` and no error, so the next claim goes on from the
+checkpoint. While builds are replaced, one build may serve the claim and an older one
+answer a later op as unknown. That says nothing about the source, so the turn stops
+without its last commit and the source keeps its status.
 `SyncLimits.max_put_bytes` is the longest `put` the backend's channel carries, measured
 as the JSON of the op's arguments; a backend with no cap leaves it unset.
 
