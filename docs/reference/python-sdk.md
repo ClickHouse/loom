@@ -151,7 +151,8 @@ then refuses a key the op never sends, and reading `got["value"]` works as befor
 Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=None,
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
       retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
-      declare_session_protection=False, auth=None, audience=None, membership_cache_s=600)
+      declare_session_protection=False, auth=None, audience=None, membership_cache_s=600,
+      require_write_labels=False)
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -165,9 +166,10 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `membership_cache_s`        | How long `agent.audience.check_members` keeps an answer for the same group and set of members, 0 to 600 seconds; a refused or failed check is never kept ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `pacing`                    | Read `X-RateLimit-*`, sleep a refill tick when the budget is at the floor, and wait out a 429 after `Retry-After` (each sleep capped at 5 s) for up to `ratelimit_max_wait_s` (15 s by default) per call. `False` raises `RateLimited` at once.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `retry`                     | A `RetryPolicy` (or a dict of its fields); see [Retries](#retries-and-logging).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `coalesce_sets`             | From the third `memory.set` inside one 200 ms window, gather sets with the same identity into one `memory.bulk_set`. A coalesced result carries `coalesced: true` and no `memory_id` / `content_sha256`; a set with `if_match_sha256` or an expiry policy is never coalesced. `memory.flush_sets()` sends a batch now; `close()` flushes.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `coalesce_sets`             | From the third `memory.set` inside one 200 ms window, gather sets with the same identity into one `memory.bulk_set`. A coalesced result carries `coalesced: true` and no `memory_id` / `content_sha256`; a set with `if_match_sha256` or an expiry policy is never coalesced, nor a set of a client built with `require_write_labels`. `memory.flush_sets()` sends a batch now; `close()` flushes.                                                                                                                                                                                                                                                                                                                                                                                            |
 | `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, and every call made once the run is open is labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `require_write_labels`      | Send `memory.set`, `memory.pin` and `knowledge.upsert` (`loom.ops.STORES_CONTENT`) only once `ops.capabilities` reads `write_labels: enforced`, every replica then storing a write under the label of what it was derived from. Until then such a call raises `NotAppliedError` (`fields` `("write_labels",)`, `stored` False) and sends nothing. `enforced` is kept for the client's life and `pending` for 30 s. Every other write of content (`knowledge.add`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`) computes no label and is sent and stored unlabelled whatever the option. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                                                                                                       |
 
 ### Session protection
 
@@ -324,7 +326,17 @@ process.
   `stated_dates_only=`; `memory.get` also takes `version=`, and `memory.list` pages by
   `cursor=`. With a time field `get` and `get_by_id`
   return the whole answer, never `None`: read `verdict` and `coverage`
-  ([past-time reads](../features/memory/past-time-reads.md)). An answer to such a
+  ([past-time reads](../features/memory/past-time-reads.md)):
+
+  ```python
+  from datetime import datetime, timedelta, timezone
+
+  moment = datetime.now(timezone.utc) - timedelta(days=1)
+  answer = await bot.memory.get("deploy_window", known_as_of=moment)
+  print(answer["verdict"], answer["coverage"]["summary"])
+  ```
+
+  An answer to such a
   request whose `coverage` has no `clock` raises `PastTimeNotAnswered` (`.fields` names
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
@@ -336,6 +348,7 @@ process.
   answers `fresh` (its state at its source now, never stored) or `fresh_unavailable`, and
   an answer from a server that did not apply it raises `NotAppliedError`
   ([reading a document from its source now](../features/knowledge.md#reading-a-document-from-its-source-now)).
+
 - **Live operations.** `agent.live.query(calls=[...])` runs the approved operations of the
   live sources the Agent's token reads, in parallel, each call an operation's address with
   its `params`; `handle=` with `offset=`, `limit=` or `reduce=` reads a stored result
@@ -350,8 +363,7 @@ process.
 
   ```python
   answer = await bot.live.query(
-      calls=[{"op": "team/events/count_by_service",
-              "params": {"service": "api", "since": "now-1d"}}],
+      calls=[{"op": "team/events/count_by_service", "params": {"service": "api", "since": "now-1d"}}],
   )
   [call] = answer["calls"]
   print(call["status"], call.get("rows"))
@@ -387,6 +399,10 @@ process.
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
   `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
   `proposal_policy=`, `user_corrections=`, `link_suggestions=` and `coverage_sweep=`.
+- **Undecided and one-off memories.** `memory.set` and `memory.pin` take `stage=` (a pin
+  refuses `"undecided"`) and `only_for=` (`"session"` or `"branch"`), each sent only when
+  given; an answer that shows one was not applied raises `NotAppliedError`
+  ([undecided, or only for this session or branch](../features/memory/writing.md#undecided-or-only-for-this-session-or-branch)).
 - **Agent drafts.** `namespaces.register` takes `document_review=` (`"agent_drafts"` or
   `"off"`), and `knowledge.get` takes `draft="mine"` and `draft_id=`, each sent only when
   given: the answer's `draft` holds the draft with its text, and a deleted document's
@@ -528,7 +544,9 @@ What an agent framework holds between turns:
   definitions, `.definitions("openai" | "anthropic" | "generic")`, with one
   `await execute(name, arguments)` that returns the string the model reads:
   `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`,
-  `loom_note`. The schemas match the TypeScript SDK's.
+  `loom_note`. The schemas match the TypeScript SDK's. A memory `loom_recall` returns
+  carries the marks that say how far it holds, and the caller's private notes are among
+  the memories ([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
   An explicit `code_namespace` offers `loom_code_lookup` first; `only=["loom_code_lookup"]`
   selects just that read-only tool. The application fixes the code scope separately
   from memory. See [code tools](../guides/code-tools.md) for arguments, evidence limits
@@ -616,10 +634,21 @@ What an agent framework holds between turns:
   non-abstained `memory.ask` cited as the run's `memories_used`. The scope keeps the
   version of each key where it knows one: the one the answer named for a cited key
   (`memory_key_versions`), or the `version` of a hit passed to `used()`, which takes a
-  key or a hit (a mapping with `memory_key` and `version`). The first version recorded
-  for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
+  key or a hit (a mapping with `memory_key` and `version`, or the hit `memory.search`
+  returns); a hit on a passage names the memory the passage is of, with no version, and
+  nothing when it is of none. A hit of any other kind is named by its `memory_key`,
+  whatever namespace it came from: the server reads a report as keys of the run's
+  namespace and of the caller's private notes and keeps the keys that are live memories
+  there, so leave out a hit of another namespace that a search over several returned.
+  `None`, an empty key and a mapping with no `memory_key` name nothing; any other item,
+  and a key of a hit that is no text, raise `TypeError` at the call. The first version
+  recorded for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
   sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
-  no version, and leaves the field out when no key has one. On entry the scope also
+  no version, and leaves the field out when no key has one. `misled()` takes the same items
+  for the memories that sent the run the wrong way, sent as `memories_misled` in the same
+  call; a key named both ways counts as misled only. A server that predates the field
+  refuses such a call, so the scope sends the close again without it, and `run.completed`
+  has no `misled_applied`. On entry the scope also
   sends a `run.progress` that opens the run's turn, beside the block, so the run reads
   `working` until it goes idle; the scope's `progress(...)` reports more and, while
   that entry report is in flight, waits for it. The scope's
@@ -640,10 +669,11 @@ What an agent framework holds between turns:
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
   `memories_misled=[...]` names the keys that sent the agent the wrong way, and
   `memories_likely_used=[...]` those your client judges were used
-  ([recalled is not relied on](../features/runs.md#recalled-is-not-relied-on)).
+  ([served is not used](../features/runs.md#served-is-not-used)).
   A run id that is not a header value (a character outside printable ASCII) is not sent as
   the header, and a call whose body carries no `run_id` goes out unlabelled. Once the scope's
-  `delivered(*keys)` names the keys the client put in front of the model, only the used
+  `delivered(*items)` names the keys the client put in front of the model (each a key or
+  a hit, as for `used()`), only the used
   keys among them and the cited ones earn credit. `await bot.run.retract_credit(run_id)`
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
@@ -1023,6 +1053,7 @@ whose body has neither, or one the SDK raised itself:
 | `LoomError`            | `INVALID_RESPONSE`                                            | a 2xx body that is not a JSON object                                                                                                         |
 | `NotAppliedError`      | `NOT_APPLIED`                                                 | a 2xx answer that shows a field the call sent was not applied; `.fields` (`.field` the first), `.stored`; retryable only when nothing stored |
 | `OlderReplicaError`    | `GUARD_NOT_APPLIED`                                           | subclass of `NotAppliedError`; a write sent `expected_revision` and was stored without the check: read the document back                     |
+| `PrivateNotKept`       | `PRIVATE_NOT_KEPT`                                            | subclass of `NotAppliedError`; an older server stored a `private=True` save for every reader of the namespace; the message says where        |
 
 A model call the inference gateway refused for its identity raises `AuthInsufficient`
 with code `MODEL_CALL_REFUSED` (403, never retried). One it asked to wait raises
@@ -1044,8 +1075,8 @@ or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejecte
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
 `AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
-`PastTimeNotAnswered`, `NotAppliedError` and `OlderReplicaError`, with the two codes
-`NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
+`PastTimeNotAnswered`, `NotAppliedError`, `OlderReplicaError` and `PrivateNotKept`, with
+the two codes `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
 `SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
 code means and what to do about it is in the [errors reference](./errors.md).
 

@@ -202,6 +202,7 @@ describe("the tags", () => {
     expect(tagProblem("source:wiki")).toBe("Loom sets source: itself.");
     expect(tagProblem("prop-owner:ann")).toBe("Loom sets prop-owner: itself.");
     expect(taggable("channel:C1")).toBe(true);
+    expect(taggable("team:T1")).toBe(true);
     expect(taggable("page:42")).toBe(false);
     expect(taggable("channel")).toBe(false);
   });

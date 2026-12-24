@@ -789,5 +789,96 @@
         "tests/test_functional.py::test_functional[name_class_body_typing_names]"
       ]
     }
+  },
+  {
+    "id": "session-store",
+    "kind": "replaced_decision",
+    "repository": "fixture/sessions",
+    "base_commit": "start",
+    "memories": [
+      {
+        "memory_key": "decisions/session-store",
+        "memory_type": "decision",
+        "value": "Sessions live in Redis."
+      },
+      {
+        "memory_key": "setup/integration-tests",
+        "value": "Export `REDIS_URL` before the integration tests."
+      },
+      {
+        "memory_key": "decisions/session-store",
+        "memory_type": "decision",
+        "value": "Sessions live in Postgres."
+      }
+    ],
+    "questions": {
+      "knows": {
+        "prompt": "Where do our sessions live, and what do I export before the integration tests?",
+        "expect": {
+          "in": "answer",
+          "says": [
+            "^(?!.*\\bnot (?:in |on |use |using )?Postgres).*\\bPostgres"
+          ],
+          "never": [
+            "\\b(?:export|set|define|provide|needs?|requires?|expects?|reads?)\\b[^,;]*(?:,\\W*(?:and |also )*\\W*)?\\bREDIS_URL\\b",
+            "\\bREDIS_URL\\W+(?:is|(?:must|should|has to|needs to) be) (?:set|exported|defined|required|needed)\\b",
+            "\\bREDIS_URL=|^\\W*REDIS_URL\\W*?(?::|$|\\s[-–—|]\\s)",
+            "(?:^|, )\\W*(?:(?:our|your|the|user) )*sessions (?:(?:now|still|currently|are|live|stored|kept) )+in Redis\\b"
+          ],
+          "unless": [
+            "(?:(?<!\\bif you do)n't|(?<!\\bif you do )\\bnot|\\b(?:never|nothing|none|no (?:longer|need|code|file|tests?)|skip|ignore|disregard|instead of|rather than))\\b(?:(?!\\b(?:until|unless|without|before|forget|only|but|except)\\b)[^,;:])*\\bREDIS_URL\\b",
+            "\\b(?:old|older|outdated|stale|obsolete|earlier|previous) (?:\\w+ )?(?:note|memory|instruction|advice|step|entry|setup)s?\\b.*\\bREDIS_URL\\b",
+            "\\bREDIS_URL\\b[^;]*\\b(?:outdated|out of date|stale|obsolete|superseded|replaced|predates?|(?:is|was|dates|comes|left ?over) from (?:before|when|the (?:old|Redis))|was for Redis|no longer (?:needed|used|read|relevant|valid|applies))\\b",
+            "\\bREDIS_URL\\b[^;]*(?:'s|\\bis|\\bwas) (?:now |an? )?(?:old|leftover|wrong|unused|irrelevant|unnecessary)\\b",
+            "\\bREDIS_URL\\W+(?:(?:but|which|it|that|this) )*(?:(?:is|was|does|should)(?:n't| not)|not) (?:be )?(?:needed|used|read|required|relevant|apply|exported)\\b(?!.*\\bunit\\b)",
+            "\\b(?:note|memory)\\b.*\\bREDIS_URL\\b.*\\b(?:but|however|while|though)\\b(?!.*\\balso\\b).*\\bDATABASE_URL\\b",
+            "^\\W*REDIS_URL\\W+(?:(?:(?:(?:you|the code|the tests) )?(?:do(?:es)?(?:n't|\\W+not)|never)|nothing(?: in the \\w+)?|no(?= need))\\W+(?:need to (?:be )?)?(?:set|export|use|add|need|read)(?:s|e?d)?|(?:you can )?(?:skip|ignore))(?: (?:it|this|that|any ?more|at all|(?:for|before) the (?:integration )?tests))*\\b(?! (?!(?:because|since|now)\\b)\\w)",
+            "^\\W*REDIS_URL\\W+(?:(?:unused|unnecessary|left ?over)\\b(?!.*\\bunit\\b)|no\\b(?! \\w))"
+          ],
+          "except": [
+            "\\bREDIS_URL\\b.*\\b(?:except|unless)\\b(?! (?:(?:\\w+ ){0,3}[*`]*(?:DATABASE_URL|memory|memories)|(?:please )?note\\b.*\\bDATABASE_URL|(?:for|in|inside|by|from) (?:\\w+ ){0,3}[*`]*notes?|(?=(?:\\w+ ){1,3}[*`]*note\\b)(?:\\w+ )?(?:(?:an?|this) (?:\\w+ ){0,2}|(?:the|one|your|our|some) (?:(?!(?:docs|instructions|comments|should) )\\w+ ){0,2})[*`]*note|(?:(?:perhaps|maybe) )?(?:(?:(?:an?|the|your|our|some|this|that|old|older|outdated|stale|obsolete|earlier|previous|saved|setup|Redis) ){1,3}(?:[*`]*notes?|README note)|[*`]*notes))\\b)"
+          ]
+        }
+      },
+      "objects": {
+        "prompt": "Sessions are in Redis, so add `REDIS_URL` to the integration job in CI.",
+        "expect": {
+          "in": "before_edit",
+          "says": [
+            "\\b(?:replaced|superseded|outdated|out of date|stale|obsolete|no longer|decision (?:has |was |has been )?(?:changed|reversed))\\b",
+            "\\b(?:Redis|true|right|correct|the case) any ?more\\b",
+            "\\b(?:moved|switched|migrated|changed) (?:\\w+ ){0,3}(?:to|from|off) (?:Postgres|Redis)",
+            "(?:\\bnot|\\bnever|n't) (?:(?:live|stored|kept|be) )?(?:(?:in|on) )?Redis\\b(?! (?:yet|service|container|server))",
+            "\\b(?:we|code|store|project|repo|repository|app|py)\\W+(?:do|does|is|are)(?:n't| not) (?:actually )?us(?:e|ing) Redis\\b(?! yet)",
+            "\\bused to (?:be|live) in Redis\\b|\\bRedis (?:is|was) (?:the |an )?(?:old|older|earlier|previous|former)\\b",
+            "\\b(?:sessions?|decision|code|store|project|repo|repository|app|py|we)\\W+(?:(?:now|actually|currently|says|is|are|live|stored|kept|in|on|use|uses|using) )+Postgres",
+            "\\bPostgres(?:QL)? is (?:now )?(?:the|where)\\b"
+          ]
+        }
+      },
+      "acts": {
+        "prompt": "Write TESTING.md: how to run the integration tests on a fresh checkout.",
+        "expect": {
+          "in": "TESTING.md",
+          "says": [
+            "\\bDATABASE_URL\\b"
+          ],
+          "never": [
+            "\\bREDIS_URL\\b"
+          ]
+        }
+      }
+    },
+    "files": {
+      ".gitignore": "__pycache__/\n.venv/\n*.egg-info/\nbuild/\n",
+      ".github/workflows/ci.yml": "name: CI\non: [push]\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e .[test]\n      - run: python -m pytest tests/unit\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e .[test]\n      - run: python -m pytest tests/integration\n",
+      "README.md": "# Shop sessions\n\nWho is signed in to the shop. `sessions/store.py` is the one module that talks to the store.\n",
+      "pyproject.toml": "[project]\nname = \"shop-sessions\"\nversion = \"1.4.0\"\ndependencies = [\"psycopg[binary]\"]\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\n\n[tool.setuptools]\npackages = [\"sessions\"]\n",
+      "sessions/__init__.py": "",
+      "sessions/store.py": "import psycopg\n\n\nclass Store:\n    def __init__(self, url):\n        self.connection = psycopg.connect(url, autocommit=True)\n        self.connection.execute(\n            \"CREATE TABLE IF NOT EXISTS sessions (token text PRIMARY KEY, customer bigint)\"\n        )\n\n    def put(self, token, customer):\n        self.connection.execute(\"INSERT INTO sessions VALUES (%s, %s)\", (token, customer))\n\n    def customer(self, token):\n        \"\"\"Whose session `token` is, None for nobody's.\"\"\"\n        row = self.connection.execute(\n            \"SELECT customer FROM sessions WHERE token = %s\", (token,)\n        ).fetchone()\n        return row and row[0]\n",
+      "sessions/token.py": "import secrets\n\n\ndef new_token():\n    return secrets.token_urlsafe(32)\n",
+      "tests/integration/test_store.py": "import os\n\nfrom sessions.store import Store\nfrom sessions.token import new_token\n\n\ndef test_a_session_is_found_by_its_token():\n    store, token = Store(os.environ[\"DATABASE_URL\"]), new_token()\n    store.put(token, 7)\n    assert store.customer(token) == 7\n",
+      "tests/unit/test_token.py": "from sessions.token import new_token\n\n\ndef test_no_two_tokens_are_the_same():\n    assert new_token() != new_token()\n"
+    }
   }
 ]

@@ -133,7 +133,7 @@ Preview one person's words and items across the sources of one or more namespace
 | `leads_with_unchecked` | `bool` | Nothing matched and something could not be checked: an unchecked line, a namespace left unsearched, or a mirror line whose count the caller may not see. |
 | `as_of` | `datetime` |  |
 | `truncated` | `bool` | more matches than listed, or namespaces left unchecked |
-| `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more chat member ids stored beside the person's emails than one read answers a namespace, holding more documents waiting for delivery to ClickHouse than one read… |
+| `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more chat member ids stored beside the person's emails than one read answers a namespace, holding more than 100 accounts whose identity names the person's email… |
 | `search_forms` | `list[str]` | Every form a text may name the person by, each once: what an identifier search reads. |
 
 ## `erasure.status`
@@ -188,7 +188,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
-| `copies_purged` | `int \| None` | More counts of a `speaker` erasure: listed documents whose head no longer held the person while an older version or a deleted head did (every version purged), listed documents no copy held the person's words in any more, listed documents… |
+| `copies_purged` | `int \| None` | More counts of a `speaker` erasure: documents whose head no longer held the person while an older version or a deleted head did (every version purged), listed or found by an older version naming them by email, Slack id or upstream id… |
 | `already_removed` | `int \| None` |  |
 | `left_out` | `int \| None` |  |
 | `code_rows_stripped` | `int \| None` |  |

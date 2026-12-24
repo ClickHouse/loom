@@ -36,6 +36,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
+from server.memory.app import private_echo
 from server.memory.app.provenance import writer_actor
 from server.memory.app.scratchpad import run_rows
 from server.memory.store import pg_working_memory
@@ -295,24 +296,30 @@ def _char_limit(head: dict[str, Any]) -> int:
 async def handle_working_memory_set(
     input: WorkingMemorySetInput,
 ) -> WorkingMemoryMutationOutput:
-    """Write the block's content as given."""
+    """Write the block's content as given, less what repeats a private note of the caller's:
+    the team reads the block."""
     char_limit = int(input.char_limit or DEFAULT_CHAR_LIMIT)
+    kept = await private_echo.unechoed(input.org, input.namespace, input.content)
     # The size does not depend on the head, so it is checked before the lease.
-    _trim_to_limit(input.content, char_limit)
-    row = await _write_block(input, lambda head: (input.content, char_limit))
+    _trim_to_limit(kept, char_limit)
+    row = await _write_block(input, lambda head: (kept, char_limit))
     return _mutation_output(row)
 
 
 async def handle_working_memory_append(
     input: WorkingMemoryAppendInput,
 ) -> WorkingMemoryMutationOutput:
-    """Write head + separator + addition, or the addition alone to a missing block."""
+    """Write head + separator + addition, or the addition alone to a missing block, less what
+    the addition repeats of a private note of the caller's: the separator stands between two
+    texts only, and nothing may be left of one."""
+    kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
-            content, char_limit = input.addition, DEFAULT_CHAR_LIMIT
+            content, char_limit = kept, DEFAULT_CHAR_LIMIT
         else:
-            content = str(head.get("content") or "") + input.separator + input.addition
+            texts = str(head.get("content") or ""), kept
+            content = input.separator.join(t for t in texts if t)
             char_limit = _char_limit(head)
         _trim_to_limit(content, char_limit)
         return content, char_limit
@@ -324,7 +331,9 @@ async def handle_working_memory_append(
 async def handle_working_memory_replace(
     input: WorkingMemoryReplaceInput,
 ) -> WorkingMemoryMutationOutput:
-    """Replace `old` with `new` in the head."""
+    """Replace `old` with `new` in the head, less what `new` repeats of a private note of the
+    caller's."""
+    kept = await private_echo.unechoed(input.org, input.namespace, input.new)
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
@@ -344,7 +353,7 @@ async def handle_working_memory_replace(
                     "message": f"substring {input.old!r} not found in {input.block_key!r}",
                 },
             )
-        content = content.replace(input.old, input.new)
+        content = content.replace(input.old, kept)
         char_limit = _char_limit(head)
         _trim_to_limit(content, char_limit)
         return content, char_limit

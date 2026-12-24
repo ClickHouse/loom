@@ -600,7 +600,7 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
             print(f"{_STALE} Preview again: {again}", file=sys.stderr)
             return 1
         if e.detail.get("reason") == "rollout_incomplete":
-            cli_output.report("erasure speaker erase", e)
+            cli_output.report("erasure speaker erase", e, args)
             return 1
         return _refused(e)
     line = f"Erasure {_line(answer.get('erasure_id'))}"

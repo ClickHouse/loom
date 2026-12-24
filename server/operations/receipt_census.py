@@ -161,12 +161,13 @@ _GRAPH_OPS: Final = (
 
 _INSPECT_OPS: Final = (
     "code.session_timeline", "conflicts.list", "conflicts.propose_revision", "curator.status",
-    "decision.review_queue", "entity.history", "erasure.speaker_preview", "knowledge.dedup_list",
-    "knowledge.gaps.list", "knowledge.inspect", "knowledge.source.held", "learnings.list",
+    "decision.review_queue", "entity.history", "entity.suggestions", "erasure.speaker_preview",
+    "knowledge.dedup_list", "knowledge.gaps.list", "knowledge.inspect", "knowledge.source.held",
+    "learnings.list",
     "memory.auto_retirements", "memory.backlinks", "memory.chain", "memory.change_requests",
     "memory.definitions.disputes", "memory.lineage", "memory.proposals", "memory.provenance",
     "memory.search_trace", "memory.search_trace_log", "memory.suggestions",
-    "memory.user_corrections.list", "namespace.worklist", "run.reliance",
+    "memory.user_corrections.list", "namespace.worklist", "run.reliance", "session.receipt",
 )  # fmt: skip
 
 _EVIDENCE_OPS: Final = ("memory.evidence",)

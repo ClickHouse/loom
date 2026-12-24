@@ -16,30 +16,46 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from server.core import pg
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.scopes import IdentifiedHashes
 from server.memory.domain.lineage import MemoryKey
 
 TABLE = "loom.speaker_erasure_items"
 # A saga's lists: documents rewritten, deleted ones removed, held ones, decision keys, kept
-# titles, and listed documents whose head no longer held the person (`erased`: every
-# version below it purged, a deleted head removed for good; `already_removed`: no copy
-# held their words).
-KINDS = ("document", "deleted", "held", "decision", "title_kept", "erased", "already_removed")
+# titles, documents whose head no longer held the person (`erased`: every version below it
+# purged, a deleted head removed for good; `already_removed`: no copy held their words),
+# and the keys of the decisions quoting the person outside the erasure's reach, which stay
+# and the receipt counts (`decision_outside`).
+OUTSIDE = "decision_outside"
+KINDS = (
+    "document",
+    "deleted",
+    "held",
+    "decision",
+    "title_kept",
+    "erased",
+    "already_removed",
+    OUTSIDE,
+)
 # The preview record: one marker row per namespace the preview answered, one row per
 # document it listed, one with the keyed hashes of the person's words in each listed
 # document that holds any, one per derived row it found (listed, past its cap or outside
 # the requester's reach), and one with the hashes of the upstream ids it matched there. A
-# saga copies them under its own erasure id, the marker last.
+# saga copies them under its own erasure id, the marker last. Beside them, one row per
+# upstream id the preview found by the person's stored identity, in each namespace whose
+# block matched it: its person hash, `slack_id` for a chat member id and `uid` for another,
+# which a confirmation adds to the stored scope and no saga copies.
 PREVIEW_NAMESPACE = "preview_namespace"
 PREVIEW_DOC = "preview_doc"
 PREVIEW_RUNS = "preview_runs"
 PREVIEW_DERIVED = "preview_derived"
 PREVIEW_IDS = "preview_ids"
+PREVIEW_IDENTIFIED = "preview_identified"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED, PREVIEW_IDS)
 # not a setting: rows one insert or one page read carries
@@ -74,6 +90,10 @@ def key_of(text: str) -> MemoryKey:
 
 def decision_item(key: MemoryKey) -> Item:
     return ("decision", key[0], key_text(key), "")
+
+
+def outside_item(key: MemoryKey) -> Item:
+    return (OUTSIDE, key[0], key_text(key), "")
 
 
 def dumps(value: Mapping[str, Any]) -> str:
@@ -420,36 +440,86 @@ async def preview_marker(
     return rows[0] if rows and _younger(rows[0][3], younger_than) else None
 
 
+# The person hash kinds of a `preview_identified` row (its value).
+IdentifiedKind = Literal["slack_id", "uid"]
+
+
+def identified_item(namespace: str, kind: IdentifiedKind, id_hash: str) -> Item:
+    """The record's row of an upstream id the preview found by the person's stored
+    identity in `namespace`'s block: its `kind` person hash, never the id."""
+    return (PREVIEW_IDENTIFIED, namespace, id_hash, kind)
+
+
+async def read_identified(
+    org: str,
+    preview_id: str,
+    namespaces: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> IdentifiedHashes:
+    """The person hashes the preview record holds in any of `namespaces`
+    (`identified_item`), at most `limit` of each kind; none of a record too old to confirm
+    (PREVIEW_CONFIRMABLE), which `read_preview` answers as gone: every row of a record
+    carries the stamp its markers hold. One statement, a decision read: a hash it misses
+    is a participant the erasure leaves and its keep-out entry lets back in."""
+    if not namespaces:
+        return IdentifiedHashes()
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT value, key FROM {TABLE} WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {nss:Array(String)} AND requested_at > {since:DateTime}"
+            " GROUP BY value, key ORDER BY value, key LIMIT {limit:UInt32} BY value",
+            {
+                "org": org,
+                "id": preview_id,
+                "kind": PREVIEW_IDENTIFIED,
+                "nss": sorted(set(namespaces)),
+                "since": naive_utc_now() - PREVIEW_CONFIRMABLE,
+                "limit": limit,
+            },
+        )
+    by_kind: dict[str, set[str]] = {"slack_id": set(), "uid": set()}
+    for r in rows:
+        by_kind.get(str(r["value"]), set()).add(str(r["key"]))
+    return IdentifiedHashes(frozenset(by_kind["slack_id"]), frozenset(by_kind["uid"]))
+
+
 async def read_preview(
     org: str, preview_id: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]] | None:
     """address -> value of each document the preview listed in `namespace`; None when the
     record does not hold the namespace or is too old to confirm (PREVIEW_CONFIRMABLE). A
     preview lists at most 1,000 live and 1,000 deleted documents a namespace, read in
-    pages; their run hashes are rows of their own, never read here."""
+    pages; their run hashes are rows of their own, never read here. Decision reads: a
+    document they miss is one the confirmation neither judges nor erases."""
     client = ch or _default_client()
-    marker = await preview_marker(
-        org, preview_id, namespace, younger_than=PREVIEW_CONFIRMABLE, ch=client
-    )
-    if marker is None:
-        return None
     out: dict[str, dict[str, Any]] = {}
-    after: str | None = None
-    while rows := await preview_page(
-        org, preview_id, PREVIEW_DOC, namespace, after, WRITE_PAGE, ch=client
-    ):
-        out.update((key, json.loads(value or "{}")) for _k, _n, key, value in rows)
-        if len(rows) < WRITE_PAGE:
-            break
-        after = rows[-1][2]
+    with decision_reads():
+        marker = await preview_marker(
+            org, preview_id, namespace, younger_than=PREVIEW_CONFIRMABLE, ch=client
+        )
+        if marker is None:
+            return None
+        after: str | None = None
+        while rows := await preview_page(
+            org, preview_id, PREVIEW_DOC, namespace, after, WRITE_PAGE, ch=client
+        ):
+            out.update((key, json.loads(value or "{}")) for _k, _n, key, value in rows)
+            if len(rows) < WRITE_PAGE:
+                break
+            after = rows[-1][2]
     return out
 
 
 __all__ = [
     "KINDS",
+    "OUTSIDE",
     "PREVIEW_COPYABLE",
     "PREVIEW_DERIVED",
     "PREVIEW_DOC",
+    "PREVIEW_IDENTIFIED",
     "PREVIEW_IDS",
     "PREVIEW_NAMESPACE",
     "PREVIEW_ROWS",
@@ -458,18 +528,22 @@ __all__ = [
     "TABLE",
     "WRITE_PAGE",
     "After",
+    "IdentifiedKind",
     "Item",
     "ItemBatch",
     "PreviewWriter",
     "decision_item",
     "dumps",
+    "identified_item",
     "insert_items",
     "key_of",
     "key_text",
+    "outside_item",
     "page",
     "preview_marker",
     "preview_page",
     "preview_values",
+    "read_identified",
     "read_preview",
     "values",
     "write_preview",

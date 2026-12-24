@@ -186,6 +186,7 @@ def test_get_routes_still_answer_json(client, path: str, statuses: tuple[int, ..
         "/memories",
         "/memories/",
         "/memories/m-1",
+        "/clean-up",
         "/copy-rules",
         "/documents?collection=col-q3",
         # every link the server builds names it: the page moves it to /documents

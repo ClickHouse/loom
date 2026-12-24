@@ -51,6 +51,7 @@ def test_the_counted_worker_is_the_retirement_pass() -> None:
         "discussion_turn_backfill",
         "governance_journal_drainer",
         "knowledge_item_derive",
+        "link_target_check",
     }
     assert status.PUBLIC_COUNTS[WORKER] == frozenset(COUNTS)
 

@@ -99,18 +99,24 @@ development container and bounded public-fork checks for a first reproduction.
 git clone https://github.com/ClickHouse/loom.git
 cd loom
 
-# Build deps first: `lemmagen3` (the `[lemma]` extra, pulled in by `[dev]`) has
-# no wheel and compiles against Python.h. A plain `pip install -e .` (the
-# `loom up` path in the quickstart) needs neither.
-#   Debian/Ubuntu:  sudo apt-get install -y build-essential python3-dev
-#   macOS:          xcode-select --install   (Python.h ships with python.org / Homebrew Python)
-
-# Python env (Python 3.12+); `local-embedder` is the CPU embedder the stock .env
-# names (LOOM_EMBEDDING_MODEL=local) for `make server`
-python3 -m venv .venv
+# Python 3.12, from uv.lock: the resolution CI installs.
+# `code` adds the tree-sitter grammars. Without them, code-index unit tests
+# such as tests/unit/test_code_chunker.py skip at collection.
+# `local-embedder` is the CPU embedder the stock .env names for `make server`
+# (LOOM_EMBEDDING_MODEL=local, bge-small, 384 dimensions).
+uv sync --locked --python 3.12 --extra dev --extra code --extra local-embedder
 . .venv/bin/activate
-pip install -e ".[dev,local-embedder]"
 ```
+
+`lemmagen3`, pulled in by the `dev` extra, ships wheels for Python 3.12 through 3.14 on
+macOS (arm64 and x86_64), Linux x86_64 (manylinux and musllinux) and Windows. Install a
+compiler and Python headers only on a platform with no wheel, such as Linux arm64
+(`sudo apt-get install -y build-essential python3-dev`). The locked `local-embedder`
+extra builds Pillow from source and also needs JPEG and zlib headers
+([prerequisites](./docs/development/local-development.md#prerequisites)). A plain
+`pip install -e .`, the `loom up` path in the quickstart, installs none of these extras.
+The same extras without the lockfile are the pip command in
+[Python environment](./docs/development/local-development.md#python-environment).
 
 Documentation checks and unit tests need only this environment. No database, running
 server or provider account is needed for the focused check above. Continue below when

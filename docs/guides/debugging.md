@@ -216,7 +216,7 @@ retrieval. Successful delivery does not establish relevance or correct use.
 - **The audit trail.** `audit.list(event_type=, since=)` reads `loom.audit_log`: who
   changed what, with a per-row content hash. Every write that creates or changes memory
   leaves a hash-only row ([audit](../features/observability/audit.md)).
-- **A run's view.** `run.get(run_id)` returns what a run recalled (`recalled_keys`), what
+- **A run's view.** `run.get(run_id)` returns what a run was served (`recalled_keys`), what
   it wrote, its turns and its cost ([trace and resume](trace-and-resume.md)).
 
 ## Related

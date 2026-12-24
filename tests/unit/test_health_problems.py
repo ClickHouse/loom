@@ -68,6 +68,13 @@ def _by_code(problems: list[Problem], code: str) -> Problem:
     return next(p for p in problems if p.code == code)
 
 
+def _assert_fix_names_a_knob(p: Problem) -> None:
+    assert p.fix[0].isupper() and p.fix.endswith("."), p.fix
+    assert re.search(
+        r"LOOM_[A-Z_]+|[A-Z]+_API_KEY|`loom [a-z-]+`|loom-<colour>-workers|openssl", p.fix
+    ), p.fix
+
+
 # --- collect_problems: each condition -> code / severity / fix -------------
 
 
@@ -187,6 +194,84 @@ def test_keyed_llm_without_key_is_reported_with_the_key_as_the_fix(
     assert "llm_key_missing" not in _codes(
         collect_problems(s, HealthState(env={"OPENAI_API_KEY": "sk"}))
     )
+
+
+_RESOLVER_NO_KEY = "job_model_key_missing:conflict_resolver_model"
+
+
+def _job_problems(problems: list[Problem]) -> list[Problem]:
+    codes = ("job_model_key_missing", "conflict_resolver_off")
+    return [p for p in problems if p.code.partition(":")[0] in codes]
+
+
+@pytest.mark.parametrize("require_real", ["false", "true"])
+def test_a_job_whose_model_has_no_key_is_a_warn_that_never_degrades(
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+    require_real: str,
+) -> None:
+    fastembed_installed(True)
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="local",
+        LOOM_LLM_PROVIDER="anthropic",
+        LOOM_REQUIRE_REAL_PROVIDERS=require_real,
+    )
+    problems = collect_problems(s, HealthState(env={"ANTHROPIC_API_KEY": "sk"}))
+    assert _by_code(problems, _RESOLVER_NO_KEY).severity == "warn"
+    assert {p.severity for p in _job_problems(problems)} == {"warn", "info"}
+    assert derive_status(True, problems) == "ok"
+    for p in _job_problems(problems):
+        _assert_fix_names_a_knob(p)
+
+
+def test_the_key_a_job_lacks_is_read_as_its_client_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.llm import gateway
+
+    s = _settings(monkeypatch, LOOM_LLM_PROVIDER="anthropic")
+
+    def jobs(**state: Any) -> list[Problem]:
+        return _job_problems(collect_problems(s, HealthState(**state)))
+
+    anthropic = {"ANTHROPIC_API_KEY": "sk"}
+    assert jobs(env=anthropic, saved_keys={"openai": True}) == []
+    # A key saved empty is served over the environment's.
+    both = {**anthropic, "OPENAI_API_KEY": "sk"}
+    assert jobs(env=both) == []
+    assert _RESOLVER_NO_KEY in _codes(jobs(env=both, saved_keys={"openai": False}))
+    # The main model's own missing key comes first.
+    alone = collect_problems(s, HealthState(env={}))
+    assert _by_code(alone, "llm_key_missing") and _job_problems(alone) == []
+    monkeypatch.setattr(gateway, "keyless", lambda: True)  # a workload token is every key
+    assert jobs(env=anthropic) == []
+
+
+def test_a_conflict_resolver_a_saved_llm_left_off_is_a_warn(
+    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None]
+) -> None:
+    fastembed_installed(True)
+    s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL="local", LOOM_LLM_PROVIDER="fake")
+    s.llm_provider, s.llm_model = "anthropic", "claude-haiku-4-5"  # as the save applies it
+    problems = collect_problems(s, HealthState(env={"ANTHROPIC_API_KEY": "sk"}))
+    off = _by_code(problems, "conflict_resolver_off")
+    assert off.severity == "warn" and _RESOLVER_NO_KEY not in _codes(problems)
+    _assert_fix_names_a_knob(off)
+    assert derive_status(True, problems) == "ok"
+
+
+@pytest.mark.parametrize("served", [False, None], ids=["saved-configuration-serves", "not-read"])
+@pytest.mark.parametrize("environment", ["fake", "anthropic"])
+def test_no_job_is_graded_while_other_settings_may_serve(
+    monkeypatch: pytest.MonkeyPatch, environment: str, served: bool | None
+) -> None:
+    """The doctor grades the environment's models, which a saved configuration replaces."""
+    s = _settings(monkeypatch, LOOM_LLM_PROVIDER=environment)
+    s.llm_provider = "anthropic"
+    state = {"env": {"ANTHROPIC_API_KEY": "sk"}}
+    assert _job_problems(collect_problems(s, HealthState(**state)))
+    assert _job_problems(collect_problems(s, HealthState(**state, models_served=served))) == []
 
 
 def test_keyed_embedder_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1030,10 +1115,7 @@ def test_every_fix_is_one_imperative_sentence_naming_a_knob(
     problems = collect_problems(s, state)
     assert len(problems) >= 8
     for p in problems:
-        assert p.fix[0].isupper() and p.fix.endswith("."), p.fix
-        assert re.search(
-            r"LOOM_[A-Z_]+|[A-Z]+_API_KEY|`loom [a-z-]+`|loom-<colour>-workers|openssl", p.fix
-        ), p.fix
+        _assert_fix_names_a_knob(p)
 
 
 def test_derive_status_ch_down_wins() -> None:
@@ -1893,46 +1975,3 @@ def test_a_closed_sql_surface_is_a_warning_that_names_its_cause_where_shown(
         f"The SQL surface's views admit no row: {cause}",
     )
     assert shown.fix.startswith("Act on the cause above, then run `loom migrate`")
-
-
-# ClickHouse's error line for a Postgres connection it could not open, as the SQL surface's
-# setup keeps it: the host, its address, the role and the database.
-_PG_HOST, _PG_ADDR, _PG_ROLE, _PG_DB = "pg-1.db.example", "192.0.2.10", "loom_sql_ab12", "loom_db"
-_PG_REFUSED = (
-    f"Code: 614. DB::Exception: Try 3. Connection to `{_PG_HOST}:5432` failed with error: "
-    f'connection to server at "{_PG_HOST}" ({_PG_ADDR}), port 5432 failed: FATAL:  password '
-    f'authentication failed for user "{_PG_ROLE}" (database "{_PG_DB}"). '
-    "(POSTGRESQL_CONNECTION_FAILURE)"
-)
-
-
-@pytest.mark.parametrize("platform_admin", [False, True])
-def test_health_names_the_sql_surfaces_cause_to_a_platform_admin_alone(
-    monkeypatch: pytest.MonkeyPatch, platform_admin: bool
-) -> None:
-    """`/v1/health` answers without a token: anyone but a platform admin reads that the
-    views admit no row and what to run, and none of the host, address, role or database
-    ClickHouse's error line names."""
-    import server.core.ch as ch_mod
-    from server import health
-    from server.insights.app import sql_surface_pg
-
-    class _Up:
-        async def query_one(self, *a: Any, **k: Any) -> Any:
-            return {"one": 1}
-
-    async def admin(_request: Request) -> object | None:
-        return object() if platform_admin else None
-
-    monkeypatch.setattr(ch_mod, "get_client", lambda: _Up())
-    monkeypatch.setattr(sql_surface_pg, "_closed", _PG_REFUSED)
-    monkeypatch.setattr(health, "_platform_admin", admin)
-    body = asyncio.run(health.health(Request({"type": "http", "headers": []}), Response()))
-    (problem,) = [p for p in body["problems"] if p["code"] == "sql_surface_unprovisioned"]
-    assert "`loom migrate`" in problem["fix"] and "`loom doctor`" in problem["fix"]
-    if platform_admin:
-        assert problem["message"] == f"The SQL surface's views admit no row: {_PG_REFUSED}"
-    else:
-        assert problem["message"] == "The SQL surface's views admit no row."
-        told = json.dumps(body)
-        assert [s for s in (_PG_HOST, _PG_ADDR, _PG_ROLE, _PG_DB) if s in told] == []

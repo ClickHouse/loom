@@ -22,15 +22,14 @@ sends no `readonly`, and no check depends on the client library's own setting ch
 which another module of the process may change.
 
 The golden check (item 12, `check_spec`) runs when an admin approves a spec, on the stored
-registration, after item 1 again on every host: each operation's statement, bound to its
-golden parameters, must answer the operation's declared columns, names and types exactly,
-in a read of no rows.
+registration, after items 1 and 2 again on every host (`reach`): each operation's
+statement, bound to its golden parameters, must answer the operation's declared columns,
+names and types exactly, in a read of no rows.
 """
 
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import time
@@ -191,12 +190,13 @@ async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[tuple[str, 
 
 async def reach(c: Candidate) -> tuple[list[CheckResult], Pinned | None]:
     """Items 1 and 2: (results, the host the login goes to, pinned to its first vetted
-    address; None when one failed)."""
+    address; None when one failed). Item 2 judges every address of every host, as
+    `registrations.pin` does at each later connection."""
     refusal, found = await _vetted(c.org, (c.host, *c.replica_hosts))
     if refusal:
         return [checks.result("host", False, detail=refusal)], None
     results = [checks.result("host", True)]
-    if not (c.secure or all(ipaddress.ip_address(f[0]).is_loopback for f in found)):
+    if any(checks.plain_off_loopback(c.secure, a) for f in found for a in f):
         return [*results, checks.result("tls", False)], None
     return [*results, checks.result("tls", True)], Pinned(c.host, found[0][0], "", found[0])
 
@@ -519,16 +519,16 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     fixed code (`golden_params_invalid`, `columns_mismatch` with the column at fault in
     `subject`, or the target's error class), an operation not reached by the deadline
     reading `timeout`. A connection that cannot be made fails the item of its cause
-    instead, in that item's words: the host (1) for a refused pin, the login (3) for a
-    stored credential that cannot be opened or a login that fails. The replica hosts,
-    which the check never connects to, pass item 1 too before it connects: an approval
-    lists every host of the source for the org's live calls. `principal`: the principal
-    set the check runs for, whose tag the target counts its statements under."""
-    pinned, (replica_refusal, _) = await asyncio.gather(
-        registrations.pin(row), _vetted(row.org, row.replica_hosts)
-    )
-    if refusal := pinned.refusal or replica_refusal:
-        return checks.result("host", False, detail=refusal)
+    instead, in that item's words: the host (1) or TLS (2), which run again first as the
+    checklist runs them (`reach`), and the login (3) for a stored credential that cannot
+    be opened or a login that fails. The replica hosts, which the check never connects
+    to, pass both items too before it connects: an approval lists every host of the
+    source for the org's live calls, and a kill may go to each of them. `principal`: the
+    principal set the check runs for, whose tag the target counts its statements under."""
+    c = candidate_of(row)
+    results, pinned = await reach(c)
+    if pinned is None:
+        return results[-1]
     password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
     if not password:
         return checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)
@@ -542,7 +542,7 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     try:
         async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
             async with remote_clickhouse.connection(
-                candidate_of(row).connection(), password=password, address=pinned.address
+                c.connection(), password=password, address=pinned.address
             ) as client:
                 connected = True
                 await bounded_gather(row.limits.max_in_flight, (run(client, op) for op in ops))

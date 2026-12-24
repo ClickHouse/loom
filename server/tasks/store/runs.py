@@ -28,7 +28,12 @@ from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Reported, Served
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
-from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id, request_run_id
+from server.tasks.domain.session_runs import (
+    PASS_VERSION_BASE,
+    SESSION_RUN_ID_SQL,
+    pass_run_id,
+    request_run_id,
+)
 from server.tasks.store import pg_run_claims
 from server.tasks.store.rows import RunLedgerRow
 
@@ -723,6 +728,55 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
         )
         for r in rows
     ]
+
+
+# The runs of one session a read of it takes; past it the read says it is cut.
+SESSION_RUNS = 256  # not a setting: a session begins a few
+
+
+async def session_runs(ch: Any, org: str, session_id: str) -> list[RunLedgerRow]:
+    """The runs begun in the session, at most SESSION_RUNS + 1, each with the newest row
+    that names the session; an MCP connection's implicit run is none of them. In every
+    namespace of the org, since where a session worked is the question: the caller checks
+    each. A run a later `run.begin` moved to another session is still among them
+    (`still_in_session`)."""
+    rows: list[RunLedgerRow] = await ch.query_all(
+        """
+        SELECT namespace, run_id, started_at, completed_at, metadata
+        FROM loom.agent_runs
+        WHERE org = {org:String} AND session_id = {sid:String}
+          AND NOT match(run_id, {session_form:String})
+        ORDER BY version DESC
+        LIMIT 1 BY namespace, run_id
+        LIMIT {lim:UInt32}
+        """,
+        params={
+            "org": org,
+            "sid": session_id,
+            "session_form": SESSION_RUN_ID_SQL,
+            "lim": SESSION_RUNS + 1,
+        },
+    )
+    return rows
+
+
+async def still_in_session(
+    ch: Any, org: str, session_id: str, runs: Sequence[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The `(namespace, run_id)` pairs among `runs` whose newest row names the session."""
+    rows = await query_all_sliced(
+        ch,
+        """
+        SELECT namespace, run_id FROM loom.agent_runs
+        WHERE org = {org:String} AND (namespace, run_id) IN {pairs:Array(Tuple(String, String))}
+        GROUP BY namespace, run_id
+        HAVING argMax(session_id, version) = {sid:String}
+        LIMIT {lim:UInt32}
+        """,
+        {"org": org, "sid": session_id, "pairs": list(runs), "lim": SESSION_RUNS + 1},
+        "pairs",
+    )
+    return {(str(r["namespace"]), str(r["run_id"])) for r in rows}
 
 
 async def active_runs_by_id(ch: Any, org: str, run_id: str) -> list[RunLedgerRow]:

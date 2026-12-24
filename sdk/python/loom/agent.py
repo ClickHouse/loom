@@ -123,6 +123,7 @@ class Agent:
         auth: StoredLogin | MachineLogin | None = None,
         audience: str | None = None,
         membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
+        require_write_labels: bool = False,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
@@ -183,6 +184,7 @@ class Agent:
             declare_session_protection=declare_session_protection,
             key_source=source,
             audience=configured_audience(audience),
+            require_write_labels=require_write_labels,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer

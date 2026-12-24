@@ -49,6 +49,7 @@ from server.core.llm_provider import (
     KEY_ENV_BY_PROVIDER,
     resolve_llm_provider,
 )
+from server.observability.instance import LITE_LABEL_PREFIX
 
 # Under the data directory: the root secret the server signs with and, with auth off,
 # seals the keys saved in the dashboard with (kept with the data it decrypts); the
@@ -578,7 +579,7 @@ def _no_sealing_root(settings: Any, data: Path) -> str:
 
 
 def _labelled(env: dict[str, str], port: int) -> dict[str, str]:
-    return {"LOOM_INSTANCE_LABEL": f"lite:{port}", **env}
+    return {"LOOM_INSTANCE_LABEL": f"{LITE_LABEL_PREFIX}{port}", **env}
 
 
 def restore_cleanup(args: argparse.Namespace) -> int:

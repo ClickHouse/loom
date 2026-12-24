@@ -32,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -198,13 +198,20 @@ async def coverage_sources(
     return listed
 
 
-async def live_sources(org: str, namespaces: Sequence[str]) -> dict[tuple[str, str], str]:
-    """`{(namespace, name): source id}` of the active sources of `namespaces`, from the
-    read `coverage_sources` makes and keeps. Raises what that read raised:
-    `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
+async def live_sources(
+    org: str, namespaces: Sequence[str], *, kinds: Collection[str] = ()
+) -> dict[tuple[str, str], str]:
+    """`{(namespace, name): source id}` of the active sources of `namespaces`, those of
+    `kinds` alone when it names any, from the read `coverage_sources` makes and keeps.
+    Raises what that read raised: `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
     asked = _asked(namespaces)
     found = await _judged(org, asked)
-    return {(ns, src.name): src.source_id for ns in asked for src in found[ns]}
+    return {
+        (ns, src.name): src.source_id
+        for ns in asked
+        for src in found[ns]
+        if not kinds or src.kind in kinds
+    }
 
 
 def _asked(namespaces: Sequence[str]) -> list[str]:

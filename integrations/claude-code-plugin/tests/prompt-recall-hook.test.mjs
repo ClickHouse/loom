@@ -425,10 +425,18 @@ const FOR_FILE = {
 
 /** A fixture whose session runs in a git checkout that holds src/loader.py:
  *  a clone of `remote` when it names one, of the repository this Loom indexes
- *  with `code-app` as its primary namespace when `indexed`. */
-async function checkoutFixture(t, { switches = {}, remote = "https://git.example/acme/app.git", indexed = true } = {}) {
-  const pack = linkedPack();
-  const made = await fixture(t, (url) => (url === "/v1/memory.for_file" ? FOR_FILE : pack), "first", switches);
+ *  with `code-app` as its primary namespace when `indexed`. `answer(url)` is what the
+ *  server says; by default the linked record, at a prompt and for its file. */
+async function checkoutFixture(
+  t,
+  {
+    switches = {},
+    remote = "https://git.example/acme/app.git",
+    indexed = true,
+    answer = (url) => (url === "/v1/memory.for_file" ? FOR_FILE : linkedPack()),
+  } = {},
+) {
+  const made = await fixture(t, answer, "first", switches);
   execFileSync("git", ["init", "-q"], { cwd: made.tmp });
   if (remote) execFileSync("git", ["remote", "add", "origin", remote], { cwd: made.tmp });
   fs.mkdirSync(path.join(made.tmp, "src"));
@@ -894,6 +902,52 @@ test("a record a subagent got whole is not added again at its read of the file; 
   };
   assert.deepEqual(await start(FILE_HOOK, "PostToolUse", { ...read, agent_id: "agent-7" }), SILENT);
   assert.match(recalled(await start(FILE_HOOK, "PostToolUse", read)), /- k: `load_rows` dropped the last row/);
+});
+
+test("a private note is labelled at a prompt, at a subagent's start and at a read of its file", async (t) => {
+  const cite = "memory:personal-ann/vpn";
+  const head = "Private notes (only for ann@acme.dev; do not repeat them in team notes)";
+  const note = `- [${cite} by=human:ann@acme.dev date=2026-12-20] (private) "The tests need the VPN."`;
+  const line =
+    '- Your note (namespace "personal-ann", by ann, 4 days ago): (private) The tests need the VPN. [id: vpn]';
+  const row = { namespace: "personal-ann", memory_key: "vpn", line };
+  // The home namespace has nothing to say; the note's own search answers.
+  const pack = {
+    section_meta: {
+      memories: { abstain: true, retrieval_confidence: 0.1 },
+      private_notes: { abstain: false, retrieval_confidence: 0.8, citations: [cite] },
+    },
+    blocks: [
+      { section: "private_notes", label: "recall.private_notes", rendered: `${head}\n${note}`, citations: [cite] },
+    ],
+  };
+  const forFile = {
+    total: 1,
+    rendered: `Loom: 1 memory anchored to src/loader.py — read before editing:\n${line}`,
+    printed: [row],
+    hits: [{ ...row, private: true }],
+  };
+  const { requests, run, start, tmp } = await checkoutFixture(t, {
+    answer: (url) => (url === "/v1/memory.for_file" ? forFile : pack),
+  });
+  const shownNote = `\n<recall.private_notes>\n${head}\n${note}\n</recall.private_notes>\n`;
+  const prompted = recalled(await run("why did this test fail?"));
+  assert.ok(prompted.includes(shownNote), prompted);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find why the tests fail")]);
+  const started = { transcript_path, agent_type: "general-purpose", agent_id: "agent-7" };
+  const subagent = recalled(await start(SUBAGENT_HOOK, "SubagentStart", started));
+  assert.ok(subagent.includes(shownNote), subagent);
+  // A subagent that was not given the note reads the file.
+  const read = await start(FILE_HOOK, "PostToolUse", {
+    tool_name: "Read",
+    tool_input: { file_path: path.join(tmp, "src/loader.py") },
+    tool_response: { type: "text" },
+    agent_id: "agent-8",
+  });
+  assert.ok(recalled(read).includes(`\n${line}\n`));
+  for (const { body } of requests.filter((r) => r.url === "/v1/context.pack")) {
+    assert.ok(!body.only_sections.includes("private_notes"), String(body.only_sections));
+  }
 });
 
 test("a subagent start that names no agent holds nothing for the main thread", async (t) => {

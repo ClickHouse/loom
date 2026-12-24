@@ -11,14 +11,16 @@ import json
 import re
 import time
 from dataclasses import replace
+from email.utils import formatdate
 from typing import Any
 
 import httpx
 import pytest
 
-from server.clients import github_feed, github_issues, upstream_draw
+from server.clients import github_feed, github_issues, page_step, upstream_draw
 from server.core import gcra, upstream_budget
 from server.core.upstream_budget import BudgetKey
+from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, at, pem
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -463,6 +465,214 @@ async def test_a_comment_query_error_is_a_vendor_error_or_a_rate_limit(fake: Fak
         await github_issues.comments(_inst(), REPO, 99, max_bytes=100)
 
 
+# -- a page that fails, asked again smaller ---------------------------------------------------
+
+STEP = page_step.StepPolicy(floor=1, retries=6)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    found = ManualClock()
+    monkeypatch.setattr(page_step, "_sleep", found.async_sleep)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("error", "transient"),
+    [
+        (github_issues.VendorError("x", status=500), True),
+        (github_issues.VendorError("x", status=502), True),
+        (github_issues.VendorError("x", status=503), True),
+        (github_issues.VendorError("x", status=504), True),
+        (github_issues.Unreachable("x"), True),
+        (github_issues.VendorError("x", status=501), False),
+        (github_issues.VendorError("x", status=422), False),
+        (github_issues.VendorError("x", status=410), False),
+        (github_issues.VendorError("x: body is not JSON"), False),
+        (github_issues.CredentialRefused("x", status=401), False),
+        (github_issues.NotFound("x", status=404), False),
+        (github_issues.RateLimited("x", retry_after_s=1), False),
+        (github_issues.TooLarge("x"), False),
+        (TimeoutError(), False),
+    ],
+)
+def test_only_a_server_error_or_no_answer_is_worth_a_smaller_page(
+    error: BaseException, transient: bool
+) -> None:
+    assert github_issues.transient(error) is transient
+
+
+async def test_a_body_cut_short_is_no_answer_and_worth_a_smaller_page(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = fake.answer
+
+    def cut(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/issues"):
+            raise httpx.RemoteProtocolError("peer closed connection")
+        return served(request)
+
+    monkeypatch.setattr(fake, "answer", cut)
+    with pytest.raises(github_issues.Unreachable) as failed:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert github_issues.transient(failed.value)
+
+
+def _entries(first: int, n: int) -> list[dict[str, Any]]:
+    return [{"number": k, "updated_at": at(k)} for k in range(first, first + n)]
+
+
+async def test_a_page_number_link_asked_smaller_starts_where_it_did(fake: FakeGitHub) -> None:
+    query = "state=all&sort=updated&direction=asc&per_page=100&since=2026-01-01T00%3A00%3A00Z"
+    url = f"https://api.github.com/repositories/1000/issues?{query}&page=3"
+    # Two pages of 100 were read: the page of 12 holding the 201st entry is the 17th, which
+    # starts at the 193rd, so its first 8 were read already.
+    fake.queue("/repositories/1000/issues", httpx.Response(200, json=_entries(193, 12)))
+    page = await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=12)
+    assert [i["number"] for i in page.issues] == [201, 202, 203, 204]
+    [request] = fake.requests
+    assert (request.url.scheme, request.url.host, request.url.path) == (
+        "https",
+        "api.github.com",
+        "/repositories/1000/issues",
+    )
+    params = dict(request.url.params)
+    assert params == {
+        "state": "all",
+        "sort": "updated",
+        "direction": "asc",
+        "since": "2026-01-01T00:00:00Z",
+        "per_page": "12",
+        "page": "17",
+    }
+
+
+async def test_a_page_number_link_asked_at_its_own_size_is_sent_as_it_is(
+    fake: FakeGitHub,
+) -> None:
+    fake.issue(REPO, 1, updated=1)
+    for url, size in (
+        ("https://api.github.com/repositories/1000/issues?per_page=100&page=3", 100),
+        # One that names no size is never asked at another.
+        ("https://api.github.com/repositories/1000/issues?page=3", 50),
+    ):
+        fake.requests.clear()
+        await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=size)
+        assert str(fake.requests[0].url) == url
+
+
+async def test_a_cursor_link_asked_smaller_sends_the_same_cursor(fake: FakeGitHub) -> None:
+    for n in range(1, 1051):
+        fake.issue(REPO, n, updated=n)
+    url = (
+        "https://api.github.com/repositories/1000/issues"
+        "?state=all&sort=updated&direction=asc&per_page=100&after=700"
+    )
+    page = await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=50)
+    assert [i["number"] for i in page.issues] == list(range(701, 751))
+    [request] = fake.requests
+    assert request.url.host == "api.github.com"
+    assert request.url.path == "/repositories/1000/issues"
+    assert (request.url.params["after"], request.url.params["per_page"]) == ("700", "50")
+    assert "per_page=50" in page.next_url and "after=750" in page.next_url
+
+
+async def test_a_failing_page_of_the_installation_s_list_is_asked_again_smaller(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    for n in range(249):
+        fake.repo(f"acme/r{n:03d}")  # with acme/api, three pages of 100
+    served, failed = fake.answer, []
+
+    def second_page_fails_once(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2" and not failed:
+            failed.append(request)
+            fake.requests.append(request)
+            return httpx.Response(502)
+        return served(request)
+
+    fake.answer = second_page_fails_once  # type: ignore[method-assign]
+    found, complete = await github_issues.installed_repositories(_inst(), policy=STEP)
+    assert complete and len({r.full_name for r in found}) == len(found) == 250
+    asked = [(r.url.params.get("per_page"), r.url.params.get("page")) for r in fake.requests]
+    # The page of 50 holding the 101st starts there; the pages after it keep that size.
+    assert asked == [("100", None), ("100", "2"), ("50", "3"), ("50", "4"), ("50", "5")]
+    assert clock.sleeps == [1]
+
+
+async def test_a_page_of_the_installation_s_list_that_keeps_failing_ends_it_incomplete(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    for n in range(249):
+        fake.repo(f"acme/r{n:03d}")
+    served = fake.answer
+
+    def second_page_fails(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page"):
+            fake.requests.append(request)
+            return httpx.Response(503)
+        return served(request)
+
+    fake.answer = second_page_fails  # type: ignore[method-assign]
+    found, complete = await github_issues.installed_repositories(_inst(), policy=STEP)
+    assert len(found) == 100 and not complete
+    assert len(fake.requests) == 1 + 7 and clock.sleeps == [1, 2, 4, 8, 16, 16]
+
+
+async def test_a_failing_comment_page_is_asked_again_smaller_from_its_cursor(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    fake.issue(REPO, 1, updated=1)
+    for n in range(120):
+        fake.comment(REPO, 1, body=f"{n:03d}", minute=n)
+    fake.queue("/graphql", httpx.Response(502))
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert total == 120 and [n["body"] for n in nodes] == [f"{n:03d}" for n in range(120)]
+    asked = [json.loads(r.content)["variables"] for r in fake.requests]
+    # The page after the one that answered at 50 is asked at the full size again.
+    assert [(v["last"], v["before"]) for v in asked] == [(100, None), (50, None), (100, "70")]
+
+
+async def test_a_comment_page_that_answered_smaller_does_not_count_against_the_page_bound(
+    fake: FakeGitHub, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(github_issues, "MAX_COMMENT_PAGES", 2)
+    fake.issue(REPO, 1, updated=1)
+    for n in range(250):
+        fake.comment(REPO, 1, body=f"{n:03d}", minute=n)
+    # Without a failure the bound reads the newest 200.
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert (len(nodes), total) == (200, 250)
+    # The newest page answers only at 3 and does not count: two full pages follow, so the
+    # read holds the 200 a read without the failure holds, and three more.
+    fake.requests.clear()
+    for _ in range(5):
+        fake.queue("/graphql", httpx.Response(502))
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert [n["body"] for n in nodes] == [f"{n:03d}" for n in range(47, 250)] and total == 250
+    asked = [json.loads(r.content)["variables"] for r in fake.requests]
+    assert [v["last"] for v in asked] == [100, 50, 25, 12, 6, 3, 100, 100]
+
+
+async def test_a_comment_page_that_keeps_failing_is_stuck(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    fake.issue(REPO, 1, updated=1)
+    fake.comment(REPO, 1, body="Seen again.")
+    for _ in range(3):
+        fake.queue("/graphql", httpx.Response(504))
+    with pytest.raises(page_step.PageStuck) as stuck:
+        await github_issues.comments(
+            _inst(), REPO, 1, max_bytes=100, policy=page_step.StepPolicy(1, 2)
+        )
+    assert (stuck.value.position, stuck.value.size, stuck.value.tries) == ("comment page 1", 25, 3)
+    assert stuck.value.status == 504
+    # By default a failing page is stuck at once.
+    fake.queue("/graphql", httpx.Response(502))
+    with pytest.raises(page_step.PageStuck):
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+
+
 # -- whether issues still exist, and one issue's own lookup -----------------------------------
 
 
@@ -637,11 +847,146 @@ async def test_a_rate_limit_naming_only_its_reset_is_observed_as_a_429_with_its_
     assert upstream_budgets.paused(KEY) is not None
 
 
+async def test_a_retry_after_the_client_cannot_read_still_pauses_the_budget(
+    fake: FakeGitHub, events: Events, upstream_budgets: FakeBudgets
+) -> None:
+    """Fails when a rate limit whose Retry-After is no number of seconds is observed with
+    that header: the budget then learns no pause while the caller is told to wait."""
+    fake.queue(f"/repos/{REPO}/issues", _answer(429, {"retry-after": "\u00b2"}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
+    # The budget is told the caller's wait, and pauses that long on its store's clock.
+    [report] = [e for e in events if e[0] == "report"]
+    assert report[1:] == (True, github_issues.DEFAULT_RETRY_AFTER_S)
+    assert upstream_budgets.paused(KEY) == pytest.approx(github_issues.DEFAULT_RETRY_AFTER_S)
+
+
+# The time the client's clock is stopped at (`wall`), in epoch seconds.
+WALL = 1_800_000_000
+
+
+@pytest.fixture
+def wall(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The clock the client reads a reset time and a dated Retry-After against, stopped."""
+    found = ManualClock(t=float(WALL))
+    monkeypatch.setattr(github_issues, "time", found)
+    return found
+
+
+@pytest.mark.parametrize("dated", [True, False], ids=["from its Date", "from the clock"])
+async def test_a_retry_after_that_is_a_date_is_the_wait_the_caller_and_the_budget_are_told(
+    fake: FakeGitHub, events: Events, upstream_budgets: FakeBudgets, wall: ManualClock, dated: bool
+) -> None:
+    """Fails when a rate limit whose Retry-After is an HTTP date pauses the budget for
+    another wait than the caller is told, or either for the default in place of the
+    time to that date."""
+    headers = {"retry-after": formatdate(WALL + 1800, usegmt=True)}
+    if dated:
+        # An answer's own Date is what its Retry-After counts from, not the clock.
+        headers["date"] = formatdate(WALL, usegmt=True)
+        wall.advance(600)
+    fake.queue(f"/repos/{REPO}/issues", httpx.Response(429, headers=headers))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert limited.value.retry_after_s == 1800
+    [report] = [e for e in events if e[0] == "report"]
+    assert report[1:] == (True, 1800.0)
+    assert upstream_budgets.paused(KEY) == pytest.approx(1800)
+
+
+async def test_a_wait_is_whole_seconds_for_the_caller_and_the_budget(
+    fake: FakeGitHub, events: Events, upstream_budgets: FakeBudgets, wall: ManualClock
+) -> None:
+    """Fails when the wait is not rounded up: the caller is told a fraction of a second,
+    and the budget, told whole seconds, pauses for less than the caller waits."""
+    wall.advance(0.25)
+    headers = {"x-ratelimit-reset": str(WALL + 120)}
+    fake.queue(f"/repos/{REPO}/issues", httpx.Response(429, headers=headers))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert limited.value.retry_after_s == 120
+    [report] = [e for e in events if e[0] == "report"]
+    assert report[1:] == (True, 120.0)
+
+
+@pytest.mark.parametrize("value", ["\u00b2", "9" * 10, "9" * 5000, "-1", ""])
+def test_a_page_count_that_is_no_number_of_nine_digits_reads_as_none(value: str) -> None:
+    """Fails when a next link's `page` or `per_page` is converted at any length or from
+    digits `int` refuses: the client raises where the link is asked as it is."""
+    assert github_issues._count(value) == 0
+    assert github_issues._count("999999999") == 999999999
+
+
+async def test_a_retry_after_date_that_has_passed_leaves_the_wait_to_the_reset(
+    fake: FakeGitHub, wall: ManualClock
+) -> None:
+    """Fails when a Retry-After date behind the clock is read as a wait of 0 s, ahead of
+    the reset time the same answer names."""
+    headers = {
+        "retry-after": formatdate(WALL - 60, usegmt=True),
+        "x-ratelimit-reset": str(WALL + 120),
+    }
+    fake.queue("/graphql", httpx.Response(429, headers=headers))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == 120
+
+
 async def test_a_retry_after_names_the_wait(fake: FakeGitHub) -> None:
     fake.queue("/graphql", httpx.Response(403, headers={"retry-after": "30"}))
     with pytest.raises(github_issues.RateLimited) as limited:
         await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
     assert limited.value.retry_after_s == 30
+
+
+def _answer(status: int, headers: dict[str, str]) -> httpx.Response:
+    """An answer whose header values travel as UTF-8 bytes: `httpx.Response` takes a `str`
+    value in ASCII only."""
+    return httpx.Response(status, headers=[(k.encode(), v.encode()) for k, v in headers.items()])
+
+
+# Digits `str.isdigit` passes outside ASCII: a superscript two, which `float` refuses, and
+# an Arabic-Indic three, which it reads as 3.
+OTHER_DIGITS = {"superscript": "\u00b2", "arabic-indic": "\u0663"}
+
+
+@pytest.mark.parametrize("digit", OTHER_DIGITS.values(), ids=OTHER_DIGITS)
+async def test_a_retry_after_in_digits_outside_ascii_leaves_the_wait_to_the_reset(
+    fake: FakeGitHub, wall: ManualClock, digit: str
+) -> None:
+    assert digit.isdigit() and not digit.isascii()
+    reset = str(WALL + 120)
+    fake.queue("/graphql", _answer(429, {"retry-after": digit, "x-ratelimit-reset": reset}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == 120
+
+
+@pytest.mark.parametrize("digit", OTHER_DIGITS.values(), ids=OTHER_DIGITS)
+@pytest.mark.parametrize("header", ["retry-after", "x-ratelimit-reset"])
+async def test_a_wait_in_digits_outside_ascii_reads_as_no_wait_named(
+    fake: FakeGitHub, header: str, digit: str
+) -> None:
+    fake.queue("/graphql", _answer(429, {header: digit}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
+
+
+# A wait of thousands of years, then counts of digits past what a float and an int hold.
+LONG_WAITS = {"years": "99999999999", "400 digits": "9" * 400, "5000 digits": "9" * 5000}
+
+
+@pytest.mark.parametrize("digits", LONG_WAITS.values(), ids=LONG_WAITS)
+@pytest.mark.parametrize("header", ["retry-after", "x-ratelimit-reset"])
+async def test_a_wait_past_the_longest_pause_is_the_longest_pause(
+    fake: FakeGitHub, header: str, digits: str
+) -> None:
+    fake.queue("/graphql", httpx.Response(429, headers={header: digits}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == gcra.MAX_PAUSE_S
 
 
 async def test_a_secondary_limit_named_in_its_message_alone_is_a_rate_limit(

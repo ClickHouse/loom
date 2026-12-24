@@ -146,7 +146,8 @@ function onPopstate(redraw: () => void): () => void {
  *  Library: Document sources while its Sources panel is open (`?sources=open`), Documents
  *  otherwise. Memories stands for its section's other routes too. */
 export function railActive(item: NavItem, view: View | null, sourcesOpen: boolean): boolean {
-  if (item.id === "memories") return view === "memories" || view === "recall" || view === "copy-rules";
+  if (item.id === "memories")
+    return view === "memories" || view === "clean-up" || view === "recall" || view === "copy-rules";
   return view === item.id && (view !== "knowledge" || !!item.query === sourcesOpen);
 }
 

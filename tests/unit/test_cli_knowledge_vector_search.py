@@ -428,7 +428,7 @@ def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
 ) -> None:
     warned = _scope(
         scope="agent#1",
-        warnings=[{"code": "note", "text": "A sentence on this scope."}],
+        warnings=[{"code": "cold_load", "text": "A sentence on this scope."}],
     )
     status = _status(org_budget=None)
     status["classes"][1]["scopes"].append(warned)

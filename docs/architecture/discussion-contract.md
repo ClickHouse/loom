@@ -15,13 +15,20 @@ read serves it. The sources that write maps are in
 
 A discussion document has a kind:
 
-| Kind      | Documents                                                                     | Test                                                                                |
-| --------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload         | `ingested_format` is `transcript`                                                   |
-| `chat`    | a Slack thread or channel-day, an issue with its comments, or an email thread | `source_kind` is `slack`, or `source_item_type` is `issue_thread` or `email_thread` |
+| Kind      | Documents                                                                                                          | Test                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload; a page store's page holding a meeting block | `ingested_format` is `transcript`, or `source_kind` is `notion` and `source_item_type` is `meeting_transcript` |
+| `chat`    | a Slack thread or channel-day, an issue with its comments, or an email thread                                      | `source_kind` is `slack`, or `source_item_type` is `issue_thread` or `email_thread`                            |
 
-`discussion_kind(metadata)` is the one test of whether a document is a discussion; any
-other document has no map and reads no `discussion` field.
+`discussion_kind(metadata)` is the one test of whether a document is a discussion, and
+`DISCUSSION_DOC_SQL` the same test on a stored row; any other document reads no
+`discussion` field. Every other page of a page store has a map too, with one turn per run
+of blocks that one person or integration created and no speaker labels. Its hits read no
+`discussion` field; only the speaker reads use its map, since they take every
+turn-mapped document (`turn_mapped_doc`, `TURN_MAPPED_DOC_SQL`). A meeting page's summary
+is one turn of the platform's assistant (`author_kind` `agent`), each labelled paragraph
+of its transcript a turn of the speaker named, and its notes their blocks' creators'
+turns, all at `section` precision.
 
 A **turn** is one speaker's contiguous speech, or one chat message. In an issue thread
 the issue's body is one turn, cited by the issue's link, and each comment is one more,
@@ -49,10 +56,13 @@ holds:
   format gives none, as Zoom's and Meet's do.
 
 Per revision the map also holds the item's time, its participants (name, email, store
-id, and `non_human` for a bot, app, integration or webhook account), the meeting's
-topic, the recording start and a passcode-free recording link. The map is the one home
-of these fields: the document's metadata carries none of them. `non_human` is identity
-data: no read serves it, and it is not a speaker key.
+id, `non_human` for a bot, app, integration or webhook account, and `person_keys`, the
+person keys of its own verified identifiers), the meeting's topic, the recording start
+and a passcode-free recording link. The map is the one home of these fields: the
+document's metadata carries none of them. `non_human` and `person_keys` are identity
+data: no read serves them, and neither is a speaker key. The row's `person_keys` column
+holds the union of its participants' keys, which a speaker preview reads
+([person identities](entity-identity.md#person-identities)).
 
 How precisely a turn is placed in time is the map's `time_precision`:
 
@@ -254,8 +264,9 @@ costs a second Keeper round trip after the row read's, so the request is priced 
 author kind. A row whose array is not as long as `turn_speaker`, such as the default `[]`
 of a row a build without the column wrote, reads `''` for every turn, and a kind the
 reading build does not know reads `''`; the document's next write fills the array. The
-`participants` JSON holds `non_human: true` only for such a participant, so a map without
-one is written byte for byte as a map without the key.
+`participants` JSON holds `non_human: true` only for such a participant, and
+`person_keys` only for a participant that has keys, so a map without either is written
+byte for byte as a map without the key.
 
 ## Writes
 
@@ -301,7 +312,9 @@ the head since.
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is
-written again or, for a Zoom or Drive source's transcript, the backfill maps it. Only a
+written again or, for a Zoom or Drive source's transcript, the backfill maps it. A page
+store's turn reads a page whose copy has no map at its revision again at its next listing
+(`source_sync_notion.stored_pages`), since its blocks' authors are not in its text. Only a
 move, which takes its copy back on a failure, raises it.
 
 ### Backfill
@@ -469,16 +482,19 @@ version it writes names them, and the versions below it are purged with their ch
 
 ## Rolling upgrade
 
-Nothing is gated: a build that predates the table writes and reads no map, and its
-documents read `section` until the [backfill](#backfill) of a newer build maps them, or
-a sync writes them again ([rule 301](rolling-upgrades.md)). The backfill runs only on a
-newer leader and writes only maps and its own state rows, which the older build does not
-read. A build that predates hit turns names
-`include_turns` in `ignored_args` (the SDKs raise `NotAppliedError`) and serves no
-`discussion` on hits and no turn labels. A build that does not keep turn authors writes
-no `turn_author_kind`, which reads as unknown, and ignores a participant's `non_human`;
-it also renders a Slack message's text alone, so while it runs Slack turns beside a
-newer build, a channel-day whose attachments or blocks add a line is written again by
-each in turn ([rule 511](rolling-upgrades.md#the-rules)). Readers know the `issue_thread`
-and `email_thread` item types before any source writes one, so a build that predates
-them never meets an issue or email thread's map.
+Nothing is gated but a participant's keys (below): a build that predates the table writes
+and reads no map, and its documents read `section` until the [backfill](#backfill) of a
+newer build maps them, or a sync writes them again ([rule 301](rolling-upgrades.md)). The
+backfill runs only on a newer leader and writes only maps and its own state rows, which
+the older build does not read. A build that predates hit turns names `include_turns` in
+`ignored_args` (the SDKs raise `NotAppliedError`) and serves no `discussion` on hits and
+no turn labels. A build that does not keep turn authors writes no `turn_author_kind`,
+which reads as unknown, and ignores a participant's `non_human`; it also renders a Slack
+message's text alone, so while it runs Slack turns beside a newer build, a channel-day
+whose attachments or blocks add a line is written again by each in turn
+([rule 511](rolling-upgrades.md#the-rules)). A build that predates person identities
+ignores a participant's `person_keys` and writes the column's default `[]`, so no writer
+stamps a participant's keys until every live replica runs migration 395
+([rule 779](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
+`email_thread` item types before any source writes one, so a build that predates them
+never meets an issue or email thread's map.

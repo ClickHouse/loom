@@ -252,7 +252,14 @@ def _probe_answers(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Non
     """The kind's probe meets `answer` from its listing, or none (it passes)."""
 
     async def probe(
-        kind: str, config: Any, credential: Any, *, items: Any, private: bool = False
+        kind: str,
+        config: Any,
+        credential: Any,
+        *,
+        items: Any,
+        private: bool = False,
+        excluded: Any = (),
+        limit_s: Any = None,
     ) -> Any:
         if answer is not None:
             try:

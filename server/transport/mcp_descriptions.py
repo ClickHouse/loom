@@ -65,7 +65,7 @@ STALE_LIST = (
 
 _CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
 _IMPACT_DIAGRAM = "; code.diagram kind=change draws a diff's or PR's blast radius in Mermaid"
-# shorter: the compact listing's cut keeps the coding text's `risk` sentence
+# shorter: the compact listing's cut keeps the coding text's `registrations` sentence
 _IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
 # Where a `repo_group` value comes from, on the code.search, code.grep and code.symbol texts.
 _GROUP_SOURCE = " from code.repo_group.list"
@@ -115,8 +115,8 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 # same for every caller.
 CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_search", "query"): (
-        "Words or a question; empty lists documents newest first and then needs contains or "
-        "a filter."
+        "Words or a question; leave empty to list items matching contains or a filter, newest "
+        "first."
     ),
     ("loom_search", "top_k"): (
         "Most hits per section, default 5; a value past the deployment's maximum is served "
@@ -191,6 +191,13 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only documents with no link of relations (a list) in direction (read from the "
         "document), both required."
     ),
+    ("loom_search", "facets"): (
+        "Only knowledge items whose facets match, by field: a value, a list (any) or "
+        "{gte, lte}; the other sections are skipped."
+    ),
+    ("loom_search", "facet_counts"): (
+        "Facet fields to count over every readable item that passes the filters."
+    ),
     (
         "loom_fetch",
         "source_uri",
@@ -214,7 +221,8 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
     ("loom_fetch", "links"): (
-        "Walk the document's links into graph: depth (1 by default), relations, direction, limit."
+        "Walk links into graph: depth (1 by default), relations, direction, limit; derived: "
+        "links the namespace's rules compute."
     ),
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
@@ -253,6 +261,13 @@ QUERY_ABSENCE_RULE = (
 READ_BY_ADDRESS = (
     "A document hit without `next` is read whole by knowledge.get of its `source_uri` and "
     "`namespace`."
+)
+
+# loom_search's sentence on its facet counts; a listing whose schema leaves out
+# `facet_counts` drops it (`without_facet_counts`).
+FACET_COUNTS_SENTENCE = (
+    "facet_counts count every readable item that passes the filters and exact-text "
+    "predicates, whatever the ranking. "
 )
 
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
@@ -428,15 +443,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory into the namespace's shared layer; memory.demote undoes it. "
+        "Copy one of the namespace's own rows into its shared layer; memory.demote undoes it. "
         "Call on 'share this with the team', not so another agent finds it: loom_search "
-        "already finds a private memory for every agent of the namespace. A definition: "
+        "already finds the row for every agent of the namespace. A definition: "
         "promote its namespace-wide row (agent='-') with approved_sha256 set to the "
         "content_sha256 memory.get served, "
         "and loom_search serves it first when a query names its term."
     ),
     "memory.demote": (
-        "Revert a shared memory back to private. Call on 'unshare X' / 'make X private again'."
+        "Take a shared memory back to the namespace's own rows. Call on 'unshare X'."
     ),
     "memory.link": (
         "Author an explicit edge between two memories (or two entities). "
@@ -1292,7 +1307,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Close the loop on a decision once reality has answered: record what "
         "actually happened and whether it worked (success). Loom revises the "
         "record and, through the run ledger, credits the memories the deciding "
-        "run relied on — a good outcome reinforces them, a bad one marks them."
+        "run used — a good outcome reinforces them, a bad one marks them."
     ),
     "run.begin": (
         "Open a RUN — one execution of a task — BEFORE you start working on "
@@ -1336,12 +1351,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a reviewer rejected it), usually well after run.complete. Address one "
         "run by run_id or every run of a session by session_id; name the "
         "grader in `source` and what the verdict rests on in `ref`. Each "
-        "memory the graded runs relied on (memories_used) is counted against "
+        "memory the graded runs used (memories_used) is counted against "
         "the grade; a regrade replaces the verdict."
     ),
     "memory.proposals": (
         "List facts on trial (memory.set proposed=true) with the graded runs "
-        "that relied on each — passes, fails — and `ready`: `accept` = enough "
+        "that used each — passes, fails — and `ready`: `accept` = enough "
         "passes for a person to review, `reject` = at the fail limit. "
         "Passes and fails count runs started after the current text was "
         "written (`graded_set_aside` = earlier runs). "
@@ -1413,8 +1428,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "decision is a new version with an audit row."
     ),
     "run.get": (
-        "Replay one run: goal, status, final response, the memories it relied "
-        "on, the memory_keys it wrote, how many memories it recalled and "
+        "Replay one run: goal, status, final response, the memories it "
+        "used, the memory_keys it wrote, how many memories it recalled and "
         "observed, and what its model turns cost. `over_budget` names a budget "
         "the run has gone past. Use it to resume or audit a previous execution "
         "before repeating its work; run.reliance lists what the run read, by revision; "
@@ -1507,6 +1522,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(offset/limit) or only the lines matching a regex (pattern, with "
         "context_lines). Use after context.offload, or when a working-memory "
         "block names a blob key. Returns found=false when the blob expired."
+    ),
+    "session.receipt": (
+        "What one coding session cost (the agent's own model, Loom's requests, Loom's "
+        "background work) and the memories it was served, with what became of each. Every "
+        "session of a namespace you administer, your own elsewhere. Calls of a client that "
+        "declares no session, such as Codex, are not in a receipt."
+    ),
+    "session.list": (
+        "The coding sessions you may see, latest activity first and paged: your own, or "
+        "everyone's in a namespace you name and administer; by repository or branch."
     ),
     "session.brief_save": (
         "Save where this line of work stands so a later session (after a "
@@ -2268,16 +2293,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "answer; `by_hop_counts` holds the true per-hop totals and rows are "
         "paged per hop (per_hop_limit/offset) so a hub's hop 1 never hides "
         "hop 2; summary_only returns counts, tests and co-change without "
-        "the rows. A `risk` of 'unknown' (empty walk, lower bound) means "
-        "grep before deleting or renaming. An empty radius always carries "
-        "a `verdict`: 'no_indexed_paths' (the change touches no indexed "
+        "the rows. Before you delete or rename on an empty radius, read "
+        "`verdict` and `registrations` (of the first five functions): a table, an "
+        "event or a list can still call it, and grep for the name. An empty radius "
+        "always carries a `verdict`: 'no_indexed_paths' (the change touches no indexed "
         "function — `paths_seen` lists every touched path as test | doc | "
         "config | unindexed | src; all-test = a test-only change, exact), "
         "'no_seeds_in_hunks' (source files, every hunk outside every "
         "function), 'no_static_callers' (no static call reaches the touched "
-        "functions) are answers; 'not_covered' / 'no_match' abstain. Before calling a "
-        "function unused, read `registrations` on code.callers: a table, an event or a "
-        "list can still call it. An "
+        "functions) are answers; 'not_covered' / 'no_match' abstain. An "
         "impacted row with `via: 'registration'` is the registration function "
         "that hands the touched class to a factory — a factory-registered "
         "function's one static caller, not a call site."
@@ -2318,8 +2342,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "their own code calls; aggregates only, for one repository, a group or all."
     ),
     "code.agent_sessions": (
-        "The coding-agent sessions on the code index you may see, latest first and paged: "
-        "everyone's on repositories you maintain, your own elsewhere, each with its counts."
+        "The coding-agent sessions in the repositories you read, latest first and paged, each "
+        "with its counts: everyone's on repositories you maintain, your own elsewhere; those "
+        "that used only memory follow the memory namespace they ran in."
     ),
     "code.session_timeline": (
         "One coding-agent session's code calls and code hook decisions in order, paged, "
@@ -3076,9 +3101,10 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.impact": (
         "Change impact for a symbol or diff: callers up to two hops, linked tests, and "
         f"files that co-change{_IMPACT_DIAGRAM_CODING}. "
-        "`epistemic` distinguishes exact and lower-bound results. "
-        "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
-        "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
+        "`epistemic` says exact or lower bound. "
+        "On an empty radius read `registrations` and grep before deleting or renaming. "
+        "Empty results carry a `verdict` and `paths_seen` classifies touched paths. "
+        "Pass `pr_number` for an open PR. "
         "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
         "For a rename, call code.rename_plan."
     ),
@@ -3149,6 +3175,12 @@ def every_tag_to_document_search(text: str) -> str:
     )
 
 
+def without_facet_counts(text: str) -> str:
+    """The `loom_search` text of a listing whose schema leaves out `facet_counts`: the
+    sentence on the counts goes with the field."""
+    return text.replace(FACET_COUNTS_SENTENCE, "", 1)
+
+
 # The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,
 # RETURNS, LIMITS and EXAMPLE, one line each. WHAT and WHEN fit in the 280 characters the
 # compact and plugin profiles keep, so the purpose and the empty-result rule survive
@@ -3208,6 +3240,14 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "fails with the cap it hit; add a time or key filter. Show the statement its "
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
+    ),
+    # Cited as insights.query is: the statement the plan ran, matched as written.
+    "knowledge.query": (
+        "Count or summarise documents by their facets with a typed plan, no SQL: "
+        "`datasets` with a facets dataset, then `group_by` and `aggregates`. The result's "
+        "`receipt.sql` is the statement it ran: show it in the answer in a fenced sql "
+        "block, which is its citation. `truncated` true means more groups matched than "
+        "were returned."
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "

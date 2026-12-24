@@ -150,6 +150,11 @@ class SentTree:
         stated = {p: f.registrations for p, f in self.files.items() if f.registrations is not None}
         return dict.fromkeys(self.deleted, ()) | stated
 
+    def registrations_unread(self) -> list[str]:
+        """The sent files whose registrations could not be read, which an answer that
+        lists registrations notes: their index rows describe the indexed text."""
+        return [p for p, f in self.files.items() if f.registrations is None]
+
     def compared(self, path: str) -> bool:
         """Whether an answer about `path` says what the edits did to it: not when they changed
         it and the index still answers for it."""

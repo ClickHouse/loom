@@ -12,11 +12,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.memory.api.models_common import version_number
+from server.memory.api.models_common import IdentityName, version_number
 from server.memory.domain.change_requests import MAX_REASON, encodes
 from server.memory.domain.protection import Action
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.reply_shape import ReplyResume
 
 _Value = dict[str, Any] | list[Any] | str | int | float | bool
 _FINGERPRINT = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
@@ -48,8 +49,8 @@ class SuggestChangeInput(BaseModel):
     if_version: int | str | None = None
     # The agent that asks. The card names it.
     agent: str = Field(default="", json_schema_extra=MCP_HIDDEN)
-    # The session that asks: one that asks again adds no ask.
-    session_id: str = Field(default=SENTINEL, json_schema_extra=MCP_HIDDEN)
+    # The session that asks: one that asks again adds no ask. An empty one is none, as `-`.
+    session_id: IdentityName = Field(default=SENTINEL, json_schema_extra=MCP_HIDDEN)
     # The run that asks, where no session is named.
     run_id: str = Field(default="", json_schema_extra=MCP_HIDDEN)
 
@@ -83,7 +84,7 @@ class SuggestChangeOutput(BaseModel):
     rejected_on: date | None = None
 
 
-class ChangeRequestsInput(PerItemInput, AudienceInput):
+class ChangeRequestsInput(ReplyResume, PerItemInput, AudienceInput):
     """What agents ask a person to change on the namespace's pinned and protected memories:
     one card a memory, the one asked about last first."""
 

@@ -404,7 +404,7 @@ def test_dry_run_lists_entries_and_target(env: Env, capsys: pytest.CaptureFixtur
         "Importing Claude Code auto memory (dry run)",
         f"  from:    ~/.claude/projects/{rel}/memory (2 files)",
         "  into:    acme on http://x as agent claude-code; project notes tagged project:acme",
-        "  readers: only you can read acme",
+        "  readers: you and the organisation's admins can read acme",
     ]
     assert f"  new        {env.key('build')}  (build.md)" in out
     assert f"  new        {env.key('layout')}  (layout.md)" in out
@@ -1398,7 +1398,7 @@ def test_personal_skipped_unless_alone_or_flag(
         assert written == {env.key("fact")}
     readers = next(line for line in out.splitlines() if line.startswith("  readers:"))
     if case == "alone":
-        assert readers == "  readers: only you can read acme"
+        assert readers == "  readers: you and the organisation's admins can read acme"
     elif case == "shared":
         assert readers == (
             "  readers: 2 people and agents with a grant can read acme; personal notes are skipped"

@@ -43,7 +43,7 @@ _NOT_READS = {
     },
     "pg_documents": {
         "refuse_unstorable_keys", "encode_row", "decode_row", "commit", "complete",
-        "complete_own", "drop_unbacked", "claim_due", "failed", "release", "drop_version",
+        "complete_own", "claim_due", "failed", "release", "drop_version", "drop_purged",
         "sweep_erasure_evidence", "sweep_settled", "hold_for_republish", "hold_heads",
         "release_held",
     },
@@ -140,6 +140,8 @@ _CALLERS = {
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
+    "server/memory/app/dedup.py": "the barrier only withholds a duplicate group's bulk "
+    "review while ClickHouse trails the heads; a preview to the caller, sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",

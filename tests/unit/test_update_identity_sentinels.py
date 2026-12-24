@@ -99,6 +99,11 @@ _PLAIN_FIELDS: dict[str, str] = {
     **_plain("RunGradeInput", _NOT_GIVEN, "session_id"),
     **_plain("RunListInput", _NOT_GIVEN, "session_id"),
     **_plain(
+        "SessionReceiptInput",
+        "the session a receipt reads, no identity of a memory row; `-` or an empty one names none",
+        "session_id",
+    ),
+    **_plain(
         "CodeSessionTimelineInput",
         "the session a timeline shows, no identity of a memory row; `-` or an empty one names none",
         "session_id",

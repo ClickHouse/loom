@@ -422,6 +422,7 @@ async def test_the_decision_search_is_merged_llm_free_and_carries_the_tokens_rea
     try:
         set_current_auth(pinned)
         readmit = BASE.model_copy(update={"floor_mode": "readmit"})
+        readmit._ranks_settled = frozenset({"stage"})
         assert await repo_decisions.search_repo_decisions(readmit, TRUNK) is not None
         (settled,) = resolved
         assert (settled.user_id, settled.read_scope) == ("alice", "own_user")
@@ -431,6 +432,7 @@ async def test_the_decision_search_is_merged_llm_free_and_carries_the_tokens_rea
         assert (settled.top_k, settled.legs, settled.memory_type) == (fetch, ["memory"], "decision")
         assert settled.floor_mode == "drop"
         assert _is_llm_free(settled) and settled._merged_into_parent
+        assert settled._ranks_settled == readmit._ranks_settled
         # an own_user token that names no user is refused, and the leg is dropped
         set_current_auth(unresolvable)
         assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"

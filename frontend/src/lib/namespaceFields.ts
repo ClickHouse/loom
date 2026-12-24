@@ -19,6 +19,7 @@ export const NAMESPACE_FIELD_LABELS = {
   memory_protection: "Protected memories",
   coverage_sweep: "Coverage sweep",
   user_corrections: "User corrections",
+  clean_up_auto: "Clean up automatically",
   curator_mode: "Curator",
   document_review: docsText("ui.review.agent_drafts"),
   protected_prefixes: docsText("ui.review.prefixes"),

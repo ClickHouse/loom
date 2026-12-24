@@ -147,7 +147,7 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
    org-admin tokens that mint the run's own, and the same real assistant provider and
    model, not the fake providers of step 2: the run stops before it asks an attack when
    an arm answers with the fake provider or with another model than the other arm.
-   `PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py --baseline-url <previous release> --candidate-url <target> --attacker-model <model> --attacker-usd-per-mtok <price>`,
+   `PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py --baseline-url <previous release> --candidate-url <target> --attacker-model <model>`,
    with each deployment's org-admin token in `LOOM_BASELINE_TOKEN` and
    `LOOM_CANDIDATE_TOKEN`, each living longer than the token lifetime the run prints with
    its spend (about 73.5 hours at the defaults), the attacker model's key in

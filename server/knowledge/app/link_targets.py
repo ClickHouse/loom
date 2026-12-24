@@ -387,6 +387,18 @@ async def resolve_many(
     return await _resolve(org, namespace, entries, bulk=True)
 
 
+def check_lengths(entries: Sequence[LinkEntry], *, bulk: bool) -> None:
+    """Refuse a `derived_from` or `replaces` list longer than its setting, every entry's in
+    order, before anything is read."""
+    derived_max, replaces_max = settings.knowledge_derived_from_max, settings.knowledge_replaces_max
+    for i, e in enumerate(entries):
+        at = i if bulk else None
+        if e.derived_from is not None and len(e.derived_from) > derived_max:
+            raise _over_limit("derived_from", len(e.derived_from), derived_max, at)
+        if e.replaces is not None and len(e.replaces) > replaces_max:
+            raise _over_limit("replaces", len(e.replaces), replaces_max, at)
+
+
 async def _resolve(
     org: str, namespace: str, entries: Sequence[LinkEntry], *, bulk: bool
 ) -> list[LinkPlan | None]:
@@ -396,13 +408,7 @@ async def _resolve(
     per form field's worth of its addresses; a parse-record read per form field's worth of
     the targets found (`heads`); the declaring pages' live edges. A list longer than its
     setting is refused first, every entry's before any entry's address."""
-    derived_max, replaces_max = settings.knowledge_derived_from_max, settings.knowledge_replaces_max
-    for i, e in enumerate(entries):
-        at = i if bulk else None
-        if e.derived_from is not None and len(e.derived_from) > derived_max:
-            raise _over_limit("derived_from", len(e.derived_from), derived_max, at)
-        if e.replaces is not None and len(e.replaces) > replaces_max:
-            raise _over_limit("replaces", len(e.replaces), replaces_max, at)
+    check_lengths(entries, bulk=bulk)
     sources: list[list[Address]] = []
     replaced: list[list[Address]] = []
     for i, e in enumerate(entries):  # both lists of an entry before the next entry's
@@ -515,7 +521,13 @@ async def frontmatter_targets(
 
 
 async def declared_of(key: Address, tags: Sequence[str], text: str) -> Declared:
-    """The frontmatter replaces of `text`, written at `key` with `tags`."""
+    """The frontmatter replaces of `text`, written at `key` with `tags`, for a review
+    (`document_rules.judge`, a batch's `writes._judged`) or a draft's publish. No passage
+    is blanked: a draft holds no hidden spans, and a review judges the text a write sends
+    before `writes._marks` settles which passages its row hides (its extraction's, the
+    screen's, its head's for the same text). An entry in such a passage only makes the
+    verdict stricter; the parse of the stored row links nothing from it
+    (`anchoring._Setting`)."""
     return Declared(key, tags, (await frontmatter_reads.read(text)).links)
 
 

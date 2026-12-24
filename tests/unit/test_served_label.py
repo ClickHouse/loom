@@ -62,7 +62,7 @@ def test_legend_has_no_bare_separator() -> None:
         assert "; " not in p.writer_clause and not p.writer_clause.endswith(".")
         # A part with several markers (`unconfirmed meeting`, `unconfirmed chat`) names one.
         markers = p.marker if isinstance(p.marker, tuple) else (p.marker,)
-        assert any(m.strip("( ").split("=")[0] in p.sentence for m in markers), p.marker
+        assert any(m.strip("(`; ").split("=")[0] in p.sentence for m in markers), p.marker
 
 
 def test_out_of_date_part_and_clause(monkeypatch: pytest.MonkeyPatch) -> None:

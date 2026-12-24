@@ -319,7 +319,11 @@ async def connect_declared(
     `check_authority`, or on a cell for an org-free write or revocation, it first refuses a
     deployment other than its own (`check_configured`): an org's rows and its tenancy row
     land only in this deployment's stores, and the cell state is read from this
-    deployment's Postgres. An org-free command is then judged by `check_org_free`."""
+    deployment's Postgres. An org-free command is then judged by `check_org_free`.
+
+    A store it cannot reach or open raises its own error, not an exit: `loom doctor`'s
+    checks connect here alone and make each failure a line of the report. Every other
+    command has passed `connect_verified` first, which exits for it."""
     from server.settings import settings
 
     named = _declared(orgs, org_free)
@@ -364,8 +368,8 @@ async def check_acceptance(
 
 
 class ClickHouseUnreachable(SystemExit):
-    """An operator command found no ClickHouse at the configured address: it exits with
-    the address and the reason, not with the driver's traceback."""
+    """An operator command found no ClickHouse at the configured address, or could not
+    start chDB: it exits with the reason, not with a traceback."""
 
 
 class ModeStepsOpen(SystemExit):
@@ -418,7 +422,9 @@ async def connect_verified(ch: CHClient) -> None:
 
     Native commands enroll next, then repeat their accepting org/cell checks.
     Operator-only commands may keep using the org-free checked composition.
+    A store it cannot reach or open exits with one line (`ClickHouseUnreachable`).
     """
+    from server.core.chdb import ChdbUnavailable
     from server.core.pg_profile import check_configured
 
     if not ch.connected:
@@ -433,9 +439,13 @@ async def connect_verified(ch: CHClient) -> None:
             ) from None
     try:
         await check_configured(ch)
-    except BaseException:  # Keep the pairing failure while closing its clients.
+    except BaseException as e:  # Keep the pairing failure while closing its clients.
         with suppress(BaseException):
             await disconnect(ch)
+        if isinstance(e, ChdbUnavailable):
+            # chDB opens its directory at the first statement, this check's read: the
+            # connect's probes log their failure and go on.
+            raise ClickHouseUnreachable(f"  ✗ could not start chDB: {e.reason}") from None
         raise
     from server import boot
     from server.core.background import register_buffer_drainer

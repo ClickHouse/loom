@@ -539,3 +539,26 @@ def test_a_task_needs_documents_or_datasets_each_with_an_alias_of_its_own() -> N
     assert cs.ground_citations("x [knowledge.query#1]", {(ap.CALCULATION_SOURCE, 1)})[1] == [
         "knowledge.query#1"
     ]
+
+
+async def test_a_synthesis_over_a_facets_dataset_is_refused_before_any_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import synthesize
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH().install(monkeypatch)
+    ask = KnowledgeSynthesizeInput.model_validate(
+        {
+            "org": "acme",
+            "namespace": "eng",
+            "task": "Summarize the components",
+            "datasets": [{"kind": "facets", "fields": ["component"]}],
+        }
+    )
+    with pytest.raises(ValidationError) as refused:
+        await synthesize.handle_knowledge_synthesize(ask)
+    assert refused.value.extra == {"reason": "facets_not_served"}
+    assert "read a facets dataset with knowledge.query" in refused.value.message
+    assert refused.value.headers() is None  # not retried: no build of this one serves it
+    assert ch.calls == []

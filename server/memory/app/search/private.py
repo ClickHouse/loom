@@ -26,6 +26,7 @@ from server.memory.api.models_search import (
 from server.memory.app import private_notes
 from server.memory.app.search import taken_up
 from server.memory.app.search.context import SearchContext
+from server.memory.app.search.guidance import flag_replaced
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.domain.fact_scope import private_to
@@ -95,7 +96,8 @@ def counted(ctx: SearchContext, page: Sequence[_MemorySearchHit]) -> tuple[str, 
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the read `launch` started and set `private_results`, less what `output` already
     lists, and the read's own verdict, waiting `taken_up.BUDGET_S` at most, and half of what
-    is left before the caller cuts the search: past that cut it serves no hit at all."""
+    is left before the caller cuts the search: past that cut it serves no hit at all. The
+    notes' marks keep to that cut too (`names_replaced.marks`)."""
     if ctx.private is None:
         return
     try:
@@ -108,6 +110,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         output._looked.notes = "failed"
         return
     output._looked.notes = "read"
+    await flag_replaced(ctx.input, hits)
     output.private_results = hits
     output._private_verdict = (not hits, found.confidence)
 

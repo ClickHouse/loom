@@ -27,13 +27,13 @@ each, on the lexemes each one's lexical leg would search for the question alone 
 statement for the namespaces that search the same lexemes, inside the fan-out's deadline
 and under the request's query tag with a step of their own. Each statement of the count
 is best effort (`ch.best_effort`): it is sent only when one of the slots the counts of a
-process share (an eighth of the pool) and a pool slot are free at once, and is otherwise
+process share (`_count_slots`) and a pool slot are free at once, and is otherwise
 refused, which leaves the namespaces uncounted; a count sends at most half those slots'
-statements at once, so two counts fit in them. The reply's coverage marks the code leg
-partly read and carries the count as `withheld.audience`, left out when it is zero or
-was not counted. docs/architecture/sharing.md ("Audiences and code") says when the count
-is a lower bound. A count not made (`legs="vector"` runs no lexical leg), refused a
-slot, failed or not finished in time is named in `degraded`
+statements at once (`_count_width`). The reply's coverage marks the code leg partly read
+and carries the count as `withheld.audience`, left out when it is zero or was not
+counted. docs/architecture/sharing.md ("Audiences and code") says when the count is a
+lower bound. A count not made (`legs="vector"` runs no lexical leg), refused a slot,
+failed or not finished in time is named in `degraded`
 (`code_index: audience_uncounted`), so a reply with no count says whether the count
 found none or went uncounted. A count names no namespace, row or score.
 
@@ -61,7 +61,7 @@ from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
 from server.core import cut_deadline, request_work
-from server.core.background import gather_or_cancel
+from server.core.background import bounded_gather
 from server.core.ch import (
     BestEffortClaim,
     BestEffortSlots,
@@ -105,33 +105,6 @@ async def bounded[T](slots: asyncio.Semaphore, make: Callable[[], Awaitable[T]])
     while it waits leaves no coroutine that was never awaited."""
     async with slots:
         return await make()
-
-
-class _Skipped(Exception):
-    """A call `_capped` did not make, since another of its calls had failed."""
-
-
-async def _capped[T](makes: list[Callable[[], Awaitable[T]]]) -> list[T]:
-    """`make()` of each, in order, `_count_width()` at once and each made only once its
-    slot is free. The first to fail cancels those running (`gather_or_cancel`), and a call
-    whose slot that failure freed is not made."""
-    slots = asyncio.Semaphore(_count_width())
-    failed = False
-
-    async def one(make: Callable[[], Awaitable[T]]) -> T:
-        nonlocal failed
-        async with slots:
-            # Set before the slot is released, so the waiter it wakes sees it; that
-            # waiter's error comes after the failure's, which is the one raised.
-            if failed:
-                raise _Skipped
-            try:
-                return await make()
-            except Exception:
-                failed = True
-                raise
-
-    return await gather_or_cancel(*(one(make) for make in makes))
 
 
 async def normalize(inp: CodeSearchInput) -> CodeSearchInput:
@@ -307,19 +280,21 @@ async def _count_withheld(
 @cache
 def _count_slots() -> BestEffortSlots:
     """The pool slots the counts of what audiences withheld hold at once, process-wide:
-    as many as the code ops' lead block (`lead.lead_slots`), sized once, since the pool's
-    size is read at startup."""
+    as many as the code ops' lead block holds (`lead.lead_slots`: an eighth of the pool,
+    at least one, or 8 when it is unbounded), and apart from them, sized once, since the
+    pool's size is read at startup."""
     from server.code.app.lead import lead_slots
 
     return BestEffortSlots(limit=lead_slots())
 
 
 def _count_width() -> int:
-    """The statements one count sends at once: half the counts' slots, as one lead call
-    holds half the lead's (`lead.call_slots`), and at most `fanout_cap()`. Its claim counts
-    its own statements against those slots, so a count as wide as them would refuse any
-    other count; at half, two counts fit, and a count's statements past its width wait for
-    its own."""
+    """The statements one count sends at once: half the counts' slots, at least one, as
+    one lead call holds half the lead's (`lead.call_slots`), and at most `fanout_cap()`.
+    Its claim counts its own statements against those slots, so a count as wide as them
+    would refuse any other count, and a count's statements past its width wait for its
+    own. From 2 slots (a pool of 16 or more) two counts fit; below that one count takes
+    the slot and a second is refused."""
     return min(fanout_cap(), max(1, _count_slots().limit // 2))
 
 
@@ -341,10 +316,10 @@ async def _lexical_candidates(org: str, inp: CodeSearchInput, withheld: list[str
         return 0
     model, scope = inp.embedding_model or _embedding_model_name(), _scope_of(inp)
     limits = {"timeout_before_checking_execution_speed": 0, "timeout_overflow_mode": "throw"}
-    counts = await _capped(
+    counts = await bounded_gather(
+        _count_width(),
         [
-            partial(
-                repo.lexical_candidate_counts,
+            repo.lexical_candidate_counts(
                 org,
                 names,
                 model,
@@ -355,7 +330,7 @@ async def _lexical_candidates(org: str, inp: CodeSearchInput, withheld: list[str
                 settings=limits,
             )
             for tokens, names in searched_by.items()
-        ]
+        ],
     )
     return sum(n for found in counts for n in found.values())
 
@@ -380,8 +355,8 @@ async def _leg_tokens(
     trim = query_trim.plan(text, [], settings.code_search_query_max_tokens, {})
     if not trim.active:
         return dict.fromkeys(withheld, trim.tokens)
-    picked = await _capped(
-        [partial(_lexical_terms, repo, org, ns, trim.tokens, {}, trim) for ns in withheld]
+    picked = await bounded_gather(
+        _count_width(), [_lexical_terms(repo, org, ns, trim.tokens, {}, trim) for ns in withheld]
     )
     return {ns: tokens for ns, (tokens, _idfs) in zip(withheld, picked, strict=True)}
 

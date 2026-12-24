@@ -272,6 +272,7 @@ describe("deepLinkNamespace: an explicit path keeps its view and takes the names
   it("a memory view with a code/QA-only token gets no namespace — it renders its own empty state", () => {
     for (const v of [
       "memories",
+      "clean-up",
       "recall",
       "copy-rules",
       "profile",

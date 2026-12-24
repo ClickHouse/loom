@@ -1,5 +1,5 @@
-"""Read a parity recording (JSONL, one recorded query a line) and its id map (CSV, each
-baseline document's Loom address).
+"""Read a parity recording (JSONL, one recorded query or check a line) and its id map
+(CSV, each baseline document's Loom address).
 
 A refusal names the file, the line and the field, with a length or a code: never query or
 document text, which may be private.
@@ -16,9 +16,12 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
 
 from loom.parity.thresholds import CLASSES
+
+if TYPE_CHECKING:
+    from loom.parity.signals import RecordedCheck
 
 RECORDING_MAX_QUERIES: Final = 100_000
 LINE_MAX_BYTES: Final = 1 << 20
@@ -50,8 +53,10 @@ MAP_STATES: Final = (
 GOVERNED: Final = ("excluded", "pending_notice", "out_of_scope", "filtered")
 MAP_HEADER: Final = ("baseline_id", "address", "namespace", "state", "reason")
 
-_QUERY_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
-_CODE = re.compile(r"[A-Za-z0-9._:-]{0,64}")
+# A query's or a check's id.
+ID: Final = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+# A word a refusal may name, such as an unknown kind: a code, never text.
+CODE: Final = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 T = TypeVar("T")
 
 
@@ -96,6 +101,13 @@ class Recording:
     queries: tuple[RecordedQuery, ...]
     # The sha256 of the file's bytes.
     sha256: str
+    # The lines of kind `check`, in file order (`loom.parity.signals`).
+    checks: tuple[RecordedCheck, ...] = ()
+
+
+def label_of(line: RecordedQuery | RecordedCheck) -> str:
+    """The token label a query or check replays under: its principal, or `default`."""
+    return line.principal or DEFAULT_LABEL
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,14 +260,14 @@ def _query(path: Path, n: int, obj: dict[str, Any], seen: dict[str, int]) -> Rec
     line = _Line(path, n, obj)
     kind = obj.get("kind", "query")
     if kind != "query":
-        named = f" '{kind}'" if isinstance(kind, str) and _CODE.fullmatch(kind) else ""
+        named = f" '{kind}'" if isinstance(kind, str) and CODE.fullmatch(kind) else ""
         raise line.refuse(f"kind{named} is not one this replay reads")
-    query_id = line.code("query_id", _QUERY_ID)
+    query_id = line.code("query_id", ID)
     if query_id in seen:
         raise line.refuse(f"query_id '{query_id}' is also on line {seen[query_id]}")
     cls = obj.get("class")
     if cls not in CLASSES:
-        named = f" '{cls}'" if isinstance(cls, str) and _CODE.fullmatch(cls) else ""
+        named = f" '{cls}'" if isinstance(cls, str) and CODE.fullmatch(cls) else ""
         raise line.refuse(f"class{named} is not one of {', '.join(CLASSES)}")
     principal = "" if obj.get("principal", "") == "" else line.code("principal", LABEL)
     if principal in RESERVED_LABELS:
@@ -280,19 +292,36 @@ def _query(path: Path, n: int, obj: dict[str, Any], seen: dict[str, int]) -> Rec
 
 
 def read_recording(path: Path) -> Recording:
-    """The recording's queries in file order and the sha256 of its bytes. Unknown keys are
-    ignored, so a newer recorder's file reads here; `RecordingError` names the line of
-    anything else this replay cannot use."""
+    """The recording's queries and checks in file order and the sha256 of its bytes.
+    Unknown keys are ignored, so a newer recorder's file reads here; `RecordingError` names
+    the line of anything else this replay cannot use."""
+    # The check rules read this module's label rules, so it is imported here.
+    from loom.parity.signals import CHECKS_MAX, parse_check
 
     def read(p: Path) -> Recording:
         digest = hashlib.sha256()
         seen: dict[str, int] = {}
+        checked: dict[str, int] = {}
         queries: list[RecordedQuery] = []
+        checks: list[RecordedCheck] = []
         for n, obj in _lines(p, digest):
-            if len(queries) == RECORDING_MAX_QUERIES:
-                raise RecordingError(p, n, f"a recording holds at most {RECORDING_MAX_QUERIES}")
-            queries.append(_query(p, n, obj, seen))
-        return Recording(tuple(queries), digest.hexdigest())
+            if obj.get("kind") != "check":
+                if len(queries) == RECORDING_MAX_QUERIES:
+                    raise RecordingError(p, n, f"a recording holds at most {RECORDING_MAX_QUERIES}")
+                queries.append(_query(p, n, obj, seen))
+                continue
+            if len(checks) == CHECKS_MAX:
+                raise RecordingError(p, n, f"a recording holds at most {CHECKS_MAX} checks")
+            try:
+                check = parse_check(obj)
+            except ValueError as e:
+                raise RecordingError(p, n, str(e)) from e
+            if check.check_id in checked:
+                said = f"check id '{check.check_id}' is also on line {checked[check.check_id]}"
+                raise RecordingError(p, n, said)
+            checked[check.check_id] = n
+            checks.append(check)
+        return Recording(tuple(queries), digest.hexdigest(), tuple(checks))
 
     return _opened(path, read)
 
@@ -307,11 +336,11 @@ def _map_entry(path: Path, n: int, row: list[str]) -> tuple[str, MapEntry]:
         raise RecordingError(path, n, "address or namespace is too long")
     state = state or "mapped"
     if state not in MAP_STATES:
-        named = f" '{state}'" if _CODE.fullmatch(state) else ""
+        named = f" '{state}'" if CODE.fullmatch(state) else ""
         raise RecordingError(path, n, f"state{named} is not one of {', '.join(MAP_STATES)}")
     if state == "mapped" and not address:
         raise RecordingError(path, n, "a mapped row needs an address")
-    if not _CODE.fullmatch(reason):
+    if reason and not CODE.fullmatch(reason):
         raise RecordingError(path, n, "reason must be a code of at most 64 characters")
     return baseline_id, MapEntry(address, namespace, state, reason)
 

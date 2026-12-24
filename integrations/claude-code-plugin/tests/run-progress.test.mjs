@@ -10,7 +10,6 @@ import path from "node:path";
 
 import {
   DOING_MAX,
-  SIGNAL_EVENTS,
   THROTTLE_MS,
   checkoutFacts,
   claimSend,

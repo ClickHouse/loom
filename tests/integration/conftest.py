@@ -65,6 +65,7 @@ import pytest_asyncio
 from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables
+from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
 from tests.integration._redact import redact
 from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
     three_replica_shape,
@@ -281,7 +282,8 @@ def worker_source_org(ch_client: Any) -> Iterator[Callable[[str], str]]:
 @pytest.fixture(scope="session", autouse=True)
 def _no_implicit_clickhouse() -> Iterator[None]:
     """Without LOOM_CH_HOST, building any ClickHouse client skips the test.
-    The driver's constructors are the choke point: the server package's
+    The driver's constructors, and the server's builder of a client for
+    another ClickHouse, are the choke point: the server package's
     settings default to localhost:8123. Session-scoped, so module fixtures
     that connect are covered too."""
     if ch_target_configured():
@@ -289,12 +291,15 @@ def _no_implicit_clickhouse() -> Iterator[None]:
         return
     import clickhouse_connect
 
+    from server.core import remote_ch
+
     def _refuse(*_: Any, **__: Any) -> Any:
         pytest.skip(NO_CH_TARGET)
 
     mp = pytest.MonkeyPatch()
     mp.setattr(clickhouse_connect, "get_client", _refuse)
     mp.setattr(clickhouse_connect, "get_async_client", _refuse)
+    mp.setattr(remote_ch, "driver_client", _refuse)
     try:
         yield
     finally:

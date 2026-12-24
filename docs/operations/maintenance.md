@@ -214,12 +214,19 @@ WHERE status != 'completed' ORDER BY requested_at DESC LIMIT 20;
 ```
 
 `loom erasure-re-verify --org ORG` prints each failed saga's last reason and a fresh
-census of its scope, read-only (`--id` for one saga). `--resume` re-runs failed sagas
-from their checkpoint, past the recovery worker's attempts budget; a step that owns a
-table the last census found rows in runs again even if the checkpoint lists it as done,
-and so do a user erasure's rewrite of the user's name on other writers' documents
-(`document_people.scrub`) and the record of the documents the steps skipped under a
-legal hold (`erasure_hold_waits.record`).
+census of its scope, read-only (`--id` for one saga). A user saga's census needs the
+user's directory and, when the user has a verified email, the entity hash key; a user
+saga whose directory or key cannot be read is reported and skipped, and the run exits 1.
+A speaker saga's census plans the person's entity rows, with the key when its scope
+holds an email. A speaker saga whose census fails is reported as `census failed (...)`
+and skipped, and the run exits 1: the entity hash key or its lease is unavailable, or the
+person's entity rows pass a bound of the plan, as in `the person's entity records exceed
+10000; nothing was erased` ([the bounds](../architecture/entity-identity.md#erasure)).
+`--resume` re-runs failed sagas from their checkpoint, past the recovery worker's
+attempts budget; a step that owns a table the last census found rows in runs again even
+if the checkpoint lists it as done, and so do a user erasure's rewrite of the user's name
+on other writers' documents (`document_people.scrub`) and the record of the documents the
+steps skipped under a legal hold (`erasure_hold_waits.record`).
 Under the Postgres authority a run again of an abandoned saga also runs each Postgres
 step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
 user erasure's `namespaces.forget_optout_adder`, which mark nothing.

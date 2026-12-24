@@ -451,7 +451,7 @@ async def test_a_clickhouse_outage_after_the_startup_gates_passed_is_an_incident
     ch = RecordingCH().on("", _answer).install(monkeypatch)
     boot.register_readiness_checks(ch)
     gates = {n: e for n, e in readiness._CHECKS.items() if e.startup}
-    assert sorted(gates) == ["clickhouse", "migrations"]
+    assert sorted(gates) == ["clickhouse", "migrations", "sealing_root"]
     monkeypatch.setattr(readiness, "_CHECKS", gates)
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(readiness, "time", clock)  # incidents' ping cache keeps the real clock

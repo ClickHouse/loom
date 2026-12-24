@@ -43,10 +43,17 @@ from server.core.naming import SENTINEL, WILDCARD_REFUSED, named, names_session
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
-from server.memory.app import private_notes, run_feedback, run_reads, run_retention
+from server.memory.app import (
+    private_echo,
+    private_notes,
+    run_feedback,
+    run_reads,
+    run_retention,
+)
 from server.memory.domain import labels
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
+from server.memory.domain.trust import subject_of
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.invocation import call_transport
@@ -83,9 +90,11 @@ from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_
 from server.tasks.domain.run_summary import (
     DONE_CHARS,
     DROPPED_CHARS,
+    FROM_BRIEF,
     REQUIREMENT_CHARS,
     brief_summary,
     requirements_json,
+    stored_requirements,
     summary_json,
 )
 from server.tasks.domain.session_runs import (
@@ -103,6 +112,7 @@ from server.tasks.domain.session_runs import (
     session_run_of,
 )
 from server.tasks.domain.states import RunStatus
+from server.tasks.store import run_state
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
 
@@ -311,6 +321,64 @@ def _grade_columns(existing: RunLedgerRow | None) -> RunLedgerRow:
         "grade_ref": str(e.get("grade_ref") or ""),
         "graded_at": e.get("graded_at"),
     }
+
+
+async def _cut_begin(input: RunBeginInput, prior: RunLedgerRow) -> None:
+    """Take out of `input`, in place, what its texts repeat of the caller's private notes:
+    the run's row and its audit row are the team's to read. While the notes cannot be read
+    the texts sent are left out whole, and of the metadata what a cut one keeps
+    (`_kept_when_cut`) stays: a run is worth its row without them. A run begun again then
+    keeps the texts, requirements and metadata of its row `prior`."""
+    texts = (input.goal, input.user_request, input.expected_outcome, input.metadata)
+    try:
+        cut = await private_echo.unechoed(input.org, input.namespace, texts)
+    except private_echo.PrivateNotesUnread:
+        goal, request, expected = (
+            str(prior.get(name) or "") for name in ("goal", "user_request", "expected_outcome")
+        )
+        held = _parse_metadata(prior.get("metadata"))
+        held.pop(RETAIN, None)  # of the close this begin opens the run again from
+        cut = goal, request, expected, held | _kept_when_cut(input.metadata)
+        if stored_requirements(prior.get("requirements")):
+            input.requirements = []
+    if cut is not texts:
+        input.goal, input.user_request, input.expected_outcome, input.metadata = cut
+
+
+# What a close sends that the run's row, its reflection or its audit row stores as text.
+_CLOSE_TEXTS = ("final_response", "summary", "reflection", "metadata", "recalled_keys")
+
+
+async def _cut_close(
+    input: RunCompleteInput, existing: RunLedgerRow, person: str | None = None
+) -> None:
+    """`_cut_begin` for a close, and again for every text the run's row `existing` holds,
+    which may be older than the note; of its metadata what a cut one keeps stays. The notes
+    are `person`'s, by default the caller's. Raises while they cannot be read: nothing of
+    the close is written yet, and its client sends it again, or the next sweep takes the
+    run."""
+    metadata = _parse_metadata(existing.get("metadata"))
+    held = (
+        str(existing.get("goal") or ""),
+        str(existing.get("user_request") or ""),
+        str(existing.get("expected_outcome") or ""),
+        str(existing.get("final_response") or ""),
+        stored_requirements(existing.get("requirements")),
+        _parse_metadata(existing.get("summary")),
+        metadata,
+    )
+    texts = (tuple(getattr(input, name) for name in _CLOSE_TEXTS), held)
+    cut = await private_echo.unechoed(input.org, input.namespace, texts, person)
+    if cut is texts:
+        return
+    for name, sent in zip(_CLOSE_TEXTS, cut[0], strict=True):
+        setattr(input, name, sent)
+    goal, request, expected, response, requirements, summary, kept = cut[1]
+    existing["goal"], existing["user_request"] = goal, request
+    existing["expected_outcome"], existing["final_response"] = expected, response
+    existing["requirements"] = requirements_json(requirements)
+    existing["summary"] = summary_json(summary, from_brief=FROM_BRIEF in summary)
+    existing["metadata"] = _dumps(kept | _kept_when_cut(metadata))
 
 
 async def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
@@ -651,19 +719,24 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
     idle_since = _now() - timedelta(seconds=idle_seconds)
     if last is not None and last >= idle_since:
         return False
+    close = RunCompleteInput(
+        org=org,
+        namespace=namespace,
+        run_id=run_id,
+        status="completed",
+        # The sweep cannot say how the run's work went.
+        outcome="none",
+        retain="keep",
+        # At least 1: 0 means "from the start until now".
+        duration_ms=max(1, (last - started) // timedelta(milliseconds=1)) if last else 1,
+    )
+    with sequential_reads():
+        state = await run_state.fetch_state(ch, org, namespace, run_id)
+    subject = subject_of(str((state or {}).get("actor") or ""))
+    await _cut_close(close, existing, await private_echo.person_of(org, subject))
     await _complete(
         ch,
-        RunCompleteInput(
-            org=org,
-            namespace=namespace,
-            run_id=run_id,
-            status="completed",
-            # The sweep cannot say how the run's work went.
-            outcome="none",
-            retain="keep",
-            # At least 1: 0 means "from the start until now".
-            duration_ms=max(1, (last - started) // timedelta(milliseconds=1)) if last else 1,
-        ),
+        close,
         existing,
         closed_by="idle",
         # The worker has no request scope: count every write under the run's id.
@@ -695,19 +768,21 @@ async def _complete_session_run(
         ch, org, namespace, run_id, subject, idle_seconds
     ):
         return False
+    close = RunCompleteInput(
+        org=org,
+        namespace=namespace,
+        run_id=run_id,
+        status="completed",
+        # The transport cannot say how the session's work went.
+        outcome="none",
+        retain="keep",
+        # 0: from the run's start, which every web process shares.
+        duration_ms=0,
+    )
+    await _cut_close(close, existing, await private_echo.person_of(org, subject))
     await _complete(
         ch,
-        RunCompleteInput(
-            org=org,
-            namespace=namespace,
-            run_id=run_id,
-            status="completed",
-            # The transport cannot say how the session's work went.
-            outcome="none",
-            retain="keep",
-            # 0: from the run's start, which every web process shares.
-            duration_ms=0,
-        ),
+        close,
         existing,
         closed_by=f"mcp_{reason}",
         drop_claim=False,  # begin_session_run takes no claim
@@ -923,9 +998,10 @@ async def _open_run(
     `started_at` (default: now); `version` replaces the server's (a session run's first
     begin). `parent_run`: the run it continues, linked by the parent row written before
     (`_recorded_run`), which the answer echoes."""
+    prior = existing or {}
+    await _cut_begin(input, prior)
     # A re-sent begin that names no session or budget keeps the run's. A cost
     # budget belongs to its session, so it is kept only while the session is.
-    prior = existing or {}
     if _hook_began(prior):
         # The plugin still ends this run: an agent's begin keeps the environment that says so.
         input = input.model_copy(update={"environment": prior["environment"]})
@@ -1231,6 +1307,7 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
         # In place: the audit row, which the team reads too, is made from this input.
         for name, keys in _naming(input, set(whose.team)).items():
             setattr(input, name, keys)
+    await _cut_close(input, existing)
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.

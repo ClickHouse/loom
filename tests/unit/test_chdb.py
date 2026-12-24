@@ -164,7 +164,7 @@ def test_a_refused_capability_probe_names_the_fix_and_keeps_no_engine_text(
 @pytest.mark.parametrize(
     ("text", "said"),
     [
-        ("Code: 76. DB::Exception: Cannot lock file /x/status", "is already running there"),
+        ("Code: 76. DB::Exception: Cannot lock file /x/status", "(such as Loom Lite) has"),
         ("Unknown option 'embedded_keeper'", "has no embedded Keeper"),
         ("Bad option: Unknown option", "has no embedded Keeper"),
     ],
@@ -204,7 +204,7 @@ def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_caus
         chdb.sync_client()
     assert other.traceback[-1].name == "refuse"
     said = "Code: 76. DB::Exception: Cannot lock file"
-    with pytest.raises(chdb.ChdbUnavailable, match="is already running there") as locked:
+    with pytest.raises(chdb.ChdbUnavailable, match=r"\(such as Loom Lite\) has") as locked:
         chdb.sync_client()
     assert locked.value.__suppress_context__
 

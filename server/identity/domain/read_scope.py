@@ -631,6 +631,9 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
+        # As those: a session's receipt and list go by principal, never by user.
+        "session.list",
+        "session.receipt",
         # The answers carry the runs linked to the lines or the area, with their goals,
         # checks and decisions, read with no user filter: a token of one user would read
         # the runs of every user of the namespaces its principal reads.
@@ -652,6 +655,9 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.set_retention",
         # A source's exclusion rules delete every reader's copies: the same.
         "knowledge.source.set_rules",
+        # A finding belongs to the record's user; a token bounded to one user confirms no
+        # other's.
+        "knowledge.links.confirm",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",

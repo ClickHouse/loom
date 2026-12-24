@@ -57,6 +57,14 @@ describe("signed / whyTerms", () => {
     expect(terms.map(termText)).toEqual(["-3", "+0.25"]);
   });
 
+  it("names the places a memory that is undecided or applies elsewhere moved down", () => {
+    const terms = whyTerms({ not_here_places: -3, semantic: 0.25 });
+    expect(terms.map((t) => t.label)).toEqual(["undecided or elsewhere", "semantic"]);
+    expect(terms.map(termText)).toEqual(["-3", "+0.25"]);
+    const both = whyTerms({ not_here_places: -2, code_changed_places: -2 });
+    expect(both.map((t) => t.label)).toEqual(["code changed and undecided or elsewhere"]);
+  });
+
   it("shows one term when one move recorded both its code and its upstream", () => {
     const terms = whyTerms({ upstream_changed_places: -3, code_changed_places: -3, semantic: 0.25 });
     expect(terms.map((t) => t.label)).toEqual(["code and upstream changed", "semantic"]);

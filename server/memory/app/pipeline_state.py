@@ -41,6 +41,9 @@ class WorkflowState:
     # The downgrade the request declared for every extracted fact (`imported`); None
     # stores the class the fact's trace implies, `extracted`.
     source_class: str | None = None
+    # Whether the extraction queue's worker replays the window (`extraction_queue.replay_row`):
+    # it runs after the request that queued it, under no token and no request id.
+    queued: bool = False
     # Per-call fallback for bi-temporal `valid_at`: the first stand-in start for a fact
     # the extractor gave no start, or one on a later day than its end, unless the fact
     # ended on or before it (`_stand_in_start`). None = no call default.
@@ -156,6 +159,8 @@ class WorkflowState:
     skipped_non_durable: int = 0
     skipped_unverified: int = 0
     skipped_session_echo: int = 0
+    # Facts that repeat a private note of the session's person.
+    dropped_private: int = 0
     # Text the session's own Loom tool calls carried.
     session_values: list[str] = field(default_factory=list)
     # The files the client found changed in the checkout when the session ended, each

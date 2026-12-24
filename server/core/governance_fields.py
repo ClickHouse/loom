@@ -4,6 +4,7 @@ and the pure classification of one write by them.
 A governance table holds a grant, a policy, a limit or a revocation. Each of its columns is
 governed, with a rule saying whether a committed value restricts or widens access
 (`GOVERNED_FIELDS`), or ordinary, with the reason it governs nothing (`ORDINARY_FIELDS`).
+A row whose key marks it as another kind of row takes that kind's rules (`ROW_KINDS`).
 `classify` compares a key's stored row with the row a write commits and returns the
 restrictive and the widening fields of that one change; `governance_journal.governed_write`
 writes them as at most two outbox records around the write. A field in neither list, a
@@ -27,6 +28,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.field_classes import FIELD_CLASSES_MIGRATION
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
 from server.core.label_scope import LABEL_MIGRATION
 
@@ -138,6 +140,9 @@ _BOT_REDO = "/v1/admin/bots.create"
 # (schemas/migrations/321_bot_flags.sql; tests/unit/test_bot_flags.py ties it to the file).
 BOT_FLAG_COLUMNS_MIGRATION: Final = 321
 _SETTINGS_REDO = "/v1/admin/settings.set"
+# A crawled source's next pass writes its memberships again; an identity turn writes them
+# within half the source's bound unasked.
+_GROUPS_REDO = "knowledge.source.sync_now"
 _CONSENT_REDO = "delegation.grant"
 _GROUP_CONSENT_REDO = "delegation.admin_consent.set"
 # schemas/migrations/335_delegation_consents.sql, which creates the consents table.
@@ -176,6 +181,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.namespace_grants", "revoked_at"): FieldRule("presence", "namespace", "grants.create"),
     ("loom.namespace_grants", "role"): FieldRule(
         "rank", "namespace", "grants.create", order=_GRANT_ROLES, default="", live_when=_LIVE_GRANT
+    ),
+    # A class listed lets the subject read the values of the fields declaring it; a
+    # revocation lists none, so it reads as each class removed.
+    ("loom.namespace_grants", "field_classes"): FieldRule(
+        "set_diff", "namespace", "grants.create", since=FIELD_CLASSES_MIGRATION
     ),
     # -- namespaces
     ("loom.namespaces", "visibility"): FieldRule(
@@ -339,11 +349,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.principal_groups", "deleted"): FieldRule(
         "flag_on_restrictive", "org", "/scim/v2/Groups", default=False
     ),
-    ("loom.knowledge_group_members", "members"): FieldRule(
-        "set_diff", "namespace", "knowledge.source.sync_now"
-    ),
+    # A group's members are the readers its entries admit; a source's over-cap row has
+    # rules of its own (`ROW_KINDS`).
+    ("loom.knowledge_group_members", "members"): FieldRule("set_diff", "namespace", _GROUPS_REDO),
     ("loom.knowledge_group_members", "deleted"): FieldRule(
-        "flag_on_restrictive", "namespace", "knowledge.source.sync_now", default=False
+        "flag_on_restrictive", "namespace", _GROUPS_REDO, default=False
     ),
     ("loom.scim_users", "active"): FieldRule(
         "flag_off_restrictive", "org", "/scim/v2/Users", default=True
@@ -531,6 +541,20 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.runtime_overrides", "value"): FieldRule("limit", "deployment", _SETTINGS_REDO),
 }
 
+# Rows of a governance table that a key column's value marks as another kind of row, with
+# the rules that replace the table's own for such a row: (table, column, value) -> field
+# -> rule, naming every governed field of the table.
+ROW_KINDS: Final[Mapping[tuple[str, str, str], Mapping[str, FieldRule]]] = {
+    # A source's over-cap row (`group` '', which no access list names) holds the readers
+    # its group entries no longer admit: the row and an added reader restrict, a removed
+    # reader or the row's tombstone lifts the cap. Its record carries the readers.
+    ("loom.knowledge_group_members", "group", ""): {
+        "": FieldRule("presence", "namespace", _GROUPS_REDO, carries_row=True),
+        "members": FieldRule("set_diff", "namespace", _GROUPS_REDO, added_restricts=True),
+        "deleted": FieldRule("flag_off_restrictive", "namespace", _GROUPS_REDO, default=False),
+    },
+}
+
 # The per-item read defaults, least access first: items checked per reader are served to
 # nobody, to people only, or to any reader.
 _PER_ITEM_ORDER: Final = ("off", "people", "any")
@@ -699,6 +723,11 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "loom.namespaces",
         "the people whose meeting turns read as Participant; no access",
         "attribution_opt_out",
+    ),
+    **_ordinary(
+        "loom.namespaces",
+        "whether a read may group by a person facet; who reads which item is unchanged",
+        "facet_person_grouping",
     ),
     **_ordinary(
         "loom.namespaces",
@@ -1553,6 +1582,9 @@ def _rules(table: str, row: Mapping[str, Any]) -> list[tuple[str, FieldRule]]:
     if table == "loom.runtime_overrides":
         rule = override_rule(row)
         return [("value", rule)] if rule is not None else []
+    for (kind_table, column, value), rules in ROW_KINDS.items():
+        if kind_table == table and canon(row.get(column)) == value:
+            return list(rules.items())
     return [(f, r) for (t, f), r in GOVERNED_FIELDS.items() if t == table]
 
 
@@ -1639,19 +1671,21 @@ def classify(
     """Compare a key's stored row (`old`, None for a new row) with the committed one
     (`new`, None for a removal), field by field through `canon`; a column `new` omits is
     committed as its column default (`_committed`), and a key of `old` the inventory does
-    not name is a read alias. A table with a row rule records a created or removed row by
-    that rule alone. Elsewhere a new row records only what it widens against the defaults,
-    and a removed one only what it restricts: a new row restricts nothing that existed. A
-    `per_value` field set to a value its rule does not list, on a new row too, records
-    nothing and is returned in `unlisted`; one that says what kind of row it is
-    (`row_kind`) records its value's effect on a new row, a restriction too. `default`:
-    what a runtime override reads as with no row or a cleared one."""
+    not name is a read alias. A row whose rules (its table's, or its `ROW_KINDS` entry's)
+    include a row rule records a created or removed row by that rule alone. Elsewhere a
+    new row records only what it widens against the defaults, and a removed one only what
+    it restricts: a new row restricts nothing that existed. A `per_value` field set to a
+    value its rule does not list, on a new row too, records nothing and is returned in
+    `unlisted`; one that says what kind of row it is (`row_kind`) records its value's
+    effect on a new row, a restriction too. `default`: what a runtime override reads as
+    with no row or a cleared one."""
     sides: dict[Effect, dict[str, Any]] = {"restrictive": {}, "widening": {}}
     filed: dict[Effect, FiledOn] = {}
     unlisted: list[tuple[str, str]] = []
     new = _committed(table, old, new)
     rules = _rules(table, new if new is not None else old or {})
-    row_rule = dict(rules).get("")
+    by_name = dict(rules)
+    row_rule = by_name.get("")
     created, removed = old is None, new is None
     for name, rule in rules:
         if (created or removed) and table != "loom.runtime_overrides":
@@ -1669,7 +1703,7 @@ def classify(
                 continue
             effects, fragment = effect_of(rule, not created, not removed)
             if rule.carries_row:
-                fragment = {**fragment, "row": _row_record(table, side)}
+                fragment = {**fragment, "row": _row_record(table, side, by_name)}
         else:
             change = _field_change(table, name, rule, old, new, default)
             if change is None:
@@ -1702,22 +1736,26 @@ def _unlisted(rule: FieldRule, value: Any) -> bool:
     return rule.kind == "per_value" and value is not None and value not in rule.values
 
 
-def _carried(table: str, name: str) -> bool:
-    """Whether a row record carries the column: a write-once one, or a set whose added
-    members restrict (the documents a keep-out entry holds back)."""
-    rule = GOVERNED_FIELDS.get((table, name))
+def _carried(table: str, name: str, rule: FieldRule | None) -> bool:
+    """Whether a row record carries the column, `rule` its rule for the row: a write-once
+    one, or a set whose added members restrict (the documents a keep-out entry holds
+    back, the readers an over-cap row names)."""
     return ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE or (
         rule is not None and rule.kind == "set_diff" and rule.added_restricts
     )
 
 
-def _row_record(table: str, row: Mapping[str, Any] | None) -> dict[str, Any]:
-    """The columns a keep-out entry's row record carries (`_carried`). A value longer than
-    _CARRIED_MAX as JSON is carried by its SHA-256 and length, and then the longest ones
-    the same way until the whole fits _ROW_RECORD_MAX."""
+def _row_record(
+    table: str, row: Mapping[str, Any] | None, rules: Mapping[str, FieldRule]
+) -> dict[str, Any]:
+    """The columns a row record carries (`_carried`), `rules` the row's rules by field. A
+    value longer than _CARRIED_MAX as JSON is carried by its SHA-256 and length, and then
+    the longest ones the same way until the whole fits _ROW_RECORD_MAX."""
     if row is None:
         return {}
-    out = {name: canon(value) for name, value in row.items() if _carried(table, name)}
+    out = {
+        name: canon(value) for name, value in row.items() if _carried(table, name, rules.get(name))
+    }
     sizes = {name: len(_text(value)) for name, value in out.items()}
     total = sum(sizes.values())
     for name in sorted(sizes, key=sizes.__getitem__, reverse=True):

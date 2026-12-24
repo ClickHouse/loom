@@ -140,7 +140,11 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
           value={visibility}
           onChange={setVisibility}
           options={[
-            { value: "private", label: "Private", hint: "Only you and people you grant. Default." },
+            {
+              value: "private",
+              label: "Private",
+              hint: "You, people you grant and the organisation's admins. Default.",
+            },
             { value: "public", label: "Public", hint: "Anyone in the org can browse + join. For team scratchpads." },
           ]}
         />

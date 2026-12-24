@@ -1,5 +1,6 @@
 """The statements of the clean-up report (`memory.clean_up`): one for each group, the day
-since when an org's reads are kept, and the last day each listed memory was served.
+since when an org's reads are kept, and the last day each listed memory was served; and the
+namespaces the automatic clean-up runs in (`clean_up_namespaces`).
 
 A group's statement reads the head of each key in one pass over narrow columns, with no
 FINAL, and answers at most `LISTED_MAX` rows with the count of all it found. The answer is
@@ -8,12 +9,14 @@ them may not read, is in no group."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core import org_registry, pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.clean_up import (
+    CAPTURED,
     KEPT_TYPES,
     MIN_MISLED,
     MIN_SERVED_DAYS,
@@ -22,6 +25,7 @@ from server.memory.domain.clean_up import (
 )
 from server.memory.domain.lock import unlocked_predicate
 from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.record_kinds import CLEAN_UP_TAKEN
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import read_receipts
 from server.memory.store.sql import ROW_KEY, attested_sql
@@ -49,6 +53,11 @@ CLEANABLE = (
     # A definition's namespace-wide row, which only its own write retires.
     f" AND NOT (memory_type = '{DEFINITION}' AND agent IN ('', '-')"
     " AND user_id IN ('', '-') AND session_id IN ('', '-'))"
+)
+# What the automatic clean-up may take of those: `domain.clean_up.takeable` is its form over
+# a row.
+TAKEABLE = (
+    f"source_class IN {CAPTURED} AND expires_at IS NULL AND NOT has(tags, '{CLEAN_UP_TAKEN}')"
 )
 
 
@@ -261,10 +270,12 @@ async def group_rows(
     since: datetime,
     operations: Sequence[str],
     limit_s: float,
+    only_takeable: bool = False,
     ch: _CHClient | None = None,
 ) -> tuple[list[ReportRow], int]:
     """The rows of one group in its order (`domain.clean_up.position`), at most
-    `LISTED_MAX`, and how many it has. `since` opens the window of the two groups that read
+    `LISTED_MAX`, and how many it has; `only_takeable` counts and lists only those the
+    automatic clean-up may take. `since` opens the window of the two groups that read
     receipts, and `operations` are the recalls a served day counts. Each of the two
     statements stops at `limit_s`."""
     ch = ch or _default_client()
@@ -274,7 +285,10 @@ async def group_rows(
         params |= {"since": since, "inspectors": list(INSPECTOR_CONSUMERS)}
     if group == "unused":
         params["operations"] = list(operations)
-    found = await ch.query_all(_GROUP_SQL[group], params, settings=limits)
+    sql = _GROUP_SQL[group]
+    if only_takeable:  # before the LIMIT, which what it may not take could fill
+        sql = sql.replace(CLEANABLE, f"{CLEANABLE} AND {TAKEABLE}")
+    found = await ch.query_all(sql, params, settings=limits)
     if not found:
         return [], 0
     ids = [r["mid"] for r in found]
@@ -301,4 +315,44 @@ async def group_rows(
     return rows, int(found[0]["total"])
 
 
-__all__ = ["CLEANABLE", "LISTED_MAX", "group_rows", "kept_since"]
+# Valid in both dialects.
+_TURNED_ON = "active AND kind = 'memory' AND clean_up_auto != ''"
+
+
+async def clean_up_namespaces(
+    after: tuple[str, str],
+    *,
+    limit: int,
+    refused: Collection[str],
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, str]]:
+    """Up to `limit` namespaces with the automatic clean-up on, in every org, after the pair
+    `after`, by org and name: each as (org, namespace, the stored `clean_up_auto`). The
+    `refused` orgs' namespaces take no slot, nor under Postgres a deleted org's."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("org", "namespace", "clean_up_auto"),
+            f"{_TURNED_ON} AND (org, namespace) > ($1, $2)"
+            f" AND {org_registry.pg_refused_sql('namespaces.org', 3)}",
+            *after,
+            sorted(refused),
+            order=("org", "namespace"),
+            limit=limit,
+        )
+    else:
+        params: dict[str, Any] = {"o": after[0], "n": after[1], "lim": limit}
+        left_out = org_registry.ch_refused_sql("org", refused, params)
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT org, namespace, clean_up_auto
+            FROM loom.namespaces FINAL
+            WHERE {_TURNED_ON} AND (org, namespace) > ({{o:String}}, {{n:String}}){left_out}
+            ORDER BY org, namespace
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+    return [(str(r["org"]), str(r["namespace"]), str(r["clean_up_auto"])) for r in rows]
+
+
+__all__ = ["CLEANABLE", "LISTED_MAX", "clean_up_namespaces", "group_rows", "kept_since"]

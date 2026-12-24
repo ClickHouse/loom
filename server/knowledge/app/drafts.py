@@ -16,7 +16,6 @@ row is written before the store.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -64,6 +63,7 @@ from server.knowledge.app import (
     code_readers,
     copy_freshness,
     document_rules,
+    field_masking,
     frontmatter_reads,
     link_targets,
     links_read,
@@ -1305,7 +1305,9 @@ async def handle_knowledge_draft_decide(
     """Publish or reject a document draft: a person's act over HTTP. A publish stores the
     draft text through the normal write path as its author, recorded as published by the
     person, with the decision's audit row written first; a reject stores the draft
-    `rejected` with the note. A repeat of a decision that landed answers it again."""
+    `rejected` with the note. A repeat of a decision that landed answers it again. The
+    answer is masked for the person's field classes, as a fetch of the draft's address
+    masks the draft, and whole where they cannot be read (`field_masking.mask_decision`)."""
     _refuse_fields(input)
     publisher = provenance.deciding_actor()
     document_rules.require_person("draft", actor=publisher)
@@ -1315,8 +1317,11 @@ async def handle_knowledge_draft_decide(
     if draft is None:
         raise NotFoundError("no such draft")
     if input.decision == "reject":
-        return await _reject(input, publisher, channel)
-    return await _publish(input, draft, publisher, channel)
+        out = await _reject(input, publisher, channel)
+    else:
+        out = await _publish(input, draft, publisher, channel)
+    await field_masking.mask_decision(input.org, out)
+    return out
 
 
 def _decided(state: str) -> PreconditionFailedError:
@@ -1407,7 +1412,8 @@ async def _record(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> None:
     """The decision's audit row, written before the store: a decision without its record
-    does not happen. Names, numbers and hashes: the note as its hash and length."""
+    does not happen. Names, numbers and the draft's hash: the note as its length alone,
+    since a hash of a short note confirms a guess of it."""
     await audit.emit_strict(
         "knowledge.draft_decide",
         org=input.org,
@@ -1423,7 +1429,6 @@ async def _record(
             "author_session": draft.session_id,
             "token_creator": draft.token_creator,
             "channel": channel,
-            "note_sha256": hashlib.sha256(input.note.encode()).hexdigest() if input.note else "",
             "note_chars": len(input.note),
             "single_user": bool(single_user_person()),
         },

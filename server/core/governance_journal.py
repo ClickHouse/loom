@@ -195,7 +195,7 @@ class PathRule:
 
     cls: DeleteClass
     tables: frozenset[str]  # census names ("loom.memory", "pg:loom.memory_current") or {ALL}
-    via: Via  # what runs it, named in the reference page's table
+    via: Via | tuple[Via, ...]  # what runs it, named in the reference page's table
     kind: str = ""
     through: str = ""
     reason: str = ""
@@ -261,7 +261,7 @@ _AUTHORITY_COPY = frozenset(
 
 # What a purge below a floor deletes: every row and original of a document's versions
 # below it, their extractor audit samples, and the link, alias and facet keys the owner no
-# longer asserts.
+# longer asserts, with the target checks of those links.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
     "loom.blob_uploads",
@@ -271,6 +271,7 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.knowledge_held_items",
     "loom.item_links",
     "loom.item_link_ends",
+    "loom.link_target_checks",
     "loom.address_aliases",
     "loom.address_alias_owners",
     "loom.document_facets",
@@ -580,12 +581,15 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_spelling_freq",
                 "loom.chunk_term_freq",
                 "loom.session_term_freq",
+                # A decision's lineage links its rebuilt set does not keep.
+                "loom.item_links",
+                "loom.item_link_ends",
             }
         ),
         "worker",
         reason=(
             "derived rows and term statistics rebuilt from the memories and documents they "
-            "come from"
+            "come from, and a decision's lineage links rebuilt from the decision"
         ),
     ),
     "authority.move": PathRule(
@@ -719,7 +723,9 @@ _PATHS: dict[str, PathRule] = {
             "loom.item_derivations",
             "loom.decision_proposals",
         },
-        "worker",
+        # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
+        # the head of a document whose removal is purged.
+        ("worker", "cli"),
         reason="purges rows and originals a recorded removal already took out of service",
     ),
     # The `document_blob_gc` sweep, apart from the purge: most of what it deletes no
@@ -986,6 +992,16 @@ _PATHS: dict[str, PathRule] = {
             "run-read records past their expiry, which a reply writing their run key drops "
             "too, and conversation heads and ended tasks past their retention, which a "
             "restore brings back past it again"
+        ),
+    ),
+    "entity.suggestion_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_pairs"}),
+        "worker",
+        reason=(
+            "drops expired suggestions up to the dropped version of each pair, leaving "
+            "decisions and newer suggestions intact. Restored dropped suggestions remain "
+            "eligible for expiry"
         ),
     ),
     "store.settled": PathRule(

@@ -466,6 +466,29 @@ def test_an_unchanged_listing_writes_nothing_and_reads_no_replies_or_names(
     ]
 
 
+def test_copies_marked_for_a_fetch_are_read_and_written_again(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread and a channel-day a changed strip rule left without text are marked as
+    the turn reads every copy (`source_sync.mark_refetch`): each is read and written
+    again though Slack shows no change, where an unmarked copy writes nothing."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    world.slack.messages[DESIGN].append(_msg(DAY + timedelta(hours=1), "hello"))
+    _turn(world, src, monkeypatch)
+    written = docs.written()
+    assert written == [_thread_uri(DESIGN, ts), _day_uri(DESIGN, DAY)]
+    world.advance(source_sync_slack.REWRITE_MIN_S)  # past the wait of a copy written lately
+
+    async def marked(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
+        for c in copies:
+            c["boilerplate_refetch"] = "1"
+
+    monkeypatch.setattr(source_sync, "mark_refetch", marked)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    assert sorted(docs.written()[len(written) :]) == sorted(written)
+
+
 def test_a_thread_that_only_grew_waits_an_hour_in_leg_1(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1665,6 +1688,9 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
         }
         return [json.dumps(times), json.dumps({"follow_pending_oldest": "C01"}), "not an object"]
 
+    async def _no_dues(consumer: str, *, limit: int) -> list[str]:
+        return []
+
     async def _copied(record: str) -> None:
         return None
 
@@ -1675,6 +1701,7 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_cursors, "require_done", _copied)
     monkeypatch.setattr(pg_sources, "slack_follow_details", _details)
+    monkeypatch.setattr(pg_sources, "unshare_due_bys", _no_dues)
     monkeypatch.setattr(sync_worker, "run_sync", _sync)
     monkeypatch.setattr(otel_probes, "_probe_client", _frozen)
     monkeypatch.setattr(otel_probes, "_slack_follow", None)

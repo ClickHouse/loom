@@ -68,8 +68,9 @@ preserves what the address holds when it is placed, and the text of a rewrite ma
 the hold is already gone.
 
 Under the Postgres authority a read by address (the refusal of a delete, a move, a retag or
-a retirement, a sync turn's retirements, the attribution opt-out, a person's erasure, its
-preview and its purge of the decisions just mined from a held document,
+a retirement, a sync turn's retirements, a source's thread retention and its rolling
+purges, the attribution opt-out, a person's erasure, its preview and its purge of the
+decisions just mined from a held document,
 `speaker_saga.after_mined`) also counts the
 `source:<name>` tags of the head committed in Postgres at the address, published to
 ClickHouse or not, live or deleted (`legal_holds.held_documents`,
@@ -244,12 +245,35 @@ it or a document under another active hold names it. An original no erasure wait
 stays while a live head names it, and is otherwise the original-blob GC's once the
 namespace has no active hold.
 
+Three passes of a source read the holds by address beside each batch they rewrite or purge
+(`legal_holds.held_documents`), whatever set each read at its start: the governance pass
+before it rewrites a chunk of at most 50 chat threads and before each purge call of at most
+1,000 addresses, the rolling sweep before each purge call of at most 1,000, and a rolling
+turn (a folder, mirror or crawl turn) before its purge of at most 200. The read is the
+namespace's active holds, at sequential consistency and as a
+[decision statement](clickhouse.md#decision-statements): one keyed statement, after one
+registry read in a mirror, which reads its namespace's source targets. Only where a hold
+names a source does it also read the head tags of the addresses asked and, under the
+Postgres authority, the source names of the heads committed in Postgres, each one statement
+per slice of the addresses. A hold covers an address by the address, by the repository it
+names, or by a source name of either head. A thread a hold covers at that read is left as it
+is and owes no purge. An address one covers before a governance purge keeps its versions,
+and its purge stays owed in the governance row for the next visit. One covered before a
+rolling sweep's purge counts in `rolling_deferred`, and one covered before a rolling turn's
+purge leaves the turn's queue. A hold placed after a batch's read is seen by the next batch:
+the window is one chunk of at most 50 rewrites, or one purge call. A thread rewritten in a
+chunk's window is not purged below its new head, since the purge call that follows reads
+the holds again.
+
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next
 pass; the retired-version purge walks past them and reads them again at its next sweep.
 The privacy purge of documents raises before the delete of an original it could not
 check and before it reaches `loom.documents`, so it answers no address of the slice done
 and its caller runs the slice again.
+Each of those passes that can't read them beside a batch rewrites and purges nothing of that
+batch: the thread leg's visit and the rolling sweep end as a failed one does, a governance
+purge call leaves its addresses owed, and a rolling turn keeps its queue.
 
 ## The release leg
 
@@ -607,6 +631,14 @@ Under `include` a table that holds no document of its own (rules, decision linea
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
 
+Each `include` page lists its documents from every table that can name one
+(`ADDRESS_TABLES` in `server/erasure/store/steps_held.py`), and reads each table's rows
+of the held namespaces whole: its cursor is a `(namespace, address)` tuple comparison,
+which ClickHouse's key analysis does not use. A run over N erasable documents therefore
+reads those rows about N / 10,000 times. `loom.link_target_checks` is among the tables,
+keyed as the source-asserted links are, so it adds about as many rows to each page as
+the namespaces' `loom.item_links` rows.
+
 The Postgres statements of a user's name rewrite, in the replay after a Postgres restore
 and in `loom erasure-re-verify --completed-since`, and of that replay's two document
 steps leave held documents out by address (`HeldScope.by_address`), however many they
@@ -671,7 +703,13 @@ each original a stored version of it names, unless a stored version of another d
 under an active hold names the original, a held head not yet published names it, a
 version stored or not yet settled at such a head's address names it, or a stored version
 of another document the user wrote names it. Another document the user wrote is read
-from the document versions ClickHouse stores. The bytes and the catalog row go with the
+from the document versions ClickHouse stores and, before them, from the user's writes of
+the namespace that are not a stored version yet: an unexpired upload, an open ingestion
+job and, under the Postgres authority, a delivery not yet settled. An original one of
+them names stays, with the user's upload record of it, its catalog row and its bytes.
+For an open ingestion job these are the file it was uploaded with, the transcript it
+reads and the artifact it stored.
+The bytes and the catalog row go with the
 record only where a user's erasure with no hold deletes them: where no other writer's
 live document, unexpired upload or open job names them.
 The release leg
@@ -687,11 +725,12 @@ entry of the erasure's `waiting_on_holds`, with a null `hold_id` where no active
 keeps the document, and `postgres.parked_knowledge_deliveries` of
 `GET /v1/health?include=postgres` counts the delivery.
 A record the release keeps, since a document that came under a hold after the erasure
-names its original or no stored version of the released documents names it (the version
-merged away while the hold was active, or the released document was removed before the
-leg ran), stays until the originals sweep deletes the original with its upload records
-or the user's erasure is requested again, which waits at a document still held and
-deletes the record with none. The census counts a user's upload records in
+names its original, a write of the user's not yet stored names it, or no stored version
+of the released documents names it (the version merged away while the hold was active,
+or the released document was removed before the leg ran), stays until the originals
+sweep deletes the original with its upload records or the user's erasure is requested
+again, which waits at a document still held and deletes the record with none.
+The census counts a user's upload records in
 a held namespace but those of
 the kept originals, so a record the step left fails the erasure. Its counts of the
 document tables leave out the documents ClickHouse lists as held: while a document is
@@ -804,6 +843,12 @@ scrubs it. Two edges go although a hold keeps one end of them:
   the edge names an address of the erased namespace. Keeping the edge would take a wait
   row in the other namespace and a census that counts across namespaces.
 
+**Entity mention links.** A person's erasure (`entity.erase_person` in a user saga,
+`speaker.entities` in a speaker saga) does not run beside the holds: it deletes the mention links
+that name the person's entity records, a held document's included. Its plan is read from those
+records, which the step deletes last, so a release leg would have nothing left to find the held
+links by ([entity identity](entity-identity.md#erasure)). The held document and its text stay.
+
 **The index.** No statement deletes a `loom.chunk_vectors` row: the table is partitioned
 by namespace and carries an HNSW index. A held namespace's index partitions are dropped
 and the build refills them from the chunks the hold kept (`rebuild_document_index`), with
@@ -840,7 +885,11 @@ namespace's removal from a `loom authority migrate` pre-copy under the ClickHous
 version of its documents names, but one a stored version of another document under an
 active hold names, one a held head not yet published names or a version stored or not yet
 settled at such a head's address names, and one a stored version of another document the
-user wrote names. Under the filter it deletes the user's upload records of those
+user wrote names, and one a write of the user's in the namespace names that is not a
+stored version yet (an unexpired upload, an open ingestion job, under the Postgres
+authority a delivery not yet settled). For such a job of the user's these are the file
+it was uploaded with, the transcript it reads and the artifact it stored.
+Under the filter it deletes the user's upload records of those
 originals, and their bytes and catalog rows where no other writer's live document,
 unexpired upload or open job names them.
 A namespace's runner erases the originals the heads of its documents name and no other
@@ -935,8 +984,9 @@ store's own copies) before an org is deleted.
 - Only a namespace admin learns a hold's id or matter.
 - A reconcile writes only rows a hold write wrote, at their own versions, and never moves
   a hold back to an older version: it places no hold and releases none.
-- An erasure skips every document a hold covers and finishes for it once no hold does; a
-  namespace with an active hold is never removed. No document moves from an address an
+- An erasure skips every document a hold covers and finishes for it once no hold does, but
+  for the mention links a person's erasure deletes with their entity records; a namespace with
+  an active hold is never removed. No document moves from an address an
   erasure waits on, or to one, until the release leg has run for it.
 
 ## Related

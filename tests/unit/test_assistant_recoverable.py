@@ -26,6 +26,7 @@ from server.core.errors import (
 )
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis, doc_sets
+from server.insights.domain import analysis as boundary
 from server.knowledge.domain.date_range import date_range
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
@@ -330,6 +331,8 @@ def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
     """The model reads the database's own refusal of a column the table lacks, runs the
     corrected statement, and a citation of that statement verifies."""
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    # Loaded before any statement runs, as `load_secrets` loads it.
+    monkeypatch.setattr(analysis, "_setting_names", boundary.SettingNames("SQL_"))
     wrong = "SELECT owner, count() FROM documents GROUP BY owner"
     right = "SELECT source, count() FROM documents GROUP BY source"
     refused = analysis._refusal(

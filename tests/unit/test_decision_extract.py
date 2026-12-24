@@ -519,7 +519,9 @@ class _World:
                 world.rows = [r for r in world.rows if r.memory_key != key]
                 world.add(key, source_resource_id=inp.source_resource_id, version=9)
 
-        async def mem_update(inp):
+        async def mem_update(inp, *, in_namespace):
+            # The write names the namespace of the row the run read.
+            assert in_namespace in {r.namespace for r in world.rows if r.memory_id == inp.memory_id}
             if world.refuse_update:
                 raise world.refuse_update
             if inp.memory_id in world.value_moved:
@@ -2327,8 +2329,9 @@ async def test_each_write_leaves_the_audit_row_the_transport_would(monkeypatch) 
     ]
     record_subject = next(s for e, _, s in world.audits if e == "decision.record")
     assert record_subject["agent"] == "loom-decisions"
-    # The decision's text is hashed, never stored: the audit log is not erased.
-    assert set(record_subject["scenario"]) == {"sha256", "chars"}
+    # The decision's text keeps its length alone, never the text or a hash of it: the audit
+    # log is not erased and a hash of a short text confirms a guess of it.
+    assert set(record_subject["scenario"]) == {"chars"}
     assert len(world.updates) == 1
 
 

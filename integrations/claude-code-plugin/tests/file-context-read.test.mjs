@@ -356,6 +356,35 @@ const addRemote = (box) =>
 // Node does not start the slow `git`, a shell script, on Windows.
 const SLOW_GIT = { skip: process.platform === "win32" };
 
+/** The environment of a hook whose clock only `costs` moves: a git call whose arguments
+ *  hold a key, or the answer of the op a key names, takes that many ms. Its real timers
+ *  wait sixty times as long, so the machine's speed decides nothing. */
+function onClock(box, costs = {}) {
+  const preload = path.join(box.tmp, "clock.cjs");
+  fs.writeFileSync(
+    preload,
+    `const cp = require("node:child_process");
+const http = require("node:http");
+const costs = Object.entries(${JSON.stringify(costs)});
+let now = Date.now();
+const spend = (on) => costs.forEach(([key, ms]) => (now += on.includes(key) ? ms : 0));
+Date.now = () => now;
+AbortSignal.timeout = () => new AbortController().signal;
+const { setTimeout: timer } = globalThis;
+globalThis.setTimeout = (fn, ms, ...args) => timer(fn, 60 * ms, ...args);
+const { execFileSync } = cp;
+cp.execFileSync = (file, args, options) => {
+  spend(args.join(" "));
+  return execFileSync(file, args, { ...options, timeout: 0 });
+};
+require("node:module").syncBuiltinESMExports();
+const { request } = http;
+http.request = (url, ...rest) => request(url, ...rest).prependListener("response", () => spend(String(url)));
+`,
+  );
+  return { NODE_OPTIONS: `--require ${preload}` };
+}
+
 test("a miss is noted in time when git is slow to name the request's branch", SLOW_GIT, async () => {
   const box = sandbox();
   const srv = await loom("hang");
@@ -418,20 +447,20 @@ test("a repository lookup that git left no time to send is not kept: the file's 
   }
 });
 
-test("a repository named too late to ask its status is kept: the next read asks its team rules", SLOW_GIT, async () => {
+test("a repository named too late to ask its status is kept: the next read asks its team rules", async () => {
   const box = sandbox();
   const row = { org: "o", namespace: "code-x-1", repo: "o/x", branch: "main", primary_namespace: "code-x" };
-  const srv = await loom("ok", { repos: { repos: [row] }, delayMs: 700 });
+  const srv = await loom("ok", { repos: { repos: [row] } });
   addRemote(box);
-  // The lookup's own call, before its first request: with the answer's delay, 1.5 s of the read's 1.75 s.
-  const env = slowGit(box, { "*refs/remotes/[*]/HEAD": 800 });
-  const org = { LOOM_ORG: "o" };
+  const readOnClock = (costs) =>
+    hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, { ...onClock(box, costs), LOOM_ORG: "o" });
   try {
-    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, { ...env, ...org });
+    // The lookup's own git call and its first answer: 1.6 s of the read's 1.75 s.
+    await readOnClock({ "refs/remotes/*/HEAD": 800, "/v1/code.repos": 800 });
     const kept = fs.readFileSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }), "utf8");
     const { indexed, status } = JSON.parse(kept);
     assert.deepEqual([srv.urls, indexed, status, counts(box).calls], [["/v1/code.repos"], true, null, 0]);
-    const next = await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, org);
+    const next = await readOnClock();
     assert.ok(next.context.includes(RENDERED));
     assert.deepEqual([srv.urls, srv.teams], [["/v1/code.repos", "/v1/memory.for_file"], [["code-x"]]]);
   } finally {

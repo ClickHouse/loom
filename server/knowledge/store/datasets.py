@@ -275,6 +275,45 @@ async def sample(
     )
 
 
+async def lookup(
+    catalog: dict[str, Any],
+    key_slot: str,
+    value_slot: str,
+    keys: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """The value in `value_slot` of the first row (by row id) of the catalog's snapshot
+    whose `key_slot` holds each of `keys` and whose `value_slot` holds a value, as text,
+    so a key two rows hold names one value at every read; a key no such row holds is
+    absent. One read of the snapshot's key range, in its sort order. Both slots are names
+    `SLOT_COLUMNS` holds, sent as identifiers: ValueError, before any statement, for one
+    it does not."""
+    if key_slot not in SLOT_COLUMNS or value_slot not in SLOT_COLUMNS:
+        raise ValueError("a dataset slot names no slot column")
+    if not keys:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT toString({key:Identifier}) AS k, toString({value:Identifier}) AS v"
+        f" FROM {ROWS} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        " AND dataset_id = {ds:String} AND snapshot_id = {snap:UInt64}"
+        " AND toString({key:Identifier}) IN {keys:Array(String)}"
+        # an empty cell is NULL: a row with no value names nothing
+        " AND {value:Identifier} IS NOT NULL"
+        " ORDER BY row_id LIMIT 1 BY k",
+        params={
+            "key": key_slot,
+            "value": value_slot,
+            "org": catalog["org"],
+            "ns": catalog["namespace"],
+            "ds": catalog["dataset_id"],
+            "snap": int(catalog["snapshot_id"]),
+            "keys": list(keys),
+        },
+    )
+    return {str(r["k"]): str(r["v"]) for r in rows}
+
+
 def _first_ids(catalog: dict[str, Any], limit: int) -> int:
     """The row ids under which the snapshot's first `limit` stored rows lie: a
     rejected row leaves a gap in them. The catalog row names the first

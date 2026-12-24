@@ -10,21 +10,16 @@ import sys
 import unicodedata
 from typing import Any
 
-
-def _served_value(text: str) -> str:
-    """The value memory.get serves, `text` naming the stored `value` column. An object is
-    the stored text parsed as the JSON column parses it, with every string kept as
-    written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row stored with date inference
-    on holds a string that reads as a date as a Date, and renders it in another spelling.
-    The column serves a row whose text is no object (an import keeps one beside a
-    string), and a text the JSON type cannot parse; any other value is the stored text."""
-    parsed = f"toString(accurateCastOrNull({text}, 'JSON'))"
-    return f"if(length(toString(value_json)) > 2, ifNull({parsed}, toString(value_json)), {text})"
-
-
-SERVED_VALUE = _served_value("value")
-# The file projection also names its display column `value`. Read the stored column here.
-_PROCEDURE_BODY = _served_value("memory.value")
+# The value memory.get serves. An object is the stored text parsed as the JSON column parses
+# it, with every string kept as written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row
+# stored with date inference on holds a string that reads as a date as a Date, and renders
+# it in another spelling. The column serves a row whose text is no object (an import keeps
+# one beside a string), and a text the JSON type cannot parse; any other value is the stored
+# text.
+SERVED_VALUE = (
+    "if(length(toString(value_json)) > 2, "
+    "ifNull(toString(accurateCastOrNull(value, 'JSON')), toString(value_json)), value)"
+)
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.
@@ -46,7 +41,7 @@ PROCEDURE_INTEGER_TARGET = "".join(
 
 
 def _procedure_field(path: str, oversized: str) -> str:
-    raw = f"JSONExtractRaw({_PROCEDURE_BODY}, {path})"
+    raw = f"JSONExtractRaw({SERVED_VALUE}, {path})"
     integer = (
         f"trimBoth(translateUTF8(JSONExtractString({raw}), "
         f"unhex('{PROCEDURE_INTEGER_SOURCE_HEX}'), '{PROCEDURE_INTEGER_TARGET}'))"
@@ -75,21 +70,21 @@ _PROCEDURE_TOTAL = _procedure_field(
 _PROCEDURE_TAGS = _procedure_field("'tags'", "'true'")
 
 PROCEDURE_GUIDANCE_FIELDS = f"""
-    if(memory_type = 'procedural' AND JSONType({_PROCEDURE_BODY}) = 'Object',
+    if(memory_type = 'procedural' AND JSONType({SERVED_VALUE}) = 'Object',
         concat(
             '{{"quarantined":',
-                if(JSONType({_PROCEDURE_BODY}, 'quarantined') = 'Object', '{{}}', 'null'),
+                if(JSONType({SERVED_VALUE}, 'quarantined') = 'Object', '{{}}', 'null'),
             ',"template":', {_PROCEDURE_TEMPLATE},
             ',"run_stats":',
-                if(JSONType({_PROCEDURE_BODY}, 'run_stats') = 'Object',
+                if(JSONType({SERVED_VALUE}, 'run_stats') = 'Object',
                    concat('{{"total":', {_PROCEDURE_TOTAL}, '}}'),
                    {_procedure_field("'run_stats'", "'true'")}),
             ',"tags":',
-                if(JSONType({_PROCEDURE_BODY}, 'tags') IN ('Array', 'Object', 'String'),
+                if(JSONType({SERVED_VALUE}, 'tags') IN ('Array', 'Object', 'String'),
                     if(arrayExists(tag -> JSONExtractString(tag) = 'mined',
-                                   JSONExtractArrayRaw({_PROCEDURE_BODY}, 'tags'))
-                       OR JSONHas({_PROCEDURE_BODY}, 'tags', 'mined')
-                       OR position(JSONExtractString({_PROCEDURE_BODY}, 'tags'), 'mined') > 0,
+                                   JSONExtractArrayRaw({SERVED_VALUE}, 'tags'))
+                       OR JSONHas({SERVED_VALUE}, 'tags', 'mined')
+                       OR position(JSONExtractString({SERVED_VALUE}, 'tags'), 'mined') > 0,
                        '["mined"]', '[]'),
                     {_PROCEDURE_TAGS}),
             '}}'

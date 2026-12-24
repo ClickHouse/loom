@@ -34,6 +34,7 @@ from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError
 from server.core.seal import SEALED
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.knowledge.domain.removals import NIL_DOC_ID
 from server.knowledge.domain.sealed_documents import (
     CONTENT_BYTES,
     CONTENT_FIELDS,
@@ -505,52 +506,6 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
         )
         for r in got
     }
-
-
-async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> None:
-    """Delete the source's head at `version` when it owes ClickHouse nothing: a head whose
-    published row ClickHouse no longer holds was erased by a build that keeps no heads, and
-    must neither serve nor hold back the source's next write. It holds the namespace's
-    document lock alone, as it may delete the source's key (`DROP_KEYS`), and waits for it
-    and for the rows its deletes take (the org's counter and retirement rows) as a commit
-    waits for a lock (`pg.bound_lock_waits`): past that, the head stays for a later read to
-    drop, and this read leaves it out all the same. While the namespace's lock waits, the
-    namespace's next commits wait behind it."""
-    import asyncpg
-
-    async with pg.transaction() as conn:
-        await pg.bound_lock_waits(conn)
-        try:
-            # A savepoint, which a wait past the bound ends alone.
-            async with conn.transaction():
-                await conn.execute(
-                    f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
-                )
-                # `settled` is read from the source's deliveries, never a condition of their
-                # scan, and the organization is bound through a scalar subquery, as in
-                # `heads`.
-                live = await conn.fetchval(
-                    "DELETE FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
-                    "AND h.namespace = $2 AND h.source_uri = $3 AND h.version = $4 "
-                    "AND NOT COALESCE((SELECT bool_or(NOT d.settled) "
-                    "FROM loom.knowledge_deliveries d WHERE (d.org, d.namespace, d.source_uri) "
-                    "= (h.org, h.namespace, h.source_uri)), false) RETURNING NOT h.deleted",
-                    org,
-                    namespace,
-                    source_uri,
-                    version,
-                )
-                dropped = False
-                if live is not None:
-                    keys = await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
-                    dropped = keys != "DELETE 0"
-                if live:
-                    await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
-                if dropped:
-                    # Last, so the org's retirement row is held only to the commit.
-                    await content_keys.mark_deleted(conn, org)
-        except asyncpg.exceptions.LockNotAvailableError:
-            return
 
 
 async def committed_revision(
@@ -1047,33 +1002,49 @@ async def publication_may_land(org: str, namespace: str, source_uri: str) -> boo
     )
 
 
-async def hold_for_republish(after: datetime) -> int:
+async def hold_for_republish(
+    after: datetime, leave_out: Sequence[tuple[str, str, str]] = ()
+) -> int:
     """Owe again every head committed after `after` (its row, and the retirement of the
     older versions a restored ClickHouse may serve), as deliveries held parked and marked
-    `pg_lease.HELD_BY_RECONCILE`, merged into one the head still owes. Returns how many."""
+    `pg_lease.HELD_BY_RECONCILE`, merged into one the head still owes. A head of
+    `leave_out` (org, namespace, source_uri) is not owed. Returns how many."""
     done = await pg.execute(
         "INSERT INTO loom.knowledge_deliveries AS d (org, namespace, source_uri, version, "
         "user_id, row, targets, lease_until, fenced_until, last_error) "
         f"SELECT org, namespace, source_uri, version, user_id, row, {DOCUMENT_ROW | RETIRE_OLDER}, "
-        "'infinity', now(), $2 FROM loom.knowledge_heads WHERE committed_at > $1 "
+        "'infinity', now(), $2 FROM loom.knowledge_heads h WHERE committed_at > $1 "
+        "AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::text[], $5::text[]) "
+        "AS k(org, namespace, source_uri) WHERE k.org = h.org AND k.namespace = h.namespace "
+        "AND k.source_uri = h.source_uri) "
         "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET "
         "targets = d.targets | EXCLUDED.targets, lease_until = 'infinity', "
         "fenced_until = GREATEST(d.fenced_until, now()), last_error = EXCLUDED.last_error, "
         "settled = false, attempts = 0",
         after,
         pg_lease.HELD_BY_RECONCILE,
+        [k[0] for k in leave_out],
+        [k[1] for k in leave_out],
+        [k[2] for k in leave_out],
     )
     return int(done.split()[-1])
 
 
-async def head_page(after: tuple[str, str, str] | None, limit: int) -> list[dict[str, Any]]:
+async def head_page(
+    after: tuple[str, str, str] | None, limit: int, *, committed_after: datetime | None = None
+) -> list[dict[str, Any]]:
     """Up to `limit` heads, deleted ones included, in key order after `after` (org,
-    namespace, source_uri): each one's key and version."""
+    namespace, source_uri): each one's key and version. With `committed_after`, only the
+    heads committed after it, as `hold_for_republish` selects them."""
     args: list[Any] = [limit]
-    where = ""
+    terms: list[str] = []
     if after is not None:
         args += list(after)
-        where = "WHERE (org, namespace, source_uri) > ($2, $3, $4)"
+        terms.append("(org, namespace, source_uri) > ($2, $3, $4)")
+    if committed_after is not None:
+        args.append(committed_after)
+        terms.append(f"committed_at > ${len(args)}")
+    where = f"WHERE {' AND '.join(terms)}" if terms else ""
     rows = await pg.fetch(
         f"SELECT org, namespace, source_uri, version FROM loom.knowledge_heads {where} "
         "ORDER BY org, namespace, source_uri LIMIT $1",
@@ -1131,6 +1102,109 @@ async def release_held() -> int:
         pg_lease.HELD_BY_RECONCILE,
     )
     return int(done.split()[-1])
+
+
+# The document id a head carries, as a removal record names it: the zero UUID for a
+# document stored without one.
+_HEAD_DOC = f"COALESCE(NULLIF(h.row->>'doc_id', ''), '{NIL_DOC_ID}')"
+
+
+async def purged_heads(
+    org: str, namespace: str, purged: Sequence[tuple[str, str, datetime]]
+) -> dict[str, tuple[int, bool]]:
+    """The heads, live or deleted, each one a purged record matches, for the records
+    `purged` (address, document id, when the privacy removal record entered state `purged`),
+    as source to (version, named): `named` for a head that carries the document id a
+    record names at its address, which is the purged document's. A head committed before
+    the record entered the state is answered too, since each text write of the removed
+    document stored another id: it is the purged document's unless ClickHouse holds a row
+    of the address at or above its version, one the purge kept or a later write. A head
+    written since the purge carries another id and was committed later, and is not
+    answered. Postgres reads a head only at an address `purged` names."""
+    if not purged:
+        return {}
+    rows = await pg.fetch(
+        f"SELECT h.source_uri, h.version, bool_or({_HEAD_DOC} = p.doc_id) AS named "
+        "FROM loom.knowledge_heads h "
+        "JOIN unnest($3::text[], $4::text[], $5::timestamptz[]) "
+        "AS p(source_uri, doc_id, purged_at) ON h.source_uri = p.source_uri "
+        f"AND ({_HEAD_DOC} = p.doc_id OR h.committed_at < p.purged_at) "
+        "WHERE h.org = $1 AND h.namespace = $2 GROUP BY h.source_uri, h.version",
+        org,
+        namespace,
+        [uri for uri, _, _ in purged],
+        [doc_id for _, doc_id, _ in purged],
+        [at for _, _, at in purged],
+    )
+    return {str(r["source_uri"]): (int(r["version"]), bool(r["named"])) for r in rows}
+
+
+# The sources of namespace $2 a purge emptied below a version ($3 addresses, $4 versions).
+_BELOW = "unnest($3::text[], $4::bigint[]) AS p(source_uri, floor)"
+
+
+async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]]) -> int:
+    """Delete, for each (address, version floor) of `floors`, the head below the floor,
+    live or deleted, and every delivery below it, in one transaction under the namespace's
+    document lock held alone, waited for as a commit waits for a lock. The floor of a
+    purged document's head is one past its version, so the head goes with every delivery
+    of the address, whichever write each is of. The floor of a head that stays is its
+    version, so only the deliveries of older versions go, which the purge deleted. A head
+    committed since is at or above its floor and stays. The key of a source left with no
+    head or owed delivery goes with them (`DROP_KEYS`), and the org is then marked owed a
+    retirement of its wrap (`content_keys.mark_deleted`).
+    Each document id is kept as deletion evidence, so no write built from the document
+    commits, but the id of a head that stays, and a live head goes from the org's
+    document count. Returns how many heads went."""
+    if not floors:
+        return 0
+    uris = [uri for uri, _ in floors]
+    args = (org, namespace, uris, [int(floor) for _, floor in floors])
+    async with pg.transaction() as conn:
+        await pg.bound_lock_waits(conn)
+        await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace)
+        heads = await conn.fetch(
+            f"DELETE FROM loom.knowledge_heads h USING {_BELOW} WHERE h.org = $1 "
+            "AND h.namespace = $2 AND h.source_uri = p.source_uri AND h.version < p.floor "
+            "RETURNING h.source_uri, h.row->>'doc_id' AS doc_id, NOT h.deleted AS live",
+            *args,
+        )
+        sent = await conn.fetch(
+            f"DELETE FROM loom.knowledge_deliveries d USING {_BELOW} WHERE d.org = $1 "
+            "AND d.namespace = $2 AND d.source_uri = p.source_uri AND d.version < p.floor "
+            f"RETURNING d.source_uri, d.row->>'doc_id' AS doc_id, {pg.LEASE_LEFT_S} AS left_s",
+            *args,
+        )
+        gone = sorted({str(r["source_uri"]) for r in [*heads, *sent]})
+        dropped = await conn.execute(DROP_KEYS, org, [namespace] * len(gone), gone)
+        left = [float(r["left_s"]) for r in sent]
+        # A head that stays may carry the id of an older delivery of its document.
+        kept = await conn.fetch(
+            "SELECT row->>'doc_id' AS doc_id FROM loom.knowledge_heads "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])",
+            org,
+            namespace,
+            uris,
+        )
+        fenced = {str(r["doc_id"]) for r in [*heads, *sent] if r["doc_id"]}
+        await conn.execute(
+            "INSERT INTO loom.erased_documents AS e (org, namespace, doc_id, quiet_at) "
+            "SELECT $1, $2, id, now() + make_interval(secs => $3) "
+            "FROM unnest($4::text[]) AS g(id) "
+            "ON CONFLICT (org, namespace, doc_id) DO UPDATE SET erased_at = now(), "
+            "quiet_at = GREATEST(e.quiet_at, EXCLUDED.quiet_at)",
+            org,
+            namespace,
+            max(left) + pg.insert_bound_s() if left else 0.0,
+            sorted(fenced - {str(r["doc_id"]) for r in kept}),
+        )
+        # Last: the counter row and then the org's retirement row are held only to the commit.
+        live = sum(1 for r in heads if r["live"])
+        if live:
+            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=gone[0])
+        if dropped != "DELETE 0":
+            await content_keys.mark_deleted(conn, org)
+    return len(heads)
 
 
 # A purge's addresses with their floors: every revision below `floor` goes, every

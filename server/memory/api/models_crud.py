@@ -22,7 +22,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.ifc import EvidenceClass
+from server.core.ifc import EvidenceClass, copied_class
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import NoteKind, NoteReason
@@ -44,6 +44,12 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_labels import (
+    DERIVED_FROM_REFS_MAX,
+    DerivedRef,
+    LabelFields,
+    LabelReply,
+)
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
@@ -65,6 +71,7 @@ from server.memory.domain.graph_quality import (
     canonical_relation,
     fits_entity,
 )
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
@@ -114,9 +121,9 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` (and `resolved_from`, `next`,
-    # `searched` and what marks a private note when set); an unknown name is a 422.
-    # Empty (the default) = every field.
+    # carries only those plus `found` / `unchanged` and `source_class` (and
+    # `resolved_from`, `next`, `searched` and what marks a private note when set); an
+    # unknown name is a 422. Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
     # points to (its `duplicate_of`, same org and namespace, up to three
@@ -231,8 +238,8 @@ class MemoryGetOutput(
     PrivateNoteOptional,
     AudienceEcho,
 ):
-    # `_projection` (a ProjectedRow) is the requested field
-    # whitelist (plus `found` / `unchanged`, and `resolved_from` and `next` when set), or None =
+    # `_projection` (a ProjectedRow) is the requested field whitelist (plus `found` /
+    # `unchanged` and `source_class`, and `resolved_from` and `next` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(
@@ -363,8 +370,8 @@ class MemoryGetOutput(
     evidence_class: str = ""
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
     # A read-then-write sends it back to keep it on the new version, unless it starts
-    # with a prefix `source_trace` refuses.
-    source_trace: str = ""
+    # with a prefix `source_trace` refuses. Free text its writer sent.
+    source_trace: Annotated[str, CONTENT] = ""
     # The resource the fact was lifted from (memory.provenance cites it); '' when none.
     source_resource_id: str = ""
     # Writer agent of the resolved row. Surfaced so a cross-agent read
@@ -599,7 +606,7 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
 
-class MemorySetInput(_Identity, PerItemInput, AudienceInput):
+class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
@@ -622,19 +629,27 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
         "default decided.",
     )
     # Where it applies: the session the call names (the `X-Loom-Lineage` header, else
-    # `session_id`) or its branch (`X-Loom-Branch` with `X-Loom-Repo`); a call that names
-    # none is refused (422 SCOPE_UNKNOWN). Never who can read it.
+    # `session_id`, else `X-Loom-Conversation-Id`) or its branch (`X-Loom-Branch`, else a
+    # `branch:` tag other than main and master) of its repository (`X-Loom-Repo`, else a
+    # `repo:<id>` tag). A call that names no branch or no repository keeps it for the session
+    # and says so in `advisories` (`branch_unknown`); one that names no session either is
+    # refused (422 SCOPE_UNKNOWN). Never who can read it.
     only_for: OnlyFor = Field(
         default="",
-        description="Keep a one-off ('for now', 'on this branch') to this `session` or "
-        "`branch`; if refused, do not save it without. Default everywhere.",
+        description="Keep a one-off ('for now') to this `session` or `branch` (tag "
+        "`branch:<name>`), under a key no rule has. Default everywhere.",
     )
-    # Save it as the person's private note about `namespace`, the team's: the memory is
-    # stored in the person's own namespace, which the answer names, and never in the team's.
-    # A token that is not the person's is refused (403 PRIVATE_UNAVAILABLE), and so is every
-    # call while a server that would save it in the team's namespace may still answer
-    # (503 OVERLOADED). Not in the MCP listing.
-    private: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # The memory is stored in the person's own namespace, which the answer names, and never
+    # in the team's. A token that is not the person's is refused (403 PRIVATE_UNAVAILABLE),
+    # and so is every call while a server that would save it in the team's namespace may
+    # still answer (503 OVERLOADED), when the MCP listing leaves the field out.
+    private: bool = Field(
+        default=False,
+        description="Save this for the person only: their own namespace, shown beside this "
+        "one. For working guesses, local quirks and scratch notes, not for what the team "
+        "should follow. The answer must say `private: true`; if it does not, tell the user "
+        "the note was not kept private.",
+    )
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.
@@ -712,11 +727,14 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # read by key only, audited. '' = detect from the value: credentials, card
     # numbers, SSNs, PINs high; email, phone, IBAN medium.
     sensitivity: Sensitivity = ""
-    # Run the conflict check and return its verdict, peers and
-    # `next` WITHOUT writing — no loom.memory row, no embedding row, no audit
-    # hash, no usage event, no supersession. `version` is 0, `noop` is true.
-    # For "would this be a new fact, a restatement or a contradiction?" before
-    # committing to a key.
+    # True runs the write's checks and stores nothing: it answers the conflict verdict,
+    # peers and `next`, or the refusal the write gives the value (422 for a blacklist
+    # pattern or an earlier deletion). No loom.memory row, no embedding row, no audit
+    # hash, no usage event, no supersession; `version` is 0, `noop` is true. A close
+    # pinned row answers the verdict `rejected`, not 409. The organization's memory
+    # limit and the commit's own admission (a required regression suite, memory
+    # protection, a head another write changed) are not answered. For "would this be a
+    # new fact, a restatement or a contradiction?" before committing to a key.
     dry_run: bool = False
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
     # and live only once a human administrator accepts it (`memory.proposal_decide`):
@@ -750,6 +768,16 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
+    derived_from: list[DerivedRef] | None = Field(
+        default=None,
+        max_length=DERIVED_FROM_REFS_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Items this write was derived from, as memory:<namespace>/<key> or "
+            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. "
+            "Default none."
+        ),
+    )
     # Not on the wire: the row's `source_trace` when the server writes one of the
     # prefixes `source_trace` refuses, as the accept of a correction plan does, or the
     # move marker, as memory.move does. The field's validator runs for a model the server
@@ -762,6 +790,13 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
+    # Not on the wire: `only_for` said `branch` and the call names none, so the tags keep the
+    # memory for its session (`set_commit.as_said`); this is what the answer advises then
+    # (`fact_scope.branch_advisory`), "" otherwise.
+    _branch_unknown: str = PrivateAttr(default="")
+    # Not on the wire: the label `memory.set` computed for the write before it ran, which
+    # its audit row records; None for an in-process caller that computes none.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -804,7 +839,7 @@ def ontology_notes_field() -> Any:
     return Field(default_factory=list, exclude_if=lambda notes: not notes)
 
 
-class MemorySetOutput(AudienceEcho):
+class MemorySetOutput(LabelReply, AudienceEcho):
     version: int  # nanosecond version assigned by the server
     # True when the stored row is pinned: a write with `pinned=true`, or a restatement
     # of a pinned row.
@@ -863,10 +898,11 @@ class MemorySetOutput(AudienceEcho):
     # proposal, `scope_kept: ...` when a restatement that names no scope kept the row's
     # session, branch or person, `everywhere_kept: ...` when a restatement's `repo:` tag was
     # not stored as the row applies in every repository, `repository_kept: ...` when it was not
-    # as a person stands behind the row, `still_undecided: ...` when a decided write merged
-    # into a memory nobody decided, and `ownerless_namespace: ...` when this first write
-    # registered the namespace with no owner. A line may begin with its code and a colon. The
-    # write succeeded regardless; this is advice, not a verdict.
+    # as a person stands behind the row, `branch_unknown: ...` when a write with
+    # `only_for: "branch"` was kept for its session, `still_undecided: ...` when a decided
+    # write merged into a memory nobody decided, and `ownerless_namespace: ...` when this
+    # first write registered the namespace with no owner. A line may begin with its code and a
+    # colon. The write succeeded regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
@@ -1045,6 +1081,9 @@ class MemoryStatus(BaseModel):
     status: str
     # The memory a `superseded` row is retired behind; empty otherwise.
     superseded_by: str = ""
+    # Past its `expires_at` and not swept yet: recall no longer serves it, and
+    # `memory.touch` with `clear_expiry` brings it back.
+    expired: bool = False
 
 
 class MemoryStatusesOutput(BaseModel):
@@ -1073,8 +1112,9 @@ class MemoryAutoRetirement(BaseModel):
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
     # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
-    # session memory that replaces it) or `decision_supersedes` (a decision.record named it
-    # in `supersedes`).
+    # session memory that replaces it), `decision_supersedes` (a decision.record named it
+    # in `supersedes`), or `clean_up_misleading` or `clean_up_unused` (the automatic clean-up
+    # expired it: nothing replaced it).
     reason: str
     memory_id: str
     memory_key: str
@@ -1097,11 +1137,15 @@ class MemoryAutoRetirement(BaseModel):
     applied_policy: str = ""
     winner_capture_origin: str = ""
     retired_capture_origin: str = ""
+    # Why the clean-up expired it ("Misled 3 times, used once"); empty on other paths.
+    detail: Annotated[str, CONTENT] = ""
 
 
 class MemoryAutoRetirementsOutput(AudienceEcho):
     # One row per retired memory, newest record first. `memory.statuses` tells which
-    # still stand; `memory.restore` undoes one.
+    # still stand; `memory.restore` undoes one. A memory the clean-up expired takes
+    # `memory.touch` with `clear_expiry` until the expiry sweep deletes it, and
+    # `memory.restore` after.
     rows: list[MemoryAutoRetirement] = Field(default_factory=list)
     # Pass back as `cursor` for the next, older page; None when this page is the last.
     next_cursor: str | None = None
@@ -1160,12 +1204,13 @@ class MemoryTouchInput(_Identity):
     memory_keys: list[str] = Field(default_factory=list, max_length=1000)
     # New expiry this many seconds from now; send it or `clear_expiry: true`, not both.
     ttl_seconds: int | None = Field(default=None, ge=1)
-    # "never expire" — expires_at becomes NULL.
+    # "never expire" — expires_at becomes NULL, and the row's `on_expire` and
+    # `expire_reason` go with it.
     clear_expiry: bool = False
     # Optionally re-declare the post-action alongside the new expiry.
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
     # Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`);
-    # '' keeps the row's reason.
+    # '' keeps the row's reason, unless `clear_expiry` drops it.
     expire_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
     @field_validator("expire_reason")
@@ -1319,9 +1364,14 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # assistant alone. Hidden from the MCP listing: agents meet undecided rows labelled in
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Only deleted rows within the 14-day grace window, and rows past an expiry that deletes
+    # them (`expired`), newest first whatever `sort_by` says. Hidden from the MCP listing:
+    # it is a recovery view.
+    deleted_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage`, `protected`, `instruction_refs`, the scope fields
-    # and the code state. Empty = every field. See MemoryGetInput.fields.
+    # `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope
+    # fields, the code state and a copied row's `source_class`. Empty = every field. See
+    # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1351,16 +1401,22 @@ class _MemoryListEntry(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, Any]:
         # The verdict, its item fields and the version's provenance only on an entry of
-        # a list at another time: an entry of today's list keeps its shape.
+        # a list at another time: an entry of today's list keeps its shape, but for the
+        # class of a row copied from outside Loom, by which the prompt fence tells its
+        # text (`prompt_fence.fence_untrusted`).
         data: dict[str, Any] = handler(self)
         if self.verdict is None:
-            without_past_time_fields(data, "actor", "source_class", "valid_to")
+            without_past_time_fields(data, "actor", "valid_to")
+            if not copied_class(self.source_class):
+                data.pop("source_class", None)
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         # Only a row the namespace's protection covers says so.
         if not self.protected:
             data.pop("protected", None)
+        if not self.expired:
+            data.pop("expired", None)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         without_unset_trust(data, self)
@@ -1377,12 +1433,16 @@ class _MemoryListEntry(
     # The same version as a decimal string, exact for a JavaScript caller; set from
     # `version`.
     version_text: str = ""
-    # Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts.
-    source_trace: str = ""
+    # Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts; free text
+    # its writer sent.
+    source_trace: Annotated[str, CONTENT] = ""
     created_at: datetime
     # Last write to this key; distinct from created_at. NULL = never updated.
     updated_at: datetime | None = None
     expires_at: datetime | None = None
+    # Past its `expires_at` and waiting for the sweep to delete it: recall no longer serves
+    # it. Left out unless true.
+    expired: bool = False
     valid_at: datetime | None = None  # real-world time the fact became true; NULL = unsupplied
     tombstoned_at: datetime | None = None  # None for live rows
     # Lifecycle state from loom.memory.status, so a superseded row served on
@@ -1430,8 +1490,11 @@ class _MemoryListEntry(
     char_limit: int | None = None
     # Sensitivity tier ('' | low | medium | high); the server withholds a high row's value.
     sensitivity: str = ""
-    # Who wrote the version served and how its content came to be held, and when its
-    # content stops holding; only on an entry of a list at another time.
+    # Who wrote the version served (`actor`) and when its content stops holding
+    # (`valid_to`), only on an entry of a list at another time; how its content came to
+    # be held (`source_class`, `ifc`) there, and on an entry of today's list when the row
+    # was copied from outside Loom (`imported`, `external`), by which the prompt fence
+    # tells its text.
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
@@ -1593,10 +1656,10 @@ class MemoryGetByIdOutput(
         without_unset_code_state(data)
         return without_unset_trust(data, self)
 
-    # False when no live row carries this id in the org, the caller cannot read its
-    # namespace, or it can read more than one holding it (a restored namespace keeps the
-    # ids; use memory.get by key). With a time field: true when a version of the id's
-    # key answers (`verdict` is `value` or `redacted`).
+    # False when no live row carries this id in the org, its namespace is soft-deleted or
+    # the caller cannot read it, or the caller can read more than one holding it (a
+    # restored namespace keeps the ids; use memory.get by key). With a time field: true
+    # when a version of the id's key answers (`verdict` is `value` or `redacted`).
     found: bool
     # What an answer for another time covers; only with a time field.
     coverage: Coverage | None = None
@@ -1742,9 +1805,9 @@ class MemoryUpdateByIdInput(BaseModel):
 
 
 class MemoryUpdateByIdOutput(BaseModel):
-    # False when memory_id has no live row in a namespace the caller can write, or when
-    # the caller can write more than one namespace holding a live row of it (a restored
-    # namespace keeps the ids; use memory.update by key there).
+    # False when memory_id has no live row in a namespace the caller can write that is
+    # not soft-deleted, or the caller can write more than one holding a live row of it
+    # (a restored namespace keeps the ids; use memory.update by key there).
     updated: bool
     # Nanosecond version of the written row; 0 when nothing was written.
     new_version: int = 0
@@ -2030,7 +2093,7 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    reason: str = ""  # short justification; the audit row keeps its SHA-256 and length
+    reason: str = ""  # short justification; the audit row keeps its length alone
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 
     @field_validator("version")
@@ -2161,9 +2224,8 @@ class MemoryVerifyInput(BaseModel):
 
 class MemoryVerifyOutput(BaseModel):
     # False when the row does not exist, has expired or the caller cannot write its
-    # namespace; by memory_id, also when the caller can write more than one live
-    # namespace holding it (a restored namespace keeps the ids; pass namespace +
-    # memory_key).
+    # namespace; by memory_id, also when that namespace is soft-deleted or the caller
+    # can write several holding it (a restore keeps ids; pass namespace + memory_key).
     found: bool
     # False only when revoking a row with no attestation: every attestation writes a
     # version, a repeat by the same actor too.

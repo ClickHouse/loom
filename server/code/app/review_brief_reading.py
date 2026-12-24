@@ -16,7 +16,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth.context import org_quota_key
-from server.code.api.models_common import CodeDecisionRef
+from server.code.api.models_common import DECISION_LINE_CHARS, CodeDecisionRef
 from server.code.api.models_conventions import CONVENTIONS_FILES_MAX
 from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
@@ -414,7 +414,7 @@ def _decisions_by_path(read: RationaleRead, paths: set[str]) -> dict[str, list[d
             memory_key=str(d["memory_key"]),
             namespace=read.trunk,
             kind=rb.row_kind(d),
-            line=str(d.get("line") or "")[:300],
+            line=str(d.get("line") or "")[:DECISION_LINE_CHARS],
         ).model_dump()
         for path in on:
             out.setdefault(path, []).append(ref)

@@ -25,7 +25,7 @@ from server.code.api.models_agent_use import (
 )
 from server.code.app import groups
 from server.code.app.agent_use import names_digest
-from server.code.app.call_identity import own_actor_spellings
+from server.code.app.call_identity import own_principals
 from server.code.app.common import require_code_intel
 from server.code.app.reach import CodeReach, code_reach
 from server.code.app.spans import set_code_span_attributes
@@ -78,7 +78,7 @@ async def handle_code_session_timeline(
     with degradations.unit():
         reach = await code_reach(org)
         # Not caught: a failed alias read already narrows to the subject, so a raise is a fault.
-        own = await own_actor_spellings(org)
+        own = (await own_principals(org)).actors
         sid = input.session_id
         if input.run_id:
             sid, window = await _run_session(org, input.run_id, window, now)

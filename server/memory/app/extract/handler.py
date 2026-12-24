@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from typing import Any
 
 from fastapi import HTTPException
@@ -36,7 +37,7 @@ from server.memory.api.models_bulk import (
     _RefusedFact,
     refused_facts,
 )
-from server.memory.app import user_corrections, write_notes
+from server.memory.app import private_echo, private_notes, user_corrections, write_notes
 from server.memory.app.agent_rules import request_rule_agent
 from server.memory.app.bulk_set import (
     detect_updates_override,
@@ -55,6 +56,8 @@ from server.observability import degradations as _degradations
 from server.observability.otel import traced
 
 log = logging.getLogger(__name__)
+
+_OP = "memory.set_from_messages"
 
 
 def _message_dict(m: Any) -> dict[str, Any]:
@@ -330,7 +333,10 @@ async def _set_record_from_messages(
 
     identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
     kept, forgotten = await drop_deleted_values(get_client(), identity, bulk_input.entries)
-    bulk_out = await handle_memory_bulk_set(bulk_input) if kept else None
+    # The fields together: a field alone is a name the record and the note may share.
+    text = " ".join(f"{name} {value}" for name, value in record.record.items())
+    [private] = await private_echo.repeated(input.org, input.namespace, [text])
+    bulk_out = await handle_memory_bulk_set(bulk_input) if kept and not private else None
     results = bulk_out.written if bulk_out is not None else []
     # A refused record (a value its writer deleted, a blacklisted value, a pinned or
     # locked key) gets no evidence, typed record or count: the message did not produce
@@ -393,6 +399,7 @@ async def _set_record_from_messages(
         evidence_ids=evidence_ids,
         belief_source_links=belief_source_links,
         stubbed_fields=stubbed_fields,
+        dropped_private=int(private),
         value_updates_linked=last_value_updates_linked.get(),
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
@@ -632,10 +639,16 @@ async def handle_memory_set_from_messages(
     if rule_agent is None:
         rule_agent = request_rule_agent(input.agent)
     kept = await _without_removed_turns(input) if input.source_class is not None else input
+    kept = kept and await _without_private_echoes(kept)
     if kept is None:
         return MemorySetFromMessagesOutput(ignored_args=ignored)
-    out = await _set_from_messages(kept, rule_agent, learnings_on)
+    out = await _set_from_messages(kept, rule_agent, learnings_on, replayed)
     out.ignored_args = [*out.ignored_args, *ignored]
+    if out.dropped_private:
+        # Told to a caller who reads the notes, as every count of them is.
+        reach = partial(private_notes.reach, input.org, input.namespace)
+        if await private_notes.beside(_OP, reach, None) is None:
+            out.dropped_private = 0
     return out
 
 
@@ -668,6 +681,34 @@ async def _without_removed_turns(
     return input.model_copy(update={"messages": kept, "last_messages": context})
 
 
+async def _without_private_echoes(
+    input: MemorySetFromMessagesInput,
+) -> MemorySetFromMessagesInput | None:
+    """`input` without what its turns, and the texts of the session's Loom calls, repeat of
+    the private notes of the session's person, and without the keys the team does not
+    hold; None when no message is left. Before anything is stored or queued, and again on a
+    replay, for a note saved in between."""
+    org, team = input.org, input.namespace
+    # The keys too: the notes of a caller they are not shown to are not split from the team's.
+    texts = (input.messages, input.last_messages, input.session_values, input.served_keys)
+    cut = await private_echo.unechoed(org, team, texts)
+    if cut is texts:
+        return input
+    messages, context, values, served = cut
+    messages = [m for m in messages if m.content]
+    if not messages:
+        return None
+    keys = await private_notes.split_keys(_OP, org, team, served)
+    return input.model_copy(
+        update={
+            "messages": messages,
+            "last_messages": [m for m in context if m.content],
+            "session_values": values,
+            "served_keys": keys.team,
+        }
+    )
+
+
 async def _without_capture_review(
     input: MemorySetFromMessagesInput,
 ) -> tuple[MemorySetFromMessagesInput, list[str]]:
@@ -692,6 +733,7 @@ async def _set_from_messages(
     input: MemorySetFromMessagesInput,
     rule_agent: str,
     learnings_on: bool,
+    replayed: bool,
 ) -> MemorySetFromMessagesOutput:
     """Extract memorable facts from raw messages and bulk-write them (or queue them).
 
@@ -700,7 +742,8 @@ async def _set_from_messages(
     there is no extractor: the pipeline runs with an extract step that asks no model
     (`pipeline._step_llm_extract`), a record request keeps its turns and writes nothing
     else (`_record_unextracted`), and a deferred request is queued and replayed the same
-    way.
+    way. `replayed` marks the queue's replay of a window for the pipeline
+    (`WorkflowState.queued`).
     """
     detect_updates_override.set(input.detect_updates)
     last_value_updates_linked.set(0)
@@ -791,6 +834,7 @@ async def _set_from_messages(
         max_tokens=input.max_tokens,
         extra_tags=list(input.extra_tags or []),
         source_class=input.source_class,
+        queued=replayed,
         valid_at=input.valid_at,
         rule_agent=rule_agent,
         agent_learnings=learnings_on,
@@ -842,6 +886,7 @@ async def _set_from_messages(
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),
         learning_candidates=state.learning_candidates,
         adopted=state.adopted,
+        dropped_private=state.dropped_private,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
         ontology_notes=write_notes.wire(state.ontology_notes),

@@ -9,12 +9,12 @@ import jakarta.ws.rs.PathParam;
 public class OrderResource {
     @GET
     @Path("{ id : \\d+ }")
-    public String orderById(@PathParam("id") long id) { return ""; }
+    public String orderById(@PathParam("id") long id) { return "order " + id; }
 
     @POST
-    public void createOrder(String body) {}
+    public void createOrder(String body) { if (body == null) throw new IllegalArgumentException(); }
 
     // a sub-resource locator: its routes depend on the resource it returns
     @Path("{id}/items")
-    public OrderLines orderLines(@PathParam("id") long id) { return null; }
+    public OrderLines orderLines(@PathParam("id") long id) { return new OrderLines(id); }
 }

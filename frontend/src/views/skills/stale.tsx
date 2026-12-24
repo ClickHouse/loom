@@ -5,7 +5,7 @@ import { sentenceCase } from "../../lib/format";
 
 /** The label of each stale code and what it means, in the server's own sentence for it. */
 const STALE: Record<string, { label: string; means: string }> = {
-  draft_waiting: { label: "Long wait for review", means: "A draft has waited for review for more than 14 days." },
+  draft_waiting: { label: "Draft over 14 days old", means: "The latest draft was saved more than 14 days ago." },
   draft_evidence_gone: {
     label: "Draft evidence gone",
     means:
@@ -18,11 +18,11 @@ const STALE: Record<string, { label: string; means: string }> = {
   fork_original_changed: {
     label: "Original changed",
     means:
-      "The skill this one was forked from now serves another revision. Fork it again to take the new text, or keep this skill as the namespace's own.",
+      "The original skill now serves another revision. Copy it again to take the new text, or keep this skill as the namespace's own.",
   },
   fork_original_gone: {
     label: "Original gone",
-    means: "The skill this one was forked from is no longer published. This skill stays as the namespace's own.",
+    means: "The original skill is no longer published. This skill stays as the namespace's own.",
   },
 };
 

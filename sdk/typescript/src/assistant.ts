@@ -70,9 +70,9 @@ export interface AssistantCitation {
   tags: string[];
   /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */
   snippet: string;
-  /** For sql: the digest of the statement the read ran. */
+  /** For sql: the digest of the statement an insights.query read ran; '' for a knowledge.query read. */
   sqlDigest: string;
-  /** For sql: the document sets the statement read, in name order. */
+  /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   docSets: AssistantCitationDocSet[];
 }
 
@@ -127,8 +127,9 @@ export interface AssistantStep {
   phase: string;
   /** One line of at most 80 characters, such as "Searching Issues, Wiki" or "A read failed". */
   label: string;
-  /** A SQL query's statement, one comment line per document set leading it; '' on any other
-   *  step and from an older server. */
+  /** The statement an `insights.query` or `knowledge.query` step ran: for `insights.query`
+   *  the SQL with one comment line per document set leading it, for `knowledge.query` the
+   *  statement its plan compiled to; '' on any other step and from an older server. */
   statement: string;
 }
 

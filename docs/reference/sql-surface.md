@@ -203,7 +203,8 @@ the user's `user_id` to `<erased>`, as it does in `loom.agent_events`.
 An `insights.query` statement can read named document sets. `doc_sets` names each set
 with the filters of a `knowledge.search` ordered by date (`query`, `match`, `contains`,
 `contains_whole`, `tags`, `tags_every`, `uri_prefix`, `sources`, `kinds`, `since`,
-`until` and `date`), and the statement reads the set as the table `docs_<name>`:
+`until`, `date` and [`facets`](../features/knowledge.md#facets)), and the statement reads
+the set as the table `docs_<name>`:
 
 ```json
 {
@@ -232,6 +233,14 @@ A set has six columns, so `source_uri IN docs_oom` fails: join on
 the namespace's own documents, so count a set's mirrored members from the set's own
 columns.
 
+A set's titles and tags, and those of `loom.documents`, are served as stored. So where
+the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
+that the caller's grant does not list, and the caller is no admin of the namespace, a call
+with `doc_sets`, or whose statement holds `documents` anywhere in its text (literals and
+comments included, in any case) or a backslash, answers `AUTH_INSUFFICIENT` with `reason`
+`field_class_not_granted` before anything is read. A statement over the other tables that
+spells neither runs.
+
 A name is a lower-case letter followed by up to 30 lower-case letters, digits or
 underscores. The statement must read every set it names after `FROM` or `JOIN`, and name
 every `docs_<name>` it reads that way; otherwise the call answers `VALIDATION_FAILED` with
@@ -242,7 +251,10 @@ them, with the set's `name`, and a `query` with no letter or digit answers `reas
 `doc_set_no_word`: a search ordered by date reads it as no query and would list every
 document. A [key kind](../features/knowledge.md#searching-by-key-kind) in a set's
 `kinds` keeps the documents with a chunk that holds a term of its `query` as that kind's
-key, so a set that sends one needs a `query` (`key_kind_needs_query`). A set matches a query's words as that search does, so `query: "UI"` matches
+key, so a set that sends one needs a `query` (`key_kind_needs_query`). A set's `facets`
+are checked against the fields the namespace's sources declare, those its `sources` and
+`kinds` select when it sends them, and refused as the search refuses them
+(`unknown_facet` and the other facet reasons), before any document is read. A set matches a query's words as that search does, so `query: "UI"` matches
 the word `ui`.
 
 The answer's `doc_sets` reports each set: `documents`, its rows; `from_mirrors`, the
@@ -420,13 +432,14 @@ loom sql-access revoke --user acme_bi
 - A statement ClickHouse or Postgres fails, or a store that cannot answer, ends `grant`,
   `revoke` or `list` with one line on stderr and exit status 1: ClickHouse's error code and
   the first line of its message, Postgres's message, or Loom's words naming the store. A
-  data or constraint error Postgres refuses is in Loom's words too, which start
-  `Postgres refused the statement:` and name its SQLSTATE and the constraint, table or
-  column, never the row. A refusal whose cause is such an error prints it the same way on the line after the reason,
-  and exits 2. A syntax error quotes the statement as sent, so the line goes through
-  `cut_passwords` (`server/core/ch_errors.py`): a `CREATE USER` or `ALTER USER` that fails
-  never prints the password it carried. A shutdown that fails after the command's work
-  returned is `loom`'s own line, which names the retirement to run.
+  refusal whose cause is such an error prints it the same way on the line after the
+  reason, and exits 2. A data error (SQLSTATE class 22) or a constraint error (class 23)
+  Postgres refuses is in Loom's words too: `Postgres refused the statement:`, the error
+  and its SQLSTATE, and for a constraint error the constraint, table or column Postgres
+  reports, never the row. If a syntax error quotes a `CREATE USER` or `ALTER USER`
+  statement, Loom replaces the password with `'…'`, including any doubled or
+  backslash-escaped quotes. If shutdown fails after the command returns, Loom names
+  the retirement to run.
 - Drop a user with `revoke`, not with `DROP USER`: its scope rows stay granted until
   `revoke` writes them again, and a later user of the same name with `SELECT` on the views
   would read them.
@@ -629,8 +642,9 @@ The cause of a failed setup is Loom's reason (the link and its CA, the compute
 `LOOM_CH_ANALYST_HOST` names, the replicas' collection storage, the split of the connection
 limit, the role or the probe) or the error line of the store that failed, ClickHouse's or
 Postgres's, with any password it quotes cut out. It can name the Postgres host, database
-and role, so `/v1/health` carries it only in a platform admin's answer: anyone else reads
-that the views admit no row and that `loom migrate` opens them or names why it cannot.
+and role, a ClickHouse replica's host and the host `LOOM_CH_ANALYST_HOST` names, so
+`/v1/health` carries it only in a platform admin's answer: anyone else reads that the views
+admit no row and that `loom migrate` opens them or names why it cannot.
 `loom migrate` prints the cause, and so does the log line `the SQL surface admits no row`.
 
 Under ClickHouse-only nothing here runs: the source views read `loom.sql_access`, the

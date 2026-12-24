@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -42,6 +42,7 @@ from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
     PreconditionFailedError,
+    RetentionAppliesError,
     ValidationError,
 )
 from server.core.listed_names import quoted_name, quoted_scope
@@ -74,6 +75,7 @@ from server.identity.api.models import (
 from server.identity.app import (
     attribution_settings,
     capture_switches,
+    facet_grouping,
     namespace_classification,
     namespace_kinds,
     namespace_lifecycle,
@@ -82,10 +84,11 @@ from server.identity.app import (
     reviewers,
 )
 from server.identity.app.grants import listed_subject, public_reserved
-from server.identity.app.namespace_autoregister import refuse_new_name
+from server.identity.app.namespace_autoregister import classify_kind, refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
+from server.identity.domain.clean_up import clean_up_auto_of
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
@@ -201,7 +204,9 @@ async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: st
     )
 
 
-def _row_kind(input: NamespaceRegisterInput, existing: dict[str, Any] | None) -> str:
+def _row_kind(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, *, holds_rows: bool = False
+) -> str:
     """The kind of the registry row a call writes. A new name takes the kind sent; with
     none sent, `bench` for a bench traffic class, else the name's (`classify_kind`), the
     same call the first-write hook makes, so registering a bench-prefixed name first and
@@ -209,14 +214,24 @@ def _row_kind(input: NamespaceRegisterInput, existing: dict[str, Any] | None) ->
     namespace takes the kind sent, else its stored one (an empty one reads as `memory`),
     whatever its name or the class sent. `bench` is a new name's only: the idle collection
     (`namespace_gc`) erases a bench namespace, so a registered namespace of another kind
-    refuses it."""
-    # Lazy: the auto-register module imports the operation registry, which imports this one.
-    from server.identity.app.namespace_autoregister import classify_kind
-
+    refuses it, and a name with no registry row that holds rows (`holds_rows`) takes
+    `bench` from its name only: outside the bench prefixes it refuses the kind sent and
+    keeps its name's kind under a bench class."""
     if existing is None:
+        named = classify_kind(input.namespace)
+        if holds_rows and named != "bench":
+            if input.kind == "bench":
+                raise ValidationError(
+                    f"{quoted_name(input.namespace)} holds rows, and kind 'bench' is given "
+                    "to a name that holds rows only under a bench prefix: leave kind out to "
+                    f"register it as a {named} namespace, or register a new name as bench",
+                    field="kind",
+                    reason="bench_on_in_use",
+                )
+            return input.kind or named
         if input.kind is None and input.traffic_class == "bench":
             return "bench"
-        return input.kind or classify_kind(input.namespace)
+        return input.kind or named
     stored = str(existing.get("kind") or "memory")
     if input.kind == "bench" and stored != "bench":
         raise ValidationError(
@@ -236,6 +251,7 @@ def registry_row(
     *,
     retention_lowered: bool = False,
     retention_lengthened: bool = False,
+    holds_rows: bool = False,
 ) -> dict[str, Any]:
     """The loom.namespaces row `namespace.register` writes for `input`.
 
@@ -243,6 +259,7 @@ def registry_row(
     first-write auto-registration — so a row born from a bare write carries the same
     defaults and preserve-on-update rules as one born from the form. The row is the whole
     write: per-namespace TTL policy is never applied here, so inserting it issues no ALTER.
+    `holds_rows` is the handler's read of a name with no registry row (`_row_kind`).
     """
     # Lazy: the auto-register module imports the operation registry, which imports this one.
     from server.auth.agents import TAG_PREFIX as MACHINE_TAG
@@ -291,7 +308,7 @@ def registry_row(
         "description": _set_or_stored(input.description, existing, "description", ""),
         # A collection's title is collection.create's to set; never from this form.
         "title": str((existing or {}).get("title") or ""),
-        "kind": _row_kind(input, existing),
+        "kind": _row_kind(input, existing, holds_rows=holds_rows),
         "tags": tags,
         # The classification is carried forward, and set from the form only to restrict
         # (`admit_restrict` judged it). A restricted row stays restricted through every
@@ -387,8 +404,7 @@ def registry_row(
         # Preserved unless the form set it, a mode this build does not know included.
         "curator_mode": _set_or_stored(input.curator_mode, existing, "curator_mode", ""),
         **{rule.column: _person_rule(input, existing, rule.column) for rule in PERSON_RULES},
-        # Not on the form: carried, a value this build does not know included.
-        "clean_up_auto": str((existing or {}).get("clean_up_auto") or ""),
+        "clean_up_auto": _set_or_stored(input.clean_up_auto, existing, "clean_up_auto", ""),
         # Preserve auth fields written by self_signup, else a
         # settings-only update wipes the user's login silently.
         "contact_email": ((existing or {}).get("contact_email") or ""),
@@ -400,6 +416,10 @@ def registry_row(
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
+        # Preserved unless the form set it, a value this build does not know included.
+        "facet_person_grouping": _set_or_stored(
+            input.facet_person_grouping, existing, "facet_person_grouping", "allow"
+        ),
         # Not on the form: a re-register keeps the namespace's own override and birth date.
         "duplicate_threshold": (existing or {}).get("duplicate_threshold"),
         "created_at": (existing or {}).get("created_at") or now,
@@ -851,14 +871,39 @@ async def _judge_retention(
     from server.storage.retention_overrides import lengthens_retention, lowers_retention
 
     new_days = int(input.retention_days)
-    try:
-        org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
-    except (ClickHouseError, OSError) as e:
-        raise BackendUnavailableError("the retention state could not be read") from e
+    org_days = await _org_days(input.org, ch)
     return (
         lowers_retention(settings, old_days, new_days, org_days),
         lengthens_retention(settings, old_days, new_days, org_days),
     )
+
+
+async def _org_days(org: str, ch: Any) -> int:
+    """The org's default retention in days, 0 for none."""
+    try:
+        return (await retention_repo.org_days([org], ch=ch)).get(org, 0)
+    except (ClickHouseError, OSError) as e:
+        raise BackendUnavailableError("the retention state could not be read") from e
+
+
+async def _clean_up_before(
+    org: str, row: dict[str, Any], existing: dict[str, Any] | None, ch: Any
+) -> str | None:
+    """The stored `clean_up_auto` the write of `row` replaces with another; None when it
+    keeps it. Refuses turning it on where memories are removed by age (none are under the
+    Postgres authority): the clean-up leaves such a namespace alone."""
+    before = str((existing or {}).get("clean_up_auto") or "")
+    if row["clean_up_auto"] == before:
+        return None
+    if row["clean_up_auto"] and not pg.enabled():
+        from server.settings import settings
+
+        if row["retention_days"] or await _org_days(org, ch) or settings.retention_memory_days:
+            raise RetentionAppliesError(
+                "This namespace removes memories by age, so Loom does not expire single ones "
+                "here on its own."
+            )
+    return before
 
 
 async def _refuse_table_ttl_under_holds(
@@ -981,6 +1026,23 @@ async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> N
     await refuse_new_name(org, namespace, ch=ch)
 
 
+async def _bench_name_holds_rows(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
+) -> bool:
+    """Whether a first registration that would make its name `bench` names one outside
+    the bench prefixes that holds rows (`directory().in_use`, less the rows a request
+    writes about itself). Read only for that call, whoever the caller is: a name under a
+    bench prefix is `bench` by its name, and any other call writes no `bench`. Raises
+    when the census cannot be read."""
+    from server.auth.directory import directory
+
+    if existing is not None or classify_kind(input.namespace) == "bench":
+        return False
+    if _row_kind(input, None) != "bench":
+        return False
+    return await directory().in_use(input.org, input.namespace, ch=ch, skip_request_traces=True)
+
+
 async def _write_registered(
     ch: CHClient,
     org: str,
@@ -1050,6 +1112,60 @@ async def _with_owner(
     return input.model_copy(update={"owner_email": held})
 
 
+async def _record_rule_changes(
+    input: NamespaceRegisterInput,
+    existing: dict[str, Any] | None,
+    row: dict[str, Any],
+    *,
+    restricted_by: str,
+    rules_by: dict[str, tuple[str, str]],
+    clean_up_was: str | None,
+    regrouped: bool,
+    actor: str,
+) -> None:
+    """The audit rows of the rules a register stored: the restriction, which this process
+    also enforces at once, each person rule with its stored value before and the person
+    who changed it (`rules_by`), then the automatic clean-up (None when kept) and the
+    person grouping, which `actor` changed."""
+    if restricted_by:
+        # This process enforces at once; every other within the classification's TTL.
+        namespace_classification.note_restricted(input.org, input.namespace)
+        await audit.emit(
+            "namespace.classification",
+            org=input.org,
+            namespace=input.namespace,
+            actor=restricted_by,
+            subject={"from": "standard", "to": "restricted", "join_policy": row["join_policy"]},
+        )
+    for column, (was, rule_by) in rules_by.items():
+        await audit.emit(
+            f"namespace.{column}",
+            org=input.org,
+            namespace=input.namespace,
+            actor=rule_by,
+            subject={
+                "from": review_policy.served(was),
+                "to": review_policy.served(row[column]),
+            },
+        )
+    if clean_up_was is not None:
+        await audit.emit(
+            "namespace.clean_up_auto",
+            org=input.org,
+            namespace=input.namespace,
+            actor=actor,
+            subject={"from": clean_up_was, "to": row["clean_up_auto"]},
+        )
+    if regrouped:
+        await facet_grouping.record_change(
+            input.org,
+            input.namespace,
+            facet_grouping.policy_of(existing),
+            facet_grouping.policy_of(row),
+            actor=actor,
+        )
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -1109,7 +1225,12 @@ async def handle_namespace_register(
         types = [declared_row(input.org, input.namespace, cfg, now) for cfg in input.tag_registry]
         lowers, lengthens = await _judge_retention(input, existing, ch)
         row = registry_row(
-            input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
+            input,
+            existing,
+            now,
+            retention_lowered=lowers,
+            retention_lengthened=lengthens,
+            holds_rows=await _bench_name_holds_rows(input, existing, ch),
         )
         if opt_out is not None:
             row.update(opt_out.column())
@@ -1123,6 +1244,8 @@ async def handle_namespace_register(
             for rule in PERSON_RULES
             if row[rule.column] != (was := str((existing or {}).get(rule.column) or ""))
         }
+        clean_up_was = await _clean_up_before(input.org, row, existing, ch)
+        regrouped = await facet_grouping.admit(input.facet_person_grouping, existing, ch)
         # A row already restricted changes nothing and writes no audit row.
         restricted_by = (
             await admit_restrict(input, existing)
@@ -1151,35 +1274,27 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            # A changed rule or opt-out list is in the table before the call answers.
+            # A changed rule, clean-up, opt-out list or person grouping is in the table
+            # before the call answers.
             await _write_registered(
                 ch,
                 input.org,
                 row,
                 types,
-                rule_changed=bool(rules_by or restricted_by) or opt_out is not None,
+                rule_changed=bool(rules_by or restricted_by or regrouped)
+                or clean_up_was is not None
+                or opt_out is not None,
             )
-        if restricted_by:
-            # This process enforces at once; every other within the classification's TTL.
-            namespace_classification.note_restricted(input.org, input.namespace)
-            await audit.emit(
-                "namespace.classification",
-                org=input.org,
-                namespace=input.namespace,
-                actor=restricted_by,
-                subject={"from": "standard", "to": "restricted", "join_policy": row["join_policy"]},
-            )
-        for column, (was, rule_by) in rules_by.items():
-            await audit.emit(
-                f"namespace.{column}",
-                org=input.org,
-                namespace=input.namespace,
-                actor=rule_by,
-                subject={
-                    "from": review_policy.served(was),
-                    "to": review_policy.served(row[column]),
-                },
-            )
+        await _record_rule_changes(
+            input,
+            existing,
+            row,
+            restricted_by=restricted_by,
+            rules_by=rules_by,
+            clean_up_was=clean_up_was,
+            regrouped=regrouped,
+            actor=writer_actor(caller),
+        )
     if opt_out is not None:
         await attribution_settings.after_write(
             input.org, input.namespace, opt_out, actor=writer_actor(caller)
@@ -1201,6 +1316,7 @@ async def handle_namespace_register(
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
         review_policy=review_policy.served(row["review_policy"]),
         memory_protection=review_policy.served(row["memory_protection"]),
+        clean_up_auto=clean_up_auto_of(row["clean_up_auto"]),
         document_rules=await _document_rules_set(input, change, setter),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
     )
@@ -1220,6 +1336,10 @@ async def _after_registered(
     if not pg.enabled():
         # The claim cap reads which accounts tie a person's spellings from this table.
         await grant_cache.changed(input.org)
+        if existing is not None and bool(existing.get("active")) != bool(row["active"]):
+            # Brought back or soft-deleted: an op by memory id here counts it a holder of
+            # its ids, or no longer one, at once.
+            namespace_kinds.forget(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # Drop this process's class for the name; `note_registered` says when it keeps the row's.
@@ -1261,6 +1381,7 @@ def _dry_run(
         ),
         review_policy=review_policy.served(stored.get("review_policy")),
         memory_protection=review_policy.served(stored.get("memory_protection")),
+        clean_up_auto=clean_up_auto_of(stored.get("clean_up_auto")),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
     )
 
@@ -1429,6 +1550,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
                 review_policy=review_policy.served(r.get("review_policy")),
                 memory_protection=review_policy.served(r.get("memory_protection")),
+                clean_up_auto=clean_up_auto_of(r.get("clean_up_auto")),
                 user_corrections=_switch(r.get("user_corrections")),
                 link_suggestions=_switch(r.get("link_suggestions")),
                 classification=(
@@ -1487,6 +1609,7 @@ _GET_COLUMNS = (
     "preferred_namespaces",
     "archived_down_rank_factor",
     "attribution_opt_out",
+    "facet_person_grouping",
     "created_at",
     "updated_at",
 )
@@ -1529,6 +1652,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                toString(classification) AS classification,
                archived_on, preferred_namespaces, archived_down_rank_factor,
                attribution_opt_out,
+               facet_person_grouping,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1625,6 +1749,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         curator_mode=curator.stored_mode(row.get("curator_mode")),
         review_policy=review_policy.served(row.get("review_policy")),
         memory_protection=review_policy.served(row.get("memory_protection")),
+        clean_up_auto=clean_up_auto_of(row.get("clean_up_auto")),
         memory_protection_ready=await machines.fleet_at_cached(
             protection.MEMORY_PROTECTION_MIGRATION
         ),
@@ -1645,6 +1770,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
         attribution_opt_out=attribution_settings.read_back(row) if admin else None,
+        # A policy, not data: every viewer reads it.
+        facet_person_grouping=facet_grouping.policy_of(row),
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
@@ -1827,6 +1954,26 @@ async def namespace_is_own(org: str, namespace: str, auth: AuthInfo | None = Non
     if not row or not row.get("active"):
         return False
     return await caller_owns(org, namespace, str(row.get("owner_email") or ""), auth)
+
+
+async def others_places(org: str, namespaces: Collection[str]) -> frozenset[str]:
+    """The names among `namespaces` that are another person's own place: one by its form
+    (`is_own_namespace`), or one named after its owner, that the caller does not own
+    (`caller_owns`). An admin's role opens none of them. A name with no directory row is
+    judged by its form; a failed read raises."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import caller_owns
+    from server.auth.personal_namespace import is_own_namespace
+    from server.settings import settings
+
+    if not namespaces or not settings.auth_actually_required():
+        return frozenset()
+    auth = current_auth()
+    owners = await namespaces_repo.owners(org, sorted(namespaces))
+    places = [ns for ns in namespaces if is_own_namespace(ns) or owners.get(ns) == ns]
+    return frozenset(
+        [ns for ns in places if not await caller_owns(org, ns, owners.get(ns, ""), auth)]
+    )
 
 
 async def handle_namespace_delete(
@@ -2200,7 +2347,8 @@ async def handle_namespace_browse(
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
     caller with a grant or request there (a delegated token's own or its creator's), a flat
-    admin or a caller with auth off, as `code.repos` lists one; a restricted
+    admin (a delegated token only where its creator holds an admin grant in the org) or a
+    caller with auth off, as `code.repos` lists one; a restricted
     namespace (by its directory row or its repository config) is not listed (its existence
     is part of what is kept), except a restricted repository (a `code` directory row) whose
     rule resolves to approval, which a person may find and ask for. Each row carries the
@@ -2212,6 +2360,7 @@ async def handle_namespace_browse(
     come from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
     rather than omitting the row.
     """
+    from server.auth.authz import lists_as_flat_admin
     from server.auth.context import current_auth
     from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
@@ -2239,9 +2388,10 @@ async def handle_namespace_browse(
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
-    # and so does a caller with auth off, as `code.repos` lists every entry to one.
+    # a delegated token only where its creator would (`lists_as_flat_admin`), and so does a
+    # caller with auth off, as `code.repos` lists every entry to one.
     closed_shown = None
-    if not (input.include_closed and (auth is None or auth.has_role(Role.ADMIN))):
+    if not (input.include_closed and (auth is None or await lists_as_flat_admin(auth, input.org))):
         closed_shown = (
             sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
         )

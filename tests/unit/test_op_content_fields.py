@@ -216,6 +216,7 @@ class _Loose(BaseModel):
 @dataclass
 class _Point:
     x: int
+    caption: str
 
 
 _Handle = NewType("_Handle", str)
@@ -276,7 +277,8 @@ def test_the_walker_reads_tags_names_rules_and_nesting() -> None:
         "raw": ("unclassified", ""),
         "notes": ("content", "tag"),
         "handle": ("unclassified", ""),
-        "point": ("unclassified", ""),
+        # a dataclass is a record: its fields are walked
+        "point.caption": ("unclassified", ""),
         # undeclared keys a record allows are one more field
         "counts.*": ("unclassified", ""),
         "spare.*": ("unclassified", ""),

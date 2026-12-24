@@ -438,7 +438,6 @@ async def test_a_new_entry_shares_once_no_live_replica_is_behind(
     replica reads the shared form, and also when none is live (`loom code backfill` with no
     server up); a replica that is behind leaves it undecided."""
     from server.code.app.index import repo_registry as reg
-    from server.code.domain.index import content_stores
     from server.code.store.index import content_store
     from server.core import instances
 
@@ -460,7 +459,15 @@ async def test_a_new_entry_shares_once_no_live_replica_is_behind(
     assert bool(found) is decided
     if decided:
         assert found == [(cfg, (False, False))]
-        assert content_stores.CONTENT_STORE_MIGRATION < 10**6
+
+
+def test_the_migration_constant_names_its_file() -> None:
+    """The fleet gate asks for the migration that makes the member table, whatever number a
+    merge gives the file."""
+    from server.core.paths import MIGRATIONS_DIR
+
+    name = f"{content_stores.CONTENT_STORE_MIGRATION}_code_chunk_members.sql"
+    assert (MIGRATIONS_DIR / name).is_file()
 
 
 @pytest.mark.parametrize("self_service", [True, False])

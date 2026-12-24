@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import server.tracker.app.onboarding as ob
+from server.core import remote_ch
 from server.settings import settings
 from tests.unit._hosts import resolves
 from tests.unit.clickhouse_local import CLICKHOUSE, run
@@ -85,15 +86,13 @@ class _Stop(Exception):
 
 @pytest.mark.asyncio
 async def test_probe_connects_to_the_vetted_address_under_the_hostname(monkeypatch) -> None:
-    import clickhouse_connect
-
     seen: dict[str, Any] = {}
 
     async def _client(**kw: Any) -> Any:
         seen.update(kw)
         raise _Stop
 
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _client)
+    monkeypatch.setattr(remote_ch, "driver_client", _client)
     _resolving(monkeypatch, {"ch.example": ["3.16.142.177", "3.16.142.178"]})
     with pytest.raises(ob.ProbeError):
         await ob.probe_credential(
@@ -118,12 +117,10 @@ async def test_probe_connects_to_the_vetted_address_under_the_hostname(monkeypat
 
 @pytest.mark.asyncio
 async def test_probe_refuses_a_name_that_turned_private_after_the_check(monkeypatch) -> None:
-    import clickhouse_connect
-
     async def _client(**kw: Any) -> Any:
         raise AssertionError("must not connect")
 
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _client)
+    monkeypatch.setattr(remote_ch, "driver_client", _client)
     _resolving(monkeypatch, {"ch.example": ["3.16.142.177"]})
     assert await ob.host_refusal("ch.example") == ""
     _resolving(monkeypatch, {"ch.example": ["169.254.169.254"]})  # the rebind
@@ -135,15 +132,13 @@ async def test_probe_refuses_a_name_that_turned_private_after_the_check(monkeypa
 
 @pytest.mark.asyncio
 async def test_private_hosts_allowed_connect_by_name(monkeypatch) -> None:
-    import clickhouse_connect
-
     seen: dict[str, Any] = {}
 
     async def _client(**kw: Any) -> Any:
         seen.update(kw)
         raise _Stop
 
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _client)
+    monkeypatch.setattr(remote_ch, "driver_client", _client)
     monkeypatch.setattr(settings, "tracker_self_service_allow_private_hosts", True)
     _resolving(monkeypatch, {"ch.local": ["10.0.0.5"]})
     with pytest.raises(ob.ProbeError):
@@ -156,7 +151,6 @@ async def test_private_hosts_allowed_connect_by_name(monkeypatch) -> None:
 def _serving(monkeypatch: pytest.MonkeyPatch, answer: Any) -> None:
     """Connect the probe to a public host whose server answers each statement
     with `answer(sql)`: (columns, rows), or an exception it raises."""
-    import clickhouse_connect
 
     class _Client:
         async def query(self, sql: str, parameters: Any = None) -> Any:
@@ -171,7 +165,7 @@ def _serving(monkeypatch: pytest.MonkeyPatch, answer: Any) -> None:
     async def _connect(**_: Any) -> _Client:
         return _Client()
 
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _connect)
+    monkeypatch.setattr(remote_ch, "driver_client", _connect)
     _resolving(monkeypatch, {"ch.example": ["3.16.142.177"]})
 
 

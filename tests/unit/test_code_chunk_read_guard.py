@@ -22,7 +22,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 # A chunk table named in a statement, or a builder of one.
 _CHUNK = re.compile(
     r"code_chunks|code_chunk_members|code_vector_table|_chunk_table\(|chunk_tables\(|grep_sql\.|"
-    r"_function_chunks|_rows_of\(|fill_sql"
+    r"_function_chunks|_rows_of\(|\bfill_sql"
 )
 # The code plane also names a table by a variable.
 _LOCAL = re.compile(r"newest_live|\{table\}|\{t\.table\}")

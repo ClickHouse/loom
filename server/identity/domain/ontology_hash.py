@@ -2,10 +2,11 @@
 `if_match_sha256` is compared with.
 
 The digest covers what the term says (its kind, name, stored status, text, relation fields,
-entity spec and code refs), never who changed it, when, or from which source. Its form
-drops every field at its default, so a field a later build adds joins the digest only on
-the terms that set it: two builds serving side by side digest an unchanged term alike,
-and a client that read from one never meets a refusal from the other.
+derived rule, entity spec and code refs), never who changed it, when, or from which
+source. Its form drops every field at its default, so a field a later build adds joins
+the digest only on the terms that set it: two builds serving side by side digest an
+unchanged term alike, and a client that read from one never meets a refusal from the
+other.
 
 Pure.
 """
@@ -39,6 +40,7 @@ HASHED: Final = frozenset(
         "attributes",
         "aliases",
         "entity",
+        "derived",
         "code_refs",
         "code_refs_hidden",
     }

@@ -72,7 +72,9 @@ registered (at most 16; an HTTP `hook.*` step is refused). See the
 **Keys** are minted from a fact's subject and attribute, never its value. A later
 session that states the same attribute lands on the same key and revises the row. When
 the user asks to forget something, the matching rows are retired and named in
-`forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content). A
+`forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content).
+Each key removed leaves a `memory.delete` audit row that names who asked
+([who removed a memory](./history-and-provenance.md#who-removed-a-memory)). A
 request that declares a `source_class` retires only what its own session stored under
 that class, from earlier windows: its turns are imported history, said before the
 memories other sessions and agents stored since, which it leaves as they are. It relies
@@ -848,6 +850,16 @@ back as a new fact. A coding capture's fact that a stored memory already states 
 by `loom.verify_durable`, which reinforces that memory.
 See [Claude Code](../integrations/claude-code.md).
 
+A session that saved or read a [private note](../namespaces-and-sharing.md#private-notes)
+repeats it too. In any namespace but the person's own, the sentences of `messages`,
+`last_messages` and `session_values` that restate one of the person's notes, and their keys
+in `served_keys`, are cut before the turns are stored as evidence or queued, and a fact that
+still restates one is not written. A capture whose every turn is cut writes nothing. The
+facts distilled from observed steps (`observe.record`) leave out the notes of the person who
+wrote each step, one saved after the step included. While the notes cannot be read, the call
+answers 503 `OVERLOADED` with `reason: "private_notes_unread"`, and a queued capture or a
+session of observed steps waits.
+
 ## Fact quality on the read side
 
 A deterministic classifier (`server/memory/domain/fact_quality.py`) runs on agent-facing reads
@@ -859,7 +871,7 @@ observe distiller writes (environment facts and pitfalls from one session), it k
 from the vector legs, the closest: sessions in one place write
 hints that restate each other in other words. Nothing is deleted.
 
-To clean stored rows, `loom demote-activity-narration` demotes (confidence × 0.25) or
+To clean stored rows, `loom demote-activity-narration` lowers their confidence (× 0.25) or
 labels them through `memory.apply`. It is a dry run without `--apply`;
 `--classifier fact_quality` applies every junk class; keys an agent read by name in the
 last `--days` are left alone. It never deletes.
@@ -1378,6 +1390,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 - `learning_candidates`: rules that wrote a new candidate or this session's support of one.
 - `adopted`: stored undecided memories this capture's user turns decided, each revised
   into a new version ([adoption](#a-users-decision-adopts-a-stored-idea)).
+- `dropped_private`: facts not written because they restate one of the caller's private
+  notes ([echoes](#echoes-session_values)); told only to the person who owns the notes.
 - `ignored_args`: request fields not applied: unknown keys, `agent_learnings=true`
   while the setting is off, and `proposed` and `expire_offered_before` in a namespace that
   is not the caller's own.
@@ -1424,20 +1438,20 @@ those over HTTP or MCP.
 
 See the [Extraction section](../../reference/configuration.md#extraction) unless noted.
 
-| Setting                                                   | Effect                                                                                                            |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                                                  |
-| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                                   |
-| `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped.                          |
-| `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                                    |
-| `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                                                  |
-| `LOOM_MEMORY_EXTRACT_COVERAGE_SWEEP_*`                    | A second reading of turns the first pass cited nowhere (one more call).                                           |
-| `LOOM_MEMORY_EXTRACT_VALUE_UPDATES`                       | Off by default: supersede an older memory when a fresh one restates it with a different value.                    |
-| `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS`                     | Off by default: file the assistant's rules about itself for review.                                               |
-| `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`               | Off by default: take a request's `source_class`. Turn it on once every replica and extraction worker takes it.    |
-| `LOOM_EXTRACTION_QUEUE_*`, `LOOM_EXTRACTION_DEFER_AGENTS` | The deferred queue: cadence, pass deadline, lease, attempts, concurrency, forced deferral, prompt cache lifetime. |
-| `LOOM_OBSERVE_EXTRACT_*`                                  | The observe plane's distillation worker (off by default; makes model calls).                                      |
-| `LOOM_MEMORY_CHUNKS_MAX_PER_CALL`                         | Verbatim chunks one call writes ([Chunking](../../reference/configuration.md#chunking)).                          |
+| Setting                                                   | Effect                                                                                                                                        |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                                                                              |
+| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                                                               |
+| `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped; with none left the check is off and health lists it. |
+| `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                                                                |
+| `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                                                                              |
+| `LOOM_MEMORY_EXTRACT_COVERAGE_SWEEP_*`                    | A second reading of turns the first pass cited nowhere (one more call).                                                                       |
+| `LOOM_MEMORY_EXTRACT_VALUE_UPDATES`                       | Off by default: supersede an older memory when a fresh one restates it with a different value.                                                |
+| `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS`                     | Off by default: file the assistant's rules about itself for review.                                                                           |
+| `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`               | Off by default: take a request's `source_class`. Turn it on once every replica and extraction worker takes it.                                |
+| `LOOM_EXTRACTION_QUEUE_*`, `LOOM_EXTRACTION_DEFER_AGENTS` | The deferred queue: cadence, pass deadline, lease, attempts, concurrency, forced deferral, prompt cache lifetime.                             |
+| `LOOM_OBSERVE_EXTRACT_*`                                  | The observe plane's distillation worker (off by default; makes model calls).                                                                  |
+| `LOOM_MEMORY_CHUNKS_MAX_PER_CALL`                         | Verbatim chunks one call writes ([Chunking](../../reference/configuration.md#chunking)).                                                      |
 
 ## Workers
 

@@ -75,7 +75,7 @@ A group read notes the budget shape `group` (`server.observability.budget_shape`
 
 ## Audit
 
-`code.repo_group.set` and `code.repo_group.delete` write one `loom.audit_log` row each: the org, the group, its sorted members, the members added and removed, whether it was created or deleted, and, for a set, the version it wrote. The description is recorded as a digest, never as text. The table itself holds no user identifier: who changed a group is in the audit log.
+`code.repo_group.set` and `code.repo_group.delete` write one `loom.audit_log` row each: the org, the group, its sorted members, the members added and removed, whether it was created or deleted, and, for a set, the version it wrote. The description is recorded as its length, never as text or a hash, which would confirm a guess of a short one. The table itself holds no user identifier: who changed a group is in the audit log.
 
 The row names several namespaces, so it is filed under namespace `-`, as an erasure that spans namespaces is. No member's scope reaches it: `audit.list` over the org serves it only to a caller that reads the org whole (`context.reads_every_namespace`: a platform admin, or an org admin of the org that uses its token itself or holds a `*` claim on a token neither scoped nor delegated). Even such a caller may not list every member: a restricted namespace answers a caller with no grant there as an absent name. So `audit.list` and `erasure.export` answer each row with only the members `code.repos` lists to the caller named (`audit_names.listed_namespaces`, one directory read for the page); the others are left out of `members`, `added` and `removed` and counted in `hidden_members` (`scoped_audit_subject`). A row whose members the caller all lists is answered as stored.
 

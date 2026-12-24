@@ -57,8 +57,8 @@ The [trace and resume guide](../guides/trace-and-resume.md) also covers MCP.
 ## What you get
 
 - **Memory and recall.** Versioned facts with provenance, search that abstains when
-  nothing is close enough, and a ranking boost for memories that successful runs relied
-  on. [Memory](../concepts/memory.md) · [Runs](../features/runs.md)
+  nothing is close enough, and a ranking boost for memories that successful runs
+  used. [Memory](../concepts/memory.md) · [Runs](../features/runs.md)
 - **Procedures.** Reusable how-tos the agent learns from doing: `procedure.add` stores one
   as a graph of steps, `procedure.match` finds the ones that fit a task, and the runs the
   agent reports teach Loom the proven path and the steps that fail. A revised graph is kept

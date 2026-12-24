@@ -20,7 +20,15 @@ import { Alert, Unavailable } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
-import { APPLY_NOTHING, CHANGE_WORDS, LOCK_REASON_HINT, applyTo, changeSummary } from "../lib/bulkChangeWords";
+import {
+  APPLY_NOTHING,
+  CHANGE_WORDS,
+  CHANGED,
+  LOCK_REASON_HINT,
+  applyTo,
+  changeSummary,
+  memories,
+} from "../lib/bulkChangeWords";
 import { DELETED_STAY_REFUSED, EDIT_INSTEAD } from "../lib/deletedMemories";
 import { displayAgent, fmtInt } from "../lib/format";
 import { randomId } from "../views/assistant/conversations";
@@ -48,8 +56,6 @@ const PREVIEW_GOOD_MS = 10 * 60_000;
 const TOO_MANY = "Select rows of at most ten writers.";
 const STALE = "This preview is more than ten minutes old.";
 const LISTED_BEFORE = "Changed since it was listed. Close the review, read it and tick it again.";
-/** A row refused because it was written again, or went, after the preview read it. */
-const CHANGED = /^(PRECONDITION_FAILED|NOT_FOUND)/;
 const WORDS = {
   delete: { verb: "Delete", will: "will be deleted", did: "deleted" },
   expire: { verb: "Expire", will: "set to expire", did: "set to expire" },
@@ -121,8 +127,6 @@ function parts<T>(items: T[], size: number): T[][] {
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
 }
-
-const memories = (n: number) => `${fmtInt(n)} ${n === 1 ? "memory" : "memories"}`;
 
 function tally(rows: Iterable<MemoryApplyRow>) {
   const n = { would_apply: 0, applied: 0, refused: 0, noop: 0, failed: 0 };

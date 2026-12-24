@@ -959,13 +959,17 @@ def test_a_deleted_mask_rewrite_holds_no_pass_back_and_its_delete_does() -> None
         "DELETE FROM loom.memory WHERE memory_key = 'k'",
         "ALTER TABLE loom.memory APPLY DELETED MASK",
         "ALTER TABLE loom.memory APPLY DELETED MASK IN PARTITION 202601",
+        "ALTER TABLE loom.memory APPLY DELETED MASK IN PARTITION ID '202601'",
         "ALTER TABLE loom.memory APPLY DELETED MASK, DELETE WHERE memory_key = 'j'",
         "ALTER TABLE loom.memory UPDATE value = '(APPLY DELETED MASK)' WHERE memory_key = 'j'",
     )
-    assert Counter(held) == {
+    # ClickHouse from 26.12 records a partition value as its ID; earlier releases keep the value.
+    by_value = "(APPLY DELETED MASK IN PARTITION 202601)"
+    by_id = "(APPLY DELETED MASK IN PARTITION ID '202601')"
+    assert Counter((by_id if cmd == by_value else cmd, holds) for cmd, holds in held) == {
         ("(UPDATE _row_exists = 0 WHERE memory_key = 'k')", True): 1,
         ("(APPLY DELETED MASK)", False): 2,
-        ("(APPLY DELETED MASK IN PARTITION 202601)", False): 1,
+        (by_id, False): 2,
         ("(DELETE WHERE memory_key = 'j')", True): 1,
         ("(UPDATE value = '(APPLY DELETED MASK)' WHERE memory_key = 'j')", True): 1,
     }, held

@@ -135,7 +135,10 @@ later turn finds the new one published. A turn that raises still purges but reco
 its state, and a cancelled turn (the pass's deadline, a shutdown) stops without purging:
 an address either one wrote and did not purge keeps its older versions until it is next
 written. A legal hold on an address keeps its older versions, and the address leaves
-the queue. Since a purge takes every version below the head, an address where another
+the queue: beside the set it read at its start, the turn reads the holds by address for
+those it is about to purge (`legal_holds.held_documents`), and holds it cannot read
+there purge nothing and keep the queue.
+Since a purge takes every version below the head, an address where another
 writer's text lies below (a copy another source retired, an upload) keeps all its
 versions, this source's among them. A full listing that walks every folder reaches
 every due copy. A turn that lists only changed files reads every copy four times
@@ -168,7 +171,10 @@ privacy-removes with cause `rolling_expired`, mechanism `retention`, 200 address
 - and, through the purge, each version past it below a newer live copy, as a turn's purge
   does, never at a held address, below a new version still owed to ClickHouse under the
   Postgres authority (a later sweep finds it again), or where another writer's text lies
-  below.
+  below. Beside the set the sweep read at its start, the holds are read by address before
+  each purge call of at most 1,000 addresses (`legal_holds.held_documents`): an address
+  one covers then keeps its versions and counts in `rolling_deferred`, and holds that
+  cannot be read there end the sweep as a failure does.
 
 The purge worker then deletes every version and copy before the window ends. A sweep
 starts no read, removal or purge past the leg's deadline; one cut there records no sweep
@@ -490,12 +496,14 @@ runs the revocation leg first, starting no entry past a quarter of the pass
 ([revocation of a rolling source](#revocation-of-a-rolling-source)), then the sources leg,
 then the rolling leg ([rolling sources](#rolling-sources)), then the release leg (what
 released legal holds let go), then the catalogue leg ([card tags](#card-tags)), then the
-opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), and last the advice leg
+opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), then the floor leg, which
+counts the current extractor versions below the precision floor
+([extractor audits](links.md#extractor-audits)), and last the advice leg
 ([mode advice](source-contract.md#mode-advice)), which starts no namespace in the pass's
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
-the pass and the release leg still runs; a failed catalogue, opt-out or advice leg is
-noted and the other legs' counts stand. A pass whose only failures are the advice leg's
+the pass and the release leg still runs; a failed catalogue, opt-out, floor or advice leg
+is noted and the other legs' counts stand. A pass whose only failures are the advice leg's
 waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
 advice failed is due again a day later. Five deployment-wide reads (the active sources,
 the governance rows, the controls that can delete, the sources with an active exclusion
@@ -523,6 +531,9 @@ For each source, under its turn lease:
    On a chat source, once that step ends on a short page, rewrite each thread whose first
    message is past the cut-off and whose last is not, oldest first message first, 500 to
    a page as that step reads, 50 at a time with the controls version read before each,
+   and the holds of the threads a chunk would rewrite read by address before its writes
+   (`legal_holds.held_documents`: a thread one covers then is left as it is and owes no
+   purge, and holds that cannot be read there end the visit as a failure does),
    and within the same per-source bound. A visit that stops before a short page keeps
    where it stopped (`thread_after`), and the next goes on from there, so a thread the
    leg cannot rewrite is read once a sweep. Each is decided on its head and its turn map:
@@ -534,7 +545,10 @@ For each source, under its turn lease:
    a word of the text. Once the leg stops, `document_purge.purge_documents` purges every
    version below each of the visit's rewrites with `vectors="now"`, at most 1,000
    addresses (`document_purge.MAX_ADDRESSES`) to a call; after a call that fails, the
-   rest wait for the next visit. A head that moved since the read waits for the next
+   rest wait for the next visit. Each call, of a visit's rewrites or of the owed purges,
+   follows a read of the holds for its addresses: one a hold covers then keeps its
+   versions and stays owed, and a call whose holds cannot be read purges nothing and
+   leaves its addresses owed. A head that moved since the read waits for the next
    sweep; a head whose map keeps no message is removed through `privacy_remove`. Each
    rewrite is stored without the sync gate, so it is judged as a sweep judges a stored
    copy: one that a rule whose sweep already passed the thread (swept, or its cursor
@@ -996,9 +1010,11 @@ same lease, so of the two writes, the one that comes second refuses.
 
 ### Evidence of deletion
 
-Loom acts on positive evidence only. The store check asks Zoom's "get meeting recordings"
-(`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for each stored
-transcript's meeting instance (`metadata.ingested_from`):
+Loom acts on positive evidence only. The store check reads cloud transcripts alone: a
+copy read from a meeting transcript (revision `<start>#meeting`) has no cloud recording
+to ask about, and a meeting's summary retires with its transcript. It asks Zoom's "get
+meeting recordings" (`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for
+each stored transcript's meeting instance (`metadata.ingested_from`):
 
 | Zoom's answer                      | Series visible to the credential | Verdict                                                    |
 | ---------------------------------- | -------------------------------- | ---------------------------------------------------------- |
@@ -1250,10 +1266,24 @@ the purge deletes every version. A copy a privacy record already covers is left 
 logged error and never falls back to a restorable retirement; without one (a removal
 that kept its documents), they retire restorably. A worker pass removes inside its
 time budget and its document bound, which each removed copy lowers. The audit row names
-the reason, the requester sent (a principal, or an email address as its org-salted person
-hash, `requester_person_sha256`, the form an erasure's audit row gives a person; none
-when the caller is the requester, whom the row names as its actor), what is left and the
-change id; the change row holds the requester in full.
+the reason, the requester sent (a principal, or an email address as `{"hmac"}`: a hash
+keyed by the root secret and bound to the org and namespace, `removal_audit.requester_hmac`;
+none when the caller is the requester, whom the row names as its actor), what is left and
+the change id; the change row holds the requester in full. The rows of
+`knowledge.source.exclude` and `knowledge.source.set_rules` name a requester the same way,
+and the ledger rows of a removal, an exclusion and a rule change keep none of it.
+
+The keyed hash is the hex HMAC-SHA-256 of
+`json.dumps([org, namespace, address], separators=(",", ":"), ensure_ascii=False)`
+encoded as UTF-8, the address case-folded as the requester is stored, under a key that is
+the HMAC-SHA-256 of the label `removal-requester-audit` under the root secret
+(`LOOM_JWT_SECRET`; `server.observability.audit.keyed`). Without the secret, a reader of
+the rows confirms a guessed address only by making the server hash it in that namespace:
+whoever may change a source's exclusion list there, by an exclusion that changes nothing,
+or a namespace admin, by a `knowledge.source.set_rules` dry run, and each call writes a
+row naming its caller. The same address gives another value in another namespace, so one
+requester's rows in two namespaces do not match, and rows written before and after a
+rotation of the root secret no longer match.
 
 ## Revocation of a rolling source
 

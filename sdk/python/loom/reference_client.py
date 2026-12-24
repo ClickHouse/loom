@@ -496,7 +496,8 @@ class ReferenceClient:
 
         `kind` is sent when given, else `memory` for a class other than
         `bench`. The bench class sends none: the server registers a new name
-        as `bench` and keeps a registered namespace's kind.
+        that holds no rows as `bench`, keeps the kind of a registered
+        namespace, and leaves the kind of a name that holds rows to its name.
         Never sets `retention_days`: a per-namespace retention is a TTL
         clause on eight tables."""
         if traffic_class not in TRAFFIC_CLASSES:
@@ -589,8 +590,8 @@ class ReferenceClient:
         weight: int = 1,
         source: str | None = None,
     ) -> CallResult:
-        """`memory.outcome` by key: `used` says the agent relied on the row,
-        `positive` / `negative` say how the work it relied on ended.
+        """`memory.outcome` by key: `used` says the agent used the row,
+        `positive` / `negative` say how the work it was used in ended.
         `source` defaults to the consumer tag so the
         feedback joins the consumer's own traffic."""
         return await self.call(
