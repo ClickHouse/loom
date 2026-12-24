@@ -7,6 +7,7 @@ import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { parseChTime } from "./chTime";
 import { codeMark } from "./codeState";
 import { eventPhrase, utcDate } from "./eventPhrase";
+import { andList } from "./format";
 import { actorName } from "./grantSubject";
 
 // ===== The Memory inspector =====
@@ -47,6 +48,8 @@ export interface StandingMarks {
   event: boolean;
   /** Its linked code changed, or code that its linked code relies on did. */
   code: boolean;
+  /** It names something a decision was about that was replaced or set aside since. */
+  replaced: boolean;
   /** The recheck time its writer set passed: an attestation confirms it, so it moves on
    *  or goes. */
   recheck: boolean;
@@ -56,6 +59,7 @@ export function standingMarks(detail: MemoryDetail): StandingMarks {
   return {
     event: outOfDateLines(detail).events.length > 0,
     code: codeMark(detail) !== null,
+    replaced: (detail.names_replaced ?? []).length > 0,
     recheck: !!detail.recheck_due,
   };
 }
@@ -66,8 +70,12 @@ export function standingMarks(detail: MemoryDetail): StandingMarks {
  *  attestation whose actor is not the writer's), so the signer knows the memory will pass
  *  that filter. A memory only past its recheck time is signed as checked now. */
 export function stillTrueMessage(writer: string, attester: string, marks: StandingMarks): string {
-  const against = [marks.event && "after the event", marks.code && "against the code as it is now"].filter(Boolean);
-  const signs = `This signs the memory as checked by you ${against.length > 0 ? against.join(" and ") : "now"}.`;
+  const against = [
+    marks.event && "after the event",
+    marks.code && "against the code as it is now",
+    marks.replaced && "after the decision it names something from was replaced or set aside",
+  ].filter((said) => said !== false);
+  const signs = `This signs the memory as checked by you ${against.length > 0 ? andList(against) : "now"}.`;
   if (!writer) return `${signs} Because no writer is recorded on it, it will count as verified by another person.`;
   if (writer !== attester)
     return `${signs} Because ${actorName(writer)} wrote it, it will count as verified by another person.`;
@@ -78,9 +86,13 @@ export function stillTrueMessage(writer: string, attester: string, marks: Standi
  *  the code mark are cleared", then "it is no longer due for a recheck"; none when no mark
  *  stood. */
 export function clearedMarks(marks: StandingMarks): string[] {
-  const cleared = [marks.event && "the out-of-date label", marks.code && "the code mark"].filter(Boolean);
+  const cleared = [
+    marks.event && "the out-of-date label",
+    marks.code && "the code mark",
+    marks.replaced && "the note about a replaced decision",
+  ].filter((said) => said !== false);
   return [
-    ...(cleared.length > 0 ? [`${cleared.join(" and ")} ${cleared.length > 1 ? "are" : "is"} cleared`] : []),
+    ...(cleared.length > 0 ? [`${andList(cleared)} ${cleared.length > 1 ? "are" : "is"} cleared`] : []),
     ...(marks.recheck ? ["it is no longer due for a recheck"] : []),
   ];
 }

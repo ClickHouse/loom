@@ -122,7 +122,7 @@ describe("outOfDateLines", () => {
 
 describe("stillTrueMessage", () => {
   const signs = "This signs the memory as checked by you after the event.";
-  const event = { event: true, code: false, recheck: false };
+  const event = { event: true, code: false, replaced: false, recheck: false };
 
   it("says it will count as verified by another person when the writer is someone else", () => {
     expect(stillTrueMessage("human:ana", "human:bob", event)).toBe(
@@ -138,7 +138,7 @@ describe("stillTrueMessage", () => {
   });
 
   it("signs a memory past its recheck time as checked now, and by another mark with one", () => {
-    const due = { event: false, code: false, recheck: true };
+    const due = { event: false, code: false, replaced: false, recheck: true };
     expect(stillTrueMessage("human:bob", "human:bob", due)).toBe("This signs the memory as checked by you now.");
     expect(stillTrueMessage("human:ana", "human:bob", due)).toBe(
       "This signs the memory as checked by you now. Because ana wrote it, it will count as verified by another person.",
@@ -146,13 +146,15 @@ describe("stillTrueMessage", () => {
     expect(stillTrueMessage("human:bob", "human:bob", { ...due, event: true })).toBe(signs);
   });
 
-  it("signs against the code for a code mark, and says both for both", () => {
-    const message = (marks: StandingMarks) => stillTrueMessage("human:bob", "human:bob", marks);
-    expect(message({ event: false, code: true, recheck: false })).toBe(
-      "This signs the memory as checked by you against the code as it is now.",
+  it("says what it is checked against for each mark that stands", () => {
+    const message = (marks: Partial<StandingMarks>) =>
+      stillTrueMessage("human:bob", "human:bob", { ...event, event: false, ...marks });
+    expect(message({ code: true })).toBe("This signs the memory as checked by you against the code as it is now.");
+    expect(message({ replaced: true })).toBe(
+      "This signs the memory as checked by you after the decision it names something from was replaced or set aside.",
     );
-    expect(message({ event: true, code: true, recheck: false })).toBe(
-      "This signs the memory as checked by you after the event and against the code as it is now.",
+    expect(message({ event: true, code: true, replaced: true })).toBe(
+      "This signs the memory as checked by you after the event, against the code as it is now and after the decision it names something from was replaced or set aside.",
     );
   });
 });
@@ -180,23 +182,25 @@ describe("recheckLine", () => {
 });
 
 describe("clearedMarks", () => {
-  const none = { event: false, code: false, recheck: false };
-
   it("names each mark that stood, a passed recheck time in a clause of its own", () => {
-    expect(clearedMarks({ ...none, event: true })).toEqual(["the out-of-date label is cleared"]);
-    expect(clearedMarks({ ...none, code: true })).toEqual(["the code mark is cleared"]);
-    expect(clearedMarks({ ...none, event: true, code: true })).toEqual([
-      "the out-of-date label and the code mark are cleared",
+    const cleared = (marks: Partial<StandingMarks>) =>
+      clearedMarks({ event: false, code: false, replaced: false, recheck: false, ...marks });
+    expect(cleared({ event: true })).toEqual(["the out-of-date label is cleared"]);
+    expect(cleared({ code: true })).toEqual(["the code mark is cleared"]);
+    expect(cleared({ replaced: true })).toEqual(["the note about a replaced decision is cleared"]);
+    expect(cleared({ code: true, replaced: true })).toEqual([
+      "the code mark and the note about a replaced decision are cleared",
     ]);
-    expect(clearedMarks(none)).toEqual([]);
-    expect(clearedMarks({ ...none, recheck: true })).toEqual(["it is no longer due for a recheck"]);
-    expect(clearedMarks({ event: true, code: true, recheck: true })).toEqual([
+    expect(cleared({})).toEqual([]);
+    expect(cleared({ recheck: true })).toEqual(["it is no longer due for a recheck"]);
+    expect(cleared({ event: true, code: true, recheck: true })).toEqual([
       "the out-of-date label and the code mark are cleared",
       "it is no longer due for a recheck",
     ]);
   });
 
   it("makes the done line of what it cleared", () => {
+    const none = { event: false, code: false, replaced: false, recheck: false };
     expect(stillTrueDoneLine([])).toBe("Marked still true.");
     expect(stillTrueDoneLine(clearedMarks({ ...none, code: true }))).toBe(
       "Marked still true; the code mark is cleared.",

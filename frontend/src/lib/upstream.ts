@@ -2,8 +2,11 @@
 // (a `depends_on` or `derived_from` link) whose upstream changed after it was written or
 // last confirmed. The Review queue's Upstream changes tab, the memory drawer's Upstream
 // changes section, the counts of what rests on a memory and the search badge take every
-// word they print from here, and share the settle memory and the bulk runner.
+// word they print from here, and share the settle memory and the bulk runner. So do the tab
+// and the drawer for a memory that only names something a replaced decision was about.
 import { useSyncExternalStore } from "react";
+import type { MemoryDetail } from "../api";
+import type { NamesReplaced } from "../api/namesReplaced";
 import {
   countDependents,
   type KeepCallArguments,
@@ -57,7 +60,10 @@ export const INTRO_LEAD = "Memories that rest on a memory that changed.";
 export const INTRO_TAIL = "settles the note without marking the text verified.";
 export const LOADING = "Loading upstream changes";
 export const THINGS = "upstream changes";
-export const EMPTY = "Nothing here rests on a change any more";
+/** Both lists of the tab are empty. */
+export const EMPTY = "No memory here waits on a change any more";
+/** The same, under Show only this upstream, which leaves the other upstreams out. */
+export const EMPTY_ONE = "Nothing here rests on a change any more";
 /** An empty list from a read cut short: it is not known that nothing waits. */
 export const CUT_SHORT = "The read was cut short before it found any changed upstream.";
 /** The same, under Show only this upstream: the upstream is named, its memories are not. */
@@ -422,6 +428,31 @@ export function removeLinkConfirm(
     confirmLabel: "Remove the link",
   };
 }
+
+// ===== What names something from a replaced decision =====
+
+export const NAMES_SECTION = "Names something from a replaced decision";
+export const NAMES_UNREAD = "Could not check whether this names something from a replaced decision.";
+export const CHECK_FIRST = "Check this note before you rely on it.";
+export const NAMES_THINGS = "memories that name something from a replaced decision";
+export const NAMES_LOADING = `Loading ${NAMES_THINGS}`;
+export const NAMES_NOT_READ = `The ${NAMES_THINGS} could not be read.`;
+export const NAMES_CUT_SHORT = `The read was cut short before it found any ${NAMES_THINGS}.`;
+export const NAMES_INTRO =
+  "These only name something a replaced or set-aside decision was about. Open one, then correct it or press";
+
+/** The read of a memory could not check what it names. */
+export const namesUnread = (detail: MemoryDetail) =>
+  (detail.degraded ?? []).some((n) => n.includes("names_replaced_unread"));
+
+/** After "A" or "a": "decision about Redis was replaced on 3 Dec". */
+export const aboutChanged = (m: NamesReplaced) =>
+  `decision about ${m.about} was ${changeWords(m.change)} on ${dayOf(m.changed_at)}`;
+
+/** A group header, after the decision's key: "; 12 memories name what a replaced or
+ *  set-aside decision was about". */
+export const nameIt = (n: number, atLeast: boolean) =>
+  `; ${atLeast ? "at least " : ""}${memories(n)} ${n === 1 ? "names" : "name"} what a replaced or set-aside decision was about`;
 
 // ===== What rests on a memory =====
 

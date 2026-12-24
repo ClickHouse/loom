@@ -456,7 +456,8 @@ def test_the_journal_files() -> None:
         "373_run_reads.sql",
         "374_receipt_coverage_gate.sql",
         "375_memory_change_requests.sql",
-        "376_memory_recheck.sql",
+        "376_github_retention_gate.sql",
+        "377_memory_recheck.sql",
     ]
 
 

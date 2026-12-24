@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.core.ifc import UNTRUSTED_CLASSES
-from server.memory.domain import code_change, prompt_fence, served_label
+from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     author_label,
@@ -74,6 +74,11 @@ def reader_instructions(*, fenced: bool) -> str:
     )
 
 
+def _recheck_note(h: Any) -> str:
+    """The note a hit past its writer's recheck time prints beside its code note."""
+    return RECHECK_NOTE if _get(h, "recheck_due") else ""
+
+
 def reader_block(
     hits: list[Any], question: str = "", *, label_namespace: str = "", namespace: str = ""
 ) -> tuple[str, bool]:
@@ -92,8 +97,10 @@ def reader_block(
     there too. A labelled hit (`served_label.line_label`: out of date, contradicted,
     refuted, set aside, upstream changed, undecided or scoped) carries its label before
     its served text (`served_label.text`), and no `[use: …]`: a step beside the label
-    would be a second instruction on one line. An out-of-date or upstream-changed hit
-    prints no code or recheck note, and an out-of-date one names the writer of a
+    would be a second instruction on one line. A hit that names what a replaced decision
+    was about says so after its label (`replaced_names.lead`); a hit memory.ask reads
+    carries no such mark. An out-of-date or upstream-changed hit prints no code or recheck
+    note, and an out-of-date one names the writer of a
     row the caller did not write after its type (`by=`, from its event's `writer`, set
     only on a server with sign-in). The text of a hit copied from outside Loom
     (`UNTRUSTED_CLASSES`), and the body of another claim copied so (`DisputeItem.copied`),
@@ -153,7 +160,8 @@ def reader_block(
             scope=str(_get(h, "fact_scope_label") or ""),
             unconfirmed=served_label.unconfirmed_of(h),
         )
-        labels.append(lbl)
+        names_lead = replaced_names.lead(h)
+        labels.append(lbl + names_lead)
         writer = str(_get(event, "writer") or "") if event else ""
         writer_shown = writer_shown or bool(writer)
         excerpt = served_label.text(
@@ -172,10 +180,9 @@ def reader_block(
         # An event's or an upstream label is the line's one parenthetical: no code or
         # recheck note beside it.
         quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
-        due = RECHECK_NOTE if _get(h, "recheck_due") else ""
-        notes = "" if quiet else code_change.hit_note(h) + due
+        notes = "" if quiet else code_change.hit_note(h) + _recheck_note(h)
         by = author_label([writer]) if writer else ""
-        text = served_label.lead(lbl) + (f"{lead} {text}" if lead else text)
+        text = served_label.lead(lbl) + names_lead + (f"{lead} {text}" if lead else text)
         checks = "".join(f"\n  {c}" for c in check_lines(_get(h, "check_flags") or ()))
         items = ""
         for claim in claims:

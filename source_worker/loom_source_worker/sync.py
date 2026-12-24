@@ -684,9 +684,12 @@ class _Turn:
                     )
                     self._qualification = report.wire()
                 return
+            # Imported here: watermark imports this module.
+            from .conformance.watermark import STEPS
+
             deadline = min(self._deadline, self._now() + harness.QUALIFY_BUDGET_S)
             result = await harness.qualify(
-                live.subject(subject), stage="live", deadline=deadline, now=_utc_now
+                live.subject(subject), stage="live", deadline=deadline, now=_utc_now, steps=STEPS
             )
         except Exception as e:  # noqa: BLE001 — a failing harness must not cost the source its sync; the report says so
             log.warning("source qualification failed: %s", type(e).__name__)

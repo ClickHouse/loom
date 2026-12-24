@@ -71,6 +71,7 @@ from loom.ops import (
     MemoryUpdateByIdOutput,
     MemoryUpdateOutput,
     MemoryVerifyOutput,
+    NamesReplaced,
     UpstreamFlag,
     UseGuidance,
 )
@@ -597,6 +598,10 @@ class MemorySearchHit:
     # row was written or last confirmed, and the newest such change; None otherwise.
     upstream_changed: bool | None = field(default=None, kw_only=True)
     upstream_change: UpstreamFlag | None = field(default=None, kw_only=True)
+    # What the memory names that a replaced or set-aside decision was about: the newest one,
+    # its `text` in one line, and how many more there are. Empty and 0 for none.
+    names_replaced: list[NamesReplaced] = field(default_factory=list, kw_only=True)
+    names_replaced_more: int = field(default=0, kw_only=True)
     # True when only a person may change the row: they pinned or verified it, and its
     # namespace's `memory_protection` is `people`.
     protected: bool = field(default=False, kw_only=True)
@@ -922,6 +927,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
         upstream_change=r.get("upstream_change"),
+        names_replaced=r.get("names_replaced") or [],
+        names_replaced_more=int(r.get("names_replaced_more") or 0),
         protected=bool(r.get("protected") or False),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),

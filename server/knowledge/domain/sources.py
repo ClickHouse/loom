@@ -1960,8 +1960,9 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 # A github repository's status in its source's sync state: read, not readable (a refusal,
-# a private repository with no attestation), or paused by a rate limit.
-REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited")
+# a private repository with no attestation, a rename), paused by a rate limit, or left out
+# of the installation (its issues are retired after the second complete list that lacks it).
+REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
 
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:

@@ -2007,6 +2007,7 @@ jobs:
           tests/integration/test_change_requests.py
           tests/integration/test_private_reads.py
           tests/integration/test_empty_says_where.py
+          tests/integration/test_session_receipt.py
           tests/integration/test_private_runs.py
           tests/integration/test_context_pack_private_notes.py
           tests/integration/test_memory_lock.py
@@ -2032,6 +2033,7 @@ jobs:
           tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
           tests/integration/test_names_replaced.py
+          tests/integration/test_names_replaced_reads.py
           tests/integration/test_search_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py

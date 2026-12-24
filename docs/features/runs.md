@@ -1147,7 +1147,9 @@ These lists travel on `run.complete`:
   not say which memory was wrong.
 - **`memories_likely_used`** — at most 100 keys the session's client judges were used, from
   what it saw of the session. Each gets a `likely_used` event, which ranks no memory. The
-  field is not listed over MCP: an agent knows what it used.
+  field is not listed over MCP: an agent knows what it used. The Claude Code and Codex
+  plugins send it at session end
+  ([how they judge it](integrations/claude-code.md#what-the-hooks-do)).
 - **`memories_delivered`** — optional: the keys the client put in front of the model.
   When it is set, a `memories_used` key outside it earns nothing and `undelivered` in
   the response counts those keys, except one the run already holds as used or misleading:

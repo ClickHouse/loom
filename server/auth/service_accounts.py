@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -35,6 +36,9 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# The `kind` of a person's own token for a coding agent, which reads as the person.
+PERSONAL_AGENT_KIND = "personal_agent"
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +167,7 @@ _inheriting_tokens: TtlCache[tuple[str, str], frozenset[str]] = TtlCache(
     maxsize=10_000,
 )
 # not a setting: a person's own tokens; past it the newest are listed, never more
-_INHERITING_TOKENS_MAX = 1000
+_PERSONS_TOKENS_MAX = 1000
 
 
 async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) -> frozenset[str]:
@@ -180,9 +184,7 @@ async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) 
         ch = get_client()
     try:
         if pg.enabled():
-            subjects = await pg_service_accounts.inheriting_tokens(
-                org, person, _INHERITING_TOKENS_MAX
-            )
+            subjects = await pg_service_accounts.inheriting_tokens(org, person, _PERSONS_TOKENS_MAX)
         else:
             rows = await ch.query_all(
                 """
@@ -192,7 +194,7 @@ async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) 
                 ORDER BY created_at DESC
                 LIMIT {n:UInt32}
                 """,
-                params={"org": org, "person": person, "n": _INHERITING_TOKENS_MAX},
+                params={"org": org, "person": person, "n": _PERSONS_TOKENS_MAX},
             )
             subjects = [str(r["sa_subject"]) for r in rows]
     except Exception as e:  # every read failure reaches the caller as RegistryUnreadable
@@ -206,6 +208,35 @@ async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) 
     found = frozenset(subjects)
     _inheriting_tokens.put(key, found)
     return found
+
+
+async def personal_tokens_of(org: str, persons: Sequence[str]) -> list[str]:
+    """The `sa:` subjects of the personal tokens ("My coding agent") a person made in `org`
+    under any of the lower-case spellings `persons`, the newest 1,000: whose rows are that
+    person's own. A revoked token's are listed too, since its rows stay the person's. A
+    failed read raises."""
+    if pg.enabled():
+        return await pg_service_accounts.personal_tokens(
+            org, persons, PERSONAL_AGENT_KIND, _PERSONS_TOKENS_MAX
+        )
+    from server.core.ch import get_client
+
+    rows = await get_client().query_all(
+        """
+        SELECT sa_subject FROM loom.service_accounts FINAL
+        WHERE org = {org:String} AND lowerUTF8(created_by) IN {persons:Array(String)}
+          AND kind = {kind:String}
+        ORDER BY created_at DESC
+        LIMIT {n:UInt32}
+        """,
+        params={
+            "org": org,
+            "persons": list(persons),
+            "kind": PERSONAL_AGENT_KIND,
+            "n": _PERSONS_TOKENS_MAX,
+        },
+    )
+    return [str(r["sa_subject"]) for r in rows]
 
 
 async def inheriting_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> str | None:

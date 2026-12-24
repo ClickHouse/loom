@@ -231,7 +231,7 @@ def test_a_failed_insert_is_named_and_does_not_raise(kept, monkeypatch, caplog) 
         got = _note()
     assert got == (False, "write_failed")
     assert noted == [("code_catch_up", "cursor_write_failed")]
-    assert "catch-up position of code-acme not kept" in caplog.text
+    assert "catch-up position of code-acme not confirmed" in caplog.text
 
 
 @pytest.mark.parametrize(

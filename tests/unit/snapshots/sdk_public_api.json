@@ -2683,6 +2683,14 @@
             "brief_save": [
               "body",
               "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "receipt": [
+              "body",
+              "options"
             ]
           }
         },

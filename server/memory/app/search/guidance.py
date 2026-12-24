@@ -14,6 +14,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import names_replaced
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
 from server.memory.app.decision_trust import (
     TrustFields,
@@ -36,12 +37,14 @@ from server.memory.app.search.user_contradicted import (
     read_contradicted,
 )
 from server.memory.app.serve_line import current_serve_line, mark_hits
+from server.memory.app.upstream import RowRef
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row, recheck_due
@@ -301,6 +304,38 @@ def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
     hit._scope_tags = tuple(tags)
     hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
     hit.mark_private(tags)
+
+
+async def flag_replaced(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> None:
+    """Set on each served row that names what a replaced or set-aside decision was about its
+    newest mark and how many more there are (`names_replaced.marks`). Read after the stage
+    and the tags of `attach_stage`; it moves no row and changes no guidance. A pass another
+    search merges leaves its rows to that search, and a read for another time marks none."""
+    if (
+        not input._names_replaced
+        or input._merged_into_parent
+        or input.as_of is not None
+        or input.known_as_of is not None
+    ):
+        return
+    rows = {
+        id(h): names_replaced.Noted(
+            RowRef(*doc_key(h, input.namespace)),
+            h.content_excerpt,
+            h.memory_type,
+            h._scope_tags or (),
+            h.stage,
+            dated=bool(_iso_date(h.temporal_anchor)),
+        )
+        for h in hits
+        if _fact_row(h) and h._row_identity is not None and not is_shared_row(h)
+    }
+    found = await names_replaced.marks(
+        input.org, list(rows.values()), scope=request_scope(), op="memory.search", short=True
+    )
+    for h in hits:
+        if (row := rows.get(id(h))) and (marked := found.get(row.ref)):
+            h.names_replaced, h.names_replaced_more = list(marked.marks), marked.more
 
 
 # The trust fields a search hit serves; no quote, so no cited document is read.

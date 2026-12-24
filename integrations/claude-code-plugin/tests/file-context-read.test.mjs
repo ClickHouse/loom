@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { READ_LOOKUPS_PER_SESSION, READ_LOOKUP_TIMEOUT_MS, heldLine } from "../lib/file-context.mjs";
 import { PAUSE_MS, noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
-import { appendLog } from "../lib/session-log.mjs";
+import { appendLog, readLog } from "../lib/session-log.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
@@ -867,6 +867,41 @@ test("a record that reads differently under a second file is printed there", asy
     // Under a third file it reads as under the first: a repeat.
     assert.equal((await hook(box, srv.url, "PostToolUse", cat("c.py"))).context, "");
     assert.deepEqual(srv.asked, ["a.py", "b.py", "c.py"]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a read and an edit note the rows they print, for the run's likely used keys: the person's private one too, another namespace's never", async () => {
+  const box = sandbox(["one.py", "two.py"]);
+  const rows = (file) =>
+    ["home", LESSONS, "me"].map((namespace) => ({
+      namespace,
+      memory_key: `${namespace}/${file}`,
+      line: `- ${namespace}/${file}: run \`make ${namespace}\` after a change of this file.`,
+    }));
+  const answer = (file) => ({
+    total: 3,
+    rendered: [`Loom: 3 memories anchored to ${file} — read before editing:`, ...rows(file).map((r) => r.line)].join(
+      "\n",
+    ),
+    printed: rows(file),
+    hits: rows(file).map((r) => ({ ...r, ...(r.namespace === "me" && { private: true }) })),
+  });
+  const srv = await loom("ok", { files: { "one.py": answer("one.py"), "two.py": answer("two.py") } });
+  const noted = () => withTmpdir(box.tmp, () => readLog("likely-used", "s1")).map(({ e, k }) => [e, k]);
+  const notes = (file) => [
+    ["call", undefined],
+    ["served", [`home/${file}`]],
+    ["served", [`me/${file}`]],
+  ];
+  const run = (event, payload) => hook(box, srv.url, event, payload, HOOK, { LOOM_NAMESPACE: "home" });
+  try {
+    assert.ok((await run("PostToolUse", read(box, "one.py"))).context);
+    assert.deepEqual(noted(), notes("one.py"));
+    assert.ok((await run("PreToolUse", edit(box, "two.py"))).context);
+    assert.deepEqual(noted(), [...notes("one.py"), ...notes("two.py")]);
   } finally {
     srv.close();
     box.done();

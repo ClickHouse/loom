@@ -180,6 +180,18 @@
         "capped": false,
         "groups_total": null,
         "open_conflicts": null
+      },
+      {
+        "kind": "names_replaced",
+        "total": 0,
+        "truncated": false,
+        "reason": "The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.",
+        "settle_op": "memory.verify",
+        "settle_role": "writer",
+        "listing_role": "viewer",
+        "capped": false,
+        "groups_total": 0,
+        "open_conflicts": null
       }
     ],
     "items": [],

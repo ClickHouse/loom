@@ -61,7 +61,7 @@ import {
   relatedFacts,
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
-import { navigationHref, useStore } from "../lib/state";
+import { navigationHref, reviewDecided, useStore } from "../lib/state";
 import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
@@ -197,6 +197,7 @@ import {
   SUPERSEDED_ABOUT,
 } from "../lib/upstream";
 import { useRestingOn } from "../lib/useRestingOn";
+import { deleteRefuses, EDIT_INSTEAD } from "../lib/deletedMemories";
 import { linkEdge } from "../api/upstream";
 import {
   repointFirst,
@@ -207,6 +208,7 @@ import {
   useUpstreamNow,
   type OpenRow,
 } from "./UpstreamChangesSection";
+import { NamesReplaced } from "./NamesReplaced";
 import { RestsOnPicker } from "./RestsOnPicker";
 import { SectionEmpty } from "./SectionEmpty";
 import { WhyPanel } from "./WhyPanel";
@@ -451,8 +453,8 @@ export function MemoryInspector({
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
-  // A set-aside or its restore takes away the button that held focus: the row's Status
-  // value, and whether it takes focus once the row is read again.
+  // A set-aside, its restore or Still true takes away the button that held focus: the row's
+  // Status value, and whether it takes focus once the row is read again.
   const statusValue = useRef<HTMLElement>(null);
   const focusStatus = useRef(false);
   const [editing, setEditing] = useState(false);
@@ -1179,8 +1181,8 @@ export function MemoryInspector({
           rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       }
       // A person's attestation can also decide the row, protect it, confirm its recheck time
-      // and clear its code, event and upstream marks, and a revoke can undo each: read it
-      // again to show them.
+      // and clear its code, event and upstream marks and what it names of a replaced
+      // decision, and a revoke can undo each: read it again to show them.
       await reread();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
@@ -1199,10 +1201,11 @@ export function MemoryInspector({
   };
 
   // Still true signs the text the drawer shows as checked after the event that made it out
-  // of date, against its code as it is now, and once its recheck time passed. It always
-  // attests, never revokes: Verify toggles, and on a verified memory it would take the
-  // attestation away. A fresh attestation is dated after the marks and confirms the recheck
-  // time, so they go, and the row is read again to show that.
+  // of date, against its code as it is now, after the decision it names something from was
+  // replaced, and once its recheck time passed. It always attests, never revokes: Verify
+  // toggles, and on a verified memory it would take the attestation away. A fresh
+  // attestation is dated after the marks and confirms the recheck time, so they go, and the
+  // row is read again to show that.
   // On a row that rests on changed upstreams it also settles their notes, after re-pointing
   // each ticked upstream replaced at another key.
   const onStillTrue = async () => {
@@ -1247,17 +1250,19 @@ export function MemoryInspector({
       // The recheck time moved on only where a read of the same row after the attestation
       // says so: a server a release behind, during a rolling upgrade, attests and leaves the
       // time, and the read then still finds it due, or answers no recheck state from such a
-      // server. A failed read is said after the line.
+      // server. A failed read is said after the line. The button leaves with the marks.
       const unread: unknown[] = [];
-      const row = await reread(undefined, (e) => unread.push(e));
+      const row = await onStateChanged((e) => unread.push(e));
       const rechecked = row?.found === true && row.memory_id === detail.memory_id && row.recheck_due === false;
       const cleared = clearedMarks({ ...marks, recheck: marks.recheck && rechecked });
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : stillTrueDoneLine(cleared), "ok");
       for (const e of unread) rereadFailed(e);
+      if (marks.replaced) reviewDecided();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
   };
+  const standing = detail && standingMarks(detail);
   const stillTrueButton =
     repository || stillTrueHidden ? null : (
       <Unavailable reason={stillTrueReason}>
@@ -1991,9 +1996,7 @@ export function MemoryInspector({
     if (
       !(await confirmAction({
         title: `Delete ${memoryKey}?`,
-        message: `The row gets tombstoned but stays restorable for 14 days from Recently deleted.${
-          resting ? ` ${deleteAdds(resting.n)}` : ""
-        }`,
+        message: `${deleteRefuses()} ${EDIT_INSTEAD}${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       }))
@@ -2013,17 +2016,22 @@ export function MemoryInspector({
     }
   };
 
-  // Once the row is read again after a set-aside or its restore, focus goes to its Status value.
+  // Once the row is read again after a set-aside, its restore or Still true, focus goes to its
+  // Status value.
   useEffect(() => {
     if (!focusStatus.current || !statusValue.current) return;
     focusStatus.current = false;
     statusValue.current.focus();
   });
-  const onStateChanged = async () => {
+  // Answers the row it read, and says a failed read with `failed`, as `reread` does.
+  const onStateChanged = async (failed = rereadFailed): Promise<MemoryDetail | null> => {
     focusStatus.current = true;
+    const row = await reread(undefined, failed);
+    if (row?.found) return row;
     // A row gone, or not read, shows no Status value to take focus.
-    const row = await reread();
-    if (!row?.found) focusStatus.current = false;
+    focusStatus.current = false;
+    if (row) contentRef.current?.focus();
+    return row;
   };
   // Restore a set-aside row: its status stays; the notes its set-aside settled show again,
   // and the reinstated notes it ends, which its answer names, leave the Upstream changes
@@ -2335,9 +2343,11 @@ export function MemoryInspector({
             {!reading && detail && detail.found && (
               <>
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
-                {/* One Still true for every mark: with an event it stands beside Edit and Delete. */}
+                {/* One Still true for these marks: with an event it stands beside Edit and Delete,
+                    else with the code mark, else with what it names of a replaced decision, else
+                    with the recheck line. */}
                 <CodeMark detail={detail} confirmClears={confirmOffered}>
-                  {!standingMarks(detail).event && stillTrueButton}
+                  {!standing?.event && stillTrueButton}
                 </CodeMark>
                 <CodeLinks links={detail.code ?? []} />
                 <OutOfDateEvents detail={detail}>
@@ -2358,9 +2368,23 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                 </OutOfDateEvents>
-                {/* With changed code the one Still true stands beside the code's line. */}
+                <NamesReplaced
+                  detail={detail}
+                  namespace={identity.namespace}
+                  settledBy={confirmOffered ? "Confirm" : stillTrueButton && "Still true"}
+                  onOpen={(m) =>
+                    inspect(m.memory_key, {
+                      agent: m.agent,
+                      userId: m.user_id,
+                      sessionId: m.session_id,
+                      namespace: m.namespace,
+                    })
+                  }
+                >
+                  {!standing?.event && !standing?.code && stillTrueButton}
+                </NamesReplaced>
                 <RecheckDue detail={detail}>
-                  {!standingMarks(detail).code && stillTrueButton}
+                  {!standing?.code && !standing?.replaced && stillTrueButton}
                   {/* The drawer's own Edit, offered where the footer offers it. */}
                   {!editing && !renaming && !valueLocked && !discussionReviewed && (
                     <Unavailable reason={setReason}>

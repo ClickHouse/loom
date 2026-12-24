@@ -1645,6 +1645,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "passages": "the one document's text, by passage",
         "hidden_passages": "where the document's hidden passages are",
         "hold_ids": "the holds that preserve the document",
+        "facet_explain": "the rule and source of each of the document's facet values",
         "applied": _APPLIED,
         "ignored_args": "the request fields the answer did not apply",
     },

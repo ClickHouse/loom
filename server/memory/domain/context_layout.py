@@ -607,13 +607,15 @@ def added_chars(
     }
 
 
-def home_tokens(rendered: str, present: list[tuple[str, str]], added: dict[str, int]) -> int:
+def home_tokens(
+    rendered: str, present: list[tuple[str, str]], added: dict[str, int], beyond: int
+) -> int:
     """The tokens of `rendered` that count against `token_budget`: every character but
-    the ones the `added` sections brought. 0 when no other section rendered, as for an
-    empty pack."""
+    the `beyond` ones the pack may hold past it. 0 when no section but the `added` ones
+    rendered, as for an empty pack."""
     if all(name in added for name, _body in present):
         return 0
-    return max(1, (len(rendered) - sum(added.values())) // 4)
+    return max(1, (len(rendered) - beyond) // 4)
 
 
 def _render_pack(

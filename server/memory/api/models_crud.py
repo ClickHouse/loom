@@ -994,8 +994,9 @@ class MemoryUnpinOutput(BaseModel):
 class MemoryDeleteOutput(BaseModel):
     """Soft-deleted via tombstone (new row with `tombstoned_at = now()`).
 
-    The 14-day grace period during which the tombstone can be reversed is
-    enforced by retention TTL, not by application code.
+    The delete records a permanent refusal of the removed value: memory.restore does
+    not reverse this tombstone, and a later write for the same user in the namespace
+    whose value is or contains it is refused.
     """
 
     # True when a live row was found and a tombstone version written over it.
@@ -1064,8 +1065,10 @@ class MemoryRestoreOutput(BaseModel):
     expired: bool = False
     # True when the deleted row's text was redacted: there is nothing to bring back.
     redacted: bool = False
-    # What the row was restored FROM: "tombstoned" (a delete undone) or
-    # "superseded" (an automatic retirement reversed). Empty on a no-op.
+    # What the row was restored FROM: "tombstoned" (a tombstone with no refusal, such as an
+    # expiry, a decision retired with its document, a conflict drop, a duplicate resolve
+    # or a withdrawal) or "superseded" (an automatic retirement reversed). Empty on a
+    # no-op.
     from_status: str = ""
 
 
@@ -1177,8 +1180,9 @@ class MemoryClearInput(BaseModel):
 
 class MemoryClearOutput(BaseModel):
     """Tombstone (not hard-delete) across loom.memory + loom.memory_embeddings.
-    Same 14-day grace window as memory.delete; cleared keys revive by re-writing
-    the same key within the window."""
+    Cleared values get the permanent refusal a memory.delete records: memory.restore
+    brings none back, and a later write for the same user in the namespace whose value
+    is or contains one is refused."""
 
     # UTC time the clear ran.
     cleared_at: datetime
@@ -1291,7 +1295,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # With `sort_by: score`, the most entries per memory type (`{"principle": 5}`);
     # a type not named, or at 0, is uncapped. Ignored for `recency`.
     quotas: dict[str, int] | None = Field(default=None, fail_fast=True)
-    # Also return tombstoned rows (within the 14d grace window) for recovery views.
+    # Also return tombstoned rows; memory.restore brings one back within 14 days unless
+    # its value is refused.
     include_tombstoned: bool = False
     # `status='duplicate'` rows are skipped (their canonical is
     # in the same scan) unless asked for.

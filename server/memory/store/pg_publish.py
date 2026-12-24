@@ -134,7 +134,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 741 says loses the times.
+# afterwards is a rollback, which rule 743 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -152,7 +152,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment beating into this
     Postgres runs such a build, a commit of a row with a recheck time is refused (503,
     retry in 30 s), whichever write it is: a set, an update, a restore, an import, a copy,
-    a worker's version (docs/architecture/rolling-upgrades.md, rule 741). The live
+    a worker's version (docs/architecture/rolling-upgrades.md, rule 743). The live
     processes are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from
     a host `.env` has none); a read that fails, or finds no live process because none
     runs, refuses too, but an error the read raises with its own code (503

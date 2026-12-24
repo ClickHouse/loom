@@ -5,7 +5,29 @@
     "namespace": "team"
   },
   "answer": {
-    "sources": [],
+    "sources": [
+      {
+        "name": "issues",
+        "kind": "github",
+        "sync": {
+          "status": "failed",
+          "repositories": [
+            {
+              "repository": "acme/api",
+              "status": "no_access",
+              "reason": "http_403",
+              "documents": 12
+            },
+            {
+              "repository": "acme/web",
+              "status": "withdrawn_pending",
+              "reason": "withdrawn",
+              "documents": 3
+            }
+          ]
+        }
+      }
+    ],
     "copy_counts": {
       "expired_sources_week": 0,
       "silent_sources": 0,
