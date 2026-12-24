@@ -15,9 +15,10 @@ A field is string-like when a leaf of its type is not one known to hold no text:
 numbers, booleans, times, ids, enums and `Literal` values carry none, while `str`,
 `bytes`, `Any`, a reference that does not resolve and any other type count as text. A
 mapping's keys are leaves as much as its values, so a map of counts keyed by labels is
-classified like a list of the labels. The walk goes into nested pydantic models and
-TypedDicts, and a record that allows keys it does not declare has them classified as one
-more field, `*`. A tag marks a field of any type, rows of numbers included.
+classified like a list of the labels. The walk goes into nested pydantic models,
+TypedDicts and dataclasses, a generic one's fields read from its class, and a record that
+allows keys it does not declare has them classified as one more field, `*`. A tag marks
+a field of any type, rows of numbers included.
 `Operation.returns_content` is derived from this, never declared. `path` is in neither
 name rule, so each code file path is judged where it is declared.
 
@@ -27,6 +28,7 @@ serves per-item content (`server.core.per_item_scope`); `Operation.census_class`
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import inspect
 import types
@@ -87,7 +89,9 @@ __all__ = [
     "classify",
     "content_fields",
     "field_key",
+    "record_fields",
     "returns_content",
+    "text_shape",
     "unclassified",
 ]
 
@@ -153,9 +157,9 @@ _READ: Final = (
     "conversation.list_saved_messages", "conversation.search",
     "conversation.search_saved_messages", "conversation.threads", "curator.status",
     "decision.outcome", "decision.precedents", "decision.record", "decision.review_queue",
-    "entity.decide", "entity.history", "erasure.export", "erasure.speaker_preview",
-    "experiment.record", "facts.list", "facts.path", "facts.related", "facts.traverse",
-    "hypothesis.record", "inbox.list", "inbox.register", "insights.query",
+    "entity.decide", "entity.history", "entity.suggestions", "erasure.export",
+    "erasure.speaker_preview", "experiment.record", "facts.list", "facts.path", "facts.related",
+    "facts.traverse", "hypothesis.record", "inbox.list", "inbox.register", "insights.query",
     "instance.bundle.get_part", "knowledge.add", "knowledge.bulk_add", "knowledge.catalog",
     "knowledge.citations.check", "knowledge.corrections.apply", "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint", "knowledge.corrections.close",
@@ -346,18 +350,28 @@ def _scan(tp: Any, suffix: str, shape: _Shape) -> None:
         for arg in get_args(tp) or (Any,):
             if arg is not Ellipsis:
                 _scan(arg, suffix + "[]", shape)
-    elif isinstance(tp, type) and (
-        issubclass(tp, BaseModel) or typing_extensions.is_typeddict(tp)  # either TypedDict
-    ):
+    elif _is_record(tp):
         shape.models.append((tp, suffix))
+    elif _is_record(origin):  # a generic record with its parameters: its class's fields
+        shape.models.append((origin, suffix))
     elif not (isinstance(tp, type) and issubclass(tp, _NO_TEXT)):
         shape.text = True
 
 
+def _is_record(tp: Any) -> bool:
+    """Whether `tp` is a class whose fields the walk reads: a pydantic model, a TypedDict
+    of either module or a dataclass."""
+    return isinstance(tp, type) and (
+        issubclass(tp, BaseModel)
+        or typing_extensions.is_typeddict(tp)
+        or dataclasses.is_dataclass(tp)
+    )
+
+
 def _fields(record: type) -> Iterator[tuple[str, Any, bool]]:
-    """Each field of a pydantic model or a TypedDict: its name, its type, and whether
-    pydantic moved a content tag off the type into the field's metadata. A record that
-    allows keys it does not declare ends with them as the field `EXTRA`, typed by a
+    """Each field of a pydantic model, a TypedDict or a dataclass: its name, its type, and
+    whether pydantic moved a content tag off the type into the field's metadata. A record
+    that allows keys it does not declare ends with them as the field `EXTRA`, typed by a
     TypedDict's `extra_items` and otherwise untyped."""
     if issubclass(record, BaseModel):
         if not record.__pydantic_complete__:
@@ -372,6 +386,8 @@ def _fields(record: type) -> Iterator[tuple[str, Any, bool]]:
         hints = get_type_hints(record, include_extras=True)
     except NameError:  # an unresolved name reads as text
         hints = dict(inspect.get_annotations(record))
+    if dataclasses.is_dataclass(record):
+        hints = {f.name: hints.get(f.name, f.type) for f in dataclasses.fields(record)}
     for name, tp in hints.items():
         yield name, tp, False
     extra = getattr(record, "__extra_items__", typing_extensions.NoExtraItems)
@@ -394,6 +410,22 @@ def _verdict(model: type, name: str, path: str, tagged: bool) -> FieldVerdict:
         (why for suffix, why in NOT_CONTENT_SUFFIXES.items() if name.endswith(suffix)), ""
     )
     return FieldVerdict(key, path, "not_content" if reason else "unclassified", reason)
+
+
+def text_shape(tp: Any) -> tuple[bool, list[tuple[type, str]]]:
+    """How the walk reads a field typed `tp`: whether a leaf of it outside the records
+    nested in it holds text, and each such record with the path suffix that reaches it (a
+    list's or set's items as `[]`, a mapping's keys and values as `{}`)."""
+    shape = _Shape()
+    _scan(tp, "", shape)
+    return shape.text, shape.models
+
+
+def record_fields(record: type) -> Iterator[tuple[str, Any]]:
+    """Each field of a record the walk reads (a pydantic model, a TypedDict or a
+    dataclass) with its type, the undeclared keys of one that allows them as `EXTRA`."""
+    for name, tp, _tagged in _fields(record):
+        yield name, tp
 
 
 @functools.cache

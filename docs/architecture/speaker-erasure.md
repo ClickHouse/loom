@@ -419,7 +419,8 @@ kind (`upstream_ids` among them), the documents listed, the preview's hash and
 `person_sha256`: each identifier as
 `sha256("loom-person:v1:" + org + ":" + speaker key)`, salted by the org and a version
 string and never by a deployment secret, so rotating a secret cannot change what a later
-step compares. The default audit subject hashes inputs unsalted, so the op sets its own.
+step compares. The default audit subject keeps each identifier as its length alone, which
+no later step can compare, so the op sets its own.
 The answer names the person (emails, sample turns, titles), so the op keeps no replay
 (`replays=False`): a replay in `loom.idempotency` would outlive any erasure.
 
@@ -472,8 +473,9 @@ head (S9) takes at most 64 rows an address and the whole characters within a row
 1,000,000 bytes, and adds up the rows' byte lengths from `content.size` before it reads
 any text, so it reads the text of a page of 20 addresses only up to 8,000,000 bytes; a
 read that stopped short counts as held. It runs as a decision statement, with the query
-condition cache off, and the saga hashes the text it read away from the event loop, a
-window at a time, until every run of the address's passages is found. A
+condition cache off, as do the saga's reads of the passages the preview recorded for those
+addresses, and the saga hashes the text it read away from the event loop, a window at a
+time, until every run of the address's passages is found. A
 change to other people's turns, a reply or another author's edit, never refuses: the
 document is erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`:
 each identifier as `person_hash`, the narrowed labels as name hashes), and a requester who
@@ -546,17 +548,20 @@ nothing is taken as a moved head: the head is read again and planned anew, once.
 
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads
-the record a page at a time, the run hashes 20 rows a read, and inserts through the same
-bounds as the writer, across namespaces. Merges remove a record past its TTL part by
-part, so a namespace's record is copied only while its marker stamp is more than an hour
-from the TTL, when no row of it is gone. Each namespace's marker is copied last, in the
-insert of its other rows or a later one, so a saga that holds the marker holds the
-namespace's whole record. A namespace that neither a record young enough nor the saga's
-copy holds fails the step `PRECONDITION_FAILED` `preview_stale` before any entry or
-write: the saga would otherwise erase only the edits there, or miss the documents whose
-rows a merge removed, and report success. A namespace's selection is the record's
-documents with every name matched, overlaid by the stored edits; a scope an earlier build stored, with no `preview_id`, holds every selected
-document in its selection and copies nothing. Before a write, `speaker.decisions` and
+the record a page at a time, one kind of row after another (the run hashes 20 rows a
+read), and the markers that say whether it copies a namespace, with the query condition
+cache off ([decision statements](clickhouse.md#decision-statements)): a short page would
+end that kind's copy. It inserts through the same bounds as the writer, across namespaces.
+Merges remove a record past its TTL part by part, so a namespace's record is copied only
+while its marker stamp is more than an hour from the TTL, when no row of it is gone. Each
+namespace's marker is copied last, in the insert of its other rows or a later one, so a
+saga that holds the marker holds the namespace's whole record. A namespace that neither a
+record young enough nor the saga's copy holds fails the step `PRECONDITION_FAILED`
+`preview_stale` before any entry or write: the saga would otherwise erase only the edits
+there, or miss the documents whose rows a merge removed, and report success. A namespace's
+selection is the record's documents with every name matched, overlaid by the stored edits;
+a scope an earlier build stored, with no `preview_id`, holds every selected document in
+its selection and copies nothing. Before a write, `speaker.decisions` and
 `speaker.rewrite` record what they are about to change in `loom.speaker_erasure_items`
 (the address and revision read, the removed turns' hashes, decision keys): ClickHouse
 and, under the Postgres authority, Postgres too, read as the union. A resume reads the

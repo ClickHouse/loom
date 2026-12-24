@@ -197,7 +197,7 @@ async def test_twenty_cards_take_three_steps_with_the_values_read_once(world: Wo
     assert await live_cards.run_cards(*KEY) is True
     assert world.steps() == 3 and world.value_reads == 1
     assert world.claims[0] == (CLAIM, leases.claim_ttl_s(live_cards.CARDS_STEP_S))
-    assert world.heads == [True, True, True]
+    assert world.heads == [True, True, True, True]
     assert len(world.writes) == 20 and len({w["uri"] for w in world.writes}) == 20
     assert {(w["actor"], w["route"], w["class"]) for w in world.writes} == {
         (LIVE_CARDS_ACTOR, "internal:live-schema-cards", "derived")
@@ -738,3 +738,176 @@ async def test_a_row_count_within_its_band_schedules_no_cards(store: Store, told
     store.target.total_rows = 5_000
     await handlers.recheck(*KEY, notify=False)
     assert store.refreshes == [KEY, KEY]  # 1 thousand to 1 million
+
+
+async def test_head_change_during_run_re_reads_value_sample(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a registration's head changes mid-run (e.g. a re-add updates value_columns),
+    the next step re-reads values rather than building later cards from the old sample."""
+    seen_columns: list[tuple[str, ...]] = []
+    first_row = _row(tables=12, generation=1, value_columns=("db.t00.id",))
+    second_row = _row(tables=12, generation=2, value_columns=("db.t00.status",))
+    calls = 0
+
+    async def dynamic_row(org: str, ns: str, name: str, *, fresh: bool = False) -> SourceRow:
+        nonlocal calls
+        calls += 1
+        world.heads.append(fresh)
+        return first_row if calls == 1 else second_row
+
+    async def tracking_read_values(row: SourceRow) -> dict[str, dict[str, ColumnValues]]:
+        world.value_reads += 1
+        seen_columns.append(tuple(row.value_columns))
+        return {}
+
+    monkeypatch.setattr(registrations, "row", dynamic_row)
+    monkeypatch.setattr(live_cards, "read_values", tracking_read_values)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert world.value_reads == 2
+    assert seen_columns == [("db.t00.id",), ("db.t00.status",)]
+
+
+async def test_head_change_during_run_retries_previously_refused_card(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a card is refused in step 1 and a re-add changes the head before step 2,
+    the refusal cache is cleared so the updated card is written instead of skipped."""
+    refused_uri = schema_cards.card_address("events", "db.t00")
+    world.refusals.add(refused_uri)
+    first_row = _row(tables=12, generation=1)
+    second_row = _row(tables=12, generation=2)
+    calls = 0
+
+    async def dynamic_row(org: str, ns: str, name: str, *, fresh: bool = False) -> SourceRow:
+        nonlocal calls
+        calls += 1
+        world.heads.append(fresh)
+        if calls >= 2:
+            # Simulate the re-add removing the secret so the card is no longer refused.
+            world.refusals.discard(refused_uri)
+            return second_row
+        return first_row
+
+    monkeypatch.setattr(registrations, "row", dynamic_row)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert refused_uri in world.stored
+
+
+async def test_readd_during_last_step_still_runs_when_refresh_exhausts_lease_tries(
+    world: World, slept: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-add committed during the holder's last step whose own `_refresh_soon` exhausts
+    all CARDS_LEASE_TRIES against the held claim still gets its cards written with no later
+    schema change."""
+    world.row = _row(tables=1, generation=1)
+    readded = False
+    orig_read_values = live_cards.read_values
+
+    async def readd_while_holding(row: SourceRow) -> dict[str, dict[str, ColumnValues]]:
+        nonlocal readded
+        res = await orig_read_values(row)
+        if not readded:
+            readded = True
+            # Commit a re-add with a second table while the first run holds the claim,
+            # and let the re-add's refresh exhaust its lease retries against the held claim.
+            world.row = _row(tables=2, generation=2)
+            world.held = False
+            await live_cards._refresh_soon(*KEY, catalogue=True)
+            world.held = True
+        return res
+
+    monkeypatch.setattr(live_cards, "read_values", readd_while_holding)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert slept == [live_cards.CARDS_LEASE_WAIT_S] * (live_cards.CARDS_LEASE_TRIES - 1)
+    assert schema_cards.card_address("events", "db.t00") in world.stored
+    assert schema_cards.card_address("events", "db.t01") in world.stored
+    assert world.value_reads == 2
+
+
+async def test_readd_during_step_cap_still_gets_a_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a re-add commits during the step that hits CARDS_RUN_STEPS (with out.more still
+    True), the holder sees the newer head after releasing the claim and gives it a run."""
+    monkeypatch.setattr(live_cards, "CARDS_PER_STEP", 1)
+    monkeypatch.setattr(live_cards, "CARDS_RUN_STEPS", 1)
+    world.row = _row(tables=2, generation=1)
+    readded = False
+    orig_read_values = live_cards.read_values
+
+    async def readd_at_cap(row: SourceRow) -> dict[str, dict[str, ColumnValues]]:
+        nonlocal readded
+        res = await orig_read_values(row)
+        if not readded:
+            readded = True
+            world.row = _row(tables=3, generation=2)
+        return res
+
+    monkeypatch.setattr(live_cards, "read_values", readd_at_cap)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert schema_cards.card_address("events", "db.t00") in world.stored
+    assert schema_cards.card_address("events", "db.t01") in world.stored
+    assert world.value_reads == 2
+
+
+async def test_mid_run_head_change_gets_fresh_step_budget_at_default_limits(
+    world: World, slept: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With 256 tables at default limits (CARDS_PER_STEP=8, CARDS_RUN_STEPS=33), a re-add
+    during step 2 that updates every table and exhausts its own claim attempts must still
+    get a full step budget for the new head instead of leaving the last 8 cards missing."""
+    objects = [f"db.t{i:03d}" for i in range(256)]
+
+    def make_row(generation: int, comment_prefix: str) -> SourceRow:
+        described = [
+            {
+                "object": o,
+                "comment": f"{comment_prefix} {o}.",
+                "columns": [{"name": "id", "type": "UInt64"}],
+            }
+            for o in objects
+        ]
+        return source_row(
+            clickhouse_registration(),
+            objects=objects,
+            objects_json=json.dumps(described),
+            check_state="ready",
+            generation=generation,
+        )
+
+    world.row = make_row(generation=1, comment_prefix="Old")
+    updated = False
+    head_reads = 0
+    orig_row = registrations.row
+
+    async def row_with_mid_run_readd(
+        org: str, ns: str, name: str, *, fresh: bool = False
+    ) -> SourceRow | None:
+        nonlocal updated, head_reads
+        res = await orig_row(org, ns, name, fresh=fresh)
+        head_reads += 1
+        if head_reads == 2 and not updated:
+            updated = True
+            # Commit a re-add changing every table comment and generation during step 2,
+            # and let the re-add's refresh exhaust all claim attempts.
+            world.row = make_row(generation=2, comment_prefix="New")
+            world.held = False
+            await live_cards._refresh_soon(*KEY, catalogue=True)
+            world.held = True
+        return res
+
+    monkeypatch.setattr(registrations, "row", row_with_mid_run_readd)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert slept == [live_cards.CARDS_LEASE_WAIT_S] * (live_cards.CARDS_LEASE_TRIES - 1)
+    assert len(world.stored) == 256
+    for o in objects:
+        uri = schema_cards.card_address("events", o)
+        assert uri in world.stored
+        assert f"New {o}." in world.stored[uri].description
+    assert world.value_reads == 2

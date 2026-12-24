@@ -593,6 +593,10 @@ What agents ask a person to change on the namespace's pinned and protected memor
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `fresh` | `bool` | `False` | Read with sequential consistency, so a list asked right after a decision shows it on whichever replica answers (the dashboard sends it then); default false. |
@@ -649,6 +653,10 @@ The memories of a namespace to consider removing, and why; it changes nothing.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `group` | `Literal['misleading', 'unused', 'not_served'] \| None` | `None` | The group whose rows to list; unset, the totals of all three and no rows. |
@@ -2265,7 +2273,7 @@ WHAT: Save a standing fact and protect it.
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
-| `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag it `branch:<name>`), under a new key, not a rule's. |
+| `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. |
 | `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
@@ -2286,7 +2294,7 @@ WHAT: Save a standing fact and protect it.
 | `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch, or a live row the caller may not read, is 409, empty skips checking. |
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
-| `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
+| `dry_run` | `bool` | `False` | True runs the write's checks and stores nothing: it answers the conflict verdict, peers and `next`, or the refusal the write gives the value (422 for a blacklist pattern or an earlier deletion). |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
 | `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:&lt;namespace>/&lt;key> or knowledge:&lt;namespace>/&lt;source_uri>; each one the writer reads joins the label. |
@@ -2623,7 +2631,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | The id every version of the memory shares; `version` picks the historical row. |
 | `version` | `int \| str` | required | The target row's version, from memory.set or memory.history. |
-| `reason` | `str` | `''` | short justification; the audit row keeps its SHA-256 and length |
+| `reason` | `str` | `''` | short justification; the audit row keeps its length alone |
 | `redacted_by` | `str` | `''` | actor for the audit row (caller-supplied) |
 
 | Output field | Type | Meaning |
@@ -3068,7 +3076,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
-| `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag it `branch:<name>`), under a new key, not a rule's. |
+| `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. |
 | `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
@@ -3089,7 +3097,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch, or a live row the caller may not read, is 409, empty skips checking. |
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
-| `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
+| `dry_run` | `bool` | `False` | True runs the write's checks and stores nothing: it answers the conflict verdict, peers and `next`, or the refusal the write gives the value (422 for a blacklist pattern or an earlier deletion). |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
 | `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:&lt;namespace>/&lt;key> or knowledge:&lt;namespace>/&lt;source_uri>; each one the writer reads joins the label. |

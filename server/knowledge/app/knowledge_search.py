@@ -14,7 +14,7 @@ import heapq
 import logging
 import time
 from collections.abc import Collection
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import fanout, reach, sharing
@@ -138,6 +138,7 @@ if TYPE_CHECKING:
         Collection,
         Coroutine,
         Iterable,
+        Iterator,
         Mapping,
         Sequence,
     )
@@ -846,6 +847,12 @@ class CheckedSearch:
                 return self._served()
 
 
+def _selects_nothing(sources: SourceSelection | None, namespaces: Sequence[str]) -> bool:
+    """Whether the source filter's selection `sources` leaves no document to read in
+    `namespaces`: no source selected, or none in a namespace the search reads."""
+    return sources is not None and not (sources.homes and namespaces)
+
+
 @dataclasses.dataclass(frozen=True)
 class SearchRequest:
     input: KnowledgeSearchInput
@@ -883,9 +890,8 @@ class SearchRequest:
     facets: facet_reads.FacetAsk = facet_reads.FacetAsk()
 
     def selects_nothing(self) -> bool:
-        """Whether the source filter leaves no document to read: no source selected, or
-        none in a namespace the search reads."""
-        return self.sources is not None and not (self.sources.homes and self.namespaces)
+        """Whether the source filter leaves no document to read (`_selects_nothing`)."""
+        return _selects_nothing(self.sources, self.namespaces)
 
     def kind_keys(self) -> tuple[str, ...]:
         """The keys `<kind>:<term>` of the source filter's key kinds and the query's terms
@@ -1337,7 +1343,9 @@ async def compile_facets(input: KnowledgeSearchInput, *, scope: SearchScope) -> 
     """Resolve `input`'s facet conditions and counted fields against the fields the
     sources of `scope` declare, those its source filter selected when it sent one
     (`facet_reads.resolve`), onto it (`input._facets`), so a caller refuses them before
-    any section reads and the search resolves them no second time."""
+    any section reads and the search resolves them no second time. A source filter that
+    selects nothing reads nothing, so no facet field is compared with what the sources
+    declare: each asked field counts empty."""
     input._facets = await facet_reads.resolve(
         input.org,
         scope.namespaces,
@@ -1345,6 +1353,7 @@ async def compile_facets(input: KnowledgeSearchInput, *, scope: SearchScope) -> 
         input.facet_counts,
         input.facet_values,
         sources=None if scope.sources is None else scope.sources.named(),
+        selects_nothing=_selects_nothing(scope.sources, scope.namespaces),
     )
 
 
@@ -1433,19 +1442,24 @@ async def checked_knowledge_search(
 
 
 async def run_checked_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
+    # Under a plan prepared to count, the search counts what the request's per-item scope
+    # leaves out, none when it reads no left-out source, so the answer carries the scope's
+    # entry (`applied_entry`), with no number when the search does not finish
+    # (`ReadPlan.counting`).
+    with _reading(request, plan), plan.counting():
+        return await _run_search(request, plan)
+
+
+@contextmanager
+def _reading(request: SearchRequest, plan: ReadPlan) -> Iterator[None]:
+    """The scope of `request`'s reads under its source access `plan`, refused for a plan
+    of another org: private when the plan reads mirrors, and counted on the org's scan
+    slots for the ops that search documents without the knowledge.search op
+    (loom_search, memory.ask, source passages)."""
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
-    # The search's reads count on the org's scan slots for the ops that search documents
-    # without the knowledge.search op (loom_search, memory.ask, source passages). Under a
-    # plan prepared to count, the search counts what the request's per-item scope leaves
-    # out, none when it reads no left-out source, so the answer carries the scope's entry
-    # (`applied_entry`), with no number when the search does not finish (`ReadPlan.counting`).
-    with (
-        private_work() if plan.marked else nullcontext(),
-        scan_slots.counting(plan.org),
-        plan.counting(),
-    ):
-        return await _run_search(request, plan)
+    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+        yield
 
 
 async def embed_query(embedder: Embedder, query: str) -> list[float]:
@@ -1476,21 +1490,11 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
 
 async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     embedder = get_embedder()
-    docset = request.docset()
     # The counts read the filters alone, so they run while the query is embedded and
     # ranked, in this context's private scope and scan slots.
-    counting = (
-        asyncio.create_task(
-            facet_reads.counts(
-                count_query(request, embedder.model_name, docset), request.facets, plan
-            ),
-            name="knowledge.search.facet_counts",
-        )
-        if request.facets.count_fields
-        else None
-    )
+    counting = _counting(request, plan)
     try:
-        checked_search = await _ranked_search(request, plan, embedder, docset)
+        checked_search = await _ranked_search(request, plan, embedder, request.docset())
     except BaseException:
         await facet_reads.stop_counts(counting)  # a failed search leaves no count running
         raise
@@ -1500,6 +1504,26 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
     checked_search.facets = request.facets
     _set_counts(checked_search.output, checked_search.counted, checked_search.facets)
     return checked_search
+
+
+def _counting(
+    request: SearchRequest, plan: ReadPlan
+) -> asyncio.Task[facet_reads.CountsRead] | None:
+    """`request`'s facet counts as a task over its filters alone, the source filter's
+    included (`count_query`); None when nothing is counted."""
+    if not request.facets.count_fields:
+        return None
+    query = count_query(request, get_embedder().model_name, request.docset())
+    return asyncio.create_task(
+        facet_reads.counts(query, request.facets, plan), name="knowledge.search.facet_counts"
+    )
+
+
+async def counted_alone(request: SearchRequest, plan: ReadPlan) -> facet_reads.Counted:
+    """`request`'s facet counts read with no search, under its source access `plan`:
+    those a page of a listing answers when it reads no document past its cursor."""
+    with _reading(request, plan):
+        return await facet_reads.joined(_counting(request, plan), plan)
 
 
 def _set_counts(

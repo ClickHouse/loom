@@ -275,6 +275,8 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
         "pinned": 0,
         "status_text": "active",
         "agent": "claude-code",
+        "user_id": "-",
+        "session_id": "-",
         "updated_at": datetime(2026, 9, 25, 9, 0),
         "matched_files": ["src/a.cpp"],
         "actor": "human:alice",

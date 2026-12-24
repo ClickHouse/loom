@@ -365,9 +365,15 @@ other definition as an item with its own writer, `- [<other key> by=<writer>] <l
 the text on one line cut at 160 characters. When a disputed definition's dispute object
 reads `incomplete`, the last printed of the definitions that share a key with it ends
 with `(disputed: the definitions of this name may not all be shown in full)`
-([reading the memory section](../features/unified-search.md#reading-the-memory-section));
-`--json-agent` carries each hit's `use_guidance` as served, `stage` and `said_by` on an
-undecided hit, and `event` on an out-of-date one.
+([reading the memory section](../features/unified-search.md#reading-the-memory-section)).
+The excerpt of a memory whose linked code changed, is gone or moved ends with a note, such
+as `(its code changed since it was written, commit 4be1c22d0e: check before relying on it)`,
+which the cut of a long excerpt never drops. A search with no hit prints the server's
+sentence on where it looked (`Nothing found. Searched: support, nothing else.`), or
+`(no hits)` when the server sends none. `--json-agent` carries each hit's `use_guidance` as
+served, `stage` and `said_by` on an undecided hit, `event` on an out-of-date one,
+`code_state` and `code_changed_since` on one whose code is `changed`, `unresolved` or
+`missing`, and `fact_scope_label` on one kept for a session, a branch or a person.
 
 ### Re-embed after changing the embedder
 
@@ -567,6 +573,20 @@ the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` pr
 `request-id: <id>` on standard error after the answer, and after the lines of a call
 that failed when the failure carries one: the id a report of the failure names.
 
+A person's act goes only from a person's terminal, since an agent's shell can hold the
+person's session. The command asks before it sends one, and without a terminal it sends
+nothing, says who must run it and exits 2:
+
+- `memory.change_request_decide`, `knowledge.draft_decide`, `knowledge.composite.approve`
+  and `collection.document_rules_set`;
+- `namespace.register` that sets `memory_protection`, `protected_prefixes`,
+  `document_review` or `classification`, also through `loom namespace set --apply`;
+- `knowledge.update_metadata` that sets `protected` or `hidden_visible`, or that confirms a
+  document an agent may not change.
+
+The question is a stop in the command, not an authorization: an agent that can run commands
+as you acts as you ([protected memories](../features/memory/conflicts-and-refusal.md#protected-memories)).
+
 The answer is printed as JSON on standard output. After it, on standard error, comes
 `not applied by the server: <field>, ...` for a field the server served the call without.
 A field the SDK must see applied (a filter or a confirm the op's
@@ -579,7 +599,10 @@ failed (one line `loom call: <message>` and the refusal's detail lines on standa
 error), and 2 for a usage error, which is refused before any request. The detail lines
 of a [validation refusal](./errors.md#the-error-envelope-over-http) are the errors it
 lists, one a line as `<field>: <message>`, then `and <n> more not listed` when the
-server left errors out.
+server left errors out. A refused change of a pinned or protected memory that carries `next`
+also prints the command that
+[asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change):
+`to suggest the change instead: loom call memory.suggest_change --data '<json>'`.
 
 ### Operation fields
 
@@ -911,7 +934,7 @@ python scripts/codegen/docs_reference.py
 | `loom session list` | list your sessions, latest first | `--namespace`, `--branch`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom runs` | List your active runs and a PR's runs, read one run whole, grade a closed run and retract a run's credit (`loom runs --help`; `loom history run` prints the text a run was served). | `--namespace`, `--repo`, `--state`, `--all`, `--pr`, `--watch`, `--interval`, `--json`, `--org`, `--server`, `--profile` |
 | `loom runs list` | the runs, one line each | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--status`, `--agent`, `--session`, `-q`, `--served-key`, `--served-kind`, `--limit`, `name=value` [fields](#operation-fields) of `run.list` |
-| `loom runs show` | one run: its state, code, checks, decisions, grade and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
+| `loom runs show` | one run: its state, code, checks, decisions, grade, the memories it used and those that misled it, and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
 | `loom runs grade` | record whether a closed run's result held up | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `<grade>`, `--source`, `--reason`, `--ref` |
 | `loom runs retract-credit` | cancel the usage credit of a run or of a window; a dry run without --apply | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `--since`, `--until`, `--apply`, `--dry-run` |
 | `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`). |  |

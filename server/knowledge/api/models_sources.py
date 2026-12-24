@@ -21,7 +21,7 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.principals import READS_AS_MAX_LABELS
-from server.core.read_envelope import AudienceEcho, AudienceInput, SourceState
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
@@ -52,6 +52,12 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.kinds.notion import (
+    UNSHARE_BOUND,
+    UNSHARE_BOUND_MAX_S,
+    UNSHARE_BOUND_MIN_S,
+)
+from server.knowledge.domain.link_checks import REPORT_GROUPS
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
@@ -86,6 +92,7 @@ from server.knowledge.domain.sources import (
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL, LEDGER_HIDDEN
 from server.operations.reply_shape import ReplyResume
+from server.settings.catalog import UNRESOLVED_SAMPLES_CEILING
 
 # A pasted link is short; anything longer is no link to a folder or a page.
 MAX_LINK_CHARS = 2048  # not a setting: the wire's bound on one link
@@ -349,6 +356,9 @@ _ADMIN_FIELDS = (
     "rate",
     "rate_budget",
 )
+# Left out of a list entry when None: the admin fields, and the unresolved-reference report
+# a list adds only with `unresolved`.
+_ENTRY_ADMIN_FIELDS = (*_ADMIN_FIELDS, "unresolved")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -653,6 +663,11 @@ def _reason(default: str) -> Any:
     return Field(None, description=f"Why: privacy, legal, quality or other; default {default}.")
 
 
+# A requester the audit row holds as a keyed hash when it is an email address
+# (`removal_audit.requester_hmac`), so the ledger keeps nothing of it.
+_KeyedRequester = Annotated[str, LEDGER_HIDDEN]
+
+
 def _requester() -> Any:
     return Field(
         "",
@@ -806,7 +821,9 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
     name: str = Field(..., description="The source name.")
-    add: list[RuleInput] = Field(
+    # A document rule's requester address the audit row holds as a keyed hash
+    # (`removal_audit.requester_hmac`): the ledger keeps nothing of the rules.
+    add: Annotated[list[RuleInput], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=MAX_RULE_CHANGES,
         description="Rules to add, at most 20; default none.",
@@ -1050,8 +1067,23 @@ class KnowledgeSourceRepositoryState(BaseModel):
     last_synced_at: str = ""
     # Where its next listing starts: changes from this time on, ISO UTC.
     stamp: str = ""
-    # Its issues the source stores.
+    # Its issues the source stores, its pull requests included.
     documents: int = 0
+    # Its pull requests: '' while its item does not set `pulls`; missing_permission: the
+    # installation does not read pull requests, and the stored ones stay as they are;
+    # backfilling: a listing that names every item is under way, for the ones changed
+    # before they were read (`backfill_stamp`); deferred: a rate limit holds that listing
+    # until the next turn; ok: every one is read.
+    pulls_status: Literal["ok", "backfilling", "deferred", "missing_permission", ""] = ""
+    # Its pull requests the source stores, among `documents`.
+    pull_documents: int = 0
+    # Its issues stored before documents carried GitHub's node id: backfilling or
+    # deferred while a listing that names every item writes them again with it; ok once
+    # none is left; '' before a pass read the repository.
+    ids_status: Literal["ok", "backfilling", "deferred", ""] = ""
+    # With `pulls_status` or `ids_status` backfilling or deferred: where the listing that
+    # names every item goes on from, ISO UTC; '' at its start.
+    backfill_stamp: str = ""
 
 
 class KnowledgeSourceTraversal(BaseModel):
@@ -1089,6 +1121,29 @@ class KnowledgeSourceTraversal(BaseModel):
     # Pages found where they sit could not be told, kept unwritten until a later read of
     # their parent tells.
     ancestry_unknown: int = 0
+
+
+class KnowledgeSourceUnshare(BaseModel):
+    """A `notion` source's id pass against its unshare bound, as its sync turns left it: times
+    and counts, no page id (docs/features/knowledge.md#a-page-stores-unshare-bound)."""
+
+    # The source's unshare bound, in seconds (`kind_options.unshare_bound_s`).
+    bound_s: int = 0
+    # When the last id pass ended, ISO UTC, and how many seconds ago; '' and null before one.
+    last_pass_at: str = ""
+    pass_age_s: int | None = None
+    # The page ids the last id pass's search returned: every page the integration shares.
+    listed: int = 0
+    # The pages the source stores, and the smallest bound it holds, in seconds, as its last
+    # turn counted them.
+    pages: int = 0
+    smallest_bound_s: int = 0
+    # What sets `smallest_bound_s`: the sync turns (`turns`) or the rate budget (`rate`).
+    binds: Literal["turns", "rate"] = "turns"
+    # Stored pages left to a later pass, those whose lookup failed among them.
+    deferred: int = 0
+    # Pages retired past the bound, every pass counted.
+    missed: int = 0
 
 
 # The longest detail of one checklist line, and the most lines a check answers.
@@ -1708,6 +1763,7 @@ class KnowledgeSourceSync(BaseModel):
         default_factory=dict,
         description="The links the last sync pass did not store because the namespace's "
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
+        "derived_relation (a derived rule's name, under which no link is stored), "
         "endpoint_type or self_link. Empty when none was.",
     )
     facets_written: int = Field(
@@ -1768,6 +1824,14 @@ class KnowledgeSourceSync(BaseModel):
         description="notion with a workspace item only: where its reading of the workspace "
         "stands, the generation, its phase and counters. Null for other sources and before "
         "the first pass.",
+    )
+    unshare: KnowledgeSourceUnshare | None = Field(
+        default=None,
+        description="notion holding its own token only: its id pass against its unshare "
+        "bound, when the last one ended, the page ids it listed, the pages the source "
+        "stores, the smallest bound it holds for them and what sets it, and the pages left "
+        "to a later pass. Null for other sources, for one this build does not serve and "
+        "before the source's first turn.",
     )
     held_now: int | None = Field(
         default=None,
@@ -2108,6 +2172,17 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "audience of the source's private repositories, required when the probe finds one "
         "it does not cover; refused over MCP (a person gives it).",
     )
+    unshare_bound_s: int | None = Field(
+        default=None,
+        ge=UNSHARE_BOUND_MIN_S,
+        le=UNSHARE_BOUND_MAX_S,
+        description="notion only: the longest, in seconds, a page unshared from the "
+        f"integration is still served, {UNSHARE_BOUND_MIN_S:,} to {UNSHARE_BOUND_MAX_S:,}; "
+        "one below the smallest its sync turns and rate budget hold is refused (reason "
+        "cadence_unmeetable, naming it in smallest_s). "
+        f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "
+        "keeps the stored value on update.",
+    )
 
 
 _KIND_OPTIONS = (
@@ -2154,6 +2229,50 @@ class ExtractorDefault(BaseModel):
 
     id: str
     version: int
+
+
+class UnresolvedGroup(BaseModel):
+    """The checked links of one source to one container of one scheme, by relation."""
+
+    relation: str
+    # The target's scheme: `issue`, `entity`, `https://<host>` for a web address, or ''
+    # for an address without one.
+    scheme: str
+    # The target address up to its last `/`.
+    container: str
+    # The links of the group the check worker has checked.
+    links: int = Field(ge=0)
+    # Those whose target no document or entity the caller can read holds.
+    unresolved: int = Field(ge=0)
+    # Those in a scheme the source declares unresolvable, never looked up.
+    unresolvable: int = Field(ge=0)
+    # Distinct target addresses of unresolved links, sorted, up to the setting
+    # knowledge_unresolved_samples_max; each is an address a link of the caller's own
+    # namespace names. A group with more than 200 of them lists some, which can change from
+    # one read to the next.
+    samples: list[str] = Field(default_factory=list, max_length=UNRESOLVED_SAMPLES_CEILING)
+
+
+class KnowledgeSourceUnresolved(BaseModel):
+    """A source's report of the links its items assert whose target the caller cannot read.
+
+    See docs/architecture/links.md#coverage-unresolved-references.
+    """
+
+    links: int = Field(ge=0)
+    unresolved: int = Field(ge=0)
+    unresolvable: int = Field(ge=0)
+    # The groups with the most unresolved links first, REPORT_GROUPS at most.
+    groups: list[UnresolvedGroup] = Field(default_factory=list, max_length=REPORT_GROUPS)
+    # Whether the source has more groups than `groups` lists; the totals count them all.
+    truncated: bool = False
+    # When the check worker last ended a lap of looking up again the namespace's links no
+    # namespace held; the same for every source of the namespace. Null for a source with no
+    # checked link, or before the worker's first recheck lap of the namespace ends.
+    checked_at: AwareDatetime | None = None
+    # False while the check worker's first walk of the namespace's links runs: links not
+    # checked yet are in no count, so an empty report does not mean every link resolves.
+    complete: bool = False
 
 
 _DERIVATION = (
@@ -2364,10 +2483,13 @@ class KnowledgeSourceEntry(BaseModel):
         "the source's other sync counts are not shown, as for a mirrored source.",
     )
     derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
+    # The source's unresolved-reference report, on a list with `unresolved` by a namespace
+    # admin; left out otherwise, and for a mirrored source, whose links are not checked.
+    unresolved: KnowledgeSourceUnresolved | None = None
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), _ADMIN_FIELDS)
+        return omit_none(handler(self), _ENTRY_ADMIN_FIELDS)
 
 
 class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
@@ -2376,6 +2498,14 @@ class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the sources live in.")
+    unresolved: bool = Field(
+        default=False,
+        description="Add each source's unresolved-reference report (`unresolved`): links "
+        "whose target no document or entity you can read holds, by relation, scheme and "
+        "container, with sample addresses, and links to schemes the source declares "
+        "unresolvable counted apart. Namespace admins only; for other callers no entry "
+        "carries it and `applied` names the field.",
+    )
 
 
 class KnowledgeSourceCopyCounts(BaseModel):
@@ -2400,6 +2530,8 @@ class KnowledgeSourceCopyCounts(BaseModel):
 class KnowledgeSourceListOutput(AudienceEcho):
     # The namespace's active sources, by name.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    # Request fields this answer did not apply, each with why.
+    applied: list[Applied] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
         default_factory=KnowledgeSourceCopyCounts,
         description="How many of the listed assigned sources are silent, how many lost "
@@ -2456,8 +2588,11 @@ _ITEMS_DESCRIPTION = (
     f"github: {{type: repository, owner, name (or id `<owner>/<name>` alone), and any of "
     f"ignore_labels, ignore_issue_authors and ignore_comment_authors: lists of at most "
     f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
-    f"without case}}: an issue with an ignored label or author is not written, and an "
-    f"ignored commenter's comments are left out; "
+    f"without case, and pulls (default false: true also writes its pull requests, which "
+    f"the installation's pull_requests read permission must cover)}}: an issue with an "
+    f"ignored label or author is not written, and an ignored commenter's comments are "
+    f"left out; an added item replaces the held item of its repository, so send the whole "
+    f"held item with the field changed; "
     f"notion: {{type: page | database, id}}, or one {{type: workspace}} (every page and "
     f"data-source row shared with the integration, on a shared source and never beside "
     f"pages or databases) with {{type: exclude_data_source, id (a data source's id or a "
@@ -3717,7 +3852,7 @@ class KnowledgeSourceRemoveInput(BaseModel):
     )
     # With `delete_documents` alone (`needs_delete_documents` otherwise).
     reason: Reason | None = _reason("privacy, with delete_documents only")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceRemoveOutput(BaseModel):
@@ -3779,7 +3914,7 @@ class KnowledgeSourceExcludeInput(BaseModel):
         "document rule (knowledge.source.set_rules) with its dry run and confirm.",
     )
     reason: Reason | None = _reason("other")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceExcludeOutput(BaseModel):

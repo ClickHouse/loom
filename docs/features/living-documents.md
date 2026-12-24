@@ -1554,8 +1554,10 @@ drafts stops it. Give agents their own tokens.
 person in a namespace with a protected prefix or document, or with Agent drafts on.
 `loom call` sends a protection change, a change of Agent drafts, a draft decision, a
 choice of the hidden passages agents read (`hidden_visible`), or a confirm of a protected
-document or one under Agent drafts, and `loom namespace set` a prefix change, only after
-asking at a terminal: from a shell with no terminal they send nothing and exit 2.
+document or one under Agent drafts, and `loom namespace set` a change of the protected
+prefixes or of Agent drafts, only after asking at a terminal: from a shell with no
+terminal they send nothing and exit 2
+([every act the command asks about](../reference/cli.md#calling-an-operation)).
 
 A document's frontmatter `replaces` and `supersedes` are judged as its `replaces` field
 is: an agent's write whose frontmatter names a protected document answers 423 with

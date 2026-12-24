@@ -209,12 +209,18 @@ class ServedDocumentMarks:
 
     def trusted(self, live_sha256: str, live_version: int) -> SectionIndex | None:
         """`index` when it is current for the live row, else None."""
-        idx = self.index
-        if idx is None or not document_parses.is_current(
-            idx.stamp, content_sha256=live_sha256, version=live_version
-        ):
-            return None
-        return idx
+        return trusted_index(self.index, live_sha256, live_version)
+
+
+def trusted_index(
+    index: SectionIndex | None, live_sha256: str, live_version: int
+) -> SectionIndex | None:
+    """`index` when it is current for the live row, else None."""
+    if index is None or not document_parses.is_current(
+        index.stamp, content_sha256=live_sha256, version=live_version
+    ):
+        return None
+    return index
 
 
 async def marks_for(
@@ -385,6 +391,9 @@ async def _decisions(
 
 
 async def _hints(org: str, got: Key | None, listed: RestsOnEntries | None) -> Hints | None:
+    """The namespace hints of a get's Rests on entries, by its parse record: a get whose
+    answer cuts the frontmatter takes them by the entries it serves
+    (`decision_mark_reads.served_hints`)."""
     if got is None or listed is None:
         return None
     return await decision_mark_reads.namespace_hints(org, listed.warnings, doc_namespace=got[0])

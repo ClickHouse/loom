@@ -1372,22 +1372,26 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
     return dropped
 
 
-async def _clustered_of(org: str, user_id: str) -> tuple[list[str], list[str]]:
-    """Of the org's namespaces where the user wrote a document: those whose `ivf` build
-    is under way, whose generation goes with the user's erasure, since a training it ran
-    may have sampled the vectors of the user's chunk rows not copied yet, and the build
-    trains again (a build where the user wrote nothing keeps its progress); and those
-    that serve a generation, whose every cluster the erasure moves, since a centroid may
-    hold the vector of a row of the user's the copy's retention TTL took."""
+async def _clustered_of(
+    org: str, user_id: str, state: vector_copy_backfill.ClusterState
+) -> tuple[list[str], list[str]]:
+    """Of the org's namespaces, in its `state`, where the user wrote a document: those
+    whose `ivf` build is under way, whose generation goes with the user's erasure, since
+    a training it ran may have sampled the vectors of the user's chunk rows not copied
+    yet, and the build trains again (a build where the user wrote nothing keeps its
+    progress); and those that serve a generation, whose every cluster the erasure moves,
+    since a centroid may hold the vector of a row of the user's the copy's retention TTL
+    took."""
+    states, rows = state
+    building = {
+        s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
+    }
+    serving = {
+        str(r["namespace"])
+        for r in rows
+        if r["slot"] == methods.GENERATION_SLOT and methods.generation_of(str(r["value"] or ""))
+    }
     with own_write_reads(), decision_reads():
-        states = await index_state.org_build_states(DOCUMENT_INDEX, org)
-        building = {
-            s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
-        }
-        rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
-        serving = {
-            str(r["namespace"]) for r in rows if methods.generation_of(str(r["value"] or ""))
-        }
         written = set(
             await memory_steps.with_documents_of(org, user_id, sorted(building | serving))
         )
@@ -1405,8 +1409,6 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
     that stops before the forget finds the same namespaces again. The delete takes no
     legal hold's filter: a centroid belongs to no document, so a release runner, whose
     filter keeps every other statement to its documents' rows, deletes them too."""
-    if not namespaces:
-        return
     keep = set(namespaces)
     with doc_filter_scope(None):
         await memory_steps.delete_document_centroids(org, sorted(keep))
@@ -1459,8 +1461,12 @@ async def _step_delete_chunk_ivf_by_user(
     scope = memory_steps.chunk_ivf_of_user(user_id)
     erased = memory_steps.erasable(scope)
     models = await vector_ivf_maintenance.erased_models(org, erased)
-    await _forget_centroids(org, await vector_copy_backfill.trained_namespaces(org, models))
-    building, serving = await _clustered_of(org, user_id)
+    state = await vector_copy_backfill.cluster_state(org)
+    if trained := vector_copy_backfill.trained_namespaces(state, models):
+        await _forget_centroids(org, trained)
+        # a build may have moved on while the centroids were deleted
+        state = await vector_copy_backfill.cluster_state(org)
+    building, serving = await _clustered_of(org, user_id, state)
     return await vector_ivf_maintenance.recentre_and_delete(
         org,
         erased,

@@ -147,10 +147,10 @@ describe("NamespaceHealthPanel", () => {
 
   it("asks for 30 days on load and for the chosen window after a change", async () => {
     render(<NamespaceHealthPanel />);
-    expect(await screen.findByText("not recalled in 30 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 30 days")).toBeInTheDocument();
     expect(healthRequests()).toEqual([{ org: "acme", namespace: "team", silent_after_days: 30 }]);
     await pickWindow(7);
-    expect(await screen.findByText("not recalled in 7 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 7 days")).toBeInTheDocument();
     expect(healthRequests()).toEqual([
       { org: "acme", namespace: "team", silent_after_days: 30 },
       { org: "acme", namespace: "team", silent_after_days: 7 },
@@ -174,7 +174,7 @@ describe("NamespaceHealthPanel", () => {
     await screen.findByText("bge-small");
     await screen.findByRole("table", { name: "Recent extractions" });
     await pickWindow(90);
-    expect(await screen.findByText("not recalled in 90 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 90 days")).toBeInTheDocument();
     expect(healthRequests()).toHaveLength(2);
     expect(api.getCalibration).toHaveBeenCalledTimes(1);
     expect(api.getExtractionBatches).toHaveBeenCalledTimes(1);
@@ -187,9 +187,9 @@ describe("NamespaceHealthPanel", () => {
     render(<NamespaceHealthPanel />);
     expect(await screen.findByText("Silent the whole window")).toBeInTheDocument();
     expect(screen.getByText("18")).toBeInTheDocument();
-    expect(screen.getByText("15% of live · older than 30 days and not recalled in them")).toBeInTheDocument();
+    expect(screen.getByText("15% of live · older than 30 days and not served in them")).toBeInTheDocument();
     await pickWindow(365);
-    expect(await screen.findByText("15% of live · older than 365 days and not recalled in them")).toBeInTheDocument();
+    expect(await screen.findByText("15% of live · older than 365 days and not served in them")).toBeInTheDocument();
   });
 
   it("native share", async () => {
@@ -229,7 +229,7 @@ describe("NamespaceHealthPanel", () => {
       staleness: { expiring_7d: 0 },
     });
     const { container } = render(<NamespaceHealthPanel />);
-    expect(await screen.findByText("0% of live · older than 30 days and not recalled in them")).toBeInTheDocument();
+    expect(await screen.findByText("0% of live · older than 30 days and not served in them")).toBeInTheDocument();
     expect(screen.getByText("0%")).toBeInTheDocument();
     expect(container).not.toHaveTextContent("NaN");
   });
@@ -253,9 +253,9 @@ describe("NamespaceHealthPanel", () => {
     expect(await screen.findByText("Couldn't load memory report")).toBeInTheDocument();
     expect(screen.getByLabelText("Window")).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("not recalled in 7 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 7 days")).toBeInTheDocument();
     await pickWindow(90);
-    expect(await screen.findByText("not recalled in 90 days")).toBeInTheDocument();
+    expect(await screen.findByText("not served in 90 days")).toBeInTheDocument();
     expect(healthRequests().map((body) => (body as { silent_after_days: number }).silent_after_days)).toEqual([
       30, 7, 7, 90,
     ]);

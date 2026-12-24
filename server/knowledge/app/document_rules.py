@@ -87,6 +87,7 @@ PersonAct = Literal[
     "draft",
     "rules",
     "link_audit",
+    "composite",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -98,6 +99,7 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "draft": ("person_only", "draft_person_only"),
     "rules": ("person_only", "rules_person_only"),
     "link_audit": ("person_only", "link_audit_person_only"),
+    "composite": ("person_only", "composite_person_only"),
 }
 
 

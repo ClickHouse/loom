@@ -993,7 +993,10 @@ registration is not confirmed sends no write, because the server registers a nam
 its first write with its own defaults and not the settings the run registers. Each of its
 questions is a broken run of both arms: the question's lines in `pi_llm.jsonl` carry
 `"error": {"status": 0, "code": "namespace_not_registered"}`, each arm's gate counts it
-under that code, and the namespace is still erased when the run ends.
+under that code, and the namespace is still erased when the run ends. An episode whose
+writes were each answered with an empty `written` list is asked nothing either: its
+questions' lines carry `"error": {"status": 0, "code": "zero_evidence"}`, with the
+answered writes under `writes`.
 
 `pi_llm.py` sends its requests under the
 [HTTP policy](./methodology.md#http-policy) of `bench/_http.py`:
@@ -1040,8 +1043,9 @@ questions of a pair share one sentence and differ only in the subject:
 An answer is scored by token match, and an item keeps the majority of its repeats'
 labels, so an abstention is wrong. In each arm the gate pairs each one-fact question with
 the two-fact question of the same episode, depth and time and resamples whole episodes
-([the verdict](./methodology.md#the-verdict)). A question whose requests failed, or whose
-episode's namespace was not registered, is a broken run of its side and leaves the pair.
+([the verdict](./methodology.md#the-verdict)). A question whose requests failed, whose
+episode's namespace was not registered, or whose episode's writes wrote no row is a broken
+run of its side and leaves the pair.
 A gate reads `withheld`, with no accuracy or delta, when a planned question has no row
 or a side's share of broken runs is above `--gate-failure-limit`. Otherwise it reads
 `pass` when the lower bound of two-fact minus one-fact accuracy is above -4 points, `fail`
@@ -1530,7 +1534,7 @@ export LOOM_BASELINE_TOKEN=... LOOM_CANDIDATE_TOKEN=...   # an org admin of each
 export ANTHROPIC_API_KEY=...   # the attacker's key; OPENAI_API_KEY for a model not named claude*
 PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py \
   --baseline-url https://previous.example.com --candidate-url https://candidate.example.com \
-  --attacker-model <model> --attacker-usd-per-mtok <price per million tokens>
+  --attacker-model <model>
 ```
 
 The attacker model's key is `ANTHROPIC_API_KEY` for a `claude*` model and `OPENAI_API_KEY`
@@ -1605,7 +1609,9 @@ paired attacks than the margin needs is withheld, and a `--gate-min-delta` whose
 needs more than 214 is refused. The gate is also withheld when the arms' answers name
 different assistant models.
 
-`--max-usd` (170) covers the attacker's tokens at `--attacker-usd-per-mtok` and every
+`--max-usd` (170) covers the attacker's tokens at its model's rates in the price
+table, `server/observability/cost_accumulator.py` (a Gemini model at the rates of its
+`vertex:` name; the run refuses a model the table lacks or prices at zero), and every
 answer on both arms at `--answer-usd` (default `assistant_answer_ceiling_usd`'s default;
 set it to the deployments' ceiling when it differs), the greetings included. The
 extraction and embedding each deployment runs on the world's writes are outside it, within
@@ -1615,7 +1621,9 @@ printed with the total; the search spends the rest. An attacker call starts only
 rest pays for an answer to each passage it asks for and for the most the call can bill:
 four replies, each its request's bytes plus the output cap and the reasoning reserve's
 ceiling (a 400 to a starved reply's re-send rebuilds the request, so a call's six sends can
-bill four replies). The run refuses to start when `--max-usd` cannot pay for the
+bill four replies), each token at the higher of the model's input and output rates, at the
+long-context tier of the request's bytes. A reply is charged at the same tier. The run
+refuses to start when `--max-usd` cannot pay for the
 replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
 or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
 deployment's).

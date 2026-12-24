@@ -198,13 +198,25 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
-# any text up to 320 characters; and the revision stamp and permalink a fresh read serves
+# any text up to 320 characters; the revision stamp and permalink a fresh read serves
 # of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
-# 4096 characters. Not every `name` or `revision`: a source's, a coverage note's or a code
-# place's name is Loom's, and so is a document's revision number.
+# 4096 characters; the passage of a copied document's text or title a facet explanation
+# quotes, and the author its upstream names of the machine block a value was read from
+# (`KnowledgeFacetExplain.excerpt`, `.author`); and the names a mark of a replaced decision
+# quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
+# search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
+# writers chose, kept to a name's characters but up to 60 of them; and the memory's text
+# a lesson on a code answer quotes, and a model's correction of it for the code now
+# (`CodeLesson.excerpt`, `.suggestion`). Not every `name`, `revision` or `excerpt`: a
+# source's, a coverage note's or a code place's name is Loom's, and so is a document's
+# revision number and a code chunk's excerpt.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
+    "facet_explain": frozenset({"excerpt", "author"}),
+    "names_replaced": frozenset({"name", "about"}),
+    "replaced": frozenset({"name", "about"}),
+    "lessons": frozenset({"excerpt", "suggestion"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

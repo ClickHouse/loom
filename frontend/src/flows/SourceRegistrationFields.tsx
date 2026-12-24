@@ -292,6 +292,11 @@ function GithubCredentialFields({ form, set }: { form: SourceForm; set: SetField
   );
 }
 
+/** A github repository's switch for its pull requests, in the add and edit forms. */
+export const PULLS_LABEL = "Pull requests";
+export const PULLS_HELP =
+  "Also read each repository's pull requests, with their reviews and comments. The GitHub App installation needs the Pull requests: read permission.";
+
 /** A github source's repositories, and the ignore lists each of them takes in a collapsed
  *  Filters part. */
 function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
@@ -305,6 +310,17 @@ function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
         value={form.repositories}
         onChange={(v) => set("repositories", v)}
       />
+      <div>
+        <Switch
+          label={PULLS_LABEL}
+          checked={form.pulls}
+          onCheckedChange={(on) => set("pulls", on === true)}
+          aria-describedby="ksrc-pulls-help"
+        />
+        <p id="ksrc-pulls-help" className="mt-1 text-xs text-text-muted">
+          {PULLS_HELP}
+        </p>
+      </div>
       <details className="rounded-lg border border-border">
         <Summary className="px-3 py-2.5 text-sm">Filters</Summary>
         <fieldset className="space-y-3 px-3 pb-3">

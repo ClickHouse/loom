@@ -1,5 +1,5 @@
 """The revalidation pass at the end of a sync turn (`server/knowledge/app/revalidation.py`),
-run over a fake page reader and a revalidator registered for a test kind. The revalidator
+run over a fake page reader and a revalidator held for a test kind. The revalidator
 writes through a local stub with the native write's call shape `(src, turn, doc)`, its
 answers (`written`, `refused:taken_or_excluded`) and the refusals it lets through
 (`ChecksRequiredError`, `ValidationError`), mapped as the sync maps them per item.
@@ -117,11 +117,15 @@ class _Revalidator:
     write: _Writes
     kind: str = KIND
     admits: Callable[[RevalidationCopy], bool] = lambda copy: True
+    reads_source: bool = True
     outcomes: dict[str, Any] = field(default_factory=dict)
     stop_after: int | None = None
     draws: bool = False
     raises: Exception | None = None
     handed: list[list[RevalidationCopy]] = field(default_factory=list)
+
+    def reads(self, src: KnowledgeSource) -> bool:
+        return self.reads_source
 
     def selects(self, copy: RevalidationCopy) -> bool:
         return self.admits(copy)
@@ -199,6 +203,7 @@ class _World:
     counter: _Counter
     retired: list[str]
     clock: list[datetime]
+    revalidators: dict[str, revalidation.Revalidator] = field(default_factory=dict)
 
     def at(self, when: datetime) -> None:
         self.clock[0] = when
@@ -207,7 +212,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World(_Pages(), _Writes(), _Counter(), [], [NOW])
-    monkeypatch.setattr(revalidation, "_REGISTRY", {})
+    monkeypatch.setattr(revalidation, "revalidator_for", w.revalidators.get)
     monkeypatch.setattr(revalidation.store, "revalidation_page", w.pages.page)
     monkeypatch.setattr(revalidation, "_now", lambda: w.clock[0])
     monkeypatch.setattr(metrics, "_revalidation", w.counter)
@@ -236,7 +241,7 @@ def _pass(left: int = 40) -> source_sync.Pass:
 
 def _registered(w: _World, **kw: Any) -> _Revalidator:
     rv = _Revalidator(w.write, **kw)
-    revalidation.register(rv)
+    w.revalidators[rv.kind] = rv
     return rv
 
 
@@ -546,6 +551,13 @@ async def test_a_kind_with_no_revalidator_runs_no_pass(world: _World) -> None:
     assert world.pages.reads == [] and turn.kind_state == {}
 
 
+async def test_a_source_its_revalidator_does_not_read_runs_no_pass(world: _World) -> None:
+    world.pages.add(0, written=NOW - timedelta(days=30))
+    rv = _registered(world, reads_source=False)
+    turn, _ = await _phase()
+    assert world.pages.reads == [] and rv.handed == [] and turn.kind_state == {}
+
+
 @pytest.mark.parametrize("where", ["revalidator", "page"])
 async def test_a_failure_leaves_the_rotation_as_stored_and_the_turn_ok(
     world: _World, monkeypatch: pytest.MonkeyPatch, where: str
@@ -595,10 +607,10 @@ def test_the_setting_allows_no_more_copies_than_a_pass_scans() -> None:
     assert [m.le for m in info.metadata if hasattr(m, "le")] == [PAGE * SCAN_PAGES]
 
 
-async def test_a_second_revalidator_for_a_kind_is_refused(world: _World) -> None:
-    _registered(world)
-    with pytest.raises(ValueError, match=KIND):
-        revalidation.register(_Revalidator(world.write))
+def test_a_kinds_revalidator_is_the_one_its_module_holds() -> None:
+    from server.knowledge.app import revalidation_github
+
+    assert revalidation.revalidator_for("github") is revalidation_github.REVALIDATOR
     assert revalidation.revalidator_for("another-kind") is None
 
 

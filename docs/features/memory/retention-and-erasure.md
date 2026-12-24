@@ -617,9 +617,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 381 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 385 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `382_erasure_receipts.sql`
+holds erasures from the last time any build before migration `386_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -876,6 +876,24 @@ flowchart TD
   org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
+- **The request ledger.** A user erasure and a person erasure keep the person's rows of
+  the request ledger for cost and write `<erased>` over the `user_id`, `subject` and
+  `audience` that name them, the `memory_key` column, and every entry of `args` that is
+  not empty and whose key is one of those that hold a key, an id, an address, a tag or
+  another name of what the call addressed, the cause its client declared for a recall,
+  the first line of a failed call's message (`error`), the digest of the call's
+  arguments, the digest and length of a text it sent, or the length alone where the
+  ledger withheld the text (`_withheld`), or the hash an answer held of a stored text
+  (`out_content_sha256`), on the request side and the result side (`out_…`). The entries
+  under `outcome`, `premise_conflict`, `kind`, `role`, `removed`, `proposed`, `as_of`
+  and `scope` are rewritten too, on every op: under one of them some op holds the digest
+  of a text sent as an outcome, the key of a memory, a word its writer chose, member
+  names, the keys of proposals, a commit or the agent of a scope. The entries under the
+  names of the other counts, flags, modes, measurements and fixed words and under
+  `source_id` stay as written. `knowledge.reads` counts a `knowledge.get` call on a
+  rewritten row under no document, a history rule's `args_equal` on a rewritten entry
+  does not match the row, the mentor counts no large set and no tracker-tagged set for a
+  rewritten row, and the skill fetch counts leave it out.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
   Beside it the process keeps, under the claims of each token that asked and the host its
@@ -1120,7 +1138,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`382_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`386_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -2082,7 +2100,8 @@ In the dashboard it is **Clean up automatically** in the namespace's settings, o
 
 The pass (`memory_clean_up`, every `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` seconds, a day by
 default) expires at most 50 memories in a UTC day in each namespace. A pass takes up to 500
-namespaces; when more are left, or its time is over, the next pass goes on from there
+namespaces and stops early when too little time is left before its deadline to take
+another; when any are left, the next pass goes on from there
 `LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` seconds later (300 by default). Of the memories the
 report lists it takes only those a machine captured: source class `extracted`, `observed` or
 `derived`, with no expiry of their own. A memory a person wrote or changed is left alone.
@@ -2125,7 +2144,7 @@ does not list the silent keys.
 From a terminal, `loom memory health --namespace <ns>` prints the report, with
 `--window-days <n>` for `silent_after_days`, and `--json` prints the whole answer.
 
-A namespace whose rows had never been recalled or served answered `live` 9,
+A namespace whose rows had never been served answered `live` 9,
 `recalled_ever` 0, `used_ever` 0, `silent` 9, `silent_older` 0, `silent_share` 1.0
 and `top_recalled` `[]`.
 

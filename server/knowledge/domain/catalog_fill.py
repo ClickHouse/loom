@@ -42,7 +42,7 @@ _RANK: Final = {phase: n for n, phase in enumerate(PHASES)}
 # not a setting: the cursor's wire bound, far above the longest key an entry sorts by
 MAX_CURSOR_CHARS: Final = 4096
 # The order of the card types inside one namespace.
-TYPE_RANK: Final = {"source": 0, "registration": 1, "repository_set": 2}
+TYPE_RANK: Final = {"source": 0, "registration": 1, "repository_set": 2, "composite": 3}
 # What an entry adds to a list beside its own characters: the separator before it.
 SEPARATOR_CHARS: Final = len(", ")
 DIGEST_CHARS: Final = 32

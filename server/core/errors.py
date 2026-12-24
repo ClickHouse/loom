@@ -13,7 +13,7 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
-from server.core.listed_names import quoted_name
+from server.core.listed_names import quoted_name, quoted_names
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -86,11 +86,18 @@ class ValidationError(LoomServerError):
     `kind_name_invalid` for a name no entity address holds, or the spec's first refusal
     (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
     `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
-    with its `field` and every refusal in `refusals`; and nothing was written.
-    `entity.decide` and `entity.history` answer it with `reason`
-    `entity_address_unsupported` and `field` for an `entity:` value on a build without
-    entity address decisions. `facts.traverse` with `closure` answers it with `reason`
-    `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
+    with its `field` and every refusal in `refusals`; or, for a derived rule (`derived`),
+    `derived_relation_fields` for one sent with a relation field, `relation_kind_change`
+    for a rule that would replace a live stored or seed relation or the reverse,
+    `derived_path_too_long`, `first_step_optional`, `optional_before_required`,
+    `unknown_relation` or `derived_of_derived` with the path's `field`, and
+    `unknown_facet` for a `project` no source of the namespace declares, naming those
+    that are in `declared` and `declared_more`; and nothing was written.
+    `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
+    `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
+    `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
+    answers it with `reason` `closure_needs_one_relation`, or `relation_not_transitive`
+    with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
@@ -134,7 +141,8 @@ class ValidationError(LoomServerError):
     identity or a group, and read as a person through their consented delegation; nothing
     was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
     with the `field` at fault, such as `profile.links[0].relation`, and `reason`
-    `relation_unknown`, `relation_retired`, `profile_endpoint_type`, `profile_attribute`,
+    `relation_unknown`, `relation_retired`, `derived_relation` (a derived rule, computed at
+    read and never stored), `profile_endpoint_type`, `profile_attribute`,
     `profile_template`, `person_edges_off` or `rule_id_reserved`, and for its reference
     extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
     `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
@@ -196,9 +204,18 @@ class ValidationError(LoomServerError):
     version, `facet_type_conflict` for a range over a field the sources declare as two
     types, `facet_past_time` for `facets` or `facet_counts` beside a time field, and
     `limit_exceeded` with `setting` `knowledge_facet_count_max_fields`, `limit` and `count`
-    for more counted fields than that setting allows. `knowledge.query` and
-    `knowledge.synthesize` answer it with `reason` `facets_not_served` for a `facets`
-    dataset, which this server does not serve yet; nothing was read.
+    for more counted fields than that setting allows. `knowledge.query` answers it for a
+    `facets` dataset, before any statement over its items, with `reason`
+    `facet_dataset_alone` for a plan that reads it beside another dataset, a join or a
+    select, `unknown_source` with `field` `sources`, `index` and `nearest` for a name that
+    is no live source of the namespace, of one of `kinds` when it names any,
+    `unknown_facet` as a search does, `facet_type_conflict` with `field` and `types` for a
+    field the dataset's sources declare as two types, `facet_filter_op` with `field` for a
+    filter other than `eq`, `in`, `lt`, `le`, `gt`, `ge`, `is_null` and `not_null`,
+    `aggregate_type` with `field` and `fn` for an aggregate the field's type does not
+    take, and `facet_value_invalid` or `facet_range_type` for a filter value as a search
+    does. `knowledge.synthesize` answers it with `reason` `facets_not_served` for a
+    `facets` dataset, which `knowledge.query` reads; nothing was read.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -216,7 +233,17 @@ class ValidationError(LoomServerError):
     no longer give its digest, `spec_invalid` for one the source's limits no longer allow,
     and `check_failed` with `checks` for an operation whose golden parameters do not
     return its declared columns; both with `engine_unavailable` for an engine that serves
-    no spec. Nothing was stored. `knowledge.source.held` answers it with `reason`
+    no spec. Nothing was stored. `knowledge.composite.set` answers it with `reason`
+    `too_many_parts` with `limit`, `sent` and `setting` `knowledge_composite_max_parts`,
+    `invalid_part` with `part` and `field` (and `parts`, each refused part's errors, for a
+    request its op's input refuses), `undeclared_parameter` with `part`, `binding` and
+    `param`, `unknown_part` or `forward_reference` with `part`, `binding` and `names`,
+    `nested_composite` with `part`, and `too_many_composites` with `limit`; nothing was
+    stored. `knowledge.composite.approve` answers it with `reason` `description_lint` and
+    `findings` for a description the card lint refuses, and `too_many_composites` with
+    `limit` for a superseded version that brings back a name with no pending or approved
+    version while the namespace holds its limit of names; nothing changed.
+    `knowledge.source.held` answers it with `reason`
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
     nothing was written.
@@ -455,7 +482,9 @@ class ScopeTooLargeError(ValidationError):
     more items than Loom reads to record which namespaces its run read (`reason`
     `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
     `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
-    read takes: narrow the namespaces."""
+    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
+    `datasets`) over a namespace whose live sources are more than one read takes, which
+    its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -579,7 +608,7 @@ class DocSetRefusedError(ValidationError):
 # The refusal of a source name a search cannot read. It never holds the name sent, so an
 # unknown name and one in a namespace the caller cannot read answer the same bytes.
 UNKNOWN_SOURCE: Final = (
-    "A source in `{field}` is not one this caller can read. {close} "
+    "A source in `{field}` is not one{of_kinds} this caller can read. {close} "
     "knowledge.catalog lists the sources you can read."
 )
 NEAREST_SOME: Final = (
@@ -590,24 +619,37 @@ NEAREST_NONE: Final = "No readable source name is close to it; leave `{field}` o
 NEAREST_SOURCES_MAX: Final = 5  # not a setting: a hint's length, read by a model
 
 
-def unknown_source(field: str, index: int, nearest: Sequence[str]) -> ValidationError:
+def unknown_source(
+    field: str, index: int, nearest: Sequence[str], *, kinds: Sequence[str] = ()
+) -> ValidationError:
     """The refusal of the source name at `index` of `field`, with `nearest`: readable names
     only, chosen by the caller from the readable set. The message lists them too, since a
     tool's text carries the message and never `detail`; the refusal is the same for a
     name that does not exist and one the caller cannot read, because `nearest` is ranked
-    over readable names alone."""
+    over readable names alone. A caller that reads the sources of `kinds` alone names
+    them too, listed together or not at all (`quoted_names`), else counted."""
     close = (
         NEAREST_SOME.format(names=", ".join(nearest), field=field)
         if nearest
         else NEAREST_NONE.format(field=field)
     )
     return ValidationError(
-        UNKNOWN_SOURCE.format(field=field, close=close),
+        UNKNOWN_SOURCE.format(field=field, of_kinds=_of_kinds(kinds), close=close),
         reason="unknown_source",
         field=field,
         index=index,
         nearest=list(nearest),
     )
+
+
+def _of_kinds(kinds: Sequence[str]) -> str:
+    """The kinds an `unknown_source` refusal names; '' for none."""
+    if not kinds:
+        return ""
+    listed = quoted_names(kinds)
+    if listed is None:
+        return f" of the {len(kinds)} kinds named"
+    return f" of kind {listed}" if len(kinds) == 1 else f" of kinds {listed}"
 
 
 class ReplyBudgetTooSmallError(ValidationError):
@@ -1908,7 +1950,13 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 2; nothing was written); `session.brief_save` while another save of the
     same session brief held its claim past the 10 s wait (`retry_after_s` 2; nothing was
     written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
-    held its claim past the 5 s wait (`retry_after_s` 1; nothing was written); the
+    held its claim past the 5 s wait (`retry_after_s` 1; nothing was written);
+    `knowledge.composite.set`, `.approve` or `.remove` while another change of the same
+    composite read held its lease past the 5 s wait, or a set or approve that brings a name
+    into service while another such change of the namespace did (`reason: "composite_busy"`,
+    `retry_after_s` 1; nothing was written), and `knowledge.composite.set` while a live
+    replica lacks the composite reads table (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30; nothing was written); the
     assistant while this web process already runs its limit of answers in the namespace
     (`reason: "answer_slots"`, `retry_after_s` 5); the fleet
     gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
@@ -1952,7 +2000,8 @@ class OverloadedError(LoomServerError):
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on or
     changes the attribution opt-out list (its dry run too), a
-    `namespace.register_ontology` that sends a relation field or an entity kind's spec,
+    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
+    kind's spec,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,

@@ -29,6 +29,10 @@ wins whatever clock its insert meets, and a rewrite of a row a page read at the 
 read (`_rewrite`), which wins as the later insert of the tie. Each step's cursor is
 written after its page's insert and fence, so a pass cut anywhere repeats a page and
 writes the same rows.
+
+`fill_unresolved` reads the rows back for `knowledge.source.list`: a namespace admin's
+report of each source's links whose target no namespace the admin reads holds
+(docs/architecture/links.md#coverage-unresolved-references).
 """
 
 from __future__ import annotations
@@ -44,13 +48,21 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Any, Final
 
-from server.auth import machines
+from server.auth import authz, machines
 from server.code.app.anchor_reads import Cursor
 from server.core import governance_journal, org_registry
 from server.core.ch import get_client, quorum_writes, sequential_reads, set_query_tag
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
 from server.core.naming import is_reserved_name
+from server.core.read_envelope import Applied
+from server.core.single_flight import SingleFlight
+from server.core.ttl_cache import TtlCache
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceEntry,
+    KnowledgeSourceUnresolved,
+    UnresolvedGroup,
+)
 from server.knowledge.app import gaps, item_links_read, item_links_write, source_profile
 from server.knowledge.app.item_links_read import TargetEnd
 from server.knowledge.domain.link_checks import (
@@ -59,6 +71,8 @@ from server.knowledge.domain.link_checks import (
     LINK_CHECK_OUTCOMES,
     LINK_CHECKS_MIGRATION,
     LINK_KEY_ZERO,
+    REPORT_CACHE_S,
+    REPORT_GROUPS,
     CheckKey,
     LinkEnd,
     address_parts,
@@ -69,17 +83,21 @@ from server.knowledge.domain.link_checks import (
     fence_key,
     fence_keys,
     fence_value,
+    lapped_at,
     settle,
     stored_check_key,
     stored_link_key,
     stored_tail_key,
     tombstone_row,
+    walked,
 )
 from server.knowledge.domain.source_profile import ProfileUnreadable
-from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import link_checks as store
 from server.knowledge.store import sources as source_store
 from server.observability import metrics
+from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
@@ -103,9 +121,11 @@ PASS_PAGES: Final = 50  # not a setting: pages per pass, over every namespace
 # not a setting: a link row younger than this waits for a later pass, so a write that
 # lands late never falls behind the tail's cursor
 SETTLE_NS: Final = 300 * 10**9
-_MARGIN_S: Final = 5.0  # no page starts with less than this left of the pass
+# not a setting: no page starts with less than this left of the pass, so the deadline
+# rarely cuts one; a cut page is repeated whole, so the margin only saves that work
+_MARGIN_S: Final = 5.0
 _ATTEMPTS: Final = 3  # not a setting: tries of one namespace on a transient store error
-_BACKOFF_S: Final = 1.0
+_BACKOFF_S: Final = 1.0  # not a setting: the pause before each further try grows by it
 
 
 def _now_s() -> float:
@@ -604,4 +624,159 @@ async def _withdraw(org: str, ns: str, keys: Sequence[CheckKey], counts: Counts)
     counts.fenced += len(gone)
     log.info(
         "link_target_check: %s/%s: the erasure fence withdrew %d check rows", org, ns, len(gone)
+    )
+
+
+# (org, namespace) -> the holder namespaces its check rows name: the same for every caller,
+# so one read a minute serves them all; reach is judged from it on every call.
+_HOLDERS: TtlCache[tuple[str, str], list[str]] = TtlCache(
+    REPORT_CACHE_S, name="knowledge.unresolved_holders", maxsize=256
+)
+_HOLDER_READS: SingleFlight[tuple[str, str], list[str]] = SingleFlight()
+# (org, namespace, sources, readable namespaces, samples, complete, check time): a report's
+# cache key. Reach and the worker's cursor are read before the report, so callers with
+# different reach never share an answer and no report states a cursor newer than its counts.
+type _ReportKey = tuple[str, str, tuple[str, ...], tuple[str, ...], int, bool, datetime | None]
+type _Reports = dict[str, KnowledgeSourceUnresolved]  # source name -> its report
+# not a setting: a memory bound on the reports the minute keeps, by about the bytes their
+# groups and samples hold; a miss only reads again
+REPORT_CACHE_BYTES: Final = 32 << 20
+_GROUP_BYTES: Final = 512  # about one group's model with its counts
+_SAMPLE_BYTES: Final = 64  # about one sample's str, past its characters
+# key -> (about the bytes its reports hold, the reports)
+_REPORTS: TtlCache[_ReportKey, tuple[int, _Reports]] = TtlCache(
+    REPORT_CACHE_S,
+    name="knowledge.unresolved_reports",
+    maxsize=256,
+    weigh=lambda held: held[0],
+    maxweight=REPORT_CACHE_BYTES,
+)
+_REPORT_READS: SingleFlight[_ReportKey, tuple[int, _Reports]] = SingleFlight()
+
+
+async def fill_unresolved(
+    org: str,
+    namespace: str,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+) -> Applied | None:
+    """Give each entry of a source read in its own namespace its unresolved-reference
+    report, for a namespace admin; for anyone else, read nothing more and answer the
+    `applied` entry that names the field. A link counts unresolved when its target is in
+    no namespace the caller reads (a holder whose grant cannot be verified counts as
+    unread), and a mirror never counts as a holder; a mirrored source has no check rows
+    and keeps no report. A list that reads a report is priced as the `unresolved` shape."""
+    from server.knowledge.app import source_controls  # it imports sources, which imports this
+
+    if not await source_controls.is_admin(org, namespace):
+        return Applied(field="unresolved", requested=True, served=False, reason="admin_only")
+    names = tuple(s.name for s in found if s.access == NAMESPACE_ACCESS)
+    if not names:
+        return None
+    note_budget_shape("unresolved")
+    # Uncached, so `complete` turns true on the first list after the first walk ends.
+    cur: Cursor[dict[str, Any]] = Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS)
+    readable, state = await asyncio.gather(_readable(org, namespace), cur.read())
+    samples = int(settings.knowledge_unresolved_samples_max)
+    reports = await _reports(
+        (org, namespace, names, tuple(readable), samples, walked(state), lapped_at(state))
+    )
+    for s, entry in zip(found, entries, strict=True):
+        if s.access == NAMESPACE_ACCESS:
+            entry.unresolved = reports[s.name]
+    return None
+
+
+async def _readable(org: str, namespace: str) -> list[str]:
+    """The namespace and those of its holders the caller reads, sorted."""
+    holders = await _holders(org, namespace)
+    return await authz.readable_among(
+        org, {*holders, namespace}, unverified="unresolved_reach_unverified"
+    )
+
+
+async def _holders(org: str, namespace: str) -> list[str]:
+    """The namespace's holder namespaces, cached, else read once for every caller that asks
+    while the read runs (`_read_holders`)."""
+    held = _HOLDERS.get((org, namespace))
+    if held is None:
+        held = await _HOLDER_READS.run((org, namespace), lambda: _read_holders(org, namespace))
+    return held
+
+
+async def _read_holders(org: str, namespace: str) -> list[str]:
+    """The namespace's holder namespaces, HOLDER_SCAN_MAX at most: past it the rest are
+    dropped, so a target held only there counts unresolved, and a warning says so."""
+    started = time.monotonic()
+    held = await store.holder_namespaces(org, namespace, n=store.HOLDER_SCAN_MAX + 1)
+    if len(held) > store.HOLDER_SCAN_MAX:
+        log.warning(
+            "unresolved report: %s/%s has more than %d holder namespaces; targets held "
+            "only past them count unresolved",
+            org,
+            namespace,
+            store.HOLDER_SCAN_MAX,
+        )
+        held = held[: store.HOLDER_SCAN_MAX]
+    _HOLDERS.put((org, namespace), held, started=started)
+    return held
+
+
+async def _reports(key: _ReportKey) -> _Reports:
+    """The reports of `key`, cached, else read once for every caller that asks while the
+    read runs (`_read_reports`)."""
+    held = _REPORTS.get(key)
+    if held is None:
+        held = await _REPORT_READS.run(key, lambda: _read_reports(key))
+    return held[1]
+
+
+async def _read_reports(key: _ReportKey) -> tuple[int, _Reports]:
+    """Each source's report of `key` from one `store.report`, kept with about the bytes it
+    holds; zeros for a source with no check rows."""
+    org, namespace, names, readable, samples, complete, lap = key
+    started = time.monotonic()
+    rows = await store.report(
+        org, namespace, names, readable, samples=samples, groups=REPORT_GROUPS
+    )
+    by_source: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_source[str(row["source_name"])].append(row)
+    reports = {name: _report(by_source.get(name, []), complete, lap) for name in names}
+    weight = sum(
+        _GROUP_BYTES + sum(_SAMPLE_BYTES + len(a) for a in g.samples)
+        for r in reports.values()
+        for g in r.groups
+    )
+    _REPORTS.put(key, (weight, reports), started=started)
+    return weight, reports
+
+
+def _report(
+    rows: Sequence[Mapping[str, Any]], complete: bool, lap: datetime | None
+) -> KnowledgeSourceUnresolved:
+    """One source's report from its rows of `store.report`, with the cursor's `complete`
+    and its last lap as the check time; zeros and no check time for a source with none."""
+    if not rows:
+        return KnowledgeSourceUnresolved(links=0, unresolved=0, unresolvable=0, complete=complete)
+    first = rows[0]
+    return KnowledgeSourceUnresolved(
+        links=int(first["s_links"]),
+        unresolved=int(first["s_unresolved"]),
+        unresolvable=int(first["s_unresolvable"]),
+        groups=[
+            UnresolvedGroup(
+                relation=str(r["relation"]),
+                scheme=str(r["scheme"]),
+                container=str(r["container"]),
+                links=int(r["links"]),
+                unresolved=int(r["unresolved"]),
+                unresolvable=int(r["unresolvable"]),
+                samples=[str(a) for a in r["samples"]],
+            )
+            for r in rows
+        ],
+        truncated=int(first["s_groups"]) > len(rows),
+        checked_at=lap,
+        complete=complete,
     )

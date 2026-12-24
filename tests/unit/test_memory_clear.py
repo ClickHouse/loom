@@ -833,10 +833,10 @@ async def test_a_bounded_clear_under_postgres_tombstones_only_heads_written_befo
     monkeypatch.setattr(pg_publish, "publish", nothing)
     monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", nothing)
     monkeypatch.setattr(lifecycle, "_hear_evidence", nothing)
-    total, _, locked = await lifecycle._tombstone_heads(
+    total, _, locked, protected = await lifecycle._tombstone_heads(
         "o", "n", None, None, bound, None, written_by=by, ch=None
     )
-    assert (total, locked) == (3, 1)
+    assert (total, locked, protected) == (3, 1, 0)
     assert [r["memory_key"] for r in committed] == [
         "before",
         "same_second_before",

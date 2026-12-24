@@ -26,7 +26,7 @@ import re
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Discriminator, Field, Tag, field_validator, model_validator
@@ -671,6 +671,36 @@ def merge(stored: SourceProfile, sent: SourceProfile) -> SourceProfile:
         stored.model_dump(mode="json")
         | sent.model_dump(mode="json", include=set(sent.model_fields_set))
     )
+
+
+def default_facets(
+    defaults: SourceProfile, ids: AbstractSet[str], fields: AbstractSet[str]
+) -> list[FacetRule]:
+    """The default facet rules of a source's kind (`defaults`, never stored) that a
+    source applies whose own facet rules, read or unread, have the ids `ids` and fill
+    `fields`: each whose id and field none of them has. A default left out this way is
+    the source's to state, so one field keeps one type."""
+    return [r for r in defaults.facets if r.id not in ids and r.field not in fields]
+
+
+def with_defaults(stored: StoredProfile, defaults: SourceProfile | None) -> StoredProfile:
+    """`stored` as a derive applies it: the default facet rules of its kind it applies
+    (`default_facets`) first, then its own. A change of the defaults changes the facets
+    digest, which derives the source's copies again."""
+    if defaults is None or not defaults.facets:
+        return stored
+    own = stored.profile.facets
+    unread = stored.unread_facets.values()
+    added = default_facets(
+        defaults,
+        {r.id for r in own} | stored.unread_facet_rules(),
+        {r.field for r in own} | {str(v.get("field") or "") for v in unread},
+    )
+    if not added:
+        return stored
+    # Not validated again: the defaults are never stored, and the stored bound is not theirs.
+    profile = stored.profile.model_copy(update={"facets": [*added, *own]})
+    return replace(stored, profile=profile)
 
 
 def rule_changes(before: SourceProfile, after: SourceProfile) -> dict[str, RuleChanges]:

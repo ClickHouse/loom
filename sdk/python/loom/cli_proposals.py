@@ -1002,7 +1002,7 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
     try:
         answer = asyncio.run(_send(args, base_url, body))
     except AuthInsufficient as e:
-        cli_output.report("proposals", e)
+        cli_output.report("proposals", e, args)
         if _ROLE_GATE_REFUSAL in str(e):
             print(f"loom proposals {args.action}: {_DECIDERS}", file=sys.stderr)
         return 1

@@ -306,7 +306,10 @@ operation.
   dashboard, Library → a document, whose Turns list marks a bot's message;
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
-  the turns of a map written before author kinds were kept, answer an empty string.
+  the turns of a map written before author kinds were kept, answer an empty string. The
+  links its namespace's rules derive come with `links.derived`
+  (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
+  the field), not in the dashboard yet ([derived links](#derived-links)).
 - `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
   in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
   `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through
@@ -317,6 +320,21 @@ operation.
   Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
+- `knowledge.composite.set` ([reference](../reference/operations/knowledge.md#knowledgecompositeset)):
+  in the dashboard, Library → Sources → Catalogue → **Add from file**, for a namespace
+  admin; `loom call knowledge.composite.set --data @composite.json`, with `dry_run=true`
+  to check it; over MCP, through `loom_op` ([composite reads](#composite-reads)).
+- `knowledge.composite.list` ([reference](../reference/operations/knowledge.md#knowledgecompositelist)):
+  in the dashboard, Library → Sources → Catalogue, Composite reads;
+  `loom call knowledge.composite.list`; over MCP, through `loom_op`.
+- `knowledge.composite.approve` ([reference](../reference/operations/knowledge.md#knowledgecompositeapprove)):
+  in the dashboard, Library → Sources → Catalogue → **Approve**;
+  `loom call knowledge.composite.approve name=<name> digest=<digest>`. Not served over
+  MCP: only a person approves.
+- `knowledge.composite.remove` ([reference](../reference/operations/knowledge.md#knowledgecompositeremove)):
+  in the dashboard, Library → Sources → Catalogue, **Discard this version** on a pending
+  version and **Remove** on the name; `loom call knowledge.composite.remove`; over MCP,
+  through `loom_op`.
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
   a namespace admin asks why a person can or cannot read one item of the namespace's
   shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
@@ -377,6 +395,13 @@ operation.
   with the same flags or `--remove-item`; `loom call knowledge.source.add`. Its traversal
   shows in `knowledge.source.inspect`'s `sync.traversal`
   ([a page store's workspace](#a-page-stores-workspace)).
+- A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
+  `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
+  in hours and minutes; `loom knowledge source add` or `update` with
+  `--kind-option unshare_bound_s=<seconds>`; `loom call knowledge.source.update`; over MCP,
+  through `loom_op`. Its id pass shows in
+  `knowledge.source.inspect`'s `sync.unshare`, printed by `loom knowledge source inspect`
+  ([a page store's unshare bound](#a-page-stores-unshare-bound)).
 - A source's declared upstream rate (`rate_budget` on `knowledge.source.add` and
   `update`): in the dashboard, a source's **Rate…** in its row menu, and the declared
   rate field of **Edit assignment** for a source assigned to a worker;
@@ -420,18 +445,33 @@ operation.
   repositories, issues and the source's mode) whose refused line keeps Add off, and a
   private repository needs the statement ticked before Add. Edit items adds a
   repository by name, and asks for the statement when the update is refused for a
-  private one. `knowledge.source.check` answers the same checklist in `checks`. The
-  Library lists the source; each repository's state is in the `repositories` sync
+  private one. `knowledge.source.check` answers the same checklist in `checks`. A
+  repository's pull requests are read only when its item sets `pulls`: the
+  **Pull requests** switch of the add form or of Edit items, or the held item with
+  `pulls` set in `add_items` or `--item-json`, such as
+  `--item-json '{"type":"repository","id":"acme/api","owner":"acme","name":"api","ignore_labels":["wontfix"],"pulls":true}'`.
+  An added item replaces the held item of its repository, so it carries the whole item
+  as `loom knowledge source list` shows it, its ignore lists included: a field left out
+  is dropped. With `pulls`, the App needs `pull_requests: read`, without which Check
+  refuses the permissions line and a sync turn reports the repository's pull requests as
+  `missing_permission`, keeping those already stored. Without `pulls`, the repository's
+  stored pull requests are retired. A pull request's facets `state`, `merged_at`,
+  `base_ref`, `head_ref` and `merge_commit` come from the kind's default rules, and a
+  search's `facets` and `facet_counts` take them as they take a profile's own. The
+  Library lists the source; each repository's state, its pull requests' included
+  (`pulls_status`, `pull_documents`, `backfill_stamp`), is in the `repositories` sync
   block of `knowledge.source.list` and `knowledge.source.inspect`, in
   `loom knowledge source inspect` and in the source's details under **Repositories**,
-  and `ops.incidents` names the repositories of a failing source that could not be read.
-  A listing page that GitHub keeps failing with a server error or no answer, asked again
-  at smaller sizes (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`),
-  leaves its repository stuck there (`stuck_since`, `stuck_size`): the CLI
-  prints `stuck` and the `sync-now` command to run once the outage ends, and the details
-  show **Stuck** with what to do. An issue is retired once its
-  own lookup answers it deleted or moved to another repository, once an ignore list
-  leaves it out, or once its repository leaves the items or the installation; an issue a
+  and `ops.incidents` names the repositories of a failing source that could not be
+  read. A listing page that GitHub keeps failing with
+  a server error or no answer, asked again at smaller sizes
+  (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`), leaves its
+  repository stuck there (`stuck_since`, `stuck_size`): the CLI prints `stuck` and the
+  `sync-now` command to run once the outage ends, and the details show **Stuck** with
+  what to do. An issue is retired once its own lookup answers it deleted or moved to
+  another repository, once an ignore list leaves it out, or once its repository leaves
+  the items or the installation, and a pull request once an ignore list leaves it out,
+  its item no longer sets `pulls` or its repository leaves; an issue or pull request a
   failing or rate-limited read left out stays
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - A tracker source of teams:
@@ -498,7 +538,11 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)). To a namespace admin each extractor
-  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`.
+  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`. A namespace
+  admin adds each source's report of unresolved references, the links whose target no
+  namespace the admin reads holds, by relation, scheme and container, with
+  `loom call knowledge.source.list unresolved=true`
+  ([unresolved references](../architecture/links.md#coverage-unresolved-references)).
 - `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
   in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
   MCP: an agent reads one namespace's sources with `knowledge.source.list`
@@ -509,8 +553,8 @@ operation.
   **Content** or from an `extractor_audit_due` worklist entry;
   `loom call knowledge.links.audit`. Not served over MCP: a person grades the links an
   agent reads, so over HTTP `sample` and `label` refuse anyone but a person (403
-  `person_only`), and `status`, which answers counts alone, takes any namespace admin's
-  token ([link profiles](#link-profiles)).
+  `person_only`), and `status`, which answers counts, the interval and the serving state,
+  no item text, takes any namespace admin's token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -2336,8 +2380,11 @@ show. An agent reads that call on the card as data, and the probe checks it:
   `include_hidden`: the probe reads the card's namespace alone, as a plain reader.
   Arguments the op does not take, or values it refuses, answer 422 `BAD_CONFIG` with
   `reason` `example_call_arguments` and `field`, naming the first problem and not the
-  value, and nothing is stored. Every string of the arguments, at most 300 characters,
-  takes the lint's refusing rules, as the question does.
+  value, and nothing is stored. So does a `knowledge.get` of the address of a card the
+  probe's reader is shown, or an item of the card's namespace at one, beside a field a
+  card refuses ([catalogue hits](#catalogue-hits)): the update looks that card up as the
+  probe's reader, under the namespace's sources lease. Every string of the arguments, at
+  most 300 characters, takes the lint's refusing rules, as the question does.
 - `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;
   `from_source` (default true), to count only hits from this source; and `contains`, at
   most 200 characters that one counted hit must hold, in any case. The hits of a
@@ -2714,6 +2761,110 @@ release that adds them.
 - During a rolling upgrade a replica of the previous release answers no `catalog`
   section, and its `knowledge.get` of a `catalog://` address answers `found: false`.
 
+### Composite reads
+
+A composite read is a named set of reads a namespace admin declares once, with parameters,
+and a person approves before it serves. Each part runs one operation with that
+operation's own input and checks:
+
+| Part kind | Runs                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search`  | `search.query` over one namespace, its request's `namespace`, else the composite's, whatever the op's default scope                              |
+| `fetch`   | `knowledge.get` in its request's `namespace`, else the composite's                                                                               |
+| `query`   | `knowledge.query`, as `fetch` picks its namespace                                                                                                |
+| `live`    | one named operation of `live.query`: its request holds `op` (`<namespace>/<live source>/<operation>`) and only `params`, `fields` and `max_rows` |
+
+A part's request leaves out what each call supplies: `org`, `agent`, `user_id`,
+`session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms`, `reply_chars` and
+`include_per_item`. Every part reads per-item content as the `live.query` call that runs
+it asks (`include_per_item`); a part cannot set its own. A `search` part sets no
+`namespaces` and no `namespace_scope` other than `this`, a `fetch` part's `items` name no
+`namespace` of their own, and a `live` part never names another composite read.
+
+A binding fills one field of a part's request when the composite runs. `path` is the
+field, dotted (`links.depth`), and a `name[]` segment maps a list into objects:
+`items[].source_uri` from two addresses gives two items, each with its `source_uri`. A
+binding takes `param`, a declared parameter (`string`, `integer`, `number`, `boolean` or
+`strings`, each with an optional `default`), or `part`, an earlier part, with `select`:
+`addresses` of a `search` or `fetch` part's items, or `column:<name>` of a `query` or
+`live` part's rows. A binding never fills `namespace`, `namespace_scope` or `namespaces`,
+at any depth (`items[].namespace`), so the person who approves sees the namespace each
+part reads, nor a `live` part's field other than `params`, `fields` and `max_rows`. A
+binding reads only an earlier part, so the parts run in waves: the ones bound to no part
+first, then each part once every part it reads answered.
+
+`knowledge.composite.set` checks each part's request, its bindings filled with
+placeholders, against the input of the op it runs. With `dry_run` it answers each part's
+check, the waves, the digest and the card lint's findings on the texts the card shows,
+and stores nothing. A field a column fills is checked only when the composite runs, where
+its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
+whether the caller reads a part's namespace. From the command line, with the declaration
+in a file:
+
+```bash
+loom call knowledge.composite.set --data @composite.json dry_run=true
+loom call knowledge.composite.set --data @composite.json
+```
+
+The file holds `name`, `description`, `params` and `parts`. A `namespace` key in it wins
+over `--namespace` and the token's namespace; `namespace=<ns>` on the command line wins
+over the file.
+
+In the dashboard, a namespace admin adds one from the same file under Library → Sources →
+Catalogue → Composite reads → **Add from file**, which refuses a file whose `namespace` is
+another than the open one: **Check** sends the dry run and lists each part's check, and
+**Save** stores the version. The section lists each approved composite read to every
+reader of the namespace, and each pending version to its admins with **Approve** and
+**Discard this version**; an approved one has **Remove**.
+
+Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
+digest: the hash of its description and its declaration, without the name, so the same
+body under two names has one digest. A set of a digest that is pending or approved writes
+nothing and answers its state (`stored: false`). A name holds one pending version: a new
+one supersedes the version waiting, which stays approvable by its digest. A namespace
+holds at most 200 composite reads, counted when a set adds a name or an approval brings
+back a name with no pending or approved version (`too_many_composites`), and one declares
+at most `knowledge_composite_max_parts` parts (16 by default, at most 64).
+
+Only a person approves a version, over HTTP: in the dashboard, Library → Sources →
+Catalogue → **Approve**, which shows the description, the parameters and each part's op,
+namespace, request and bindings, and the change from the serving version, then the lint
+findings and the digest, before the approve control is enabled; or with
+`loom call knowledge.composite.approve name=<name> digest=<digest>`, which asks at the
+terminal first. An agent's token and every MCP call are refused with `person_only`: an
+agent may declare a composite read through `loom_op`, and it runs under every reader's
+authority once approved. Approval runs the card lint on each text the card shows: the
+description, each parameter's description and each string of a parameter's default. It
+refuses a text that names an operation or a `loom_` word, instructs agents, links to a
+host other than this deployment's own `public_base_url` (any link, when it is unset) or
+holds a hidden character (`description_lint`, with `field` naming the text, such as
+`params.1.description`). The approved version serves; the one approved before it is
+superseded, and a pending change leaves the approved version serving until it is
+approved itself.
+
+`knowledge.composite.remove` with a pending version's `digest` discards that version and
+leaves the serving one; without `digest` it retires the name, its pending version and its
+card, and a person who approves one of its superseded versions brings it back.
+`knowledge.composite.list` answers the approved versions with their parameters, parts and
+the call that runs them, and each text as the card serves it. A namespace admin's answer
+also holds each part's request and bindings, the texts as written with their lint
+findings and when each version was set, and `include_pending` adds the pending versions.
+Another caller's `include_pending` is answered the approved versions alone, and `applied`
+names the field.
+
+Each approved composite read is a catalogue card of type `composite`, at
+`catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
+that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
+it. Each text is linted again at every read with the phrases and operation names in
+force: a description or a parameter's description that a refusing finding holds is left
+out, and so is a parameter's default that holds one. The card and the line serve only to
+readers of its namespace; a card whose namespace grant cannot be verified is left out,
+and the answer says so in `degraded` (`identity: composite_reach_unverified`).
+`live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
+answers as an operation that does not exist. Each version is a row of
+`loom.knowledge_composites` that names no person: who set, approved or removed it is in
+the audit log, whose rows hold the name and digest only.
+
 ### A source's contract
 
 `knowledge.source.list`, `knowledge.source.inspect` and each catalogue card answer a
@@ -2888,7 +3039,8 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
+served text for a value read from the revision served. Over MCP a copied document's facet
+values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
 answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
 pass ([facets](../guides/source-profiles.md#facets)).
 
@@ -3690,6 +3842,70 @@ once as an exclusion keeps it out; a row the search lists in an excluded data so
 never read and counts each time the search lists it, so again when an expired search
 cursor restarts the listing.
 
+#### A page store's unshare bound
+
+A `notion` source that holds its own integration token stops serving a page unshared from
+the integration within its unshare bound, `kind_options.unshare_bound_s`: 21,600 seconds
+(6 hours) by default, up to 604,800 (7 days). Each turn, after its own reading, goes on
+with the source's id pass once one is due, half a bound after the last one started: the
+pass lists the page ids the store's search returns, fetching no page, then looks up each
+stored page the search did not return. A page the store answers not found, in the trash
+or archived is retired, its removal record decided by `lookup`; any other is kept, since
+the store documents its search as incomplete and a page's absence from it retires
+nothing. A page stored at more than one address is decided once each of its copies is. A
+page whose retirement already waits on a legal hold is decided, and no pass looks it up
+again. A lookup that fails decides nothing, and the pass's next turns ask it again after
+the pages not yet asked, until the next pass is due; once only such pages are left then,
+the pass ends and leaves them to a later one, so pages the store keeps failing hold back
+no other, and the bound counts for each from what it counted from when its lookup first
+failed until a lookup decides it. A page unshared after a pass listed it is left to the
+next pass, so the bound counts from the start of the last pass to end. A pass looks up at
+most 4% of the source's pages; the rest wait for a later pass. The passes look up the
+waiting pages in rounds, in id order, each starting after the page the last one reached:
+a round ends in the pass whose lookups reach the page it started after, and that pass
+starts the next. While pages wait, the bound counts from the start of the first
+pass of the last round to end, or before one has, from the start of the pass before the
+first that left pages. A rate limit, a refused token or the end of the pass's time stops
+the pass; the next turn resumes it from the search's cursor. A rate limit or the end of
+the pass's time stops the pass alone: the turn keeps what its own reading completed (its
+stamp, a full listing's retirement, a workspace's generation), and a rate limit's `error`
+names the pass (`unshare id pass: ...`). A refused token ends the turn
+`credential_invalid`. A search cursor the store refuses starts the listing over, once a
+turn; a second refusal stops the pass as a failure does.
+
+A pass spends one search request for each 100 pages the search returns. The rate check
+counts one lookup for each 100 pages the source stores (a pass looks up as many as 4 for
+each 100), and two passes a bound must fit in a quarter of the source's rate budget: its
+declared `default` rate, else the store's published one (about 2.9 requests a second).
+The search returns every page the integration shares, so a source whose items are a few
+pages or databases of a large workspace lists far more pages than it stores; the last
+pass's count of them is what the budget is checked against. A pass due
+runs in the source's next sync turn, which can end `knowledge_source_sync_interval_seconds`
+plus twice `knowledge_source_sync_max_pass_seconds` after the turn before it started: one
+turn may start its sync pass and the next end its own. So no bound below twice that holds:
+4,200 seconds (70 minutes) at the defaults. An add or update that sets a bound below the
+smallest the source holds is refused with 422 `VALIDATION_FAILED`, reason
+`cadence_unmeetable`, whose `detail.smallest_s` is that smallest bound, rounded up to a
+minute: 5,340 seconds for 100,000 pages at 3 requests a second, and whose `detail.binds`
+says what sets it, `turns` or `rate`. A source that grows past its bound after it is set
+keeps its bound, and its passes run as often as the turns and the budget let them. An add
+or update that sends the option answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+`retry_after_s` 30) until every Loom process runs the build that holds the bound
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+`knowledge.source.list` and `.inspect` answer the pass as `sync.unshare`: the `bound_s`,
+when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the page ids its
+search returned (`listed`), the `pages` the source stores, the `smallest_bound_s` it
+holds for them and what sets it (`binds`), the pages left to a later pass, those whose
+lookup failed among them (`deferred`), and the pages retired past the bound
+(`missed`). `loom knowledge source inspect` prints
+it in hours and minutes, and the dashboard's source details show it as **Unshare bound**,
+with a warning that names what sets the smallest bound once it passes the source's own. A
+source past its bound logs a WARNING naming it, never a page, and raises
+[`LoomUnshareBoundMissed`](../operations/alerts.md#loomunshareboundmissed). A paused
+source runs no pass but still serves its copies, so it falls past its bound and raises
+the alert until it is resumed.
+
 #### How a retirement is recorded
 
 Every document a source retires leaves a removal record, which names how the retirement
@@ -4029,7 +4245,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_retracted`                  | Links it tombstoned: no longer stated by their item, or their item was deleted or retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `links_invalid`                    | Links it did not store because an attribute, an address or the validity was not of its declared type, or their asserter was outside the writer's classes or of no known kind.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `links_capped`                     | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`, `derived_relation` (a [derived rule](#derived-links)'s name, under which no link is stored). `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `block_issues`                     | Machine blocks the last turn's derives ignored, the last 20: each item's `address`, the `block` rule and the `reason` (`block_malformed`, `block_missing_required`, `block_invalid_enum`, `block_untrusted`). See [machine blocks](../guides/source-profiles.md#machine-blocks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -5820,8 +6036,10 @@ retrieval-quality metrics record no similarity for the page. A query that matche
 document answers an empty page. A request that sends
 [`contains`](#matching-every-word-or-an-exact-string) needs no word in its query: it
 lists the documents with a chunk whose text holds the string. Nor does one that sends a
-filter: `sources`, `kinds`, `uri_prefix`, `tags`, `since` or `until`. With no word and no
-`contains` it lists every document the filters keep. `order` applies to the
+filter: `sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
+`linked_to` or `not_linked`. With no word and no `contains` it lists every document the
+filters keep, and each hit's `matched_by` is `["filter"]`; `facet_counts` still count
+every readable item the filters keep, not the page. `order` applies to the
 stored documents: the `live` section of a request that
 names [`live_sources`](#searching-named-live-sources) keeps its sources' order.
 
@@ -5858,7 +6076,10 @@ key ([query shape](../architecture/clickhouse.md#vector-storage)).
 
 A request whose query holds no word, with no `contains` and no filter, is refused with 422
 `ORDER_RECENT_NEEDS_A_WORD`: `detail.admits` names the filters that let it list and
-`detail.list_op` names `knowledge.list`, which lists by date with none.
+`detail.list_op` names `knowledge.list`, which lists by date with none. `facet_counts`,
+`namespaces`, `lifecycle`, `tags_every` and the document filters (`formats`,
+`block_types`, `source_classes`, `session_ids`, `date`) list nothing alone. Without
+`order: "recent"`, a search with an empty query is ranked by relevance.
 
 On `search.query` under a [code scope](#how-do-agents-search-documents-beside-their-code),
 the scoped repository's documents do not join a search ordered by date: their search
@@ -6546,6 +6767,8 @@ loom call knowledge.get source_uri=<uri> links.depth:=2 links.limit:=50
 - `limit`: links per node at most, 1 to 20,000. Unset serves every link up to the node
   cap.
 - `as_of`: the links as they stood at that time (below).
+- `derived`: `true` adds the links the namespace's derived rules compute from the
+  document read ([derived links](#derived-links)). Off by default.
 - `cursor`: the cursor of a cut's `next`; send the other fields as you first did.
 
 Each edge names `from` and `to` by node address, the `relation` as the node it was read
@@ -6647,11 +6870,48 @@ other address, or a read that asks for a draft or reads its source with `fresh`,
 answer still says what it is: `found: false`, `replaced_by` for a renamed address,
 `your_draft` for a document held as a draft. The `cut.next` of a page of the
 text sends no `links`. A read with `known_as_of` or `revision` and a catalogue card read
-no links and name `links` in `ignored_args`; `links.derived` is named there too. A
-server a release behind that reads no links, or that reads links at depth 1 alone and is
-sent `items`, names `links` in `ignored_args`, and the SDKs raise their not-applied
-error ([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document
-answers no `graph`.
+no links and name `links` in `ignored_args`, and a read of several documents names
+`links.derived` there. A server a release behind that reads no links, or that reads
+links at depth 1 alone and is sent `items`, names `links` in `ignored_args`, and the
+SDKs raise their not-applied error
+([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document answers
+no `graph`.
+
+#### Derived links
+
+A derived rule is a relation computed at read from a path of stored relations: "the
+issues a change fixes, and their parent issues" is `fixes` followed out, then
+`parent_of` followed in. An admin registers one with `namespace.register_ontology`,
+`kind: "relation_verb"` and `derived`: its `path` of 1 to
+`knowledge_derived_rule_max_path` steps (default 3), each a stored relation with
+`direction` `out` or `in`, the last steps after the first optionally `optional` to let
+the path end before them; and `project`, a facet field of the linked items to return,
+or none.
+
+```bash
+loom call namespace.register_ontology kind=relation_verb name=fix_scope \
+  'derived:={"path": [{"relation": "fixes", "direction": "out"},
+                      {"relation": "parent_of", "direction": "in", "optional": true}],
+             "project": "component"}'
+loom call knowledge.get source_uri=<uri> links.derived:=true
+```
+
+With `links.derived: true`, the graph also holds each item a rule's path reaches from
+the document as an edge under the rule's name, with `derived: true`, `via` (the
+addresses the path passed), `hop` (its length) and, for a rule that projects a facet,
+`projected` with up to 32 of the item's values of it. A path passes only items you may
+read, so a derived link never names or goes through one you cannot. `links.relations`
+names the rules to walk; unset walks the first 16 by name. A paged read carries the
+derived links on its first page, whole: a graph the reply budget cuts leaves out stored
+links instead. With `as_of`, the rules walk the links as they stood then, and a
+projected facet's values are the item's now. Nothing is stored: each read computes the
+links again, so a changed or deleted link or item changes the next answer. A search's
+[link filters](#link-filters) read stored links alone, so one that names a rule matches
+none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
+none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or
+`hub` (a bound stopped it), `rules_capped`, `rule_unreadable` or `rule_too_long` (its
+path is longer than the limit allows now). How rules are checked and walked:
+[derived rules](../architecture/links.md#derived-rules).
 
 ### Expanding hits with links
 
@@ -7248,8 +7508,10 @@ loom docs cat https://docs.example.com/d/plan --fresh
   which answers its state, `#<number> <title>`, link and revision. A deleted issue reads
   `gone` and one transferred to another repository `moved`; a repository no sync of the
   source has listed yet, and a private one no person's statement covers, read
-  `no_access` with nothing sent. The installation's token, minted from the App's key, is
-  kept in the server's memory for up to 30 minutes and dropped when GitHub refuses it
+  `no_access` with nothing sent, and a pull request reads `unknown` with nothing sent,
+  since its sync and the revalidation of the open ones read it again. The installation's
+  token, minted from the App's key, is kept in the server's memory for up to 30 minutes
+  and dropped when GitHub refuses it
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
@@ -7603,7 +7865,9 @@ over a field of another type; `facet_type_conflict` for a range over a field the
 declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
 declare it with one type clears it); `limit_exceeded` for more counted fields than the
 setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
-`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply.
+`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply. A
+search whose `sources` or `kinds` select no source reads no declared field, so it refuses
+none of the first four and counts each asked field empty.
 `search.query` refuses them as `knowledge.search` does, before any section runs.
 
 **On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
@@ -7630,6 +7894,69 @@ type for a field it does not count.
 loom call knowledge.search query="checkout outage" \
   facets:='{"severity": ["high", "critical"], "opened": {"gte": "2026-03-01T00:00:00Z"}}' \
   facet_counts:='["component", "severity"]'
+```
+
+### Facet aggregates
+
+`knowledge.query` reads a facets dataset, `{"kind": "facets", "fields": [...]}`, as a
+table: one row per live readable item of the namespace, and a column per named field
+(at most 32) holding the item's values of that field. `sources` and `kinds` (at most 32
+each) narrow the rows to the items of those live sources, both holding; unset, every
+source is read. A name that is no live source of the namespace, of one of `kinds` when
+it names any, is refused with `unknown_source`. The items are the count set a search
+counts facets over ([counts](#facets)), so a mirrored copy is read for a reader whose
+access plan admits its access list and counts once under its home's item.
+
+A facets dataset is read alone, with `group_by` and `aggregates`: no join, no second
+dataset and no `select`. Each field is read under the one type the selected sources
+declare for it, by its column, its filters and its coverage alike.
+
+| Aggregate           | Fields                     | Answers                                                                                |
+| ------------------- | -------------------------- | -------------------------------------------------------------------------------------- |
+| `count`             | none, or any               | the items, or with a column the items holding a value of the field                     |
+| `count_distinct`    | any                        | the distinct values                                                                    |
+| `sum`               | number, duration           | the sum, or null over no value                                                         |
+| `avg`, `min`, `max` | number, duration, datetime | the value, or null over no value                                                       |
+| `p50`, `p95`        | number, duration, datetime | the exact quantile, interpolated between the two nearest values, or null over no value |
+
+An aggregate reads every value of the items in its group, so an item with two values of
+a measured field adds both. A datetime aggregate answers a UTC instant, measured to the
+millisecond. `p50` and `p95` apply only to a facets dataset.
+
+A group reads a field's values: an item with two values of the field counts once under
+each, and an item with none under no group. A datetime field groups by its instant, or by
+`day`, `month` or `year` (in UTC) with `bucket`, which answers a date.
+
+`where` keeps the items that match every condition: `eq` and `in` compare a value as
+[facet filters](#facets) do, `lt`, `le`, `gt` and `ge` read a number, duration, datetime
+or version as a range does, and `is_null` and `not_null` keep the items without or with a
+value of the field. `order_by` names a result column; rows that tie come back in group
+order. `limit` caps the rows, and `truncated` says more groups matched.
+
+The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
+and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
+is empty. `complete` is false when the count set left readable items out, and `incomplete`
+says why: more access lists than `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` to check,
+source states that could not be read, or a call that came near its deadline before every
+access list was checked. A plan that needs more rows, time or memory than one request may
+use fails with `422`, never part of an aggregate.
+
+**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
+`facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
+`unknown_source`, with `index` and `nearest` as for a search's `sources`; `unknown_facet`
+for a field no selected source declares, with `declared` and `declared_more`;
+`facet_type_conflict` for a field the selected sources declare as two types, with `types`
+(`sources` names the ones that agree); `facet_filter_op` for a filter other than those
+above; `aggregate_type` for an aggregate over a field of a type it does not take, with
+`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
+filter.
+
+```bash
+loom call knowledge.query \
+  datasets:='[{"kind": "facets", "fields": ["severity", "time_to_resolve"]}]' \
+  where:='[{"column": {"column": "severity"}, "op": "in", "values": ["high", "critical"]}]' \
+  group_by:='[{"column": {"column": "severity"}}]' \
+  aggregates:='[{"fn": "count", "name": "items"}, {"fn": "p95", "column": {"column": "time_to_resolve"}, "name": "p95"}]'
 ```
 
 ## Frontmatter properties
@@ -9234,7 +9561,8 @@ up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), f
 `starts_with`), an inner join of each dataset past the first to an earlier one (`joins`),
 groups (`group_by`, a date or date-time by `day`, `month` or `year`, in UTC) and
 aggregates (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`), or the rows themselves
-(`select`, each with its `row_ids`). Every row of the live snapshots is read, never a
+(`select`, each with its `row_ids`). A facets dataset reads the items' facet values instead
+([facet aggregates](#facet-aggregates)). Every row of the live snapshots is read, never a
 sample; a decimal's sum and average keep every digit a dataset holds (an average rounded
 to nine places; a dataset's number columns past its first 24 number or duration columns
 are doubles), and a sum of no values is null. A plan that needs more rows, time or memory

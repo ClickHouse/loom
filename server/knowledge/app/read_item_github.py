@@ -9,11 +9,13 @@ private under a person's statement that covers its id (`github.readable_id`). An
 outside them, a repository no turn has listed yet and a private one no statement covers
 read `no_access` with nothing sent: the source's credential reads nothing past what its
 turn reads, and the id is what tells an issue moved to another repository (`moved`) from
-a rename of its own repository (`unknown`), as the sync's retirement tells them. A read
-costs the lookup alone, and the comment query when the text is asked for. The
-installation's token is minted at most once every TOKEN_TTL_S for each org and credential
-in a process and kept only in its memory; a refused credential drops it, so the next read
-mints the token again and checks the installation's permissions again.
+a rename of its own repository (`unknown`), as the sync's retirement tells them. A pull
+request's address of one of the source's repositories reads `unknown` with nothing sent:
+its sync and the revalidation of the open ones read it again. A read costs the lookup
+alone, and the comment query when the text is asked for. The installation's token is
+minted at most once every TOKEN_TTL_S for each org and credential in a process and kept
+only in its memory; a refused credential drops it, so the next read mints the token again
+and checks the installation's permissions again.
 
 A 404 or 410 reads `gone`, which asks the source's sync to run; only the sync's own
 lookup, after it checked that the installation still reads the repository, retires a
@@ -92,6 +94,8 @@ async def read_github_item(
     item = github.repositories_of(src).get(key)
     if loc is None or item is None:
         return _NO_ACCESS
+    if github.is_pull(address):
+        return _UNKNOWN
     try:
         states = await source_store.read_states(src.org, src.namespace, {src.name: src.source_id})
     except Exception as e:  # noqa: BLE001 — a sync state that cannot be read reads nothing upstream
