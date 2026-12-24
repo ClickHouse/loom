@@ -4789,7 +4789,8 @@ the same way (`server/live/app/registration_tiers.py`):
 - **Who sees the reason, and audit.** `live.source.list` shows `tier` and `tier_check` as
   for a document source, the reason to the namespace's admins only; the add's audit row
   holds the tier before and after, and the reason as a SHA-256 and a length. A remove
-  deletes the row, the reason with it.
+  writes the removed row without the override, so its reason goes with the source; a
+  namespace erasure deletes the rows.
 
 ## The SQL surface
 

@@ -18,6 +18,7 @@ import {
   NOTHING_REGISTERED,
   OLD_CREDENTIAL_KEPT,
   ROTATE_LOGIN_LINE,
+  TIER_NOT_STORED_THEN,
 } from "../../lib/liveSources";
 import { liveRow } from "../../test/liveRows";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
@@ -429,6 +430,23 @@ describe("a live source's environment tier", () => {
     submit("Add");
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith("events"));
     expect(body(add)).toMatchObject({ tier: "production", tier_override_reason: "a read-only replica for load tests" });
+  });
+
+  // Fails when a save that a server a release behind stored without its tier shows as
+  // saved: the source then takes the deployment's tier and may serve where the chosen one
+  // would not.
+  it("fails a save the server stored without its tier, and keeps the dialog open", async () => {
+    add.mockResolvedValue({ ...liveRow(), ignored_args: ["tier", "tier_override_reason"] });
+    const { onSaved, reload } = dialog({ mode: "edit", row: liveRow({ tier: "production", tier_check: HELD }) });
+    await choose(TIER_LABEL, "staging");
+    submit("Save");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Saved without the environment tier. ${TIER_NOT_STORED_THEN}`,
+    );
+    expect(body(add)).toEqual({ ...ID, name: "events", tier: "staging" });
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
   // Fails when a source held for its tier cannot record a reason without a change of tier,

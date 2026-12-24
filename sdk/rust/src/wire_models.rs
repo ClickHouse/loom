@@ -3303,14 +3303,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "live.source.add",
-        &[
-            ("tier", "tier_check"),
-            ("tier_override_reason", "tier_check"),
-            ("audience", "audience"),
-        ],
-    ),
-    (
         "knowledge.source.list_org",
         &[("kinds", ""), ("states", "")],
     ),
@@ -3521,6 +3513,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "knowledge.vector_search_status",
         &[("vector_class", ""), ("reply_offset", "")],
+    ),
+    (
+        "live.source.add",
+        &[
+            ("tier", "tier_check"),
+            ("tier_override_reason", "tier_check"),
+            ("audience", "audience"),
+        ],
     ),
     (
         "memory.export_evidence",

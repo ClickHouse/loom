@@ -65,13 +65,19 @@ SPEC_COLUMNS: Final = (
 _KEY = "org = {org:String} AND namespace = {ns:String} AND source_name = {name:String}"
 # The registrations their environment tier lets serve on a deployment of tier
 # `{dep:String}`, the rule of `registration_tiers.held`: the deployment or the
-# registration sets no tier, the two match, or the pair its stored override names is
-# theirs. The check worker's queues and gauges leave a held one out: nothing checks or
-# probes it, so its check and probe times never move.
+# registration sets no tier, the two match, or its stored override is one
+# `environment_tier.override_from_json` reads (a reason, an actor and a time) for their
+# pair. An override's time ClickHouse reads and Python's ISO reader does not still
+# differs; `environment_tier.override_json` writes none. The check worker's queues and
+# gauges leave a held one out: nothing checks or probes it, so its check and probe times
+# never move.
 TIER_SERVES: Final = (
     "(tier = '' OR {dep:String} = '' OR tier = {dep:String} "
     "OR (JSONExtractString(tier_override, 'tier') = tier "
-    "AND JSONExtractString(tier_override, 'deployment_tier') = {dep:String}))"
+    "AND JSONExtractString(tier_override, 'deployment_tier') = {dep:String} "
+    "AND JSONHas(tier_override, 'reason') AND JSONHas(tier_override, 'by') "
+    "AND parseDateTime64BestEffortOrNull(JSONExtractString(tier_override, 'at'), 3) "
+    "IS NOT NULL))"
 )
 # not a setting: a memory bound on the registrations one statement reads
 _ROWS_MAX = 100_000

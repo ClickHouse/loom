@@ -320,7 +320,13 @@ export async function listLiveSources<F extends keyof LiveSourceRow = keyof Live
   }
 }
 
-export function addLiveSource(body: LiveSourceAddBody, opts: RequestOpts = {}): Promise<LiveSourceRow> {
+/** What an add answers: the source's row, and the request fields a server a release behind
+ *  did not know, which it stored the source without. */
+export interface LiveSourceAddAnswer extends LiveSourceRow {
+  ignored_args?: string[] | null;
+}
+
+export function addLiveSource(body: LiveSourceAddBody, opts: RequestOpts = {}): Promise<LiveSourceAddAnswer> {
   return post("/v1/live.source.add", body, longSignal(opts.signal));
 }
 

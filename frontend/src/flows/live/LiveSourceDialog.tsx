@@ -7,7 +7,8 @@
  * this dialog's state alone and is cleared as it is sent; it never reaches the address,
  * storage or an error line. A tier other than the deployment's asks for an override reason
  * once the deployment's tier is known: from the source's tier check, or from the server's
- * refusal of a save without one.
+ * refusal of a save without one. A save that a server a release behind stored without its
+ * tier fails, and the dialog stays open.
  */
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -21,6 +22,7 @@ import {
   rotateLiveSource,
   type LiveCheckItem,
   type LiveMatcher,
+  type LiveSourceAddBody,
   type LiveSourceRow,
   type PromqlOptions,
 } from "../../api/live";
@@ -32,6 +34,7 @@ import { Summary } from "../../components/ui/Summary";
 import { LIVE_TIER_HINT, tierNeedsReason, tierRefusal } from "../../lib/environmentTiers";
 import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
+import { NotAppliedError, requireApplied } from "../../lib/notApplied";
 import {
   AD_HOC_OFF,
   ADDED_ENGINES,
@@ -62,8 +65,11 @@ import {
   refusalChecks,
   refusalReason,
   ROTATE_LOGIN_LINE,
+  sentTierFields,
   tableShape,
   takesClickHouseFields,
+  TIER_FIELD_LABELS,
+  TIER_NOT_STORED_THEN,
   tierReasonField,
   unanswered,
   VALUE_COLUMNS_LINE,
@@ -139,6 +145,19 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
   const name = row?.name ?? form.name.trim();
   const offWhy = row?.ad_hoc_sql_off ? AD_HOC_OFF[row.ad_hoc_sql_off] : null;
 
+  // A server a release behind stores an add or an edit without its tier fields and names
+  // them in `ignored_args`. The source then takes the deployment's tier, which may let it
+  // serve where the tier chosen would not, so the save shows as failed.
+  const save = (body: LiveSourceAddBody) =>
+    addLiveSource(body).then((answer) =>
+      requireApplied("live.source.add", answer, sentTierFields(body), {
+        governance: true,
+        stored: mode === "add" ? "Added" : "Saved",
+        labels: TIER_FIELD_LABELS,
+        then: TIER_NOT_STORED_THEN,
+      }),
+    );
+
   const send = () => {
     const credential = form.credential;
     if (mode === "rotate" && row) {
@@ -150,8 +169,8 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
         ...(typed !== (row.login ?? "") ? { login: typed } : {}),
       });
     }
-    if (mode === "edit" && row) return addLiveSource({ ...id, name: row.name, ...changes });
-    return addLiveSource({ ...id, ...addBody(form), ...reason });
+    if (mode === "edit" && row) return save({ ...id, name: row.name, ...changes });
+    return save({ ...id, ...addBody(form), ...reason });
   };
 
   const submit = async () => {
@@ -176,7 +195,11 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
       // A tier refusal of an add or an edit: the tier field can answer it. A rotate has no
       // tier field, so it reads the server's words, which say what comes first.
       const tiers = mode === "rotate" ? null : tierRefusal(e);
-      if (unanswered(e)) {
+      if (e instanceof NotAppliedError) {
+        // Stored without its tier: the list read again shows the source as it now is.
+        void reload();
+        setError(e.message);
+      } else if (unanswered(e)) {
         // The server may have finished: the list read again says whether it did.
         const now = (await reload())?.find((r) => r.name === name);
         if (!mounted.current) return;

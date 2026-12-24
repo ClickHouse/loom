@@ -910,6 +910,17 @@ export function tierReasonField(form: LiveSourceForm, asked: boolean): Pick<Live
   return asked && reason ? { tier_override_reason: reason } : {};
 }
 
+/** The words a not-applied line shows for each tier field a save sends: a server a
+ *  release behind stores the source without them, so it takes the deployment's tier. */
+export const TIER_FIELD_LABELS: Readonly<Record<string, string>> = {
+  tier: "the environment tier",
+  tier_override_reason: "the tier override reason",
+};
+export const TIER_NOT_STORED_THEN = "Set the tier with Edit after the upgrade.";
+
+/** The tier fields `body` sends, which its answer must not name in `ignored_args`. */
+export const sentTierFields = (body: object): string[] => Object.keys(TIER_FIELD_LABELS).filter((f) => f in body);
+
 /** What is wrong with a typed Port, or null: an empty one takes the engine's default, and
  *  any other must be a port number, which the browser would otherwise send as null. */
 export function portProblem(text: string): string | null {

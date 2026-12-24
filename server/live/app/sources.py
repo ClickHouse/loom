@@ -786,7 +786,8 @@ def _not_judged(
 async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, Any] | None:
     """Run the stored registration's checklist again, every item but the golden one, which
     keeps what approval proved, and write the verdict: the row written, or None when the
-    registration is gone, or changed or went while it was checked, so nothing was written.
+    registration is gone, is held for its tier, or changed or went while it was checked,
+    so nothing was written.
     A failed run keeps the stored `check_ok_at` and objects, so a refused registration's
     age is never restarted; a run cut at `CHECKLIST_S` writes only `checked_at`, which puts
     the registration behind the others due, and refuses with `check_timeout`. A run whose
@@ -805,8 +806,7 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     its cards show otherwise, or that ends a refusal, schedules the registration's cards
     run (`cards.schedule_refresh`), which runs outside the caller and its pass. A
     registration held for its tier (`registration_tiers.held`) is neither checked nor
-    written: its stored row is returned as it is, since the check would reach the
-    upstream the hold keeps it from."""
+    written, since the check would reach the upstream the hold keeps it from."""
     if egress_hosts.unread():
         raise BackendUnavailableError(
             "the approved live source hosts are not read yet; check again shortly",
@@ -814,11 +814,8 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
         )
     started = int(time.time())
     head = await registrations.row(org, ns, name, fresh=True)
-    if head is None or head.deleted:
+    if head is None or head.deleted or registration_tiers.held(head):
         return None
-    if registration_tiers.held(head):
-        # A source held for its tier is contacted by no check: its stored row stands.
-        return head.columns()
     a = _adapter(head.engine)
     ran = await _rechecked(a, head)
     if ran == _BUSY:
@@ -891,12 +888,10 @@ async def handle_check(input: LiveSourceCheckInput) -> LiveSourceRow:
     # The admin reads the verdict in the reply: no notice.
     row = await recheck(org, ns, name, notify=False)
     if row is None:
-        await _live_head(org, ns, name)
+        # A source held for its tier was not checked: the refusal says what releases it.
+        registration_tiers.refuse_held(await _live_head(org, ns, name))
         raise ValidationError(_CHANGED_UNDER_CHECK)
-    checked = SourceRow.of(row)
-    # A source held for its tier was not checked: the refusal says what releases it.
-    registration_tiers.refuse_held(checked)
-    return await _answer(checked)
+    return await _answer(SourceRow.of(row))
 
 
 def remove_summary(

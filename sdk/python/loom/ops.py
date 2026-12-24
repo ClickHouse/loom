@@ -8925,11 +8925,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tier_override_reason": "tier_check",
         "audience": "audience",
     },
-    "live.source.add": {
-        "tier": "tier_check",
-        "tier_override_reason": "tier_check",
-        "audience": "audience",
-    },
     "knowledge.source.list_org": {"kinds": "", "states": ""},
     "knowledge.add": {
         "change_note": "",
@@ -9066,6 +9061,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
     "knowledge.vector_search_status": {"vector_class": "", "reply_offset": ""},
+    "live.source.add": {
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
+        "audience": "audience",
+    },
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},

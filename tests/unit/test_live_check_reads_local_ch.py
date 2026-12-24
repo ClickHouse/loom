@@ -2,15 +2,17 @@
 on clickhouse-local against the production table: a registration held for its
 environment tier, which no check renews, is neither due nor counted, so held ones that
 are the longest unchecked never fill the page ahead of one that serves; an override for
-the deployment's pair serves, one for another pair holds, and a deployment with no tier
-holds nothing."""
+the deployment's pair serves, one for another pair or one the broker cannot read holds,
+as `registration_tiers.held` decides, and a deployment with no tier holds nothing."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
+from server.core import environment_tier
 from server.live.store import sources
 from tests.unit import clickhouse_local
 from tests.unit.test_live_registration_tiers import _override
@@ -21,6 +23,15 @@ pytestmark = pytest.mark.skipif(
 
 _DAY_S = 86_400
 _TIER = "staging"
+# Overrides of the deployment's pair that `environment_tier.override_from_json` cannot
+# read, so the broker holds the source: no reason or actor, a time that is no ISO time.
+_PAIR = {"tier": "production", "deployment_tier": _TIER}
+_UNREAD = {
+    "no_reason": json.dumps(_PAIR | {"by": "human:admin@example.com", "at": "2026-12-01"}),
+    "no_actor": json.dumps(_PAIR | {"reason": "a replica", "at": "2026-12-01"}),
+    "bad_time": json.dumps(_PAIR | {"reason": "a replica", "by": "human:a", "at": "yesterday"}),
+    "not_json": "{",
+}
 
 
 def _source(
@@ -38,6 +49,7 @@ def _source(
 _SOURCES = [
     # The longest unchecked are held: production on a staging deployment.
     *(_source(f"held{n}", 10 - n, tier="production") for n in range(3)),
+    *(_source(name, 8, tier="production", override=raw) for name, raw in _UNREAD.items()),
     _source("other_pair", 7, tier="production", override=_override(deployment_tier="development")),
     _source("held_refused", 7, state="refused", tier="development"),
     _source("overridden", 6, tier="production", override=_override(deployment_tier=_TIER)),
@@ -73,9 +85,18 @@ def test_held_registrations_never_fill_the_page_of_due_checks() -> None:
     assert _due(10) == ["overridden", "matched", "inherited", "refused"]
 
 
+def test_an_override_the_broker_cannot_read_holds_here_too() -> None:
+    """Fails when the worker's rule serves a source the broker holds: no check would write
+    it, so it would lead every page of due checks."""
+    for name, raw in _UNREAD.items():
+        check = environment_tier.check_stored(_TIER, "production", raw)
+        assert environment_tier.held(check), name
+    assert _due(len(_SOURCES)) == ["overridden", "matched", "inherited", "refused"]
+
+
 def test_a_deployment_with_no_tier_checks_every_registration() -> None:
     assert _due(2, tier="") == ["held0", "held1"]
-    assert len(_due(10, tier="")) == len(_SOURCES)
+    assert len(_due(len(_SOURCES), tier="")) == len(_SOURCES)
 
 
 def test_the_unsafe_counts_leave_held_registrations_out() -> None:
@@ -83,4 +104,4 @@ def test_the_unsafe_counts_leave_held_registrations_out() -> None:
     counts = asyncio.run(sources.unsafe_counts(7200, deployment_tier=_TIER, ch=_CH))  # type: ignore[arg-type]
     assert counts == (1, 3)  # refused; overridden, matched, inherited
     every = asyncio.run(sources.unsafe_counts(7200, deployment_tier="", ch=_CH))  # type: ignore[arg-type]
-    assert every == (2, 7)
+    assert every == (2, 7 + len(_UNREAD))

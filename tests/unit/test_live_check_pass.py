@@ -7,7 +7,8 @@ engine this build does not serve are left alone; under `enforce` a pass checks n
 before the process reads the approved live hosts, unless the implicit listing is off,
 where it writes an approved source the allowlist omits as refused; the unsafe gauge
 counts refused and stale registrations; and sources held for their environment tier take
-no place in a pass, nor in the gauge."""
+no place in a pass, nor in the gauge, and one held after the pass read it counts as no
+check."""
 
 from __future__ import annotations
 
@@ -325,6 +326,31 @@ async def test_sources_held_for_their_tier_leave_the_pass_to_the_others(
     idle: list[bool] = []
     monkeypatch.setattr(pass_context, "mark_idle", lambda: idle.append(True))
     assert (await worker.run_pass())["checked"] == 0 and idle == [True]
+
+
+async def test_a_source_held_since_the_due_read_counts_as_no_check(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source the deployment's tier held after the pass read it due counts as
+    checked, or as refused for its stored state, although no check ran."""
+    _due(
+        store,
+        "held",
+        "db.example.com",
+        datetime(2026, 1, 1),
+        check_state="refused",
+        tier="production",
+    )
+    due_for_check = worker.sources.due_for_check
+
+    async def read_then_tiered(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        due = await due_for_check(*args, **kw)
+        monkeypatch.setattr(settings, "environment_tier", "staging")
+        return due
+
+    monkeypatch.setattr(worker.sources, "due_for_check", read_then_tiered)
+    assert await worker.run_pass() == {"checked": 0, "refused": 0} | _NO_PROBES
+    assert run["checked"] == [] and _head(store, "held")["checked_at"] == datetime(2026, 1, 1)
 
 
 async def test_a_pass_schedules_the_cards_of_a_changed_table_and_builds_none(

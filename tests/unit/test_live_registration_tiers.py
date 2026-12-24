@@ -3,7 +3,8 @@
 needs a namespace admin's override reason, which binds to the pair of tiers; a source held
 for its tier serves no leg, is neither checked, rotated nor approved, and a cards run
 reads nothing from it (`test_live_cards_step`, `test_live_query_handler`,
-`test_live_sql_leg`); the add's answer, the list and the audit row show the check."""
+`test_live_sql_leg`); every other writer of the row keeps the tier and its override; the
+add's answer, the list and the audit row show the check."""
 
 from __future__ import annotations
 
@@ -38,6 +39,15 @@ from tests.unit.test_live_sources import (  # noqa: F401 — fixture reuse
     _refusal,
     _rotate,
     store,
+)
+from tests.unit.test_live_spec_ops import (  # noqa: F401 — fixture reuse
+    _PASSED,
+    Golden,
+    SpecCH,
+    _approve,
+    _set,
+    ch,
+    golden,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,11 +127,10 @@ async def test_a_deployment_with_no_tier_holds_nothing() -> None:
 
 
 async def test_a_held_source_is_not_checked_again(store: Store, staging: None) -> None:
-    """Fails when the check of a held source contacts its upstream or writes a row, or an
-    admin's check answers as though it ran."""
-    stored = store.seed(tier="production", check_state="ready", active_spec="d1")
-    out = await handlers.recheck("acme", "team", "events", notify=True)
-    assert out is not None and out["version"] == stored["version"]
+    """Fails when the check of a held source contacts its upstream, writes a row or answers
+    a row as though it wrote one, or an admin's check answers as though it ran."""
+    store.seed(tier="production", check_state="ready", active_spec="d1")
+    assert await handlers.recheck("acme", "team", "events", notify=True) is None
     e = await _refusal(
         handlers.handle_check(LiveSourceCheckInput(org="acme", namespace="team", name="events"))
     )
@@ -266,7 +275,8 @@ async def test_a_readd_that_clears_the_tier_is_audited_on_a_deployment_with_none
 
 async def test_a_removed_source_keeps_no_override_reason(store: Store, staging: None) -> None:
     """Fails when the row a remove writes keeps the override, whose reason is an admin's
-    own words, on a row no erasure purges."""
+    own words, past the source it was given for: only a namespace erasure deletes the
+    rows."""
     store.seed(tier="production", tier_override=_override())
     await handlers.handle_remove(
         LiveSourceRemoveInput(org="acme", namespace="team", name="events", apply=True)
@@ -274,6 +284,29 @@ async def test_a_removed_source_keeps_no_override_reason(store: Store, staging: 
     head = store.newest("acme", "team", "events")
     assert head is not None and head["deleted"] == 1
     assert (head["tier"], head["tier_override"], head["credential_enc"]) == ("production", "", "")
+
+
+async def test_every_other_writer_keeps_the_tier_and_its_override(
+    store: Store, staging: None, ch: SpecCH, golden: Golden
+) -> None:
+    """Fails when a spec set, an approval, a rotate or a check writes the row without the
+    tier or the override a namespace admin recorded, which would hold a source that
+    serves."""
+    store.seed(check_items=_PASSED, tier="production", tier_override=_override())
+    steps = {
+        "set_spec": lambda: handlers.handle_set_spec(_set()),
+        "approve": lambda: handlers.handle_approve(_approve()),
+        "rotate": lambda: handlers.handle_rotate(_rotate(credential="fresh")),
+        "check": lambda: handlers.handle_check(
+            LiveSourceCheckInput(org="acme", namespace="team", name="events")
+        ),
+    }
+    for step, write in steps.items():
+        written = len(store.rows)
+        await write()
+        head = store.newest("acme", "team", "events")
+        assert len(store.rows) > written and head is not None, step
+        assert (head["tier"], head["tier_override"]) == ("production", _override()), step
 
 
 async def test_an_override_stays_while_the_deployment_sets_no_tier(store: Store) -> None:
