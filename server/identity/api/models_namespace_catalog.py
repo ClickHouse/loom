@@ -492,6 +492,19 @@ class _OntologyEntry(BaseModel):
     # Digest of this namespace's own entry for the term, or 'absent' when it sets nothing;
     # send it as if_match_sha256 to save only over what you read.
     sha256: str = "absent"
+    # True: Loom writes this relation from decision lineage. A namespace cannot give it
+    # relation fields, and no source profile, extractor, block, push or agent finding
+    # asserts it.
+    reserved: bool = False
+    # True: this namespace holds a live relation of its own (with relation fields or a
+    # derived rule) that shares a spelling with a decision relation, and links read that
+    # spelling as the decision relation's. On a decision relation's seed entry, the
+    # namespace's row of its name. On a namespace entry, the entry itself: named as a
+    # decision relation's inverse, so links no longer use it, or listing a decision
+    # relation's spelling as its inverse or an alias. Register the relation under another
+    # name or give it another inverse or alias, point source profiles and schemas at it,
+    # and retire a row named as a decision relation's spelling.
+    shadowed: bool = False
 
 
 class NamespaceRegisterOntologyOutput(AudienceEcho):
@@ -507,7 +520,9 @@ class NamespaceRegisterOntologyOutput(AudienceEcho):
     status: str
     # The entry before this call: the stored one, the seed entry of the name, or null.
     previous: _OntologyEntry | None = None
-    # The entry as list_ontology now serves it; null from a server a release behind.
+    # The entry as list_ontology now serves it, for a decision relation's name the
+    # namespace's own row (listed with origin `namespace`); null from a server a release
+    # behind.
     entry: _OntologyEntry | None = None
     # Digest of the entry now stored, as list_ontology serves it.
     sha256: str = "absent"

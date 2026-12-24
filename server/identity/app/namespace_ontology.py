@@ -22,7 +22,10 @@ form. Each entry carries a digest of its stored fields (`ontology_hash`): a save
 `if_match_sha256` over a term changed since it was read is refused naming who changed it.
 
 A relation verb may instead be a derived rule (`derived`), a relation computed at read
-from a path of stored ones (`server/knowledge/domain/derived_rules.py`).
+from a path of stored ones (`server/knowledge/domain/derived_rules.py`). A decision
+relation (`relations.is_reserved`) is Loom's: the list answers the seed entry for its
+name, and a namespace row of the name serves memory verbs alone; the register answers
+that row, as stored.
 """
 
 from __future__ import annotations
@@ -200,6 +203,11 @@ _TEXT = {
     "unknown_facet": (
         "Not registered: derived.project names no facet field a source of this namespace "
         "declares: {field}. Declared: {fields}."
+    ),
+    "relation_reserved": (
+        "Not registered: {detail} is a decision relation that Loom writes from decision "
+        "lineage, so a namespace cannot give it relation fields. Register your relation "
+        "under another name."
     ),
     "relation_spelling_taken": (
         "Not registered: {spelling} would be stored as the same verb as {holder}; choose "
@@ -1093,9 +1101,12 @@ async def _derived_candidate(
     status, description and cardinality. A live relation of the name, or a seed one the
     namespace never stored, is a stored relation and refuses; so does a path
     `derived_rules.parse` refuses over the seed and the relations `defs` but its own, and
-    a facet to project that no source of the namespace declares."""
+    a facet to project that no source of the namespace declares. A decision relation's
+    name takes no live rule."""
     derived = input.derived
     assert derived is not None
+    if input.status != "tombstoned" and relations.is_reserved(input.name):
+        raise _refusal(relations.Refusal("relation_reserved", "name", input.name))
     live = stored is not None and stored["status"] != "tombstoned"
     if (live and not (stored or {}).get("derived_json")) or (
         stored is None and relations.seed_entry(input.name) is not None
@@ -1153,14 +1164,19 @@ def _check_definition(
     limit = settings.knowledge_relation_attributes_max if attributes_sent else None
     refused = _definition_refusal(candidate, defs, attributes_max=limit)
     if refused is not None:
-        text = _TEXT[refused.reason].format(
-            field=refused.field,
-            detail=refused.detail,
-            other=refused.other,
-            max=limit,
-            rule=relations.NAME_RULE,
-        )
-        raise ValidationError(text, reason=refused.reason, field=refused.field)
+        raise _refusal(refused, limit)
+
+
+def _refusal(refused: relations.Refusal, limit: int | None = None) -> ValidationError:
+    """A registry refusal as the register answers it, in its `_TEXT` words."""
+    text = _TEXT[refused.reason].format(
+        field=refused.field,
+        detail=refused.detail,
+        other=refused.other,
+        max=limit,
+        rule=relations.NAME_RULE,
+    )
+    return ValidationError(text, reason=refused.reason, field=refused.field)
 
 
 def _definition_refusal(
@@ -1363,7 +1379,9 @@ def _served(
     entry of a seed name with every one at its default taking the seed's, an entity type
     with its aliases, the code refs in repositories `view` reads, in display and in id
     form, each with its state from the entry's `live` rows (the others only counted, and
-    only said to be stale), and whether agents are told it."""
+    only said to be stale), and whether agents are told it. A relation verb of a decision
+    relation's name is `reserved`, and a live relation that loses spellings to a decision
+    relation is `shadowed`."""
     fields = _kind_fields(row)
     refs = list(row.get("code_refs") or ())
     shown, declared = shown_refs(refs, view)
@@ -1388,6 +1406,8 @@ def _served(
         rejected=status == "tombstoned" and not row.get("ever_accepted", 1),
         delivered=(str(row["kind"]), str(row["name"])) in delivery.delivered,
         sha256=entry_sha256(row, declared),
+        reserved=row["kind"] == "relation_verb" and relations.is_reserved(str(row["name"])),
+        shadowed=_shadowed(row),
         **fields,
     )
 
@@ -1490,7 +1510,7 @@ def _folds_to(wanted: set[str], name: str, aliases: Iterable[str]) -> bool:
     return any(key_text(n) in wanted for n in (name, *aliases))
 
 
-def _seed_served(rel: RelationDef) -> _OntologyEntry:
+def _seed_served(rel: RelationDef, *, shadowed: bool = False) -> _OntologyEntry:
     return _OntologyEntry(
         kind="relation_verb",
         name=rel.name,
@@ -1500,8 +1520,21 @@ def _seed_served(rel: RelationDef) -> _OntologyEntry:
         created_by="",
         updated_at=_SEED_UPDATED_AT,
         origin="seed",
+        reserved=rel.reserved,
+        shadowed=shadowed,
         **_relation_wire(rel),
     )
+
+
+def _shadowed(row: Mapping[str, Any] | None) -> bool:
+    """Whether a namespace row is a live relation that loses spellings to a decision
+    relation (`relations.shadowed`): named as one, which links no longer read at all, or
+    listing one as its inverse or an alias. Structure lists a decision relation's seed
+    entry in place of a row of its name, so the flag is how the admin sees that row."""
+    if row is None or row["kind"] != "relation_verb" or row["status"] == "tombstoned":
+        return False
+    rel = relations.from_row(row)
+    return rel is not None and relations.shadowed(rel)
 
 
 async def _listed_rows(
@@ -1521,7 +1554,8 @@ async def handle_namespace_list_ontology(
     input: NamespaceListOntologyInput,
 ) -> NamespaceListOntologyOutput:
     """List the ontology terms (entity and relation kinds) registered for a namespace,
-    with the seed relations the namespace does not register itself; with `names`, those
+    with the seed relations the namespace does not register itself, and each decision
+    relation's seed entry in place of the namespace's row of its name; with `names`, those
     with one of the names or aliases, compared in `key_text` space."""
     seeds = input.origin != "namespace" and input.kind in (None, "relation_verb")
     if input.origin == "seed" and not seeds:
@@ -1540,7 +1574,12 @@ async def handle_namespace_list_ontology(
     if input.origin != "seed":
         # Filtered by name before the view, so a lookup of one term checks only the
         # repositories of its own refs.
-        shown = [r for r in rows if not wanted or _folds_to(wanted, r["name"], _row_aliases(r))]
+        shown = [
+            r
+            for r in rows
+            if not (seeds and r["kind"] == "relation_verb" and relations.is_reserved(r["name"]))
+            and (not wanted or _folds_to(wanted, r["name"], _row_aliases(r)))
+        ]
         view = await ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
         live = await _listed_rows(input.org, input.namespace, shown)
         if any(r["shown_state"] == "unresolved" for rows in live.values() for r in rows):
@@ -1550,11 +1589,12 @@ async def handle_namespace_list_ontology(
             view = replace(view, admin=admin)
         entries = [_served(r, view, delivery, live.get((r["kind"], r["name"]), ())) for r in shown]
     if seeds:
-        registered = {r["name"] for r in rows if r["kind"] == "relation_verb"}
+        registered = {r["name"]: r for r in rows if r["kind"] == "relation_verb"}
         entries += [
-            _seed_served(d)
+            _seed_served(d, shadowed=_shadowed(registered.get(d.name)))
             for d in relations.seed()
-            if d.name not in registered and (not wanted or _folds_to(wanted, d.name, d.aliases))
+            if (d.reserved or d.name not in registered)
+            and (not wanted or _folds_to(wanted, d.name, d.aliases))
         ]
     if input.status is not None:
         entries = [e for e in entries if e.status == input.status]
@@ -1615,6 +1655,8 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "rejected": bool(entry.get("rejected")),
         "cardinality": entry.get("cardinality", ""),
         "origin": entry.get("origin", "namespace"),
+        "reserved": bool(entry.get("reserved")),
+        "shadowed": bool(entry.get("shadowed")),
         "inverse": entry.get("inverse", ""),
         "direction": entry.get("direction", ""),
         "authority_class": entry.get("authority_class", ""),
@@ -1725,8 +1767,10 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
         rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
     defs, unreadable = _relation_defs(rows)
     index = relations.index(defs, unreadable=unreadable)
-    # A derived rule's name computes links at read: it is no memory verb.
-    own = [d for d in index.relations.values() if d.origin == "namespace" and not d.derived]
+    # The memory verbs come from the rows, not the index, which leaves out a decision
+    # relation's spellings for links alone. A derived rule's name computes links at read:
+    # it is no memory verb.
+    own = [d for d in map(relations.inherited, defs) if not d.derived]
     snapshot = OntologySnapshot(
         entries=tuple(
             OntologyEntry(

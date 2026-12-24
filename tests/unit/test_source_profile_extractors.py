@@ -312,6 +312,12 @@ async def _refusal(
             "profile.extractors[0].output[0].relation",
             "ticket_refs",
         ),
+        (
+            {"extractors": [{**TICKET, "output": [{"type": "link", "relation": "supersedes"}]}]},
+            "relation_reserved",
+            "profile.extractors[0].output[0].relation",
+            "ticket_refs",
+        ),
     ],
 )
 async def test_each_extractor_refusal_names_its_field_and_extractor(

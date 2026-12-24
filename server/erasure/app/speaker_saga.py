@@ -67,6 +67,7 @@ from server.erasure.domain.person_hash import (
 from server.erasure.domain.scope_sentences import requester_view
 from server.erasure.domain.scopes import (
     SCOPE_VERSIONS_MIGRATION,
+    UNNAMED_LABEL_MIGRATION,
     DecisionReach,
     SpeakerScope,
     hash_speaker_scope,
@@ -547,9 +548,11 @@ async def prepare(
     whose builds read a mirror by every version, the upstream ids and the mirror lines,
     and accept a passage its source removed since the preview, SPEAKER_ERASURE_MIGRATION,
     before which a build reads no speaker scope, and the read receipts' MIGRATION_V2,
-    before which a build resumes the saga without `speaker.receipts`.
-    `report`: the (namespace, report id) of the removal request the erasure answers, kept
-    in the stored scope."""
+    before which a build resumes the saga without `speaker.receipts`. A request that
+    selects `sm.UNNAMED` in a document waits for UNNAMED_LABEL_MIGRATION instead, which
+    implies it: a build before it selects no turn or entry by that label. `report`: the
+    (namespace, report id) of the removal request the erasure answers, kept in the stored
+    scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -566,14 +569,17 @@ async def prepare(
                 setting=KEEP_OUT_MAX_SETTING,
             )
     person = HashedPerson.of_request(org, scope)
+    unnamed = sm.label_hash(org, sm.UNNAMED)
     parts: dict[str, str] = {}
     narrowed: dict[str, dict[str, tuple[str, ...]]] = {}
     stale: list[dict[str, str]] = []
+    selects_unnamed = False
     for ns in scope.namespaces:
         record = await speaker_items.read_preview(org, scope.preview_id, ns)
         if record is None:
             continue
         choices = _choices(org, scope, ns, record)
+        selects_unnamed = selects_unnamed or any(unnamed in n for n, _t in choices.values())
         parts[ns] = sm.preview_namespace_sha256(
             {uri: names for uri, (names, _turns) in choices.items()},
             {uri: turns for uri, (names, turns) in choices.items() if names},
@@ -596,7 +602,8 @@ async def prepare(
             reason="preview_stale",
             documents=stale,
         )
-    await machines.require_fleet(get_client(), SCOPE_VERSIONS_MIGRATION)
+    gate = UNNAMED_LABEL_MIGRATION if selects_unnamed else SCOPE_VERSIONS_MIGRATION
+    await machines.require_fleet(get_client(), gate)
     return input.model_copy(
         update={
             "scope_value": hash_speaker_scope(
