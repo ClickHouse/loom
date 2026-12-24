@@ -735,6 +735,12 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # protection, a head another write changed) are not answered. For "would this be a
     # new fact, a restatement or a contradiction?" before committing to a key.
     dry_run: bool = False
+    # `set_after_answer.answers_before_verdict` names the writes that answer `pending`.
+    wait_for_verdict: bool = Field(
+        default=False,
+        description="Wait for the conflict verdict and peers; default false: a new key may "
+        "answer `pending`.",
+    )
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
     # and live only once a human administrator accepts it (`memory.proposal_decide`):
     # its proposer only on their own call, where the namespace's `review_policy` is
@@ -867,10 +873,12 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # a procedure body → 'semantic', tagged retyped_from:procedural). Empty when the
     # declared type was kept.
     retyped_from: str = ""
-    # What the write-time conflict check decided about THIS
-    # write — clear | merge | duplicate | conflict | refines | rejected (the
-    # last only on a dry run; a real write answers 409). Empty when no check
-    # ran (a non-searchable type, a 'high' sensitivity row).
+    # What the write-time conflict check decided about THIS write — clear | merge |
+    # duplicate | conflict | refines | rejected (the last only on a dry run; a real write
+    # answers 409). "pending" for a new memory that answered once stored: the check runs
+    # after the answer, and a duplicate or conflict it finds shows on the row's `status`
+    # (`memory.get`, `conflicts.list`). Empty when no check ran (a non-searchable type, a
+    # 'high' sensitivity row).
     conflict_verdict: str = ""
     # The rows the verdict was reached against (closest first, at most five):
     # the key is the handle for memory.update, the excerpt what the store

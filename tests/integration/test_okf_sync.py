@@ -633,10 +633,13 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
     reworded = rule.replace("raise the retry", "raise retry")
     pinned = {"agent": "claude", "memory_key": "rules/retry-limit"}
     fact = {"namespace": src, **pinned, "value": rule}
-    _op(url, token, org, "memory.set", fact)
+    # Waiting stores its search document before the duplicates' checks read the documents.
+    _op(url, token, org, "memory.set", {**fact, "wait_for_verdict": True})
     for key, value in (("notes/retry-limit", rule), ("chats/retry-limit", reworded)):
         row = {"agent": "claude", "memory_key": key, "value": value, "run_id": "another-run"}
-        stored = _op(url, token, org, "memory.set", {"namespace": src, **row})
+        stored = _op(
+            url, token, org, "memory.set", {"namespace": src, **row, "wait_for_verdict": True}
+        )
         assert stored["status"] == "duplicate"
     _op(url, token, org, "memory.pin", fact)
 
@@ -650,7 +653,7 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
         assert (got["value"], got["pinned"], got["status"]) == (rule, True, "active")
 
     theirs = {"agent": "codex", "memory_key": "talks/retry-limit", "value": reworded}
-    _op(url, token, org, "memory.set", {"namespace": held, **theirs})
+    _op(url, token, org, "memory.set", {"namespace": held, **theirs, "wait_for_verdict": True})
     idle = "rules-retry-limit.md: stored as a duplicate of another memory; its pin guards nothing"
     for _run in (1, 2):
         ran = _loom(url, token, "import", bundle, "--org", org, "--namespace", held)
@@ -724,6 +727,8 @@ def test_a_merge_made_by_an_import_reinforces_its_row_once(
     held: dict[str, str] = {}
     for key, value in (("rules/billing-export", exact), ("rules/cache-flush", near)):
         row = {"namespace": ns, "agent": "local", "memory_key": key, "value": value}
+        # Waiting stores its search document before the import's checks read the documents.
+        row["wait_for_verdict"] = True
         held[key] = str(_op(url, local, DST_ORG, "memory.set", row)["memory_id"])
     billing, cache = held["rules/billing-export"], held["rules/cache-flush"]
     for key, value in (("notes/billing-export", exact), ("notes/cache-flush", reworded)):
@@ -753,6 +758,7 @@ def test_a_merge_made_by_an_import_reinforces_its_row_once(
         "agent": "local",
         "memory_key": "reviews/billing-export",
         "value": exact,
+        "wait_for_verdict": True,
     }
     for run in (1, 2, 3):
         ran = _loom(url, writer, *imp)

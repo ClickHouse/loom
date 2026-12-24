@@ -237,6 +237,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
+    Under ClickHouse alone an ordinary new key runs this phase after its answer, once its
+    search document is stored, against the rows stored before it and pinned rows, and lands
+    the verdict on its stored row (`memory/app/set_after_answer.py`; which keys, in [a
+    verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+
     No verdict on the write calls an LLM. With the conflict resolver on, the peer read
     reaches down to `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` (0.60), and a write
     that has a peer in that band, or answers `conflict`, is marked for the resolver
@@ -3938,9 +3943,9 @@ pass's own share.
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
-row hash and the checkpoint chain are described in
-[audit](../features/observability/audit.md).
+hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict
+(`pending` for a write judged after its answer). The row hash and the checkpoint chain are
+described in [audit](../features/observability/audit.md).
 
 One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete
 leaves on another live version of the key (`handlers.tombstone_unannounced`,

@@ -202,6 +202,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
         char_limit=source.char_limit,
         sensitivity=str(getattr(source, "sensitivity", "") or ""),  # type: ignore[arg-type]
         classify=False,
+        wait_for_verdict=True,  # the move reads whether the row merged, and into which
     )
 
 

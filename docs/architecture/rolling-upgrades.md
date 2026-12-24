@@ -19815,6 +19815,20 @@ in ClickHouse as before.
      `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
      not check this rule.
 
+823. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+     migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
+     gains `pending`). N answers the write of a new key that `set_after_answer` takes once
+     its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges
+     and indexes the row after the answer; N-1 does all of that before it answers. N-1
+     ignores `wait_for_verdict`, names it in `ignored_args` and answers the verdict, as N
+     does when it is set. While both serve, a near duplicate or a close write against a
+     pinned row is stored and flagged when it reaches N, and answered or refused when it
+     reaches N-1. A row N answered whose step had not run when N stopped is embedded by
+     either build's embedding worker, with no verdict of its own, and a rollback needs no
+     step. `conflict_verdict` is a string in every SDK, so an older client reads `pending`
+     as it is. `tests/unit/test_memory_set_after_answer.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

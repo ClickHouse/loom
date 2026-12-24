@@ -4704,6 +4704,7 @@
           "char_limit",
           "relations",
           "dry_run",
+          "wait_for_verdict",
           "proposed",
           "citations",
           "private",

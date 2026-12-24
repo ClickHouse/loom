@@ -547,7 +547,8 @@ PINNED = "pinned"
 PROTECTED = REASON
 # The verdict of an entry skipped on a read_only key (memory.set answers 423 LOCKED).
 LOCKED = "locked"
-# The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT).
+# The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT, or
+# flags a row it answered `pending` conflicted with the peer).
 REJECTED = "rejected"
 # The verdict of an extracted fact whose value, or text in it, its writer deleted: the
 # extraction skips it before the write (memory.set and memory.bulk_set answer 422
