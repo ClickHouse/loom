@@ -1188,8 +1188,11 @@ and `enforced` after. A bot whose labelled writes must wait builds its client wi
 `require_write_labels`, which holds those three ops until it reads `enforced`; every other
 write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
 whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
-Do not roll back below migration 350 once a labelled row is stored: a build before it
-reads a shadow as an ordinary namespace.
+A previous build's instance export reads no shadow either: it leaves a labelled row
+behind without refusing, so run `loom instance export` or `instance.export` once every
+replica runs this build ([consolidation](./consolidation.md#procedure), step 3). Do not
+roll back below migration 350 once a labelled row is stored: a build before it reads a
+shadow as an ordinary namespace.
 
 ## Person entries and people's writes
 

@@ -78,9 +78,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
    export refuses the export. A bundle carries no label, removal or cited run
    ([labels](../architecture/labels.md#every-rewrite-carries-them)). A labelled write is
    stored in its namespace's derived shadow (`<namespace>~derived`), and a deletion or an
-   erasure there records its refusal there. A namespace whose shadow holds a live memory
-   or document, or such a refusal, refuses the export before anything is written, and the
-   refusal names each such namespace. So does a memory or a document of the namespace
+   erasure of such a row records its refusal under the shadow. A namespace whose shadow
+   holds a live memory or document, or such a refusal, refuses the export before anything
+   is written, and the refusal names each such namespace. So does a memory or a document of the namespace
    itself that carries a label, a removal or a cited run. The manifest names the bundle's
    format version, and an import refuses a bundle of another: export with a build whose
    bundles the target's build reads, such as the same release.
@@ -225,7 +225,10 @@ once the delete completes.
 
 During a rolling upgrade, `instance.export`, `instance.import` and an upload's first
 part answer 503 until every replica serves the transfer tables
-([rolling upgrades](../architecture/rolling-upgrades.md)). `instance.export`,
+([rolling upgrades](../architecture/rolling-upgrades.md)). A replica of the previous
+build exports without the derived shadow check of [step 3](#procedure), so it leaves
+behind a labelled write stored in a shadow: export once every replica runs this build
+([labelled writes](./upgrades.md#labelled-writes)). `instance.export`,
 `instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
 `instance.bundle.get_part` write an audit row; the map file stays out of it.
 

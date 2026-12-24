@@ -30,7 +30,6 @@ from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core import (
     label_scope,
-    naming,
     pg,
     pg_code_repos,
     pg_grants,
@@ -40,6 +39,7 @@ from server.core import (
 from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
+from server.core.naming import shadow_of
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import org_refusal, quoted
@@ -648,7 +648,7 @@ async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]])
     held = []
     for org, names in content.items():
         for ns in names:
-            shadow = naming.shadow_of(ns)
+            shadow = shadow_of(ns)
             kinds = [p.kind for p in _SHADOW_PROBES if await _holds(ch, org, shadow, p)]
             if kinds:
                 held.append(f"{org}/{ns} ({', '.join(kinds)})")
