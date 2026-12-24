@@ -18,7 +18,14 @@ from .conformance.harness import Subject
 from .mapping import Mapping
 from .readers.mcp_mapped import MappedOperation, MappedReader
 from .sync_binding import SyncBinding
-from .sync_types import ReaderError, SourceReader, ToolCaller, ToolDefinition, ToolResult
+from .sync_types import (
+    ONE_DOCUMENT,
+    ReaderError,
+    SourceReader,
+    ToolCaller,
+    ToolDefinition,
+    ToolResult,
+)
 
 log = logging.getLogger(__name__)
 
@@ -26,11 +33,6 @@ log = logging.getLogger(__name__)
 READER = "mcp_mapped"
 # A connection id at the worker: the stricter of the server's bound and this one.
 _REF = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
-# The codes the engine counts on one document before it goes on with the turn.
-_ONE_DOCUMENT = frozenset(
-    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
-)
-
 # The host's two functions: `call_tool(ref, tool, arguments)` and `list_tools(ref)`.
 # Each raises `ReaderError` with one of the reader's codes, and nothing else.
 CallTool = Callable[[str, str, dict[str, Any]], Awaitable[ToolResult]]
@@ -62,7 +64,7 @@ class _Connection:
         try:
             return await guarded(self._list_tools, self._ref)
         except ReaderError as e:
-            if e.code not in _ONE_DOCUMENT:
+            if e.code not in ONE_DOCUMENT:
                 raise
             # A listing reads no document. The reader lists the tools inside its first
             # call, which may be a document's fetch: counted on that document, the

@@ -30,6 +30,10 @@ ReaderCode = Literal[
     "access_missing",
     "acl_stale",
 ]
+# The codes that concern one document: the engine counts it and goes on with the turn.
+ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
+    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
+)
 
 
 class ReaderError(Exception):

@@ -607,8 +607,10 @@ class _Records:
         repository: str = REPOSITORY,
         private: int = 0,
         deleted: int = 0,
+        **columns: Any,
     ) -> None:
-        """Write a version of record `number`, changed `minute` minutes into the day."""
+        """Write a version of record `number`, changed `minute` minutes into the day, with
+        the value of each further column the table was given in `columns`."""
         row = [
             f"{repository}#{number}",
             repository,
@@ -622,11 +624,12 @@ class _Records:
             private,
             deleted,
             "2099-01-01 00:00:00.000",
+            *columns.values(),
         ]
         self.client.insert(
             "records",
             [row],
-            column_names=_RECORD_COLUMNS,
+            column_names=[*_RECORD_COLUMNS, *columns],
             database=self.database,
             settings={"async_insert": 0},
         )

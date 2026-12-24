@@ -115,6 +115,7 @@ from .loom_client import (
 )
 from .sync_binding import ReadsIdentities, SyncBackend, SyncBinding
 from .sync_types import (
+    ONE_DOCUMENT,
     FollowsMoves,
     IdentityGroup,
     IdentityPage,
@@ -200,10 +201,6 @@ _PUT_HELD = frozenset({"stored", "unchanged"})
 # What a put of the access probe answers when a later turn may store it: the namespace's
 # model budget, or the cap a server of the release before counts the probe toward.
 _PROBE_PUT_AGAIN = frozenset({"over_budget", "over_cap"})
-# A reader's codes that concern one document: it is counted and the turn goes on.
-_ONE_DOCUMENT = frozenset(
-    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
-)
 # Those that keep a document back for its access list: each is a count of its name.
 _WITHHELD = frozenset({"access_missing", "acl_stale"})
 # The codes a commit's `error` may name.
@@ -1187,7 +1184,7 @@ class _Turn(_Paced):
                 try:
                     moved = await mover.locate(listed, deadline=self._deadline)
                 except ReaderError as e:
-                    if e.code not in _ONE_DOCUMENT:
+                    if e.code not in ONE_DOCUMENT:
                         raise
                     moved = mover.moved_to(listed)
             if moved in unnamed:
@@ -1267,7 +1264,7 @@ class _Turn(_Paced):
         try:
             document = await reader.fetch(item.id, deadline=self._deadline)
         except ReaderError as e:
-            if e.code not in _ONE_DOCUMENT:
+            if e.code not in ONE_DOCUMENT:
                 raise
             # A fetch that failed after the document moved still names where it lives
             # now, so the absence check keeps a copy there.

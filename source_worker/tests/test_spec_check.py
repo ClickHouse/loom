@@ -489,17 +489,30 @@ def test_a_key_a_field_profile_does_not_have_is_named_by_its_object(
 
 def test_a_table_profile_that_breaks_its_contract_is_named_by_the_rule() -> None:
     """Fails when a table profile that breaks its contract is not one finding with the
-    rule's code, whether the rule reads the profile's own keys or its columns."""
+    rule's code at the key the rule refuses, whether the rule reads the profile's own
+    keys or its columns, or at `$` for a rule over several keys."""
     table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
     profile = table["profile"]
     assert _profile_findings({**profile, "deletion_mode": "feed"}) == [
-        Finding("$", "deletion_mode feed is reserved", "deletion_mode_reserved")
+        Finding("$.deletion_mode", "deletion_mode feed is reserved", "deletion_mode_reserved")
     ]
     assert _profile_findings({**profile, "deletion_mode": "column"}) == [
-        Finding("$", "deletion_mode column maps a deleted column", "deleted_column_missing")
+        Finding(
+            "$.columns.deleted",
+            "deletion_mode column maps a deleted column",
+            "deleted_column_missing",
+        )
     ]
-    unmarked = {key: value for key, value in profile.items() if key != "contract"}
-    assert [f.code for f in _profile_findings(unmarked)] == ["contract_missing"]
+    for key, where, code in (
+        ("contract", "$.contract", "contract_missing"),
+        ("access", "$.access", "access_mode_missing"),
+    ):
+        unmarked = {name: value for name, value in profile.items() if name != key}
+        assert [(f.path, f.code) for f in _profile_findings(unmarked)] == [(where, code)]
+    columns = {**profile["columns"], "acl_emails": "acl_emails"}
+    assert [(f.path, f.code) for f in _profile_findings({**profile, "columns": columns})] == [
+        ("$", "acl_columns_present")
+    ]
 
 
 def test_a_profiles_conformance_block_is_checked_by_its_keys() -> None:

@@ -58,8 +58,6 @@ OPTIONAL = {
     "created_at": "created_at",
     "body_format": "body_format",
 }
-# The access columns a per-document profile maps.
-ACL = ("acl_emails", "acl_groups", "acl_domains", "acl_anyone", "acl_checked_at")
 # A column a field profile keeps, as the body statement reads it: `name` AS kept_<n>.
 _KEPT = re.compile(r"`(\w+)`\)? AS (kept_\d+)")
 # 2026-01-05T00:00:00Z in milliseconds: the time of the first scripted row.

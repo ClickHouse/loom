@@ -201,7 +201,9 @@ class _Config(Strict):
         columns = self.columns
         if self.deletion_mode == "column" and columns.deleted is None:
             raise ContractRefused(
-                "deleted_column_missing", "deletion_mode column maps a deleted column"
+                "deleted_column_missing",
+                "deletion_mode column maps a deleted column",
+                where="$.columns.deleted",
             )
         mapped = [name for name in ACCESS_COLUMNS if getattr(columns, name) is not None]
         if self.access == "per_document":
@@ -213,7 +215,9 @@ class _Config(Strict):
                 )
             if self.permission_lag_s is None:
                 raise ContractRefused(
-                    "permission_lag_missing", "access per_document sets permission_lag_s"
+                    "permission_lag_missing",
+                    "access per_document sets permission_lag_s",
+                    where="$.permission_lag_s",
                 )
         elif mapped and self.acl_columns != "ignore":
             raise ContractRefused(
@@ -738,7 +742,7 @@ class TableReader:
                 else:
                     # A revision that is no UTF-8 names nothing: the row is listed
                     # without one, so the engine fetches it and the fetch refuses it.
-                    revision = self._revision(row, listed_at)
+                    revision = self._listed_revision(row, listed_at)
                     if utf8_size(revision) is None:
                         revision = ""
                     items.append(Listed(listed_id, revision, iso_time(listed_at), "", ""))
@@ -774,7 +778,7 @@ class TableReader:
         )
         return False
 
-    def _revision(self, row: dict[str, Any], at: int) -> str:
+    def _listed_revision(self, row: dict[str, Any], at: int) -> str:
         """What names the row's content (`_revision`), with when a per-document row's
         list was read."""
         revision = _revision(row, at)
@@ -816,7 +820,7 @@ class TableReader:
         # defect, as a NULL body is.
         title = _text(content, "title") or document_id
         link = _link(_text(content, "link"))
-        revision = self._revision(row, updated)
+        revision = self._listed_revision(row, updated)
         tags, left_out = kept_tags(content.get("tags"))
         author = _text(content, "author")
         if any(utf8_size(value) is None for value in (body, title, link, revision, author, *tags)):
@@ -977,7 +981,7 @@ class TableSource:
         ):
             # The profile was approved for other namespaces or other items.
             raise ReaderError("tool_not_allowed")
-        lag_s = self._lag_s(binding)
+        lag_s = self._served_lag_s(binding)
         if self._transport is None:
             # Built on the first turn: `--check` opens nothing.
             self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
@@ -992,7 +996,7 @@ class TableSource:
             pages_per_call=self._pages_per_call,
         )
 
-    def _lag_s(self, binding: SyncBinding) -> int | None:
+    def _served_lag_s(self, binding: SyncBinding) -> int | None:
         """The age up to which a row's list is sent, None for a namespace source:
         the assignment's bound, else the profile's lag. A per-document profile is served
         only to a mirrored assignment, whose bound is no longer than the profile's lag,
@@ -1011,8 +1015,8 @@ class TableSource:
             raise ReaderError("tool_not_allowed")
         if not per_document:
             return None
-        # Set for every per-document profile (`_Config._held_to`).
-        lag_s = config.permission_lag_s or 0
+        lag_s = config.permission_lag_s
+        assert lag_s is not None  # set for every per-document profile (`_Config._held_to`)
         bound = binding.permission_lag_bound_s
         if bound > lag_s:
             log.warning(

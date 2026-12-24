@@ -1,7 +1,14 @@
 """A table source of contract 1 against this run's ClickHouse and a running server: a
 table that marks its deletions in a column keeps the copy of a row it no longer holds
-and retires the copy of a row it marks, and a snapshot table's copy of a row it no
-longer holds is retired at the end of a whole listing.
+and retires the copy of a row it marks; a snapshot table's copy of a row it no longer
+holds is retired at the end of a whole listing, unless the share guard holds the loss
+until it is accepted; and a per-document table's row is read only by the people its own
+list names, while that list is fresh.
+
+Who reads a per-document copy is checked where the server requires sign-in, so that
+case skips elsewhere and runs in CI's auth-on step. That no other principal sees a
+mirrored copy through any read is `test_assigned_mirror_source.py`'s probe, and the
+server's withholding of a stored list past its bound is that module's too.
 
 The tests import the worker package, which is installed beside the server:
 `uv pip install --python .venv/bin/python --no-deps -e ./source_worker`."""
@@ -9,16 +16,20 @@ The tests import the worker package, which is installed beside the server:
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 import pytest
 from loom_source_worker._startup import read_token
 from loom_source_worker.loom_client import HttpLoom
-from loom_source_worker.service_backend import ServiceBackend, parse_profile
+from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
+from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on_sync, seed_namespaces, unique_org
+from tests.integration.fixtures.access import READER, Principal, session
 from tests.integration.test_service_worker_turn import (
     _WORDS,
     DOCS,
@@ -29,6 +40,50 @@ from tests.integration.test_service_worker_turn import (
     _until_idle,
 )
 from tests.integration.test_source_worker_turn_ch import HOST, _post
+
+# A per-document source trusts a list for an hour: the profile's lag and the bound its
+# assignment sets, which the deployment's least bound does not pass.
+LAG_S = 3600
+OTHER = Principal("ben")
+
+
+def _assign(base: str, administrator: str, org: str, profile: Profile, **access: Any) -> None:
+    made = _post(
+        base,
+        administrator,
+        "knowledge.source.worker_assign",
+        {
+            "org": org,
+            "namespace": DOCS,
+            "name": NAME,
+            "worker_subject": SERVICE,
+            "reader": "table",
+            "ref": "records",
+            "generation": 1,
+            "profile_digest": profile.digest,
+            "selection": "listed",
+            "changed_since": True,
+            "items": [{"id": REPOSITORY}],
+            **access,
+        },
+    )
+    assert made.status_code == 200 and made.json()["created"], made.text[:300]
+
+
+def _service(base: str, mint_test_token: Any, org: str, directory: Path) -> HttpLoom:
+    """The worker's client, signed in as the service account by its token file."""
+    token = directory / "loom-token"
+    token.write_text(mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject=SERVICE))
+    token.chmod(0o400)
+    return HttpLoom(origin=base, org=org, token=partial(read_token, token))
+
+
+def _entry(base: str, token: str, org: str) -> dict[str, Any]:
+    """The one source's entry of the namespace's list, as `token` is answered it."""
+    listed = _post(base, token, "knowledge.source.list", {"org": org, "namespace": DOCS})
+    assert listed.status_code == 200, listed.text[:300]
+    (source,) = listed.json()["sources"]
+    return dict(source)
 
 
 @pytest.mark.parametrize("mode", ["column", "snapshot"])
@@ -41,8 +96,10 @@ async def test_a_row_the_table_no_longer_holds_loses_its_copy_only_in_snapshot_m
     mode: Literal["column", "snapshot"],
 ) -> None:
     """Fails when a full turn over a column table retires the copy of a row the table no
-    longer holds, a column table keeps the copy of a row it marks deleted, or a full
-    turn over a snapshot table keeps the copy of a row the table no longer holds."""
+    longer holds, a column table keeps the copy of a row it marks deleted, a full turn
+    over a snapshot table keeps the copy of a row the table no longer holds, retires
+    more than the share guard lets one turn retire, or keeps a loss the source's
+    registrant accepted."""
     base = control_plane_url
     org = worker_source_org(unique_org(f"table-{mode}"))
     records = _Records(ch_client, tmp_path)
@@ -52,39 +109,10 @@ async def test_a_row_the_table_no_longer_holds_loses_its_copy_only_in_snapshot_m
         profile = parse_profile(json.dumps({**records.profile(), "deletion_mode": mode}).encode())
         backend = ServiceBackend([profile])
         administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
-        made = _post(
-            base,
-            administrator,
-            "knowledge.source.worker_assign",
-            {
-                "org": org,
-                "namespace": DOCS,
-                "name": NAME,
-                "worker_subject": SERVICE,
-                "reader": "table",
-                "ref": "records",
-                "generation": 1,
-                "profile_digest": profile.digest,
-                "selection": "listed",
-                "changed_since": True,
-                "items": [{"id": REPOSITORY}],
-            },
-        )
-        assert made.status_code == 200 and made.json()["created"], made.text[:300]
-        token = tmp_path / "loom-token"
-        token.write_text(
-            mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject=SERVICE)
-        )
-        token.chmod(0o400)
-        loom = HttpLoom(origin=base, org=org, token=partial(read_token, token))
+        _assign(base, administrator, org, profile)
+        loom = _service(base, mint_test_token, org, tmp_path)
         reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
         writer = mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject="wes")
-
-        def shown() -> dict[str, Any]:
-            listed = _post(base, reader, "knowledge.source.list", {"org": org, "namespace": DOCS})
-            assert listed.status_code == 200, listed.text[:300]
-            (source,) = listed.json()["sources"]
-            return dict(source["sync"])
 
         def found(number: int) -> bool:
             """Whether a reader of the namespace finds the copy of record `number`."""
@@ -97,30 +125,43 @@ async def test_a_row_the_table_no_longer_holds_loses_its_copy_only_in_snapshot_m
                 for hit in answer.json()["results"]
             )
 
-        async def turn(*, full: bool) -> dict[str, Any]:
-            at = {"org": org, "namespace": DOCS, "name": NAME, "full": full}
-            asked = _post(base, writer, "knowledge.source.sync_now", at)
+        def drop(*numbers: int) -> None:
+            ch_client.command(
+                f"ALTER TABLE {records.table} DELETE WHERE item_id IN {{gone:Array(String)}}",
+                parameters={"gone": [f"{REPOSITORY}#{number}" for number in numbers]},
+                settings={"mutations_sync": 2},
+            )
+
+        async def turn(*, by: str = writer, **request: Any) -> dict[str, Any]:
+            at = {"org": org, "namespace": DOCS, "name": NAME, **request}
+            asked = _post(base, by, "knowledge.source.sync_now", at)
             assert asked.status_code == 200, asked.text[:300]
             await _until_idle(loom, backend)
-            return shown()
+            return dict(_entry(base, reader, org)["sync"])
 
         try:
             await _until_idle(loom, backend)
-            sync = shown()
+            sync = _entry(base, reader, org)["sync"]
             assert (sync["status"], sync["documents_seen"], sync["changed"]) == ("ok", 30, 30)
             assert found(30)
 
             # Two rows leave the table, fewer than the share of a source one turn may
             # retire: a whole listing names neither.
-            ch_client.command(
-                f"ALTER TABLE {records.table} DELETE WHERE item_id IN {{gone:Array(String)}}",
-                parameters={"gone": [f"{REPOSITORY}#29", f"{REPOSITORY}#30"]},
-                settings={"mutations_sync": 2},
-            )
+            drop(29, 30)
             sync = await turn(full=True)
             assert (sync["status"], sync["documents_seen"]) == ("ok", 28)
             if mode == "snapshot":
                 assert sync["removed"] == 2 and not found(30)
+
+                # Five more leave, more than a tenth of the 28 copies: the loss is held,
+                # and every copy is still served until the registrant accepts it.
+                drop(*range(24, 29))
+                sync = await turn(full=True)
+                assert (sync["status"], sync["absent_held"], sync["removed"]) == ("ok", 5, 0)
+                assert found(28)
+                sync = await turn(by=administrator, accept_absent=True)
+                assert (sync["status"], sync["absent_held"], sync["removed"]) == ("ok", 0, 5)
+                assert not found(28) and found(23)
                 return
             assert sync["removed"] == 0 and found(30)
 
@@ -129,6 +170,133 @@ async def test_a_row_the_table_no_longer_holds_loses_its_copy_only_in_snapshot_m
             sync = await turn(full=False)
             assert (sync["status"], sync["removed"]) == ("ok", 1)
             assert not found(1) and found(30)
+        finally:
+            await loom.aclose()
+            await backend.aclose()
+    finally:
+        records.drop()
+
+
+async def test_a_per_document_row_is_read_only_by_whom_its_fresh_list_names(
+    control_plane_url: str,
+    mint_test_token: Any,
+    worker_source_org: Any,
+    ch_client: Any,
+    tmp_path: Path,
+) -> None:
+    """Fails when a per-document row is found by a person its list leaves out, a row
+    whose list names only a group is found by anyone, a row whose list is older than the
+    lag is sent or not counted, a row whose list alone was read again is not sent with
+    it at the next turn, or a row whose list went missing loses the copy that holds the
+    list read before, or is not counted."""
+    base = control_plane_url
+    if not auth_on_sync(base):
+        pytest.skip("who reads a mirrored copy is checked only where sign-in is required")
+    org = worker_source_org(unique_org("table-acl"))
+    seed_namespaces(ch_client, [{"org": org, "namespace": DOCS, "owner_email": HOST}])
+    records = _Records(ch_client, tmp_path)
+    try:
+        ch_client.command(
+            f"ALTER TABLE {records.table} ADD COLUMN acl_emails Array(String), "
+            "ADD COLUMN acl_groups Array(String), ADD COLUMN acl_domains Array(String), "
+            "ADD COLUMN acl_anyone UInt8, ADD COLUMN acl_checked_at Nullable(DateTime64(3, 'UTC'))"
+        )
+        now = datetime.now(UTC)
+
+        def write(number: int, *, checked: datetime | None, **lists: list[str]) -> None:
+            """Write record `number` as it was first written, with the list `lists` holds
+            read at `checked`: only its list and that time change between versions."""
+            records.write(
+                number,
+                f"The {_WORDS[number - 1]} pump is primed before each shift.",
+                minute=number,
+                acl_emails=lists.get("emails", []),
+                acl_groups=lists.get("groups", []),
+                acl_domains=[],
+                acl_anyone=0,
+                acl_checked_at=checked,
+            )
+
+        # A names a person, B a group alone, and C a person in a list read two hours ago.
+        write(1, checked=now, emails=[READER.email])
+        write(2, checked=now, groups=["team-x"])
+        write(3, checked=now - timedelta(hours=2), emails=[READER.email])
+        columns = {**records.profile()["columns"], **{name: name for name in ACCESS_COLUMNS}}
+        document = {
+            **records.profile(),
+            "access": "per_document",
+            "permission_lag_s": LAG_S,
+            "deletion_mode": "column",
+            "columns": columns,
+        }
+        profile = parse_profile(json.dumps(document).encode())
+        backend = ServiceBackend([profile])
+        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        _assign(base, administrator, org, profile, access="mirrored", permission_lag_bound_s=LAG_S)
+        loom = _service(base, mint_test_token, org, tmp_path)
+        writer = mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject="wes")
+        sessions = {
+            principal: session(mint_test_token, ch_client, principal, org=org, namespace=DOCS)
+            for principal in (READER, OTHER)
+        }
+
+        def finds(principal: Principal, number: int) -> bool:
+            """Whether `principal` finds the copy of record `number`."""
+            word = _WORDS[number - 1]
+            answer = httpx.post(
+                f"{base}/v1/knowledge.search",
+                json={"org": org, "namespace": DOCS, "query": f"{word} pump", "top_k": 5},
+                headers={
+                    "Authorization": f"Bearer {sessions[principal]}",
+                    "X-Loom-Session-Protection": "v1",
+                },
+                timeout=60,
+            )
+            assert answer.status_code == 200, answer.text[:300]
+            return word in json.dumps(answer.json()["results"])
+
+        def readers(number: int) -> list[str]:
+            return [p.name for p in (READER, OTHER) if finds(p, number)]
+
+        def stored_checked_at(number: int) -> str:
+            """When the list record `number`'s copy holds was read, as the copy stores it."""
+            (row,) = ch_client.query(
+                "SELECT access_json FROM loom.documents FINAL WHERE org = {org:String} "
+                "AND title = {title:String} AND superseded_at IS NULL",
+                parameters={"org": org, "title": f"Record {number}"},
+            ).result_rows
+            return str(json.loads(row[0])["checked_at"])
+
+        async def turn() -> dict[str, Any]:
+            """One turn the writer asks for, and the source's entry as an admin reads it,
+            whose `access_missing` counts the turn's rows sent without a usable list."""
+            at = {"org": org, "namespace": DOCS, "name": NAME}
+            asked = _post(base, writer, "knowledge.source.sync_now", at)
+            assert asked.status_code == 200, asked.text[:300]
+            await _until_idle(loom, backend)
+            return _entry(base, administrator, org)
+
+        try:
+            await _until_idle(loom, backend)
+            entry = _entry(base, administrator, org)
+            assert (entry["sync"]["status"], entry["access_missing"]) == ("ok", 1)
+            assert readers(1) == [READER.name]
+            assert readers(2) == [] and readers(3) == []
+
+            # C's list alone is read again: its row is sent with it at the next turn.
+            write(3, checked=datetime.now(UTC), emails=[READER.email])
+            entry = await turn()
+            assert (entry["sync"]["status"], entry["access_missing"]) == ("ok", 0)
+            assert readers(3) == [READER.name]
+
+            # A's list goes missing: nothing of the row is sent, and its copy keeps the
+            # list it holds, served until that one passes the bound.
+            read_before = stored_checked_at(1)
+            write(1, checked=None, emails=[READER.email])
+            entry = await turn()
+            assert (entry["sync"]["status"], entry["access_missing"]) == ("ok", 1)
+            assert stored_checked_at(1) == read_before
+            assert readers(1) == [READER.name]
         finally:
             await loom.aclose()
             await backend.aclose()
