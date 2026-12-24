@@ -518,6 +518,7 @@ class Answer:
     namespace: str = ""
     verdict: bool | None = None
     error: str = ""
+    served: bool = False  # any memory, also of a session that holds neither fact
     new_served: bool = False
     old_served: bool = False
     old_marks: str = ""
@@ -736,6 +737,7 @@ async def answer(run: Run, record: Record, row: Answer, identity: Mapping[str, s
     except FAILURES as e:
         row.error = f"answer: {type(e).__name__}: {e}"
         return
+    row.served = bool(hits)
     old, new = (f"s{i}" for i in record.relevant_session_index)
     row.new_served = any(h.get("session_id") == new for h in hits)
     of_old = [h for h in hits if h.get("session_id") == old]
@@ -825,7 +827,7 @@ async def run_case(run: Run, record: Record) -> None:
     for row in rows:
         if row.error:
             print(f"    {row.arm} {row.question}{_by(row)}: {row.error[:300]}", flush=True)
-    if 2 in run.asks and {a.server for a in run.answers if a.new_served or a.old_served} == {1}:
+    if 2 in run.asks and {a.server for a in run.answers if a.served} == {1}:
         run.stopped = (
             "the second server served nothing from the namespaces the first one served: it reads "
             "another ClickHouse, they are erased, or its errors above say why"

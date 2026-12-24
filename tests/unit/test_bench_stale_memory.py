@@ -277,7 +277,7 @@ def test_flags_that_do_not_go_together_are_refused(
 
 class Servers(DryWorld):
     """Several servers on one store. The one named `one` answers from the oldest memory alone;
-    `lost` reads another store."""
+    `lost` reads another store; `weak` finds only the sessions that hold neither fact."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -294,7 +294,8 @@ class Servers(DryWorld):
         return super().answer(query, memories[:1] if self.host == "one" else memories)
 
     def _hits(self, namespace: str) -> list[dict[str, Any]]:
-        return [] if self.host == "lost" else super()._hits(namespace)
+        hits = [] if self.host == "lost" else super()._hits(namespace)
+        return [h for h in hits if self.host != "weak" or h["session_id"].endswith("-rest")]
 
     def reply(self, op: str, body: Any) -> dict[str, Any]:
         out = super().reply(op, body)
@@ -386,6 +387,15 @@ def test_a_second_server_on_another_store_stops_the_run_after_the_first_case(
     state = _run(world, "--base-url", "http://one", "--second-url", "http://lost")
     assert {a.uid for a in state.answers} == {_fixture()[0]["uid"]} and len(world.sent) == 2
     assert "stopped after 1 of 2 cases: the second server served nothing" in capsys.readouterr().out
+
+
+def test_a_second_server_that_serves_neither_fact_does_not_stop_the_run(tmp_path: Path) -> None:
+    data = _with_rest(tmp_path / "cases.json")
+    servers = ("--base-url", "http://one", "--second-url", "http://weak")
+    state = _run(Servers(), *servers, "--dataset", str(data), "--later-session")
+    assert state.spend.done == 2 and not state.stopped
+    weak = [a for a in state.answers if a.server == 2]
+    assert weak and all(a.served and not a.old_served and not a.new_served for a in weak)
 
 
 def test_a_first_case_that_stores_nothing_leaves_the_store_check_to_the_next(
@@ -516,7 +526,10 @@ def test_again_writes_nothing_and_pairs_with_the_first_servers_answers(
     assert set(json.loads(erased["scope_value"])["namespaces"]) == set(asked)
 
 
-@pytest.mark.parametrize("flags", [("--keep-namespaces",), ("--max-usd", "0.000001")])
+@pytest.mark.parametrize(
+    "flags",
+    [("--keep-namespaces",), ("--max-usd", "0.000001"), ("--base-url", "http://lost")],
+)
 def test_again_keeps_the_namespaces_when_told_to_or_stopped_early(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...]
 ) -> None:

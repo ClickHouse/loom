@@ -1304,9 +1304,9 @@ each a short request before its first write and stops if one does not answer.
 output tokens), the judge's fingerprint, the dataset's SHA-256, the case order and, with
 `--later-session`, the turns and the day of each case's later session; `<out>.csv` has one row
 per answer, with its server and namespace, the `premise_verdict` and `premise_conflict` of the
-reply, whether the old and the new session were served and which mark the old one carried
-(`conflicted`, `upstream_changes`). A superseded memory is not served, so it leaves no mark: the
-old session shows as not served, unless another of its memories was.
+reply, whether any memory was served, whether the old and the new session were served and which
+mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory is not served, so
+it leaves no mark: the old session shows as not served, unless another of its memories was.
 
 Two builds are compared on the same stored memories, so no part of the difference comes from a
 second extraction. Run both servers on one ClickHouse, with one `LOOM_JWT_SECRET` and the same
