@@ -4059,7 +4059,7 @@ def test_a_chunk_at_the_longest_bundle_path_is_sent_and_built_into_its_row_whole
 
     chunk = okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content="A note.", file=file)
     args = argparse.Namespace(namespace="dst", agent="okf-sync", user_id="-")
-    run = cli_okf._import_evidence(Target(), "acme", args, [chunk], [])  # type: ignore[arg-type]
+    run = cli_okf._import_evidence(Target(), "acme", args, [chunk], [], set())  # type: ignore[arg-type]
     totals = asyncio.run(run)
     assert (totals["chunks_written"], totals["failed"]) == (1, 0)
     taken = OPERATIONS_BY_NAME["memory.import_evidence"].input_model.model_validate(sent[0])
