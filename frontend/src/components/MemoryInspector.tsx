@@ -67,7 +67,7 @@ import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
-import { AgentBadge } from "./AgentBadge";
+import { AgentBadge, NameBadge } from "./AgentBadge";
 import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
@@ -2480,7 +2480,7 @@ export function MemoryInspector({
                     <LoadingSkeleton label="Loading provenance">
                       <SkeletonText lines={2} />
                     </LoadingSkeleton>
-                  ) : provenance && provenance.found ? (
+                  ) : (
                     <ProvenanceSection
                       provenance={provenance}
                       quote={detail.memory_type === "decision" ? detail.quote : null}
@@ -2490,8 +2490,6 @@ export function MemoryInspector({
                       }
                       embedded
                     />
-                  ) : (
-                    <SectionEmpty>Nothing recorded about where this memory came from.</SectionEmpty>
                   )}
                 </Disclosure>
 
@@ -3187,11 +3185,14 @@ function shortUrl(u: string): string {
   }
 }
 
-/** One grouped "Provenance" block: where a memory came from and what led to it —
- *  Source (origin/stage or conversation), the memory a copy wrote the key from (which later
- *  writes to the key keep), Trigger (run_id), Cited source, and authored derived_from/etc.
- *  Links. Renders nothing when there's no signal. A pull request cited (`pr:`) is a link to
- *  it, with the decision's outcome quote under it. */
+/** One grouped "Provenance" block: who wrote a memory, where it came from and what led to it —
+ *  Written by (the writer as `actorName` shows it in a `NameBadge`, "Someone" for an erased
+ *  account, then the source class), Source (origin/stage or conversation; none for `manual`,
+ *  which only says the write carried no trace), the memory a copy wrote the key from (which
+ *  later writes to the key keep), Trigger (run_id), Cited source, and authored
+ *  derived_from/etc. Links. A read that failed or found no row draws one line saying nothing
+ *  is recorded, as does a row that holds none of these. A pull request cited (`pr:`) is a
+ *  link to it, with the decision's outcome quote under it. */
 function ProvenanceSection({
   provenance,
   quote = null,
@@ -3207,15 +3208,17 @@ function ProvenanceSection({
   /** Inside a Disclosure: the heading is the disclosure's. */
   embedded?: boolean;
 }) {
-  if (!provenance || !provenance.found) return null;
+  const nothing = <SectionEmpty>Nothing recorded about where this memory came from.</SectionEmpty>;
+  if (!provenance || !provenance.found) return nothing;
   const p = provenance;
+  const writer = p.actor ? actorName(p.actor) : "";
   const showSource = !!p.source_kind && p.source_kind !== "manual";
   const trig = triggerFrom(p.run_id);
   const cited = p.source_resource_id;
   const pr = cited ? prCitationUrl(cited) : null;
   const links = p.links || [];
   const copiedFrom = p.copied_from_namespace ?? "";
-  if (!showSource && !copiedFrom && !trig && !cited && links.length === 0) return null;
+  if (!writer && !showSource && !copiedFrom && !trig && !cited && links.length === 0) return nothing;
 
   const isUrl = (s: string) => /^https?:\/\/\S+$/i.test(s);
 
@@ -3227,6 +3230,15 @@ function ProvenanceSection({
         </Title>
       )}
       <dl className="grid grid-cols-[92px_1fr] gap-y-1.5 text-xs mb-2">
+        {writer && (
+          <>
+            <dt className="text-text-muted">Written by</dt>
+            <dd>
+              {writer === "<erased>" ? "Someone" : <NameBadge name={writer} />}
+              {p.source_class && ` · ${p.source_class}`}
+            </dd>
+          </>
+        )}
         {showSource && (
           <>
             <dt className="text-text-muted">Source</dt>

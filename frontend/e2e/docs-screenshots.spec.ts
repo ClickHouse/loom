@@ -581,6 +581,9 @@ function provenanceFor(key: string) {
     thread_id: "thr-2f9c",
     thread_exists: true,
     thread_title: "Customer asks why their bulk import hits 429s",
+    // The writer the audit sample names for a write by this agent.
+    actor: m.agent === "support-bot" ? BOT_WRITER : AGENT_WRITER,
+    source_class: "extracted",
     agent: m.agent,
     session_id: "sess-81b2",
     run_id: "",

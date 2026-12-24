@@ -427,6 +427,58 @@ describe("the drawer's provenance and source conversation", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "View source conversation" })).not.toBeInTheDocument();
   });
+
+  // A write that carries no source trace is `manual` whoever made it, an agent included.
+  const untraced = {
+    found: true,
+    source_kind: "manual",
+    source_label: "Added manually",
+    source_class: "asserted",
+    links: [],
+  } as unknown as Awaited<ReturnType<typeof getProvenance>>;
+
+  async function openProvenance(served: Awaited<ReturnType<typeof getProvenance>>) {
+    vi.mocked(getProvenance).mockResolvedValueOnce(served);
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
+  }
+
+  // Fails when a memory with no source trace opens an empty Provenance, or says how it was
+  // added in place of who wrote it.
+  it.each([
+    ["a person and the class", "human:ana", "asserted", "ana · asserted"],
+    ["a service account as its bot name", "process:sa:reporter-a1b2c3", "observed", "Reporter bot · observed"],
+    ["an erased account as Someone", "human:<erased>", "asserted", "Someone · asserted"],
+    ["the name alone for a row with no class", "human:ana", "", "ana"],
+  ])("a memory with no source trace shows who wrote it: %s", async (_case, actor, source_class, shown) => {
+    await openProvenance({ ...untraced, actor, source_class });
+    const writer = (await screen.findByText("Written by", { selector: "dt" })).nextElementSibling;
+    expect(writer?.textContent).toBe(shown);
+    expect(screen.queryByText("Source", { selector: "dt" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing recorded about where this memory came from.")).not.toBeInTheDocument();
+  });
+
+  // Fails when the writer is drawn only for a memory with no source trace.
+  it("a memory with a source trace shows who wrote it beside its source", async () => {
+    const served = await getProvenance(identity, "api/rate-limit");
+    await openProvenance({ ...served, actor: "process:sa:reporter-a1b2c3", source_class: "extracted" });
+    const writer = (await screen.findByText("Written by", { selector: "dt" })).nextElementSibling;
+    expect(writer?.textContent).toBe("Reporter bot · extracted");
+    expect(screen.getByText("Source", { selector: "dt" })).toBeInTheDocument();
+  });
+
+  // The fixture holds a class and no writer. Fails when a class alone draws a Written by
+  // row, or when a found row with nothing to show draws an empty section.
+  it("a class with no writer draws no row, and a memory with nothing else says nothing is recorded", async () => {
+    await openProvenance(untraced);
+    expect(await screen.findByText("Nothing recorded about where this memory came from.")).toBeInTheDocument();
+    expect(screen.queryByText("Written by", { selector: "dt" })).not.toBeInTheDocument();
+  });
+
+  it("a memory the provenance read does not find says nothing is recorded", async () => {
+    await openProvenance({ ...untraced, found: false });
+    expect(await screen.findByText("Nothing recorded about where this memory came from.")).toBeInTheDocument();
+  });
 });
 
 describe("the provenance of a copy", () => {

@@ -519,6 +519,14 @@ The first rule that matches the trace names the kind. The `source` of a listed
 | any other `<scheme>://...`                                | `app`          |
 | anything else                                             | `other`        |
 
+In the dashboard, the memory drawer's **Provenance** section shows **Written by** with
+the writer and the source class, such as "Reporter bot · observed". It names a person by
+their subject and a service account by its bot name, and reads **Someone** for a writer a
+user erasure removed. A `manual` row shows no **Source**: the kind says only that the
+write carried no trace, whoever made it. A row that records no writer shows no
+**Written by**, whatever its class, and with nothing else to show the section reads
+"Nothing recorded about where this memory came from."
+
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.
 
