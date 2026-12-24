@@ -8,6 +8,7 @@ import pytest
 from server.core.vectors import patch_parts as P
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.retrieval import vector_search
+from tests.unit.clickhouse_local import FACT_READ
 from tests.unit.test_memory_search_service import StubCH, _q
 
 
@@ -111,7 +112,7 @@ def test_quantized_true_still_needs_the_deployment_switch(settings_override) -> 
 
 
 def _fact_sql(ch: StubCH) -> str:
-    return next(s for s, _ in ch.query_all_calls if "FROM loom.memory_embeddings AS e FINAL" in s)
+    return next(s for s, _ in ch.query_all_calls if FACT_READ in s)
 
 
 def _settings_tail(sql: str) -> str:

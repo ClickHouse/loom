@@ -1218,6 +1218,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `since` | `AwareDatetime \| None` | `None` | Documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
+| `uri_contains` | `str` | `''` | Match a literal part of the document address in any case. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
 | `property_equals` | `dict[str, str]` | *(computed)* | Only documents whose frontmatter property equals the value exactly, for every pair (up to 4); reads no document text. |
 | `exclude_replaced` | `bool` | `False` | Leave out the documents a live document replaces (they are live and listed otherwise, only demoted in search); `include_superseded` is the other way round: it brings back deleted documents. |
@@ -1766,7 +1767,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every source and namespace; default `summary`. |
 | `snippet_chars` | `int \| None` | `None` | Cut each hit's text to at most this many characters (40 to 4,000) around the `contains` match, else the part holding the most query words, else its head; a cut hit carries `snippet_truncated` and a `next` that reads the whole passage. |
 | `recheck_permissions` | `int` | `0` | How many top per-item hits to recheck live at the source (0 to 50, capped by knowledge_search_recheck_max_items); default 0. |
-| `fields` | `list[str] \| None` | `None` | Only these hit fields, by name, beside those every hit keeps: its `source_class`, a document hit's `source_uri`, `namespace`, `ref`, `next` and label (`audience_label`, `machine_authored`, `_meta`), a live result's `id`, `url` and `source`. |
+| `fields` | `list[str] \| None` | `None` | Only these hit fields, by name, beside those every hit keeps: its `source_class` and `audience_label`, a document hit's `source_uri`, `namespace`, `ref`, `next` and the rest of its label (`machine_authored`, `_meta`), a live result's `id`… |
 | `format` | `Literal['objects', 'table']` | `'objects'` | table: `results` and `live.results` as `columns`, `rows` (one array per hit, null where a hit lacks the field) and `constants` (the columns equal on every hit). |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How hits of archived sources and namespaces rank: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them in coverage. |
 | `machine_authored` | `Literal['demote', 'include', 'exclude']` | `'demote'` | Passages bots or agents wrote: `demote` (the default) ranks them after the rest, `include` ranks them as any other, `exclude` leaves them out. |
@@ -1829,8 +1830,8 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `github` (the issues of repositories a read-only GitHub App installation reads), `linear` (a project tracker's project documents, or its teams' issues with their comments, projects… |
 | `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive and github, for linear 1-20 projects, 1-100 teams or one workspace, for notion 1-20 pages and databases or one workspace with up to 100 exclusions, and 1-50 for… |
 | `links` | `list[str] \| None` | `None` | Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK). |
-| `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}… |
-| `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default docs, slides, pdf, pptx). |
+| `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides… |
+| `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio and video (transcribed by the deployment's speech-to-text service) (default docs… |
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, installation_id, private_key}, its installation reading issues and metadata and… |
@@ -1877,6 +1878,8 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `card` | `SourceCardSummary \| None` | The card the add stores, with this call's lint advice; a dry run answers the card it would store. |
 | `profile` | `ProfileAnswer \| None` | The link profile stored with the source; left out when none was sent, when the call only probed, and when the source was stored but its profile could not be (`degraded` names profile_not_stored; knowledge.source.update applies it). |
+| `transcription` | `KnowledgeSourceTranscription \| None` | A dry run's projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the hours a window transcribes, the daily quota and what the first sync or… |
+| `transcription_unread` | `bool` | On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that could not be read), so transcription is null; a later dry run or check projects it… |
 
 ## `knowledge.source.check`
 
@@ -1912,6 +1915,8 @@ Probe a registered document source with its stored credential or its owner's con
 | `users_estimated` | `bool` | True when `users` may count excluded people past the account's first users page; the dashboard and the check summary say "about". |
 | `repositories` | `list[KnowledgeSourceRepository]` | github only: every repository item, with whether it is private and whether it is the installation's (named by the pages of the installation's list the probe read, or private); [] for other kinds. |
 | `checks` | `list[KnowledgeSourceCheck]` | The check's lines, in order, those it reached when it failed included; [] for a kind that states none (every kind but github). |
+| `transcription` | `KnowledgeSourceTranscription \| None` | The projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the hours a window transcribes, the daily quota and what the first sync or backfill… |
+| `transcription_unread` | `bool` | True when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that could not be read), so transcription is null; a later dry run or check projects it again. |
 
 ## `knowledge.source.exclude`
 
@@ -2450,8 +2455,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `remove_items` | `list[dict[str, Any]]` | *(computed)* | Items to remove, matched by type and id (a filter by its fields); a folder entry also removes a shared drive of the same id the source holds. |
 | `remove_links` | `list[str]` | *(computed)* | Links to remove, read as items; a folder link also removes a shared drive of the same id the source holds. |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: replace the explicit delegation selectors; default unchanged. |
-| `include` | `list[str] \| None` | `None` | gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. |
-| `config` | `dict[str, Any] \| None` | `None` | Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transcripts, summaries); default unchanged. |
+| `include` | `list[str] \| None` | `None` | gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default unchanged. |
+| `config` | `dict[str, Any] \| None` | `None` | Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transcripts, summaries, transcribe); default unchanged. |
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 | `paused` | `bool \| None` | `None` | true pauses the source's sync and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |

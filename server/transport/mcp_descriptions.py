@@ -1607,7 +1607,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Enumerate stored documents (source_uri + title), of the namespace or of several "
         "(`namespaces`) as one list, each row naming its namespace, newest first by write "
         'time, or by the document\'s date with `order: "recent"`. Use for inventory '
-        "questions; for semantic recall use loom_search. "
+        "questions. Use `uri_contains` for a partial filename in any case. "
+        "For semantic recall use loom_search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order; "
         "copies a source admits per reader are not in a folder. " + STALE_LIST
@@ -3368,7 +3369,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Enumerate the namespace's documents (source_uri and title), or several "
         "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
         'time, or by the document\'s date with `order: "recent"`. For content search '
-        "them with knowledge.search. "
+        "them with knowledge.search. Use `uri_contains` for a partial filename in any case. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order. "
         + STALE_LIST

@@ -848,8 +848,11 @@ about 1 GiB of memory at most. The preview then prints:
   example `live_window` (live sync reads from the channel's read floor on), `exists_live`
   and `already_imported` (an address that holds a copy is skipped, so importing the same
   export twice writes nothing), the source's exclusion list, rules, opt-out reaction and
-  retention, `secret_refused`, and `source_full`, with the setting that raises the limit,
-  `knowledge_source_max_documents`;
+  retention, `secret_refused`, `source_full` (the source's document bound) and
+  `org_full` (the org's documents limit), each with what raises its limit: the setting
+  `knowledge_source_max_documents` for the source, and for the org its own limit
+  (`/v1/admin/tenant_quota.set`) or, for an org without one, the setting
+  `org_default_max_documents`, which is no limit by default;
 - the day files never read, by reason: direct and group conversations, and every day file
   of a channel the import does not read;
 - each channel the source does not read live, and what to do: add it to the source,

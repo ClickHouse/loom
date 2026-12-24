@@ -515,6 +515,20 @@ async def test_every_other_refusal_comes_before_the_fleet_gate(world: World) -> 
         await _label(run="never-begun")
 
 
+async def test_a_label_holds_as_many_namespaces_as_the_setting_allows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label is held to another width than `write_label_max_namespaces`."""
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 3)
+    world.records["tok:jti-x::"] = _reads("r1", "r2", "r3")
+    assert (await _label()).entries == ("r1#0", "r2#0", "r3#0")
+    world.records["tok:jti-x::"] = _reads("r1", "r2", "r3", "r4")
+    with pytest.raises(LabelTooWideError) as e:
+        await _label()
+    assert (e.value.extra["cause"], e.value.extra["limit"]) == ("width", 3)
+    assert e.value.extra["namespaces"] == ["r1", "r2", "r3", "r4"]
+
+
 async def test_a_refusal_names_at_most_as_many_namespaces_as_a_label_may(world: World) -> None:
     world.records["tok:jti-x::"] = _reads(*(f"r{i:03}" for i in range(100)))
     with pytest.raises(LabelTooWideError) as e:

@@ -253,7 +253,8 @@ async def served_document(
     `include_superseded` keeps a deleted head, as `documents.get_one` does, served only
     when neither name holds a live document the scope admits: a delete's tombstone
     outranks the live document under the other name by version."""
-    # served: the caller serves the row returned, which the scope admits
+    # served: hidden_text.served — knowledge.get serves the text of the row returned, which
+    # the scope admits, through it (`document_reads._get_output`)
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     found = await asyncio.gather(

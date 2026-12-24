@@ -39,6 +39,8 @@ from server.observability.provider_health import recording
 _MAX_INPUT_TOKENS = 2048
 _GEMINI_BATCH_LIMIT = 100
 _API_ROOT = "https://generativelanguage.googleapis.com/v1beta/models"
+# Where the embedder sends text, as an evidence pack's residency file names it.
+ORIGIN = _API_ROOT
 _HEALTH = "gemini:embeddings"
 
 

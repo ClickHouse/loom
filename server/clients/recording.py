@@ -1,4 +1,5 @@
-"""Zoom transcripts for a `recording` source, never audio or video.
+"""Zoom transcripts for a `recording` source, and a recording's audio or video streamed to
+a transcriber, never stored.
 
 The credential is a server-to-server app's JSON (account_id, client_id and
 client_secret), exchanged with the account-credentials grant. Ended meeting
@@ -10,11 +11,11 @@ participants are read when the token holds a participants scope. A meeting's sum
 read as the store's Markdown. Every source on one store account and app shares one
 upstream budget (`credential_key`).
 
-Tokens must report read-only scopes. API hosts are fixed, and transcript downloads
-go only to the store's HTTPS hosts. A recording's share link is kept as its path on a
-store host, never its query or fragment, where the passcode travels. A trace span of a
-user's request or of a participants page records its URL with the person and the page
-token left out. Errors are shared with server.clients._vendor.
+Tokens must report read-only scopes. API hosts are fixed, and downloads, a streamed
+recording's redirects included, go only to the store's HTTPS hosts. A recording's share
+link is kept as its path on a store host, never its query or fragment, where the passcode
+travels. A trace span of a user's request or of a participants page records its URL with
+the person and the page token left out. Errors are shared with server.clients._vendor.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ import base64
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
@@ -31,6 +33,7 @@ from urllib.parse import quote, urlsplit
 
 from server.clients._http import get_client
 from server.clients._vendor import (
+    CappedStream,
     CredentialRefused,
     NotFound,
     RateLimited,
@@ -40,11 +43,14 @@ from server.clients._vendor import (
     bearer_get,
     exchange_token,
     get_capped,
+    stream_capped,
 )
 from server.core.datetimes import parse_iso_aware
 
 _ZOOM_TOKEN_URL = "https://zoom.us/oauth/token"
 _ZOOM_URL = "https://api.zoom.us/v2"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _ZOOM_URL
 # The URLs the trace spans of a user's and a meeting's paged requests record
 # (`bearer_get`'s `span_url`): a user's path names a person as configured, and a next
 # page's query carries its page token.
@@ -83,6 +89,12 @@ _PARTICIPANTS_PAGE = 300  # not a setting: the store's largest page
 RECORDINGS_PAGE = 300  # not a setting: the store's largest page
 SUMMARIES_PAGE = 300  # not a setting: the store's largest page
 USERS_PAGE = 300  # not a setting: the store's largest page
+# The recording files a transcriber takes, preferred first (the audio alone), with the
+# format and media type each is sent as.
+MEDIA_FILE_TYPES: Mapping[str, tuple[str, str]] = {
+    "M4A": ("audio", "audio/mp4"),
+    "MP4": ("video", "video/mp4"),
+}
 
 
 @dataclass(frozen=True)
@@ -420,16 +432,17 @@ async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
         return None
 
 
-async def recording_state(token: str, uuid: str) -> str:
-    """`present` (a completed transcript file), `no_transcript`, or `not_found` (the store
-    answered 404). Every other answer raises (RateLimited, CredentialRefused, VendorError)."""
+async def recording_state(token: str, uuid: str, *, media: bool = False) -> str:
+    """`present` (a completed transcript file, or with `media` an audio or video file
+    too), `no_transcript` (none), or `not_found` (the store answered 404). Every other
+    answer raises (RateLimited, CredentialRefused, VendorError)."""
     found = await zoom_recording(token, uuid)
     if found is None:
         return "not_found"
+    wanted = {"TRANSCRIPT", *MEDIA_FILE_TYPES} if media else {"TRANSCRIPT"}
     files = [f for f in found.get("recording_files") or [] if isinstance(f, dict)]
     if any(
-        f.get("file_type") == "TRANSCRIPT" and f.get("status", "completed") == "completed"
-        for f in files
+        f.get("file_type") in wanted and f.get("status", "completed") == "completed" for f in files
     ):
         return "present"
     return "no_transcript"
@@ -600,9 +613,29 @@ async def zoom_download(token: str, url: str, *, max_bytes: int) -> str:
     return body.decode("utf-8", errors="replace")
 
 
+@asynccontextmanager
+async def stream_file(token: str, url: str, *, max_bytes: int) -> AsyncIterator[CappedStream]:
+    """A recording file's bytes as chunks, never held whole (`stream_capped`), from its
+    fresh download link: TooLarge past `max_bytes`. Every hop stays on the store's https
+    hosts (`zoom_download_allowed`); a link off them is a ValueError, with no request."""
+    if not zoom_download_allowed(url):
+        raise ValueError("not a download link of the store")
+    async with stream_capped(
+        get_client(),
+        url,
+        token,
+        "recording download",
+        max_bytes=max_bytes,
+        allowed=zoom_download_allowed,
+    ) as body:
+        yield body
+
+
 __all__ = [
     "MAX_PARTICIPANTS",
+    "MEDIA_FILE_TYPES",
     "MEETING_TRANSCRIPT_SCOPES",
+    "ORIGIN",
     "PARTICIPANTS_SCOPE_NAMED",
     "PARTICIPANT_SCOPES",
     "RECORDINGS_PAGE",
@@ -637,6 +670,7 @@ __all__ = [
     "meeting_transcript",
     "meeting_transcript_state",
     "recording_state",
+    "stream_file",
     "summary",
     "user_recordings",
     "user_summaries",

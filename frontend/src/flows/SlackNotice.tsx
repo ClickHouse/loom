@@ -10,7 +10,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { CopyButton } from "../components/CopyButton";
 import { Alert } from "../components/ui/Alert";
 import { ExternalLink } from "../components/ui";
-import { DOCS_RECORDING_SOURCE, docsUrl } from "../lib/docsLinks";
+import { docsUrl } from "../lib/docsLinks";
 import {
   ATTESTATION_HELP,
   attestationLabel,
@@ -191,7 +191,8 @@ export function RecordingAttestation({
       lead="Give this notice to the people whose meetings this source reads, by email or where they read announcements, before you tick the box below."
       label="I gave this notice to the people whose meetings it reads"
       help="Loom records who confirmed it and a fingerprint of the notice."
-      docsHref={DOCS_RECORDING_SOURCE}
+      // The knowledge page's section on a recording source: its scopes, audience and notice.
+      docsHref={docsUrl("features/knowledge.md", "a-recording-source")}
       docsLabel="Recording sources guide"
       unticked="Tick it once the notice was given."
       checked={checked}

@@ -1672,13 +1672,13 @@ def test_the_sync_state_keeps_extractor_counts_only_while_there_are_some() -> No
     turn.links.ran(["deployment/ticket_refs@1"])
     turn.links.add_extractors({"deployment/ticket_refs@1": ExtractorCount(1, 1)})
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, turn, "2026-12-01T09:00:00Z")
+    source_sync._record_turn(detail, turn, "2026-12-01T09:00:00Z", transcribing=False)
     assert detail["extractor_counts"] == {
         "deployment/ticket_refs@1": {"matched": 1, "linked": 1, "dropped": {}, "read_in_part": 0}
     }
     none = source_sync.TurnResult()
     none.links.ran([])
-    source_sync._record_turn(detail, none, "2026-12-01T10:00:00Z")
+    source_sync._record_turn(detail, none, "2026-12-01T10:00:00Z", transcribing=False)
     assert "extractor_counts" not in detail
 
 

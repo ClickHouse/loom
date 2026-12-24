@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.ifc import UNKNOWN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
@@ -40,7 +41,7 @@ from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef, Looked, PageFilters
+from server.memory.domain.search_types import ChunkRef, Looked, PageFilters, RecordParent
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -764,6 +765,9 @@ class _MemorySearchHit(
     _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
+    # A record hit's memory as the record names it, private: the deep pass of memory.ask
+    # opens that memory's turns. None on every other plane.
+    _record_parent: RecordParent | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
     # the row `version` names: a tier row (whose wire version is 0), a governed
     # definition's shared copy, a whole body read after the search. A read receipt records
@@ -973,6 +977,12 @@ class _MemorySearchHit(
     # Provenance class: asserted | extracted | observed |
     # derived | imported | external; '' when unrecorded.
     source_class: str = ""
+    # Who may read the row: its namespace's audience label (`public`, `internal`,
+    # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row
+    # kept for one user, and under a named audience the audience the row was served for
+    # (`group:<id>` or `user:<person>` as sent); `unknown` when the namespace's settings
+    # could not be read.
+    audience_label: str = UNKNOWN
 
     # Provenance: how the content entered memory and whether
     # an attestation is live — so a caller can filter on trust post-hoc.
@@ -1021,8 +1031,8 @@ class _MemorySearchHit(
     # Where the row applies (`fact_scope`): `session`, `branch` or `person` for a row kept
     # for one session, branch or person, else `everywhere`. Only on a scoped hit.
     fact_scope: FactScope = "everywhere"
-    # The branch a branch row is kept for, as on memory.get; only on a branch hit whose
-    # tag is a branch name in a line's form.
+    # The branch a branch row is kept for, as on memory.get; only on a branch hit with a
+    # `branch:` tag that is a branch name in a line's form.
     fact_branch: str = ""
     # The scope label a printed line carries, such as `(this session only)`; only on a
     # scoped hit.

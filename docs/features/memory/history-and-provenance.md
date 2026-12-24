@@ -190,7 +190,7 @@ the field.
 | Operation               | Role   | Answers                                                                                                                        |
 | ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `memory.history`        | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                                              |
-| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no text.                                      |
+| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no memory text.                               |
 | `memory.provenance`     | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from.                      |
 | `memory.evidence`       | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.                               |
 | `memory.backlinks`      | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.                            |
@@ -309,8 +309,11 @@ row is past its expiry list no revisions. Neither does a key whose newest write 
 reached the version history yet: a read of one of its versions answers `pending` until
 it has. A key deleted and written again lists no revision of the earlier life once the
 retention window has removed that life. Every revision of a key an expiry anonymized is
-listed as its redaction marker, with no text or hash. A revision whose text matches a
-deletion is listed with `withheld: "refused"` and no text.
+listed as its redaction marker, with no text or hash. The anonymized revision's
+`redaction_reason` is `expired:anonymize|<expire_reason>`, and an earlier revision's is
+`expired:anonymize` alone: the expiry reason may be text copied from outside Loom, and only
+the anonymized revision names the class it was written under. A revision whose text
+matches a deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
@@ -383,8 +386,11 @@ before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
 `versions_in_window`. The `actor` is who wrote the value the after version holds: for a
 `deleted` change it is the writer of the version that was removed, and
-[the audit log names who removed it](#who-removed-a-memory). No entry carries a text:
-read the two versions with `memory.get` and `version`, which applies that read's guards.
+[the audit log names who removed it](#who-removed-a-memory). The `source_trace` is free
+text its writer sent, so the op is a content read: it takes `audience` and answers only
+what the caller and the audience both read, like `memory.history`. No entry carries the
+memory's text: read the two versions with `memory.get` and `version`, which applies that
+read's guards.
 The kind is the first of these that
 holds, where in force means the status is `active` or `conflicted`:
 
@@ -402,14 +408,21 @@ as `revised` with `text_changed: false`. `memory.touch`, `memory.lock`, `memory.
 `memory.unpin`, an attestation (`memory.verify`) and the `entity_extractor` worker tagging
 the row each write such a version.
 
+A key a read by key would not serve has no entry and is not counted, as in
+`memory.history`: its head is gone or one you may not read, an erasure stamped it
+deleted, the retention window passed it, it is `high` and past its own expiry, or the
+history has not reached its current version yet. A count then never says that a key you
+cannot read changed. A head that changes while the read runs is the one exception: such a
+key can be counted with no entry, and a page can then hold fewer entries than `limit`.
+
 `counts` holds the number of changed keys of each of the five kinds over the whole
 window. It is the same on every page, and neither `kinds` nor `limit` narrows it.
 Under a retention window each page counts again, without the keys that have passed
 their deadline since the page before: no later page lists them.
 `kinds` keeps the entries to those kinds. Entries are in key order, 500 a page by
 default and at most 5,000. While `truncated` is true, send `next_cursor` back as
-`cursor` with the same `since`, `until`, identity fields and `kinds`; a read that sent
-no `until` keeps the first page's time on every page.
+`cursor` with the same `since`, `until`, identity fields, `kinds` and audience; a read
+that sent no `until` keeps the first page's time on every page.
 
 `coverage` is on every answer and names each reason the list may be incomplete: `since`
 is before the history the namespace keeps, keys past the retention window may have

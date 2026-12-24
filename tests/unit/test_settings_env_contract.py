@@ -137,6 +137,8 @@ _VALID = {
     "security_canary_namespaces": '["probe-canary-a", "probe-canary-b"]',
     # Absolute directories or ones under ~/.
     "code_local_roots": "/srv/probe-code",
+    # Class names: lowercase letters, digits and _, starting with a letter.
+    "field_classes_custom": "probe_class",
 }
 
 

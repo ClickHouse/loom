@@ -33,16 +33,14 @@ Bots = Callable[[], list[dict[str, Any]]]
 
 # Names a line prints before it says how many more there are.
 NAMES_SHOWN = 20
-# The defaults of `--quiet-s` and `--writers-window-s`.
-QUIET_S = 600
-WINDOW_S = 86_400
-# How long a scan waits: the bot writers' reads cover up to 30 days of the request ledger
-# and the audit rows, and the labelled-state reads take the namespace and removal columns
-# of every row of each labelled table; on a large deployment either takes far longer than
-# the doctor's other reads.
-SCAN_TIMEOUT_S = 600.0
-# Rows a statement reads; `total` counts them all.
-_READ_MAX = 100
+# The defaults of `--quiet-s` and `--writers-window-s`, which the flags' help and the
+# upgrade guide state.
+QUIET_S = 600  # not a setting: the default of `--quiet-s`, which sets each run's own
+WINDOW_S = 86_400  # not a setting: the default of `--writers-window-s`, each run's own
+# Rows a statement reads; `total` counts them all. A writer read takes the newest first, so
+# a writer inside the quiet period is always read and no refusal depends on this bound: a
+# count past it says "at least".
+_READ_MAX = 100  # not a setting: one statement's bound; the lines name NAMES_SHOWN at most
 
 # The `loom bot create` options a registry row's columns restore, each with the value the
 # command takes when it is left out: (column, option, default). A row stores the default
@@ -336,12 +334,12 @@ def rollback_checks(
     statement is a decision read with sequential consistency; a line whose read fails
     FAILs (the registered bots' WARN says it could not read them and lists none), so the
     check never passes on an unread store. The bot writers' and the labelled state's
-    reads wait up to `SCAN_TIMEOUT_S`. `query` and `bots` stand in for ClickHouse and the
-    bot registry in tests."""
+    reads wait up to `doctor_rollback_scan_timeout_s` seconds. `query` and `bots` stand in
+    for ClickHouse and the bot registry in tests."""
     lines = [_target_line(target_schema)]
     if lines[0][1] == FAIL or target_schema >= WRITE_LABELS_MIGRATION:
         return lines
-    scan: Query = query or _reads(SCAN_TIMEOUT_S)
+    scan: Query = query or _reads(settings.doctor_rollback_scan_timeout_s)
     with sequential_reads(), decision_reads():
         lines += _writer_lines(scan, quiet_s=quiet_s, window_s=window_s)
         lines.append(_registered_line(bots or (lambda: _registered_bots(query or _reads(10.0)))))
