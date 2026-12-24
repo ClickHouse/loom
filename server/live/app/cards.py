@@ -621,7 +621,7 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
     last_head: tuple[Any, ...] | None = None
     refused: set[str] = set()
     screened: dict[str, str] = {}
-    steps = waits = 0
+    steps = waits = restarts = 0
     while steps < CARDS_RUN_STEPS:
         out: CardsRefresh | None = None
         async with (
@@ -668,7 +668,27 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
             continue
         refused.update(out.refused)
         steps, waits = steps + 1, 0
-        if not out.more or not (out.written or out.retired or out.refused):
+        finishing = (
+            not out.more
+            or not (out.written or out.retired or out.refused)
+            or steps == CARDS_RUN_STEPS
+        )
+        if finishing:
+            # Check the fresh head after releasing the claim: a re-add committed during
+            # the last step whose refresh exhausted its lease retries while we held the
+            # claim must still get a run.
+            latest = await registrations.row(org, ns, name, fresh=True)
+            if (
+                latest is not None
+                and not latest.deleted
+                and latest.check_state in ("pending", "ready")
+                and _head_key(latest) != last_head
+            ):
+                if restarts < CARDS_LEASE_TRIES:
+                    restarts += 1
+                    steps = 0
+                    continue
+                schedule_refresh(org, ns, name)
             break
     return True
 
