@@ -177,7 +177,13 @@ async def standing(
     takes: Callable[[MemoryRow], bool] = lambda head: True,
 ) -> tuple[list[tuple[ReportRow, MemoryRow]], int]:
     """The first `wanted` of `rows` that the group still lists and whose head now `takes`
-    keeps, each with that head, and how many of those passed on the way are neither."""
+    keeps, each with that head, and how many of those passed on the way are neither.
+
+    The heads are read by key, whatever the request may read, and `still_listed` is their
+    label test: a head that carries a removal entry is not `cleanable`, and the label
+    condition leaves out no other row of the namespace itself, so every head kept here is
+    one every reader of the namespace may read, under any audience. The report reads no
+    shadow."""
     found: list[tuple[ReportRow, MemoryRow]] = []
     left = 0
     # A small `wanted` can follow many rows `takes` leaves out: still few reads.

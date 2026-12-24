@@ -1,19 +1,26 @@
 """How `memory.clean_up` keeps its groups (`server.memory.app.clean_up`): each on its own,
-one read at a time, so a group that is slow or fails holds back none of the others."""
+one read at a time, so a group that is slow or fails holds back none of the others; and
+what a page of one serves a reader the report was not read for."""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
+from server.identity.domain.read_scope import ReadFilters
+from server.memory.api.models_clean_up import MemoryCleanUpInput
 from server.memory.app import clean_up
 from server.memory.domain.clean_up import GROUPS, Group, ReportRow
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.memory_rows import memory_head
 
 
 def _row(group: Group) -> ReportRow:
@@ -117,3 +124,75 @@ def test_a_rows_source_ref_is_content() -> None:
     assert content_fields(MemoryCleanUpOutput) == ["rows[].source_ref"]
     assert {"audience", FIELD} <= set(MemoryCleanUpInput.model_fields)
     assert "audience" in MemoryCleanUpOutput.model_fields
+
+
+@pytest.mark.asyncio
+async def test_a_page_under_a_narrowing_audience_lists_and_counts_only_rows_it_may_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The report, read for every reader of the namespace, holds three memories: one of no
+    one user, one of no one user whose head has since taken a removal entry the request
+    does not hold, and one of a user. Under an audience, which reads the rows of no one
+    user, and a label scope that leaves out that entry, the page lists the first alone and
+    the group counts it alone. Fails when a page serves a head the label condition leaves
+    out, with the text its writer sent, or when the total counts it or another user's
+    memory."""
+    entry = "finance#0:default_label"
+    heads = {
+        key: memory_head(
+            org="o",
+            namespace="n",
+            memory_key=key,
+            user_id=user,
+            memory_id=f"6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b1{i}",
+            source_trace=f"notes/{key}.md",
+            reach_removed=removed,
+        )
+        for i, (key, user, removed) in enumerate(
+            (("shared", "-", []), ("hidden", "-", [entry]), ("alices", "alice", []))
+        )
+    }
+    rows = [
+        ReportRow(
+            memory_key=h.memory_key,
+            memory_id=str(h.memory_id),
+            agent=h.agent,
+            user_id=h.user_id,
+            session_id=h.session_id,
+            sha=h.content_sha256,
+            written_on="2026-01-01",
+            misled=3,
+        )
+        for h in heads.values()
+    ]
+
+    async def group_rows(org: str, namespace: str, group: Group, **_: Any) -> Any:
+        return rows, len(rows)
+
+    async def by_keys(keys: Any, **_: Any) -> Any:
+        return {k: heads[k[5]] for k in keys}
+
+    async def no_window(org: str, namespace: str) -> None:
+        return None
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(narrowing, targets=targets)
+
+    narrowing = LabelScope(targets=("n",), unheld={"n": (entry,)})
+    monkeypatch.setattr(clean_up.store, "group_rows", group_rows)
+    monkeypatch.setattr(clean_up, "memory_rows_by_identity_keys", by_keys)
+    monkeypatch.setattr(clean_up.past_time, "window_days", no_window)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(
+        clean_up, "request_scope", lambda: ReadFilters("own_user", user_id="-", session_id=None)
+    )
+    clean_up._kept.clear()
+    assert not label_scope.admits(heads["hidden"], narrowing)
+
+    out = await clean_up.handle_memory_clean_up(
+        MemoryCleanUpInput(org="o", namespace="n", group="misleading")
+    )
+    assert [(r.memory_key, r.source_ref) for r in out.rows] == [("shared", "notes/shared.md")]
+    assert [(g.group, g.total) for g in out.groups] == [("misleading", 1)]
+    assert out.next_cursor is None
+    clean_up._kept.clear()

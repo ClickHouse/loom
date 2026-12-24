@@ -53,7 +53,7 @@ from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
-from server.memory.store.reads import SERVED_ROWS
+from server.memory.store.reads import SERVED_ROWS, WILDCARD_KEY_ORDER
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, SERVED_VALUE
 
@@ -72,6 +72,9 @@ KeyId = tuple[str, str, str, str]
 _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
+# One head a key, the one a read by key serves: a key may hold a head in the namespace
+# and one in each shadow the request reads, as its history holds the versions of all.
+_HEAD_BY_KEY = f"ORDER BY {_KEY_COLS}, {WILDCARD_KEY_ORDER} LIMIT 1 BY {_KEY_COLS}"
 
 # The projection names the stored text by its table (`memory.value`), so the history's
 # names it by its own.
@@ -162,18 +165,20 @@ _BOUNDS_SQL = """
 
 # The head of each key, which decides whether its history may be served, in the columns
 # of the bounds leg: `newest` is the head's version and `first_write` its `created_at`. A
-# head the request may not read is absent, so its key is dropped.
-_HEADS_LEG_SQL = """
+# head the request may not read is absent, so its key is dropped, and of a key's heads in
+# the namespace and the shadows the request reads the leg keeps one (`_HEAD_BY_KEY`).
+_HEADS_LEG_SQL = f"""
         UNION ALL
         SELECT 1 AS head, agent, user_id, session_id, memory_key,
                version AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
                0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, tombstoned_at, expires_at
         FROM loom.memory FINAL
-        PREWHERE org = {org:String} AND /*key*/
+        PREWHERE org = {{org:String}} AND /*key*/
           AND (agent, user_id, session_id, memory_key)
-              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
+              IN {{ids:Array(Tuple(String, String, String, String))}}/*scope*/
         WHERE /*label*/
+        {_HEAD_BY_KEY}
         """
 
 # The namespace's directory row, which sets the retention window, in the columns of the
@@ -1100,10 +1105,10 @@ class ChangeQuery:
     # A version is in the window when it counts at `until_ns` and not at `since_ns`.
     since_ns: int
     until_ns: int
-    # The retention window in force, in days, and the epoch second it is judged at;
-    # None for no window.
+    # The epoch second the statement judges a head's expiry and the retention window at.
+    now_s: int
+    # The retention window in force, in days; None for no window.
     retention_days: int | None = None
-    now_s: int = 0
     # The users an erasure's fence holds, lowercased: none of their keys is read, nor
     # any key that holds a version a consolidation wrote (`fenced_and`).
     fenced_users: tuple[str, ...] = ()
@@ -1161,6 +1166,10 @@ _SPAN_FLOOR = 512
 # How much further the next statement of a page reads when the keys read so far did
 # not fill it: a page of one rare kind then ends in a few statements.
 _SPAN_GROWTH = 4
+# Ends the change statement: its `IN` sets hold the keys the window touches, which its key
+# range (`_change_range`) already bounds, and a lookup of a large set in the index
+# outlasts the read (`_changes`).
+_NO_KEY_LOOKUP = "\n        SETTINGS use_index_for_in_with_subqueries = 0"
 
 
 def _change_range(
@@ -1174,8 +1183,9 @@ def _change_range(
     """The predicate of the versions a change read may read, and its parameters: the
     namespace's names (the statement judges the versions it compares by their label
     columns), the axes sent, the read scope, the keys after `after` and up to `up_to`
-    and what an erasure's fence leaves. `_BEGUN_BY_UNTIL` narrows a read that is not
-    `FINAL` to the partitions written by the later bound."""
+    and what an erasure's fence leaves. It names key columns alone, so the statement
+    reads the heads of those keys under it too. `_BEGUN_BY_UNTIL` narrows a read that is
+    not `FINAL` to the partitions written by the later bound."""
     params: dict[str, Any] = {
         "org": query.org,
         "since": int(query.since_ns),
@@ -1251,9 +1261,19 @@ def _changes(
     is not past its own expiry where any version of the key is `high`. A window in force
     is judged by the head's expiry and first write as the history's newest version
     carries them, which are the head's when the head is not above it. The heads are
-    read for the keys the window touches alone: those the narrow pass names. So a page
-    and the counts hold the same keys, which are those a read by key serves; the heads
-    are ClickHouse's under either authority, which the Postgres authority's lead."""
+    read for the keys the window touches alone: those the narrow pass names. A key may
+    hold a head in the namespace and one in a shadow the request reads, as its history
+    holds the versions of both: the check judges the one a read by key serves
+    (`_HEAD_BY_KEY`), so the join holds one row a key. So a page and the counts hold
+    the same keys, which are those a read by key serves. The heads are ClickHouse's
+    under either authority; the Postgres authority's can be ahead of them.
+
+    The heads are read under the range the history is (`_change_range`), and the `IN`
+    sets of touched keys filter rows rather than look the keys up in the index
+    (`_NO_KEY_LOOKUP`). Measured on 2,500,000 version rows and 250,000 heads with
+    100,000 keys touched: a page of 500 reads 16,128 rows in 69 ms, and the counts
+    7,753,072 rows in 307 ms with 138 MiB; looking the set up in the index, the counts
+    took 4.1 s and 440 MiB."""
     in_range, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
     params |= {"live": list(CHANGE_LIVE_STATUSES), "now_s": int(query.now_s)}
     judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
@@ -1306,8 +1326,9 @@ def _changes(
         SELECT {_KEY_COLS}, version AS head_version,
                isNotNull(tombstoned_at) AS head_deleted, expires_at AS head_expires_at
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND /*key*/ AND /*label*/
+        WHERE {in_range} AND /*label*/
           AND ({_KEY_COLS}) IN ({touched})
+        {_HEAD_BY_KEY}
         ) AS heads USING ({_KEY_COLS})
         WHERE head_version <= held_newest
           AND (NOT head_deleted OR head_version = held_delete)
@@ -1407,7 +1428,7 @@ async def changed_keys(
         if kinds:
             sql += "\n          AND kind IN {kinds:Array(String)}"
             params["kinds"] = list(kinds)
-        sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}"
+        sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}{_NO_KEY_LOOKUP}"
         params["page"] = reach - len(named)
         named += await ch.query_all(sql, params)
         if end is None:
@@ -1456,7 +1477,7 @@ async def change_counts(
     label = await label_scope.scope(query.org, [query.namespace])
     sql, params = _changes(query, scope=scope, label=label, after=None)
     rows = await ch.query_all(
-        f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind", params
+        f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind{_NO_KEY_LOOKUP}", params
     )
     return {str(r["kind"]): int(r["n"]) for r in rows}
 

@@ -6,8 +6,10 @@ reader does not hold. A read at a bound reads all three, so the caller judges th
 that decides there (`app.past_time.judge`). A change read judges the version each bound
 resolves to: a key whose later version is hidden is not listed, and one whose earlier
 version is hidden compares as a key with no version then; a key whose head is hidden is
-neither listed nor counted. A wildcard read widens to an
-identity whose version at the bound the reader may read. The upstream rule's ladder ends
+neither listed nor counted, and a key whose heads in the namespace and a shadow the reader
+reads are both readable is listed, counted and judged once, by the head a read by key
+serves. A wildcard read widens to an identity whose version at the bound the reader may
+read. The upstream rule's ladder ends
 an identity's list above a hidden version and reads it as cut there. None of them lets a
 hidden version give its time to the version below it (docs/architecture/labels.md).
 """
@@ -20,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import past_time, upstream_reads
@@ -132,6 +134,7 @@ def _query(since: int, until: int) -> ChangeQuery:
         session_id=None,
         since_ns=since,
         until_ns=until,
+        now_s=int(START.timestamp()) + 86_400,
     )
 
 
@@ -192,6 +195,62 @@ async def test_a_change_read_leaves_out_a_key_whose_head_the_reader_may_not_read
     monkeypatch.setattr(label_scope, "_loader", load)
     assert await _changes(*window, ch) == {}
     assert await past_time.change_counts(_query(*window), scope=WHOLE_NAMESPACE, ch=ch) == {}
+
+
+SHADOW = naming.shadow_of(NS)
+# The label set of the shadow's rows, which the shadowed reader may read.
+SHADOW_SET = 7
+
+
+def _held(namespace: str, version: int, value: str) -> str:
+    """A version of `KEY` in `namespace`, carrying the shadow's label set there."""
+    label_set = SHADOW_SET if namespace == SHADOW else 0
+    return (
+        f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}',"
+        f" '00000000-0000-0000-0000-00000000000{label_set}', 'semantic', '{value}',"
+        f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', NULL, [], {label_set})"
+    )
+
+
+@pytest.mark.parametrize("newer_in", [NS, SHADOW])
+async def test_a_key_held_in_the_namespace_and_a_shadow_it_reads_is_judged_once(
+    newer_in: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key holds a head in the namespace and one in its shadow, both readable, and its
+    history holds the versions of both. The change statement lists it once and counts it
+    once, and `bounds_and_heads` returns the head a read by key serves, the newer, in
+    whichever namespace it is. Fails when the heads leg keeps a row per namespace: the
+    join then names the key twice, and the dict keeps whichever head it read last."""
+    older = SHADOW if newer_in == NS else NS
+    rows = ", ".join((_held(older, V1, "A"), _held(older, V2, "B"), _held(newer_in, V3, "C")))
+    columns = f"{_COLUMNS}, label_set_id"
+    ch = LocalCH(
+        ddl("memory_versions"),
+        ddl("memory"),
+        ddl("namespaces"),
+        ddl("org_retention"),
+        f"INSERT INTO loom.memory_versions ({columns}) VALUES {rows}",
+        f"INSERT INTO loom.memory ({columns}) VALUES {rows}",
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (SHADOW_SET,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    key = ("a", "-", "-", KEY)
+    window = _query(_between(V1, V2), V3 + 1)
+    page = await past_time.changed_keys(
+        window, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
+    )
+    assert page is not None and not page.more
+    assert [(c.key, c.kind, c.version_before, c.versions_in_window) for c in page.keys] == [
+        (key, "revised", V1, 2)
+    ]
+    assert await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch) == {"revised": 1}
+    bounds, heads, _ = await past_time.bounds_and_heads(
+        ORG, NS, [key], V3 + 1, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert bounds[key].newest == V3 and heads[key].version == V3
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:

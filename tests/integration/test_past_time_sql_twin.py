@@ -588,6 +588,7 @@ async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) ->
     bounds = _instants(rng, histories)
     windows = [tuple(sorted(rng.sample(bounds, 2))) for _ in range(12)]
     windows.append((bounds[0] - 10**12, bounds[-1] + 10**12))
+    now_s = int(datetime.now(UTC).timestamp())
     kinds_seen: Counter[str] = Counter()
     for since_ns, until_ns in windows:
         expected = {
@@ -595,7 +596,7 @@ async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) ->
             for key, rows in histories.items()
             if (change := _expected_change(rows, since_ns, until_ns)) is not None
         }
-        query = ChangeQuery(org, "twin", "a", None, None, since_ns, until_ns)
+        query = ChangeQuery(org, "twin", "a", None, None, since_ns, until_ns, now_s)
         got = await changed_keys(
             query,
             scope=WHOLE_NAMESPACE,

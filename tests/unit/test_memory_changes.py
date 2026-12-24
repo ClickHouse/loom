@@ -64,8 +64,9 @@ class _Store:
     `due` the epoch second a key passes its deadline under a retention window, and
     `heads` and `bounds` a key's head (None: it has none) and history bounds by name
     where they are not those of a key whose newest version is its live head. The
-    statements judge the heads ClickHouse holds, which are `heads` but where `mirror`
-    names another (the Postgres authority's lead it), as `store._changes` does."""
+    statements judge the heads ClickHouse holds, as `store._changes` does: those of
+    `heads`, but where `mirror` names another one, for a key whose head under the
+    Postgres authority is ahead of ClickHouse's."""
 
     def __init__(
         self,
@@ -716,14 +717,14 @@ def test_the_statement_binds_every_value() -> None:
         assert value in bound, value
     assert "k'y" in bound
     assert "FROM loom.memory_versions FINAL" in sql
-    # The aggregate, the heads, the narrow pass of each and the keys the fence drops read
-    # the namespace by its names alone; the aggregate judges by their label columns the
-    # version each bound resolves to, the deletes and the versions in the window, and the
-    # heads leg judges each head by its own.
-    assert sql.count("namespace IN {lk_n:Array(String)}") == 7
+    # The aggregate, the heads, the narrow pass of each and the keys the fence drops from
+    # each of the four read the namespace by its names alone; the aggregate judges by
+    # their label columns the version each bound resolves to, the deletes and the
+    # versions in the window, and the heads leg judges each head by its own.
+    assert sql.count("namespace IN {lk_n:Array(String)}") == 8
     assert sql.count("(namespace = {ls_t0:String})") == 5
     assert "HAVING versions_in_window > 0 AND after.4" in sql
-    assert sql.count("has(tags, 'consolidated')") == 3
+    assert sql.count("has(tags, 'consolidated')") == 4
 
 
 def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() -> None:
@@ -742,6 +743,7 @@ def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() ->
         "session_id": None,
         "since_ns": 11,
         "until_ns": _VERSION,
+        "now_s": 1_900_000_123,
     }
     label = LabelScope(targets=("n",))
     left_out = "NOT (agent = {fenced_agent:String} AND user_id = '-' AND session_id = '-')"
@@ -753,8 +755,8 @@ def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() ->
         label=label,
         after=None,
     )
-    # The aggregate's range, its narrow pass and the heads leg's narrow pass.
-    assert fenced.count(left_out) == 3 and EXTRACTOR_AGENT not in fenced
+    # The range of the aggregate and of the heads, and the narrow pass of each.
+    assert fenced.count(left_out) == 4 and EXTRACTOR_AGENT not in fenced
     assert params["fenced_agent"] == EXTRACTOR_AGENT
 
 
@@ -776,12 +778,13 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
         "session_id": None,
         "since_ns": 11,
         "until_ns": _VERSION,
+        "now_s": 1_900_000_123,
     }
     label = LabelScope(targets=("n",))
     plain, _ = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, label=label, after=None)
     assert "AS head," not in plain and "after_born" not in plain
     kept, _ = _changes(
-        ChangeQuery(**asked, retention_days=30, now_s=1_900_000_123),
+        ChangeQuery(**asked, retention_days=30),
         scope=WHOLE_NAMESPACE,
         label=label,
         after=None,
@@ -868,7 +871,14 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     from tests.unit.ch_fake import RecordingCH
 
     query = ChangeQuery(
-        org="o", namespace="ns", agent=None, user_id=None, session_id=None, since_ns=11, until_ns=99
+        org="o",
+        namespace="ns",
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=11,
+        until_ns=99,
+        now_s=1_900_000_123,
     )
     end = {"agent": "a", "user_id": "-", "session_id": "-"}
     ch = (
@@ -909,7 +919,8 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     ]
     assert [s.params["page"] for s in pages] == [3, 1, 1]
     for sent in pages[:2]:
-        assert sent.sql.count("memory_key <= {e_key:String}") == 3
+        # The range of the aggregate and of the heads, and the narrow pass of each.
+        assert sent.sql.count("memory_key <= {e_key:String}") == 4
     assert "e_key" not in pages[2].sql
 
     # A page the first span fills sends one statement of each.
@@ -927,6 +938,46 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     assert full.statements("AS kind")[0].params["page"] == 3
     assert len(full.statements("LIMIT 1 OFFSET")) == len(full.statements("AS kind")) == 1
     assert full.statements("AS kind")[0].params["kinds"] == ["added"]
+
+
+async def test_the_page_and_the_counts_filter_the_touched_keys_and_read_heads_by_range() -> None:
+    """The heads leg of a page reads the keys after the cursor and up to the span's end,
+    as the history does, and the page and the counts statements filter by their sets of
+    touched keys rather than look them up in the index. Fails when the heads are read by
+    the set alone, which reads the whole namespace's heads for each page once the lookup
+    is off, or when a statement looks the set up: for 100,000 touched keys the counts
+    then take seconds (`store._changes`)."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    query = ChangeQuery(
+        org="o",
+        namespace="ns",
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=11,
+        until_ns=99,
+        now_s=1_900_000_123,
+    )
+    end = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k4"}
+    ch = (
+        RecordingCH()
+        .on("LIMIT 1 OFFSET", [end])
+        .on("GROUP BY kind", [{"kind": "added", "n": 1}])
+        .on("AS kind", _page_rows(["k1"]))
+        .on("content_sha256", _detail_rows)
+    )
+    await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=("a", "-", "-", "k0"), limit=1, ch=ch
+    )
+    assert await store.change_counts(query, scope=WHOLE_NAMESPACE, ch=ch) == {"added": 1}
+    page, counts = ch.statements("AS kind")[0], ch.statements("GROUP BY kind")[0]
+    heads = page.sql.split("FROM loom.memory FINAL", 1)[1]
+    assert "memory_key > {c_key:String}" in heads and "memory_key <= {e_key:String}" in heads
+    for sent in (page, counts):
+        assert sent.sql.rstrip().endswith("SETTINGS use_index_for_in_with_subqueries = 0")
 
 
 def _real_page(monkeypatch: pytest.MonkeyPatch, ch: Any, counted: int) -> _Store:

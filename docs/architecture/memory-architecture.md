@@ -2618,14 +2618,16 @@ to memory, so the history gets no TTL there.
 | `loom instance import`                                                                                                                       | A consolidation bundle ([consolidation](../operations/consolidation.md))                                                                                                                 | A created namespace's rows as a restore writes them, its verifier and locker under the subject the import's plan maps, cleared where the map drops it; a merged namespace's through `memory.bulk_set` with `memory.import`'s settings.                                                                                                      |
 
 `memory.changes` names its keys from the history, and its page and its counts hold only
-the keys a read by key would serve: the statement that names them joins each key's head
-in `memory`, read with the request's label condition and read scope, and applies the head
-check to it (`_changes` in `server/memory/store/past_time.py`). A key whose head the
-caller may not read, or that is gone, stamped by an erasure, past its retention, ahead of
-the history or a `high` key past its expiry, is in neither, so a count never tells the
-caller that a key it cannot read changed; `namespace.history_coverage` gives the same
-counts. The page's keys are then judged by `head_verdict` against the heads a read by key
-reads, the authority's under Postgres. The two reads disagree only for a head that
+the keys a read by key would serve: the statement that names them joins each key's head in
+`memory`, read with the request's label condition and read scope, and applies the head
+check to it (`_changes` in `server/memory/store/past_time.py`). A key can hold a head in
+the namespace and one in a shadow the caller reads: the check judges the one a read by key
+serves, as `bounds_and_heads` does, so the key is listed and counted once. A key whose
+head the caller may not read, or that is gone, stamped by an erasure, past its retention,
+ahead of the history or a `high` key past its expiry, is in neither, so a count never
+tells the caller that a key it cannot read changed; `namespace.history_coverage` gives the
+same counts. The page's keys are then judged by `head_verdict` against the heads a read by
+key reads, the authority's under Postgres. The two reads disagree only for a head that
 changes while the read runs, since the read first waits at the delivery barrier: such a
 key is counted and has no entry. Judging every changed key against the authority would
 read a head from Postgres for each key the counts cover, which no page bounds.

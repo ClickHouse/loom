@@ -3064,6 +3064,31 @@ async def test_coverage_under_an_erasure_is_that_of_the_namespace_without_its_ro
         assert not any("eras" in block.lower() or "carol" in block.lower() for block in blocks)
 
 
+async def test_coverage_under_a_speaker_erasure_counts_without_the_extractors_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger names a speaker erasure whose reach covers the namespace after the first
+    statements: the counts are read again without the extractor's keys, and the answer is
+    the second reading's. Fails when the counts statement does not carry the fence, which
+    counts the keys a read of the extractor's history would not serve."""
+    from server.memory.store.past_time import ChangeQuery
+
+    _stub(monkeypatch, "none")
+    speaker = '{"v":"speaker:fence","namespaces":["ns"],"decisions_reach":"scope","mirrors":{}}'
+    _no_erasure(monkeypatch, [[{"scope_type": "speaker", "scope_value": speaker}]])
+    asked: list[tuple[bool, tuple[str, ...]]] = []
+
+    async def _counts(query: ChangeQuery, **_k: Any) -> dict[str, int]:
+        asked.append((query.fenced_extractor, query.fenced_users))
+        return {"added": 1} if query.fenced_extractor else {"added": 3}
+
+    monkeypatch.setattr(past_time.store, "change_counts", _counts)
+    since = Instants("record", INSTANTS.record_ns - 500)
+    read = await past_time.scope_coverage("o", "ns", INSTANTS, since=since)
+    assert asked == [(False, ()), (True, ())]
+    assert read.changes is not None and read.changes["added"] == 1
+
+
 async def test_coverage_whose_every_reading_meets_a_new_erasure_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
