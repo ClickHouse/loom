@@ -84,7 +84,6 @@ from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import ontology as store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
-from server.knowledge.app import facet_reads
 from server.knowledge.domain import derived_rules, facet_counts
 from server.knowledge.domain.addresses import KIND_RE
 from server.memory.domain.entity_kinds import (
@@ -1126,6 +1125,10 @@ async def _check_project(org: str, namespace: str, field: str) -> None:
     """Refuses a facet to project that no source of the namespace declares, so a
     misspelt one is refused here rather than projecting nothing. The refusal names the
     declared fields in `declared` and `declared_more`, as a search's does."""
+    # Imported where it is called: it reaches the document write path, which loads this
+    # module's relation registry.
+    from server.knowledge.app import facet_reads
+
     declared = await facet_reads.declared(org, [namespace])
     if field not in declared:
         shown, more = facet_counts.declared_named(declared)

@@ -4527,7 +4527,7 @@
           "maximum": 100000,
           "minimum": 10,
           "type": "integer",
-          "description": "The visible links past which a node a links read reaches is a hub, listed and not walked through (an item read is always walked), and the links one read page takes per address key past the links a read wants, 10 to 100,000."
+          "description": "The visible links past which a node a links read reaches is a hub, listed and not walked through, and an item a derived rule's walk reaches one no path passes (an item read is always walked); and the links one read page takes per address key past the links a read wants, 10 to 100,000."
         },
         "knowledge_links_per_item_max": {
           "default": 2000,

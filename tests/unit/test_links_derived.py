@@ -2,9 +2,10 @@
 from the item read, one stored relation per step, through the links read's reach and
 authority checks, within the node cap and the frontier and hub bounds; each end a derived
 edge with the items its path passed and the linked item's facet values, read where the
-item is stored. Rules answer in name order whatever order their reads end in, a walk
-that fails stops the others of its wave, a paged read walks them on its first page
-alone, and no row stored under a rule's name is read as a link."""
+item is stored, retaining the proof of each mirrored copy a path rests on. Rules answer
+in name order whatever order their reads end in, a walk that fails stops the others of
+its wave, a paged read walks them on its first page alone, and no row stored under a
+rule's name is read as a link."""
 
 from __future__ import annotations
 
@@ -18,7 +19,6 @@ import pytest
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.api.models_links import Graph
 from server.knowledge.app import facet_reads, item_links_read, links_derived
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -58,7 +58,9 @@ class Derived:
     async def _relations(self, org: str, namespace: str) -> relations.RelationIndex:
         return relations.index(self.defs)
 
-    async def _node_links(self, scope: Any, seeds: Any, pairs: Any, terms: Any, want: int) -> Any:
+    async def _node_links(
+        self, scope: Any, seeds: Any, pairs: Any, terms: Any, want: int, **kw: Any
+    ) -> Any:
         n = len(self.calls)
         self.calls.append(([s.address for s in seeds], list(pairs), want))
         self.in_flight += 1
@@ -67,7 +69,7 @@ class Derived:
             await asyncio.sleep(self.delay(n))
             if n in self.failing:
                 raise ConnectionError("the links read failed")
-            found = await item_links_read.node_links(scope, seeds, pairs, terms, want)
+            found = await item_links_read.node_links(scope, seeds, pairs, terms, want, **kw)
         finally:
             self.in_flight -= 1
         self.finished.append(n)
@@ -84,16 +86,16 @@ class Derived:
         inp = KnowledgeGetInput(
             org=ORG, namespace="pub", source_uri=uri, links={"derived": True, **links}
         )
-        graph, _, _, seeded = await item_links_read.read_links(inp, self.world.seed_row(uri))
+        walk = await item_links_read.read_links(inp, self.world.seed_row(uri), call={})
         with self.monkeypatch.context() as patch:
-            # A step reads only the links it follows, never a served order of each item's.
-            patch.setattr(item_links_read, "neighbours", _never)
-            await links_derived.add(inp, graph, seeded)
-        return graph.model_dump(mode="json")
+            # A step reads only the links it follows, never a walk's served order of each item's.
+            patch.setattr(item_links_read, "_neighbours", _never)
+            walk = await links_derived.add(inp, walk)
+        return item_links_read.answer_graph(walk, None).model_dump(mode="json")
 
 
 async def _never(*_: Any, **__: Any) -> Any:
-    raise AssertionError("a derived rule walked through neighbours")
+    raise AssertionError("a derived rule walked through a links read's walk")
 
 
 @pytest.fixture
@@ -357,7 +359,7 @@ async def test_a_failing_walk_stops_the_others_of_its_wave_before_its_error_esca
 
 
 async def test_a_mirrored_end_is_shown_bare_and_its_values_read_where_it_is_stored(
-    world: LinkWorld, derived: Derived
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
     copy = f"drive/notes#{sid}"
@@ -367,6 +369,8 @@ async def test_a_mirrored_end_is_shown_bare_and_its_values_read_where_it_is_stor
     world.link(copy, "drive/notes", SEED, ns="acl-1")
     derived.defs = [rule("noted_in", Step("references", "in"), project="topic")]
     derived.values[("acl-1", copy)] = ["billing"]
+    proved: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(item_links_read, "Proofs", lambda _plan, items: proved.append(items))
 
     graph = await derived.get(relations=["noted_in"])
 
@@ -375,6 +379,8 @@ async def test_a_mirrored_end_is_shown_bare_and_its_values_read_where_it_is_stor
     (node,) = [n for n in graph["nodes"] if n["address"] == "drive/notes"]
     assert (node["namespace"], node["title"]) == ("team", "Notes")
     assert "acl-1" not in str(graph) and sid not in str(graph)
+    # The answer retains the copy's admission, so access that ends before it is sent refuses it.
+    assert [item.candidate["source_uri"] for item in proved[0]] == [copy]
 
 
 async def test_a_paged_read_walks_its_rules_on_its_first_page_alone(derived: Derived) -> None:
@@ -420,12 +426,33 @@ async def test_links_relations_names_the_rules_a_read_walks(derived: Derived) ->
 
 
 async def test_an_unlinkable_item_answers_no_warning() -> None:
-    graph = Graph(nodes=[], edges=[])
     inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
     note_budget_shape("")
-    await links_derived.add(inp, graph, None)
+    walk = await links_derived.add(inp, item_links_read.LinkWalk(seeds=[]))
+    graph = walk.graph()
     assert graph.derived_warnings == [] and graph.edges == []
     assert current_budget_shape() == ""
+
+
+async def test_the_derived_links_join_a_graph_the_reply_budget_cuts_whole(
+    world: LinkWorld, derived: Derived
+) -> None:
+    """Fails when a cut graph's room leaves out the derived links: they are served on the
+    first page alone, so a cut would drop them for good; the stored links give way."""
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
+    walk = await links_derived.add(
+        inp, await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    )
+    room = item_links_read.Room(2, lambda graph: len(graph.edges), "reply_budget")
+
+    graph = item_links_read.answer_graph(walk, room).model_dump(mode="json")
+
+    assert [(e["relation"], e["to"], e.get("derived")) for e in graph["edges"]] == [
+        ("fixes", ISSUE_1, None),
+        ("owned_by", TEAM, True),
+    ]
+    assert graph["cut"]["reason"] == "reply_budget"
 
 
 def test_the_rules_a_read_walks_and_why_others_are_left_out(

@@ -840,7 +840,13 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
   const rows = useMemo(
     // A derived rule is listed under Derived rules, and edited there.
-    () => termsUnder(entries.filter((e) => !e.derived), filter, query, settled?.key),
+    () =>
+      termsUnder(
+        entries.filter((e) => !e.derived),
+        filter,
+        query,
+        settled?.key,
+      ),
     [entries, filter, query, settled],
   );
   const heading = () => document.getElementById(headingId);

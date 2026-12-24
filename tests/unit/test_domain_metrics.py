@@ -1113,15 +1113,17 @@ def test_link_target_check_metrics_never_raise(monkeypatch) -> None:
 
 
 def test_a_derived_rule_walk_records_its_rule_and_counts_by_outcome(monkeypatch) -> None:
-    seconds, evaluations = _Recorder(), _Recorder()
+    seconds, cuts, evaluations = _Recorder(), _Recorder(), _Recorder()
     monkeypatch.setattr(m, "_link_read_seconds", seconds)
+    monkeypatch.setattr(m, "_link_read_cuts", cuts)
     monkeypatch.setattr(m, "_links_derived_evaluations", evaluations)
-    m.record_link_read(0.25, depth=1)
+    m.record_link_read(0.25, depth=1, cuts=["nodes"])
     m.record_link_read(0.5, depth=2, rule="owned_by")
     assert seconds.calls == [
         (0.25, {"depth": "1", "rule": ""}),
         (0.5, {"depth": "2", "rule": "owned_by"}),
     ]
+    assert cuts.calls == [(1, {"reason": "nodes"})]
     for outcome in ("ok", "cut", "relation_retired", "unheard_of"):
         m.record_derived_evaluation(outcome)
     # an outcome outside the closed set is dropped

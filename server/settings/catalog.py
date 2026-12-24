@@ -10930,10 +10930,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # several documents with `links` is priced as "items".
     # "derived": a read of one document with `links.derived` that walks its rules: the
     # links read, then each derived rule of the namespace walked step by step, up to 16
-    # rules in waves of 4, each step one alias read and one paged end read with its head,
-    # reach and source kind reads, and a rule that projects a facet one keyed read per
-    # namespace of its ends. A later page of a paged read, and a read of an item no link
-    # can name, walk nothing and are priced as the links read they are. Not measured.
+    # rules in waves of 4, each step one alias read and one paged end read with its head
+    # and reach reads, each rule one source kind read of the items it serves, and a rule
+    # that projects a facet one keyed read per namespace of its ends. A later page of a
+    # paged read, and a read of an item no link can name, walk nothing and are priced as
+    # the links read they are. Not measured.
     "knowledge.get": {
         "discussion": 50,
         "turns": 60,

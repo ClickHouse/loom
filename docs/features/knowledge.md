@@ -6868,10 +6868,11 @@ answer still says what it is: `found: false`, `replaced_by` for a renamed addres
 `your_draft` for a document held as a draft. The `cut.next` of a page of the
 text sends no `links`. A read with `known_as_of` or `revision` and a catalogue card read
 no links and name `links` in `ignored_args`, and a read of several documents names
-`links.derived` there. A server a release behind that reads no links, or that reads links at depth 1 alone and is
-sent `items`, names `links` in `ignored_args`, and the SDKs raise their not-applied
-error ([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document
-answers no `graph`.
+`links.derived` there. A server a release behind that reads no links, or that reads
+links at depth 1 alone and is sent `items`, names `links` in `ignored_args`, and the
+SDKs raise their not-applied error
+([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document answers
+no `graph`.
 
 #### Derived links
 
@@ -6898,8 +6899,10 @@ addresses the path passed), `hop` (its length) and, for a rule that projects a f
 `projected` with up to 32 of the item's values of it. A path passes only items you may
 read, so a derived link never names or goes through one you cannot. `links.relations`
 names the rules to walk; unset walks the first 16 by name. A paged read carries the
-derived links on its first page. Nothing is stored: each read
-computes the links again, so a changed or deleted link or item changes the next answer.
+derived links on its first page, whole: a graph the reply budget cuts leaves out stored
+links instead. With `as_of`, the rules walk the links as they stood then, and a
+projected facet's values are the item's now. Nothing is stored: each read computes the
+links again, so a changed or deleted link or item changes the next answer.
 `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
 none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or
 `hub` (a bound stopped it), `rules_capped`, `rule_unreadable` or `rule_too_long` (its

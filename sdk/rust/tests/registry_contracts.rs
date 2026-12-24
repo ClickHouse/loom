@@ -13133,6 +13133,11 @@ fn namespace_list_ontology() {
         "namespace.list_ontology:audience"
     );
     assert_eq!(
+        encoded["derived_max_path"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.list_ontology:derived_max_path"
+    );
+    assert_eq!(
         encoded["delivery"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.list_ontology:delivery"

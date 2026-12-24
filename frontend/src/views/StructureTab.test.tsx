@@ -1787,7 +1787,7 @@ describe("StructureTab derived rules", () => {
 
   it("lists each rule's path and facet, and says a rule past the limit is skipped", async () => {
     rules({ rules: [rule("fix_scope", [fixes, parent]), rule("long_way", [fixes, fixes, fixes])], maxPath: 2 });
-    vi.mocked(api.listOntology).mockResolvedValue([rule("fix_scope", [fixes, parent])]);
+    vi.mocked(api.listOntology).mockResolvedValue(vocabulary(rule("fix_scope", [fixes, parent])));
     signIn("viewer");
     render(<StructureTab />);
     const list = await screen.findByRole("list", { name: "Derived rules" });

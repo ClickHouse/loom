@@ -24,6 +24,7 @@ from server.identity.domain.relations import Refusal, normalise
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.settings import settings
+from tests.unit.claims_fake import memory_claims
 from tests.unit.test_namespace_ontology import T0, Ontology, RefRows
 
 PATH: dict[str, Any] = {
@@ -42,6 +43,8 @@ STORED = (
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> Ontology:
     onto._ontology_cache.clear()
+    # The scope's claim, held in process memory: the fake has no lease table.
+    memory_claims(monkeypatch)
     return Ontology(monkeypatch)
 
 
@@ -54,7 +57,11 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         asked.append(migration)
         return True
 
+    async def fleet_at_cached(migration: int) -> bool:
+        return await fleet_at(None, migration)
+
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
     return asked
 
 

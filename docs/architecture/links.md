@@ -1378,7 +1378,7 @@ relations name them. A cursor names a node by its address key, the last link ser
 there (`LinkPosition`: rank 0 or 1 in the sorted block with its recency, rank 2 in the
 tail), the hop and the first page's time, bound to the caller and to a digest of the
 items read and every field that selects or bounds links (`walk_digest`; `as_of` only
-when sent, and `derived`, which this build does not serve, never). A rank 0 or 1
+when sent, and `derived` never: only a first page walks the derived rules). A rank 0 or 1
 position re-reads the block, sorts it and serves what follows; a rank 2 position reads
 by key range past its link. A position always names a whole link, so a page never
 splits one link's asserters.
@@ -1563,8 +1563,8 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   tombstoned, and a rule becomes a stored relation the same way
   (`relation_kind_change`). A rule's name is a spelling no other relation may take, and
   a link stated under it is refused `derived_relation`, so no link is stored under a
-  rule's name. A rule is written only once every live replica runs migration 382
-  ([rolling upgrades](rolling-upgrades.md), rule 753).
+  rule's name. A rule is written only once every live replica runs migration 383
+  ([rolling upgrades](rolling-upgrades.md), rule 754).
 - **Where a path ends.** At its last step, or before any of its optional last steps:
   `[a, b?]` ends after `a` and after `b`, `[a, b?, c?]` after each, `[a, b]` after `b`
   alone.
@@ -1572,11 +1572,13 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   accepted rules of the item's namespace that `links.relations` names, or, with
   `links.relations` unset, the first 16 by name, from the item read. A paged links read
   walks them on its first page: a page read with `links.cursor` carries no derived link
-  and `derived_warnings: []`. Each step reads the links of the items
-  the step before reached, under its one relation and direction, through `node_links`:
-  the end read with the reach, label and authority checks above, so an item the reader
-  may not read is never reached, and no path continues through it or names it. A path
-  never returns to the item read. The first step reads up to the node budget the links
+  and `derived_warnings: []`, and a read of several documents walks none and names
+  `links.derived` in `ignored_args`. Each step reads the links of the items the step
+  before reached, under its one relation and direction, through `node_links` at the
+  links read's time (`as_of`, else its first page's): the end read with the reach, label
+  and authority checks above, so an item the reader may not read is never reached, and
+  no path continues through it or names it. An entity and a deleted item end no path
+  and are not walked through, and a path never returns to the item read. The first step reads up to the node budget the links
   read left, `knowledge_links_traverse_max_nodes` less the nodes it served; each later
   step reads `knowledge_links_hub_degree` links per item, and an item with more is a hub
   no path continues through, so raising the setting also lets rules pass busier items.
@@ -1590,7 +1592,10 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   lead. For a rule with a `project` it carries `projected`, up to 32 of the linked
   item's values of that facet, read by where the item is stored. An item that several
   paths reach keeps the shortest, the one of strong links at the same length. The items
-  the edges pass are nodes at the first hop they are reached.
+  the edges pass are nodes at the first hop they are reached, their kinds read in one
+  read per rule. The derived links join the graph whole (`LinkWalk.derived`): a graph
+  the reply budget cuts leaves out stored links, and the answer retains the proof of
+  each mirrored copy a path rests on, as it does for the links it serves.
 - **Warnings.** `graph.derived_warnings` says why a rule answered fewer links:
   `relation_retired` (a relation of its path is no longer an accepted stored relation,
   and nothing is read), `nodes`, `seeds`, `hub`, `rules_capped`, `rule_unreadable` (a

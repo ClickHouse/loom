@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
 from itertools import batched
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth.context import current_auth
 from server.auth.fanout import namespaces_to_search
@@ -115,6 +115,9 @@ from server.memory.app import entity_read
 from server.memory.domain import prompt_fence
 from server.observability import metrics
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.knowledge.app.links_derived import DerivedGraph
 
 Address = tuple[str, str]  # (namespace, stored source_uri)
 HeadRow = Mapping[str, Any]
@@ -1031,12 +1034,27 @@ def graph_chars(graph: Graph, source_class: str | None, *, fenced: bool) -> int:
 class _Served:
     """One link a page serves, as the answer lists it: where the walk served it, its edge,
     the node it reaches first, listed with it, and the admissions of the mirrored copies
-    it rests on (`_proofs`)."""
+    it rests on (`link_proofs`)."""
 
     point: WalkPoint
     edge: GraphEdge
     node: GraphNode | None
     proofs: tuple[Admitted, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Seeded:
+    """Where a read of one item started, for the derived rules that walk on from it
+    (`links_derived`): the reader's scope, the item read, its namespace's relation
+    registry, the read's bounds, the time it read the links at and, for a read at a past
+    time, the time they must hold at."""
+
+    scope: LinkScope
+    seed: SeedRef
+    ix: RelationIndex
+    lim: WalkLimits
+    at: datetime
+    valid_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -1048,7 +1066,9 @@ class LinkWalk:
     by the reply budget names; `start` is the point the page started from. `plan` and
     `proofs` hold the admissions of the mirrored copies the items read rest on, which an
     answer that lists them retains. `seconds` is how long the read took, None for one
-    that read no link table."""
+    that read no link table. `seeded` is where a read of one item started, for its
+    derived rules; `derived` holds the links they computed (`links_derived.add`), which
+    every graph of the walk serves whole, None when the read serves none."""
 
     seeds: list[GraphNode]
     served: list[_Served] = field(default_factory=list)
@@ -1061,32 +1081,46 @@ class LinkWalk:
     plan: ReadPlan | None = None
     proofs: tuple[Admitted, ...] = ()
     seconds: float | None = None
+    seeded: Seeded | None = None
+    derived: DerivedGraph | None = None
 
     def graph(self, n: int | None = None, reason: BudgetCutReason = "reply_budget") -> Graph:
         """The graph of the items read and the first `n` links served (every one when
-        None), cut with `reason` when `n` leaves links out."""
+        None), cut with `reason` when `n` leaves links out, and the derived links whole,
+        with each node they reach that the graph does not list yet."""
         n = len(self.served) if n is None else n
         nodes = [*self.seeds, *(s.node for s in self.served[:n] if s.node is not None)]
+        edges = [s.edge for s in self.served[:n]]
         cut = self.cut
         if n < len(self.served):
             point = self.served[n - 1].point if n else self.start
             assert self.resume is not None and point is not None
             cut = GraphCut(reason=reason, next=self.resume(point))
+        derived = self.derived
+        if derived is not None:
+            shown = {(node.namespace, node.address) for node in nodes}
+            nodes += [x for x in derived.nodes if (x.namespace, x.address) not in shown]
+            edges += derived.edges
         return Graph(
             nodes=nodes,
-            edges=[s.edge for s in self.served[:n]],
-            truncated=cut is not None or any(node.truncated for node in nodes),
+            edges=edges,
+            truncated=cut is not None
+            or any(node.truncated for node in nodes)
+            or (derived is not None and derived.cut),
             cut=cut,
+            derived_warnings=derived.warnings if derived is not None else None,
         )
 
     def retain(self, n: int) -> None:
         """Retain the proof of the mirrored copies an answer of the first `n` links
-        serves: those the items read and its nodes rest on, and each copy asserting one
-        of its links. An answer that retains it is refused when access to any of them ends
-        before it is sent."""
+        serves: those the items read and its nodes rest on, each copy asserting one of
+        its links, and those each derived link's path rests on. An answer that retains it
+        is refused when access to any of them ends before it is sent."""
         if self.plan is None:
             return
         held = [*self.proofs, *(p for s in self.served[:n] for p in s.proofs)]
+        if self.derived is not None:
+            held += self.derived.proofs
         by_copy = {(a.candidate["namespace"], a.candidate["source_uri"]): a for a in held}
         source_publication.retain(Proofs(self.plan, tuple(by_copy.values())))
 
@@ -1132,12 +1166,13 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
 
 def note_walk(output: KnowledgeGetOutput, walk: LinkWalk, input: KnowledgeGetInput) -> None:
     """Note on `output` how `walk` served `input.links`: the depth it walked otherwise
-    than sent in `applied`, `links.derived`, which this build does not serve, in
-    `ignored_args`, and the caller's namespaces past the fan-out cap it did not read. Set
-    before the graph is fitted, so the graph is measured beside them."""
+    than sent in `applied`, `links.derived` on a read that serves no derived link (a read
+    of several documents) in `ignored_args`, and the caller's namespaces past the
+    fan-out cap it did not read. Set before the graph is fitted, so the graph is measured
+    beside them."""
     assert input.links is not None
     output.applied.extend(walk.applied)
-    if input.links.derived:
+    if input.links.derived and walk.derived is None:
         output.ignored_args = [*(output.ignored_args or []), "links.derived"]
     if walk.skipped:
         output.namespaces_unread_count = walk.skipped
@@ -1285,7 +1320,7 @@ def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
 
 def _seed_node(seed: SeedRef) -> GraphNode:
     """An item read, at hop 0, by the address and namespace it was read by; its kind is
-    read with the answer's (`_with_kinds`)."""
+    read with the answer's (`with_kinds`)."""
     return GraphNode(
         address=seed.address,
         title=seed.title,
@@ -1300,7 +1335,7 @@ def _seed_node(seed: SeedRef) -> GraphNode:
 def _node(end: Resolved, found: Iterable[LogicalLink], hop: int) -> GraphNode:
     """The node of a link's other end, first reached at `hop`; `found` are the links that
     found its item, not one they stand in for. An item's kind is read with the answer's
-    (`_with_kinds`)."""
+    (`with_kinds`)."""
     return GraphNode(
         address=end.address,
         title=end.title,
@@ -1313,7 +1348,7 @@ def _node(end: Resolved, found: Iterable[LogicalLink], hop: int) -> GraphNode:
     )
 
 
-async def _with_kinds(org: str, nodes: Iterable[tuple[GraphNode, Address, Sequence[str]]]) -> None:
+async def with_kinds(org: str, nodes: Iterable[tuple[GraphNode, Address, Sequence[str]]]) -> None:
     """Set the kind of each item's node of `nodes` (its node, where it is stored, the
     tags that name the source that wrote it), in one read; an entity's kind is its own."""
     items = [(node, at, tags) for node, at, tags in nodes if not node.kind]
@@ -1377,7 +1412,7 @@ def _end_nodes(
     return nodes
 
 
-def _proofs(nl: NodeLinks, link: LogicalLink) -> tuple[Admitted, ...]:
+def link_proofs(nl: NodeLinks, link: LogicalLink) -> tuple[Admitted, ...]:
     """The admissions of the mirrored copies `link`, served from the node `nl` read, rests
     on: those that node rests on (`NodeLinks.copies`), those its other end rests on
     (`Resolved.copies`) and each copy asserting it."""
@@ -1399,11 +1434,11 @@ def _finding(
 
 def _admitted(page: Iterable[LogicalLink], nl: NodeLinks) -> dict[Address, Admitted]:
     """The admission of each mirrored copy `page`, served from the node `nl` read, rests
-    on (`_proofs`), by where the copy is stored."""
+    on (`link_proofs`), by where the copy is stored."""
     return {
         (a.candidate["namespace"], a.candidate["source_uri"]): a
         for link in page
-        for a in _proofs(nl, link)
+        for a in link_proofs(nl, link)
     }
 
 
@@ -1651,7 +1686,9 @@ class _Walk:
                         node = node.model_copy(update=ahead.updates[s.other])
                     kinds.append((node, (end.namespace, end.source_uri), end.tags))
                 edge = _edge(s.node, s.link, s.other, hop, self.ix)
-                served.append(_Served(s.point, edge, node, _proofs(read_at[s.point.node], s.link)))
+                served.append(
+                    _Served(s.point, edge, node, link_proofs(read_at[s.point.node], s.link))
+                )
                 served_ends.append(_ServedEnd(s.link, _at(ref_at[s.point.node]), end, edge, node))
             if capped:
                 last = served[-1].point if served else after
@@ -1660,7 +1697,7 @@ class _Walk:
                 break
             if not ahead.frontier:
                 break
-        await _with_kinds(self.scope.org, kinds)
+        await with_kinds(self.scope.org, kinds)
         await _with_entities(self.scope.org, served_ends)
         return LinkWalk(
             nodes,
@@ -1732,8 +1769,8 @@ class _Walk:
                 kinds.append((other, (end.namespace, end.source_uri), end.tags))
             point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
             edge = _edge(seed.address, link, end.address, 1, self.ix)
-            served.append(_Served(point, edge, other, _proofs(nl, link)))
-        await _with_kinds(self.scope.org, kinds)
+            served.append(_Served(point, edge, other, link_proofs(nl, link)))
+        await with_kinds(self.scope.org, kinds)
         ends = [
             _ServedEnd(link, _at(seed), nl.resolved[link.link], s.edge, s.node)
             for link, s in zip(page, served, strict=True)
@@ -1836,16 +1873,6 @@ def _walk(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class Seeded:
-    """Where a links read started, for a read that follows on from it: the reader's
-    scope, the item read and its namespace's relation registry."""
-
-    scope: LinkScope
-    seed: SeedRef
-    ix: RelationIndex
-
-
 async def read_links(
     input: KnowledgeGetInput, seed: DocumentRow | None = None, *, call: Mapping[str, Any]
 ) -> LinkWalk:
@@ -1879,6 +1906,9 @@ async def read_links(
             seeds, proofs = [await _row_seed(input.org, seed, input.namespace)], ()
         walk = _walk(scope, input, pairs, ix, target, cursor, repeated=call, item=address)
         page = await _neighbours(walk, seeds, cursor, proofs)
+        if seeds[0].keys:  # an address a link can name, which derived rules walk from
+            seeded = Seeded(scope, seeds[0], ix, walk.lim, walk.as_of, walk.valid_at)
+            page = dataclasses.replace(page, seeded=seeded)
     return _timed(page, scope, started)
 
 

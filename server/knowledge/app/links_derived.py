@@ -5,18 +5,21 @@
 the item read, one step of the rule's path at a time. Each step reads the links of the
 items the step before reached, under the one relation and direction it names, through
 the links read's own paged end read and its reach, label and authority checks
-(`item_links_read.node_links`): an item the reader may not read is never reached, so no
-path continues through it and no answer names it. The items where a path may end
-(`derived_rules.end_steps`) become derived edges from the item read, each with the items
-its path passed through (`via`) and, for a rule that projects a facet, the linked item's
-values of it. Nothing is stored: each read computes them again from the links as they
-then stand, so a changed or erased input link changes the next answer.
+(`item_links_read.node_links`), at the time the links read read them: an item the reader
+may not read is never reached, so no path continues through it and no answer names it.
+The items where a path may end (`derived_rules.end_steps`) become derived edges from the
+item read, each with the items its path passed through (`via`) and, for a rule that
+projects a facet, the linked item's values of it as they stand. Nothing is stored: each
+read computes them again from the links, so a changed or erased input link changes the
+next answer.
 
 Rules run in waves of RULES_AT_ONCE, concurrently within a wave, and share the node
 budget the links read left: each wave splits what is left evenly and takes back what its
 rules did not use, so the node cap holds and the answer does not depend on which read
-returns first. A paged links read walks the rules on its first page alone: a page read
-with `links.cursor` carries no derived link.
+returns first. The derived links join the read's graph whole (`LinkWalk.derived`): a
+graph the reply budget cuts leaves out stored links, and its answer retains the proof of
+each mirrored copy a derived path rests on. A paged links read walks the rules on its
+first page alone: a page read with `links.cursor` carries no derived link.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import batched
 from typing import Final, Literal
 
@@ -32,20 +35,23 @@ from server.core.background import gather_or_cancel
 from server.core.ch import plain_reads, query_tag
 from server.identity.domain.relations import RelationIndex, fold
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.api.models_links import DerivedWarning, Graph, GraphEdge, GraphNode
+from server.knowledge.api.models_links import DerivedWarning, GraphEdge, GraphNode
 from server.knowledge.app import facet_reads
 from server.knowledge.app.item_links_read import (
     Address,
-    LinkScope,
+    LinkWalk,
     NodeLinks,
     Resolved,
     Seeded,
     SeedRef,
     authority_terms,
     disjoint,
+    link_proofs,
     node_links,
-    seed_keys,
+    with_keys,
+    with_kinds,
 )
+from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import derived_rules
 from server.knowledge.domain.derived_rules import DerivedRule
 from server.knowledge.domain.item_links import AuthorityTerms
@@ -110,83 +116,83 @@ def rules_for(
     return rules, warnings
 
 
-async def add(input: KnowledgeGetInput, graph: Graph, seeded: Seeded | None) -> None:
-    """Add to `graph`, the links read of `input`'s item, the derived links its namespace's
-    rules compute from that item, as `input.links` asks, within the node cap the read
-    left. `graph.derived_warnings` is set, [] when no rule answered fewer links than it
-    could, also when the read had no item to start from (`seeded` None) and on a later
-    page of a paged read (`links.cursor`), whose first page served the derived links.
-    Those two walk nothing and keep the op's budget; any other read is priced as
-    DERIVED_SHAPE."""
+async def add(input: KnowledgeGetInput, walk: LinkWalk) -> LinkWalk:
+    """`walk`, the links read of `input`'s item, with the derived links its namespace's
+    rules compute from that item when `input.links` asks for them, within the node cap
+    the read left (`LinkWalk.derived`). Their warnings are [] when no rule answered fewer
+    links than it could, also when the read had no item a link can name to start from
+    (`walk.seeded` None) and on a later page of a paged read (`links.cursor`), whose
+    first page served the derived links. Those two walk nothing and keep the links
+    read's budget shape; any other read is priced as DERIVED_SHAPE."""
     req = input.links
     assert req is not None
-    graph.derived_warnings = []
+    if not req.derived:
+        return walk
+    seeded = walk.seeded
     if seeded is None or req.cursor is not None:
-        return
+        return replace(walk, derived=DerivedGraph())
     note_budget_shape(DERIVED_SHAPE)
     named = None
     if req.relations is not None:  # every name is registered: the links read refused others
         named = {hit[0] for n in req.relations if (hit := seeded.ix.spellings.get(fold(n)))}
     rules, warnings = rules_for(seeded.ix, named)
-    left = settings.knowledge_links_traverse_max_nodes - len(graph.nodes)
+    left = seeded.lim.max_nodes - len(walk.seeds) - sum(s.node is not None for s in walk.served)
     with query_tag("knowledge.links.derived"), plain_reads():
-        found = await evaluate(
-            seeded.scope, seeded.seed, rules, authority=req.authority, ix=seeded.ix, nodes_left=left
-        )
-    shown = {(n.namespace, n.address) for n in graph.nodes}
-    graph.edges += found.edges
-    graph.nodes += [n for n in found.nodes if (n.namespace, n.address) not in shown]
-    graph.derived_warnings = warnings + found.warnings
-    graph.truncated = graph.truncated or found.cut
+        found = await evaluate(seeded, rules, authority=req.authority, nodes_left=left)
+    found.warnings[:0] = warnings
+    return replace(walk, derived=found)
 
 
 @dataclass(slots=True)
 class DerivedGraph:
     """What derived rules computed, in rule order: their edges, the nodes they reached
-    (each once), why a rule answered fewer links, and whether a bound cut one."""
+    (each once), why a rule answered fewer links, whether a bound cut one, and the
+    admissions of the mirrored copies their paths rest on (`item_links_read.link_proofs`)."""
 
     edges: list[GraphEdge] = field(default_factory=list)
     nodes: list[GraphNode] = field(default_factory=list)
     warnings: list[DerivedWarning] = field(default_factory=list)
     cut: bool = False
+    proofs: tuple[Admitted, ...] = ()
 
 
 async def evaluate(
-    scope: LinkScope,
-    seed: SeedRef,
+    seeded: Seeded,
     rules: Sequence[DerivedRule],
     *,
     authority: Literal["strong", "all"],
-    ix: RelationIndex,
     nodes_left: int,
 ) -> DerivedGraph:
-    """The derived links of `rules` from `seed`, the item the read served, under the
-    reader's `scope` and `authority` rule: rules in waves of RULES_AT_ONCE, each wave
+    """The derived links of `rules` from the item the read served, under the reader's
+    scope and `authority` rule (`seeded`): rules in waves of RULES_AT_ONCE, each wave
     sharing `nodes_left` evenly and handing back what its rules did not use. A walk that
     fails stops the others of its wave before its error escapes."""
-    terms = authority_terms(scope, authority)
+    terms = authority_terms(seeded.scope, authority)
     out = DerivedGraph()
     shown: set[tuple[str, str]] = set()
     for wave in batched(rules, RULES_AT_ONCE):
         share = max(nodes_left, 0) // len(wave)
-        done = await gather_or_cancel(*(_walk(scope, seed, r, terms, ix, share) for r in wave))
+        done = await gather_or_cancel(*(_walk(seeded, r, terms, share) for r in wave))
         for r, used in done:
             out.edges += r.edges
             out.nodes += [n for n in r.nodes if (n.namespace, n.address) not in shown]
             shown.update((n.namespace, n.address) for n in r.nodes)
             out.warnings += r.warnings
             out.cut = out.cut or r.cut
+            out.proofs += r.proofs
             nodes_left -= used
     return out
 
 
 @dataclass(frozen=True, slots=True)
 class _Path:
-    """How a walk reached an item: the items it passed through after the item read, and
-    whether a link on the way is a lead."""
+    """How a walk reached an item: the items it passed through after the item read,
+    whether a link on the way is a lead, and the admissions of the mirrored copies its
+    links rest on."""
 
     via: tuple[Resolved, ...]
     lead: bool
+    proofs: tuple[Admitted, ...] = ()
 
 
 @dataclass(slots=True)
@@ -227,22 +233,18 @@ class _Walk:
 
 
 async def _walk(
-    scope: LinkScope,
-    seed: SeedRef,
-    rule: DerivedRule,
-    terms: AuthorityTerms,
-    ix: RelationIndex,
-    nodes_left: int,
+    seeded: Seeded, rule: DerivedRule, terms: AuthorityTerms, nodes_left: int
 ) -> tuple[DerivedGraph, int]:
-    """One rule's derived links from `seed`, and the budget it used: one of `nodes_left`
-    per distinct item it reaches. A rule over a relation that is no longer an accepted
-    stored relation reads nothing. A step past FRONTIER_MAX items, or past the node
-    budget, stops the walk; past the first step an item with more than
+    """One rule's derived links from the item read, and the budget it used: one of
+    `nodes_left` per distinct item it reaches. A rule over a relation that is no longer
+    an accepted stored relation reads nothing. A step past FRONTIER_MAX items, or past
+    the node budget, stops the walk; past the first step an item with more than
     knowledge_links_hub_degree links is a hub that no path continues through. Each (end,
     path) keeps the first path that reached it, the shortest, preferring one of strong
     links alone at the same length."""
     started = time.perf_counter()
-    retired = next((s.relation for s in rule.path if not _stored(ix, s.relation)), None)
+    seed = seeded.seed
+    retired = next((s.relation for s in rule.path if not _stored(seeded.ix, s.relation)), None)
     if retired is not None:
         metrics.record_derived_evaluation("relation_retired")
         warning = DerivedWarning(rule=rule.name, reason="relation_retired", relation=retired)
@@ -256,11 +258,11 @@ async def _walk(
         if (bound := walk.bound()) is not None:
             walk.reasons[bound] = None
             break
-        walk.frontier = await _step(scope, walk, i, step, terms)
+        walk.frontier = await _step(seeded, walk, i, step, terms)
         if i in end_at:
             for stored, found in walk.frontier.items():
                 walk.ends.setdefault(stored, found)
-    out = await _answer(scope.org, seed, rule, walk.ends)
+    out = await _answer(seeded.scope.org, seed, rule, walk.ends)
     out.warnings = [DerivedWarning(rule=rule.name, reason=r) for r in walk.reasons]
     out.cut = bool(walk.reasons.keys() - {"hub"})
     metrics.record_link_read(
@@ -273,23 +275,35 @@ async def _walk(
 
 
 async def _step(
-    scope: LinkScope, walk: _Walk, i: int, step: derived_rules.Step, terms: AuthorityTerms
+    seeded: Seeded, walk: _Walk, i: int, step: derived_rules.Step, terms: AuthorityTerms
 ) -> dict[Address, tuple[Resolved, _Path]]:
     """The items step `i` reaches from the walk's frontier, each with its path: one links
     read per batch of items that share no key, under the step's one relation and
-    direction. The item read reads up to the budget left; a later item reads up to the
-    hub degree, and one with more is a hub no path continues through."""
-    hub_degree = settings.knowledge_links_hub_degree
+    direction, at the links read's time. The item read reads up to the budget left; a
+    later item reads up to the hub degree, and one with more is a hub no path continues
+    through. An entity, a deleted item and an item at an address no link can name are
+    never walked through."""
+    hub_degree = seeded.lim.hub_degree
     origin = (walk.seed.namespace, walk.seed.source_uri)
-    refs = [walk.seed] if i == 0 else await _refs(scope, walk.frontier)
+    refs = [walk.seed] if i == 0 else await _refs(seeded.scope.org, walk.frontier)
     want = walk.nodes_left - len(walk.seen) if i == 0 else hub_degree
     got: dict[SeedRef, NodeLinks] = {}
     for batch in disjoint(refs):
-        got |= await node_links(scope, batch, [(step.relation, step.direction)], terms, want)
+        got |= await node_links(
+            seeded.scope,
+            batch,
+            [(step.relation, step.direction)],
+            terms,
+            want,
+            hub_degree=hub_degree,
+            at=seeded.at,
+            valid_at=seeded.valid_at,
+        )
     reached: dict[Address, tuple[Resolved, _Path]] = {}
     for ref in refs:
         nl = got[ref]
         at, path = walk.frontier[(ref.namespace, ref.source_uri)]
+        assert nl.degree is not None  # each item is read from its first link
         if i == 0 and nl.degree_bounded:  # the item read has links past the budget
             walk.reasons["nodes"] = None
         if i > 0 and (nl.degree > hub_degree or nl.degree_bounded):
@@ -297,8 +311,8 @@ async def _step(
             continue
         via = (*path.via, at) if i > 0 else ()
         for link in nl.links:
-            end = nl.resolved.get(link.other_key)
-            if end is None or end.state != "live":
+            end = nl.resolved[link.link]
+            if end.state != "live":
                 continue
             stored = (end.namespace, end.source_uri)
             if stored in (origin, (at.namespace, at.source_uri)):
@@ -308,7 +322,8 @@ async def _step(
             lead = path.lead or link.authority != "strong"
             held = reached.get(stored)
             if held is None or (held[1].lead and not lead):
-                reached[stored] = (end, _Path(via, lead))
+                proofs = (*path.proofs, *link_proofs(nl, link))
+                reached[stored] = (end, _Path(via, lead, proofs))
     return reached
 
 
@@ -318,23 +333,23 @@ def _stored(ix: RelationIndex, name: str) -> bool:
     return rel is not None and rel.status == "accepted" and not rel.derived
 
 
-async def _refs(scope: LinkScope, frontier: dict[Address, tuple[Resolved, _Path]]) -> list[SeedRef]:
+async def _refs(org: str, frontier: dict[Address, tuple[Resolved, _Path]]) -> list[SeedRef]:
     """The items a step reads the links of, each with the address keys it is linked by,
-    in one alias read; an item at an address no link can name has none and is left out."""
-    items = [item for item, _ in frontier.values()]
-    keys = await seed_keys(scope, [((r.namespace, r.source_uri), r.address) for r in items])
-    return [
-        SeedRef(r.namespace, r.source_uri, r.address, r.shown_namespace, tuple(k))
-        for r, k in zip(items, keys, strict=True)
-        if k
+    in one alias read (`item_links_read.with_keys`); an item at an address no link can
+    name has none and is left out."""
+    items = [
+        SeedRef(r.namespace, r.source_uri, r.address, r.shown_namespace, ())
+        for r, _ in frontier.values()
     ]
+    return [ref for ref in await with_keys(org, items) if ref.keys]
 
 
 async def _answer(
     org: str, seed: SeedRef, rule: DerivedRule, ends: dict[Address, tuple[Resolved, _Path]]
 ) -> DerivedGraph:
     """The edges from `seed` to each of `ends` and the nodes they pass, each at the first
-    hop it is reached, with the rule's facet values read by each end's stored address."""
+    hop it is reached, with the rule's facet values read by each end's stored address and
+    the nodes' kinds in one read (`item_links_read.with_kinds`)."""
     values: dict[Address, list[str]] = {}
     if rule.project and ends:
         values = await facet_reads.values_of(org, list(ends), rule.project, per=VALUES_PER_END)
@@ -362,16 +377,23 @@ async def _answer(
             at = (item.namespace, item.source_uri)
             if at not in hops or hop < hops[at][1]:
                 hops[at] = (item, hop)
-    nodes = [
-        GraphNode(
-            address=item.address,
-            title=item.title,
-            kind=item.kind,
-            namespace=item.shown_namespace,
-            state=item.state,
-            hop=hop,
-            moved_from=item.moved_from,
+    located = [
+        (
+            GraphNode(
+                address=item.address,
+                title=item.title,
+                kind=item.kind,
+                namespace=item.shown_namespace,
+                source_class=item.source_class or None,
+                state=item.state,
+                hop=hop,
+                moved_from=item.moved_from,
+            ),
+            (item.namespace, item.source_uri),
+            item.tags,
         )
         for item, hop in hops.values()
     ]
-    return DerivedGraph(edges, nodes)
+    await with_kinds(org, located)
+    proofs = tuple(p for _, path in ends.values() for p in path.proofs)
+    return DerivedGraph(edges, [node for node, _, _ in located], proofs=proofs)

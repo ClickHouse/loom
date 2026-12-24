@@ -1138,17 +1138,17 @@ async def test_get_names_the_link_options_it_does_not_serve(
 
     world.skipped = ["far"]
     inp = KnowledgeGetInput(
-        org=ORG, namespace="pub", source_uri=SEED,
+        org=ORG, namespace="pub", items=[{"namespace": "pub", "source_uri": SEED}],
         links={"as_of": "2026-01-01T00:00:00Z", "derived": True, "depth": 6},
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 
     assert out.graph is not None and out.graph.nodes[0].address == SEED
-    assert out.ignored_args == ["links.derived"]
+    assert out.ignored_args == ["links.derived"]  # a read of several walks no derived rule
     assert [a.field for a in out.applied] == ["links.depth"]
     assert out.namespaces_unread_count == 1
     assert "derived_warnings" not in out.graph.model_dump(mode="json")
