@@ -876,12 +876,15 @@ def test_a_base_config_that_is_not_read_gives_away_any_file(
     assert all(size <= _MOD._BASE_CONFIG_LIMIT for size in read)
 
 
-def _left_to_shared(root: Path, readable: bool = True, outside: bool = False) -> str:
-    """`m1` references `shared`, whose config names an option tsc 5.9.3 rejects (TS5025)
-    and lists x.ts and s.ts, and `app` lists `../shared/x.ts`, which it owns as an
-    error-free holder, in a base config that is read, or not (a syntax error), until the
-    window drops it. With `outside`, the repository lies in `root/repo`, and `shared` also
-    lists `../../outside/o.ts`, a file beside it. The base commit."""
+def _left_to_shared(
+    root: Path, readable: bool = True, outside: bool = False, parsed: bool = True
+) -> str:
+    """`m1` references `shared`, whose config names an option tsc 5.9.3 rejects (TS5025),
+    or misses a comma (TS1005), which the oracle cannot parse, and lists x.ts and s.ts; `app`
+    lists `../shared/x.ts`, which it owns as an error-free holder, in a base config that is
+    read, or not (a syntax error), until the window drops it. With `outside`, the
+    repository lies in `root/repo`, and `shared` also lists `../../outside/o.ts`, a file
+    beside it. The base commit."""
     repo = root / "repo" if outside else root
     references = [{"path": "app"}, {"path": "m1"}]
     _write(repo, "tsconfig.json", json.dumps({"files": [], "references": references}))
@@ -891,7 +894,8 @@ def _left_to_shared(root: Path, readable: bool = True, outside: bool = False) ->
     if outside:
         shared["include"] = [".", "../../outside"]
         _write(root, "outside/o.ts", "export const o = 1;\n")
-    _write(repo, "shared/tsconfig.json", json.dumps(shared))
+    config = json.dumps(shared)
+    _write(repo, "shared/tsconfig.json", config if parsed else config[:-1] + ' "x": 1}')
     _write(repo, "shared/x.ts", "export const x = 1;\n")
     _write(repo, "shared/s.ts", "export const s = 1;\n")
     _write(repo, "app/a.ts", "export const a = 1;\n")
@@ -903,17 +907,20 @@ def _left_to_shared(root: Path, readable: bool = True, outside: bool = False) ->
     return base
 
 
+@pytest.mark.parametrize("shared", ["TS5025", "TS1005"])
 @pytest.mark.parametrize("base", ["read", "none", "not read"])
 def test_a_file_a_config_leaves_to_a_project_whose_config_does_not_load_is_refused(
-    tmp_path: Path, base: str
+    tmp_path: Path, base: str, shared: str
 ) -> None:
     """The window drops x.ts from app's config (`_left_to_shared`), which leaves it to
     `shared`: `shared` is not taken, as its run would fail, and x.ts, which no run then
-    indexes, is refused; s.ts, which app's config at the base did not list, is not.
-    Without the base, or where app's config there is not read, app could have listed any
-    file, and each file `shared` owns is."""
-    at = _left_to_shared(tmp_path, readable=base != "not read")
+    indexes, is refused, as a file of shared's list, or, where shared's config does not
+    parse, one no list holds in shared's directory; s.ts, which app's config at the base
+    did not list, is not. Without the base, or where app's config there is not read, app
+    could have listed any file, and each file `shared` can own is."""
+    at = _left_to_shared(tmp_path, readable=base != "not read", parsed=shared == "TS5025")
     tree = _MOD.load_tree(tmp_path)
+    assert tree.entry("shared/tsconfig.json")["parsed"] == (shared == "TS5025")
     taken = _MOD.taken_over(
         tree, tmp_path, ["app", "m1"], ["app/tsconfig.json"], None if base == "none" else at
     )
@@ -924,8 +931,8 @@ def test_a_file_a_config_leaves_to_a_project_whose_config_does_not_load_is_refus
 def test_the_filter_writes_the_refused_files_the_checkout_holds(tmp_path: Path) -> None:
     """The window drops x.ts from app's config, which the base holds unread
     (`_left_to_shared`), and `shared` lists `../../outside/o.ts` too: the filter writes
-    each file of the checkout `shared` owns to its refused list, and not o.ts, a file
-    outside the checkout, which holds no row of the repository."""
+    each tracked file `shared` owns to its refused list, and not o.ts, a file outside the
+    checkout, which holds no row of the repository."""
     base = _left_to_shared(tmp_path, readable=False, outside=True)
     refused = tmp_path / "refused.txt"
     args = ["--base", base, "--refused-file-list", str(refused), "--", "app", "m1"]

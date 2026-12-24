@@ -4173,11 +4173,35 @@ def _in_tree(checkout: Path, project: str) -> bool:
 
 class Takeover(NamedTuple):
     """What the configs a window changes or deletes leave to other projects (`taken_over`):
-    the `projects` that rebuild for it, and the files it leaves to a project whose config
-    scip-typescript refuses (`refused`), whose documents no run gives."""
+    the `projects` that rebuild for it, and the tracked files it leaves to a project whose
+    config scip-typescript refuses (`refused`), whose documents no run gives."""
 
     projects: set[str]
     refused: set[str]
+
+
+def _unbuilt(
+    checkout: Path | None, owner_of: dict[str, str], failing: set[str], unparsed: set[str]
+) -> list[str]:
+    """The TypeScript files git tracks at the head (`_tracked_paths`) that a project of
+    `failing`, whose config scip-typescript refuses, can own, sorted: each such a project
+    owns (`owner_of`), and each no file list holds in the directory of one of `unparsed`,
+    whose config the oracle could not parse and so gives no list. A file the head commit
+    does not hold is none of them: one the window deleted, which tsc keeps in the list of
+    a `files` entry that names it, is retired, and one on disk that git does not track
+    holds no row."""
+    if not failing or checkout is None:
+        return []
+    return sorted(
+        path
+        for path in _tracked_paths(checkout) or []
+        if is_typescript_path(path)
+        and (
+            owner_of[path] in failing
+            if path in owner_of
+            else any(project_owns(name, path) for name in unparsed)
+        )
+    )
 
 
 def taken_over(
@@ -4208,14 +4232,15 @@ def taken_over(
     references it named are unknown. A project whose config holds a diagnostic, or one the
     tree holds and could not parse, is never taken: scip-typescript refuses its config,
     so its run would fail, failing the pass where the run is shared or every member
-    failed. A file that counts and that such a project owns at the head is `refused`: no
-    run gives its document, so it keeps the rows the project that listed it at the base
-    built, and the delta lists it as skipped, marked stale until a project that can index
-    it does. Where that project's paths are unknown, or a base config is not read, each
-    file such a project owns is refused, as that project could have listed any of them. A
-    project the tree does not hold, a generated config or a reference to nothing, is not
-    refused so. The owned files are sorted once, so each such project reads the files
-    below its own paths and the owners of a file their own directory does not hold."""
+    failed. Each tracked file below a changed config's paths that such a project can own
+    at the head (`_unbuilt`), but one the config's own project owns, is `refused`: no run
+    gives its document, so it keeps the rows the project that listed it at the base built,
+    and the delta lists it as skipped, marked stale until a project that can index it
+    does. Where those paths are unknown, or a base config is not read, each such file is
+    refused, as the project could have listed any of them. A project the tree does not
+    hold, a generated config or a reference to nothing, is not refused so. The owned files
+    are sorted once, so each such project reads the files below its own paths and the
+    owners of a file their own directory does not hold."""
     stops = {_member_stop_config(project) for project in projects}
     configs = [
         path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
@@ -4231,11 +4256,11 @@ def taken_over(
     errored = _errored(tree, names)
     failing = errored | unparsed
     owner_of = _owners_for_pool(tree, checkout, names)
-    unbuilt = {path for path, owner in owner_of.items() if owner in failing}
+    unbuilt = _unbuilt(checkout, owner_of, failing, unparsed)
     if base and checkout is not None:
         found = _listed_at(checkout, base, givers, names)
         if found is None:
-            return Takeover(set(names) - failing, unbuilt)
+            return Takeover(set(names) - failing, set(unbuilt))
         listed = found
     order = {name: _holder_order(name) for name in {*owner_of.values(), *listed}}
     paths = sorted(owner_of)
@@ -4249,13 +4274,13 @@ def taken_over(
                 held = _owner_rank(owner, path, owner in errored)
                 if owner != giver and _owner_rank(giver, path, False) < held:
                     taken.add(owner)
-                    if owner in failing:
-                        refused.add(path)
+            left = unbuilt if directory == "." else _in_or_below(unbuilt, directory)
+            refused.update(path for path in left if owner_of.get(path) != giver)
         if below is None:
             taken.update(
                 owner for owner in anywhere if owner != giver and order[giver] < order[owner]
             )
-            refused |= unbuilt
+            refused.update(path for path in unbuilt if owner_of.get(path) != giver)
     return Takeover(taken - failing, refused)
 
 
@@ -4863,8 +4888,8 @@ def main(argv: list[str] | None = None) -> int:
     filt.add_argument(
         "--refused-file-list",
         type=Path,
-        help="where the TypeScript files of the checkout go, NUL-separated, that a config "
-        "the window changes or deletes leaves to a project whose config scip-typescript "
+        help="where the tracked TypeScript files go, NUL-separated, that a config the "
+        "window changes or deletes leaves to a project whose config scip-typescript "
         "refuses (`taken_over`): no run gives their documents, so the converter lists them "
         "as skipped",
     )
@@ -5008,7 +5033,7 @@ def main(argv: list[str] | None = None) -> int:
         hubs: frozenset[str] = frozenset()
         moved = False
         own: frozenset[str] = frozenset()  # projects a moved own-name import is of
-        taken = Takeover(set(), set())  # projects a changed config can leave a file to
+        taken = Takeover(set(), set())  # what a changed config leaves to other projects
         try:
             if args.umbrella and args.checkout:
                 hubs = umbrella_configs(args.checkout, args.tree)
@@ -5066,13 +5091,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             projects = [p for p in args.projects if p in projects or p in listed]
         if args.refused_file_list is not None:
-            # a file outside the checkout holds no row of the repository
-            refused = sorted(
-                path
-                for path in taken.refused
-                if is_typescript_path(path) and not (path == ".." or path.startswith("../"))
-            )
-            args.refused_file_list.write_bytes(b"".join(os.fsencode(p) + b"\0" for p in refused))
+            refused = b"".join(os.fsencode(path) + b"\0" for path in sorted(taken.refused))
+            args.refused_file_list.write_bytes(refused)
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.
