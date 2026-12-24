@@ -83,13 +83,14 @@ vector search once the worker's walk over every memory reaches them, one slice o
    ([labels](../architecture/labels.md#every-rewrite-carries-them)), so a memory or a
    document of the namespace that carries one refuses the export. A write whose label
    holds an entry, a namespace or a person, is stored in the derived shadow of the
-   namespace it is written to (`<namespace>~derived`), and a deletion or an erasure of
-   such a memory records its refusal under the shadow. A namespace whose shadow holds a
-   live memory or document, or such a refusal, refuses the export before anything is
-   written, and the refusal names each such namespace. Deleting the shadow's memories
-   does not lift the refusal, since each deletion records a refusal under the shadow:
-   export the other namespaces, each named with `--namespace`, and leave such a
-   namespace on the source.
+   namespace it is written to (`<namespace>~derived`). A deletion of such a memory that
+   refuses its value again, as `memory.delete` does, and an erasure of it record their
+   refusals under the shadow. A namespace whose shadow holds a live memory or document,
+   or such a refusal, refuses the export before anything is written, and the refusal
+   names each such namespace. Deleting the shadow's memories with `memory.delete` does
+   not lift the refusal, since each such deletion records one under the shadow: export
+   the other namespaces, each named with `--namespace`, and leave such a namespace on
+   the source.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export

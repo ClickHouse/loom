@@ -2007,8 +2007,9 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
     client, sent = _shadow_export(monkeypatch, rows)
     out = tmp_path / "bundle"
     held = (
-        r"^the derived shadows of these namespaces, where labelled writes are stored, hold "
-        r"rows a bundle of this release does not carry: acme/notes \(memory\), "
+        r"^the derived shadows of these namespaces, where writes whose label names a "
+        r"namespace or a person are stored, hold rows a bundle of this release does not "
+        r"carry: acme/notes \(memory\), "
         r"acme/team \(document, deletion refusal\)\. Export on a later release\.$"
     )
     with pytest.raises(TransferRefused, match=held):

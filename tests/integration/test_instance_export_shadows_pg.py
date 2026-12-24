@@ -83,8 +83,9 @@ async def test_a_live_head_or_a_refusal_in_a_derived_shadow_refuses_the_export(
     await _refusal(conn, "old~derived", "namespace")  # an erasure's, of a shadow it emptied
     await _refusal(conn, "user~derived", "erased_identity")  # a user erasure's, of another's row
     match = (
-        r"^the derived shadows of these namespaces, where labelled writes are stored, hold "
-        r"rows a bundle of this release does not carry: acme/notes \(memory\), "
+        r"^the derived shadows of these namespaces, where writes whose label names a "
+        r"namespace or a person are stored, hold rows a bundle of this release does not "
+        r"carry: acme/notes \(memory\), "
         r"acme/old \(deletion refusal\), acme/team \(document, deletion refusal\), "
         r"acme/user \(deletion refusal\)\. Export on a later release\.$"
     )

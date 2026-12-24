@@ -615,10 +615,10 @@ _SHADOW_PROBES = (
         pg_table="loom.knowledge_heads",
         pg_where="NOT deleted",
     ),
-    # A deleted labelled memory's refusal is recorded under its shadow, and so are those a
-    # namespace or user erasure records of the shadow's memories: each keeps a deleted value
-    # from being written there again. The scopes are those `_deletion_refusals` reads for the
-    # namespace itself.
+    # A deletion that refuses a labelled memory's value again, as `memory.delete` does,
+    # records its refusal under the shadow, and so does a namespace or user erasure of the
+    # shadow's memories: each keeps a deleted value from being written there again. The
+    # scopes are those `_deletion_refusals` reads for the namespace itself.
     _ShadowProbe(
         kind="deletion refusal",
         column="scope_value",
@@ -633,9 +633,10 @@ _SHADOW_PROBES = (
 async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]]) -> None:
     """A namespace whose derived shadow holds a live memory or document, or a deletion
     refusal, refuses the export, naming each such namespace and what its shadow holds. A
-    labelled write is stored in the shadow (`labels.store_namespace`), which no registry row
-    names, so the export, which reads each namespace by name, would leave it behind, and the
-    bundle carries no label to bring it with. One row of each table is read per namespace,
+    write whose label holds an entry, a namespace or a person, is stored in the shadow
+    (`labels.store_namespace`), which no registry row names, so the export, which reads each
+    namespace by name, would leave it behind, and the bundle carries no label to bring it
+    with. One row of each table is read per namespace,
     from the memory authority: under Postgres its own tables, since ClickHouse may lag a
     committed write."""
     held = []
@@ -647,14 +648,14 @@ async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]])
                 held.append(f"{org}/{ns} ({', '.join(kinds)})")
     if held:
         raise TransferRefused(
-            "the derived shadows of these namespaces, where labelled writes are stored, hold "
-            f"rows a bundle of this release does not carry: {', '.join(held)}. Export on a "
-            "later release."
+            "the derived shadows of these namespaces, where writes whose label names a "
+            "namespace or a person are stored, hold rows a bundle of this release does not "
+            f"carry: {', '.join(held)}. Export on a later release."
         )
 
 
 async def _holds(ch: Any, org: str, namespace: str, probe: _ShadowProbe) -> bool:
-    """Whether `namespace` holds a live row `probe` reads. The answer decides whether rows
+    """Whether `namespace` holds a row that `probe` keeps. The answer decides whether rows
     exist, so the condition cache is off."""
     if pg.enabled():
         found = await pg.fetch_rows(
