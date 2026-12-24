@@ -21,13 +21,22 @@ import {
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
-import { LISTED, runSession } from "./mode-session.mjs";
+import { LISTED, runSession as scriptedSession } from "./mode-session.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hookScripts = fs
   .readdirSync(path.join(root, "hooks"))
   .filter((f) => /^loom-[a-z-]+\.mjs$/.test(f))
   .map((f) => f.replace(/\.mjs$/, ""));
+
+// The stub answers every request, so on a slow machine too no bound decides what a session
+// sends: after a start whose pack was given up on, the prompt asks `namespace.try_ontology`.
+const BOUNDS = {
+  LOOM_HOOK_TIMEOUT_MS: "60000",
+  LOOM_PROMPT_PACK_TIMEOUT_MS: "60000",
+  LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "60000",
+};
+const runSession = ({ env, ...session } = {}) => scriptedSession({ ...session, env: { ...BOUNDS, ...env } });
 
 /** The planes a hook script names in its `planeEnabled("<plane>")` checks. */
 function declared(script) {

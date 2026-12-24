@@ -1,6 +1,5 @@
 // What a hook hands its host: every character that is not drawn as its escape.
 import "./temp-home.mjs";
-import { bestOfThree } from "./best-of-three.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -111,11 +110,35 @@ test("a hook's answer is escaped in every text it holds and not in the tool inpu
   for (const none of [null, undefined, 0, false]) assert.equal(hostAnswer(none), none);
 });
 
+const ms = (run) => {
+  const start = performance.now();
+  run();
+  return performance.now() - start;
+};
+
 test("200,000 characters are read once", () => {
   for (const unit of ["\u200b", "\u{e0049}", "\u001b", "a\u202e", "\\u202e", "a"]) {
-    const text = unit.repeat(200_000 / unit.length);
+    const count = Math.floor(2_000 / unit.length);
+    const part = unit.repeat(count);
+    const whole = part.repeat(100);
     const shown = [...unit].map((c) => (/[\x20-\x7e]/.test(c) ? c : escaped(c))).join("");
-    const best = bestOfThree(() => assert.equal(hostText(text), shown.repeat(200_000 / unit.length)));
-    assert.ok(best < 500, `${JSON.stringify(unit)}: the text is read more than once`);
+    assert.equal(hostText(whole), shown.repeat(count * 100));
+    // Read once, the text takes about as long as its hundredths one by one; read again from
+    // each character, a hundred times as long. The best of up to five times each, so one
+    // pause of the host fails nothing.
+    let [once, parts] = [Infinity, Infinity];
+    for (let round = 0; round < 5 && !(once < 10 * parts); round++) {
+      once = Math.min(
+        once,
+        ms(() => hostText(whole)),
+      );
+      parts = Math.min(
+        parts,
+        ms(() => {
+          for (let i = 0; i < 100; i++) hostText(part);
+        }),
+      );
+    }
+    assert.ok(once < 10 * parts, `${JSON.stringify(unit)}: the text is read more than once`);
   }
 });
