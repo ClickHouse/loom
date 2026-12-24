@@ -39,7 +39,7 @@ from server.memory.api.models_search import (
     MemorySearchOutput,
     _MemorySearchHit,
 )
-from server.memory.app import scan_ceiling
+from server.memory.app import retrieval, scan_ceiling
 from server.memory.app.instruction_hide import count_stated, drop_stated
 from server.memory.app.search import date_window, pg_validation, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
@@ -281,12 +281,14 @@ async def _guarded(read: _Read, nested: SearchContext, ns: str) -> None:
         read.answers[ns] = None
 
 
-async def _dense(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
+async def _dense(nested: SearchContext, ns: str) -> list[Any]:
     """The dense read of one namespace, which scans the namespace's vectors. ClickHouse
     stops it when `finish` cuts it: left running, it would scan to the read deadline
-    after the search answered."""
+    after the search answered. It does not fail open as a home leg does: an empty leg
+    would read as a namespace that holds no match."""
+    nested.actual_work["vector_queries"] += 1
     with stops_when_cut():
-        return await vector_legs._search_one(nested, ns)
+        return await retrieval.vector_search(vector_legs._search_query_for(nested, ns))
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,7 +317,7 @@ async def namespace_hits(nested: SearchContext, ns: str) -> NamespaceHits:
     dense = asyncio.ensure_future(_dense(nested, ns))
     calibrated = asyncio.ensure_future(resolve_calibration(input.org, ns))
     await gather_or_cancel(dense, calibrated)
-    (_, leg_hits), calibration = dense.result(), calibrated.result()
+    leg_hits, calibration = dense.result(), calibrated.result()
     hits = [
         vector_legs._wire_hit(
             nested,
@@ -378,6 +380,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
             log.warning("memory.search: taken-up namespace %s dropped: no answer in time", ns)
         if kept[ns] is None:
             degradations.partial("memory.search", "taken_up_namespace_dropped", ns)
+            output._looked.failed.append(ns)
     # By similarity, a tie in the order the hits came: a namespace's fan-out position,
     # then its leg's order.
     hits = sorted((h for ns in searched for h in kept[ns] or []), key=lambda h: -h.similarity)
@@ -393,6 +396,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
+            output._looked.failed += dict.fromkeys(h.namespace for h in hits)
     output.taken_up_results = answered(
         hits, output.results, rows, input._serve_line, input._repo_tags
     )

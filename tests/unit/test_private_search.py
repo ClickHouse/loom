@@ -10,14 +10,16 @@ from typing import Any
 import pytest
 
 from server.core import cut_deadline
+from server.identity.app import namespace_visibility
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import private_notes, search_pages
+from server.memory.app import names_replaced, private_notes, search_pages
 from server.memory.app.search import guidance, handle_memory_search, handler, taken_up
 from server.memory.app.serve_line import mark_hits
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
+from server.settings import settings
 from tests.unit._memory_search_pkg import patch_handler_name
 from tests.unit._search_pages_fakes import PageStore, search_hit
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -60,11 +62,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     return env
 
 
-async def _search(*, private: bool = True, **more: Any) -> Any:
+async def _search(
+    *, private: bool = True, marked: bool = False, line: ServeLine | None = None, **more: Any
+) -> Any:
     asked = MemorySearchInput(
-        org="o", namespace=TEAM, agent="a", query="what is the rule", auto_touch=False, **more
+        **{"namespace": TEAM, **more},
+        org="o",
+        agent="a",
+        query="what is the rule",
+        auto_touch=False,
     )
-    asked._private_notes = private
+    asked._private_notes, asked._names_replaced, asked._serve_line = private, marked, line
     degradations.begin()
     return await handle_memory_search(asked)
 
@@ -102,6 +110,27 @@ async def test_a_slow_home_is_cut_and_noted(
     assert _team(out) == _team(alone) == [("rule", 0.9)]
     assert out.private_results == [] and out._private_verdict == (True, 0.0)
     assert degradations.current() == ["memory.search: private_notes_unread (TimeoutError)"]
+
+
+async def test_a_slow_mark_costs_a_cut_search_no_hit(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the marks of a replaced decision are waited for past the caller's cut: it
+    then serves neither the team's hits nor the notes."""
+
+    async def listed(_org: str, _namespace: str) -> None:
+        await asyncio.Event().wait()
+
+    async def allowed(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(names_replaced, "listed", listed)
+    monkeypatch.setattr(private_notes, "allowed", allowed)
+    async with asyncio.timeout(1) as cut:
+        with cut_deadline.cut_at(cut.when() or 0):
+            out = await _search(marked=True)
+    assert _team(out) == [("rule", 0.9)] and len(out.private_results) == 3
+    assert degradations.current() == ["memory.search: names_replaced_unread (TimeoutError)"]
 
 
 async def test_three_notes_of_any_agent_by_their_tag_alone(world: Any) -> None:
@@ -153,14 +182,90 @@ async def test_a_search_that_serves_none_asks_for_none(world: Any, asked: dict[s
 
 @pytest.fixture
 def all_mine(world: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """What an `all_mine` search from the team over it and its caller's home asks with."""
+    """What an `all_mine` search from the team asks with, over it, its caller's home and,
+    after no close hit in those two, a public namespace that holds nothing."""
 
     async def mine(org: str, subject: str | None = None) -> list[str]:
-        return [TEAM, HOME]
+        return [TEAM, HOME, "wiki"]
+
+    async def visibility(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {TEAM: "private", HOME: "private", "wiki": "public"}
 
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
+    monkeypatch.setattr(namespace_visibility, "visibility_map", visibility)
     monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
     return {"private": False, "namespace_scope": "all_mine"}
+
+
+@pytest.mark.parametrize(("ranked", "abstains"), [(False, False), (True, False), (True, True)])
+async def test_a_note_that_answers_alone_is_an_empty_answer_to_the_team(
+    world: Any,
+    all_mine: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    ranked: bool,
+    abstains: bool,
+) -> None:
+    """Beside no result of the team, or ranked among those of an `all_mine` search, which it
+    ends before the public namespace: the caller reads no word of where it looked, or over
+    MCP, when the search abstains, the namespaces it read. The team's part says what the same
+    search says to a person who wrote none."""
+
+    async def looks(org: str, team: str) -> bool:
+        return True
+
+    monkeypatch.setattr(private_notes, "searched", looks)
+    if abstains:
+        monkeypatch.setattr(handler, "call_transport", lambda: "mcp")
+        monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.95)
+    asked = {**all_mine, "private": True} if ranked else {}
+    world.hits_by_ns[TEAM] = []
+    noted = await _search(**asked)
+    world.hits_by_ns[HOME] = []
+    empty = await _search(**asked)
+    assert bool(noted.results) == ranked and bool(noted.private_results) != ranked
+    assert not (empty.results or empty.private_results)
+
+    where = await handler._where(noted._settled_input, noted)
+    nothing = await handler._where(empty._settled_input, empty)
+    assert where.team == nothing.team == nothing.own and ("wiki" in nothing.own) == ranked
+    assert where.own == (nothing.own.replace(", wiki", "") if abstains else "")
+    part = handler._without_notes(noted, TEAM, where.team)
+    assert part is not None and (part.results, part.private_results) == ([], [])
+    assert part.searched == nothing.team
+
+
+@pytest.mark.parametrize(
+    ("line", "namespace", "reads"),
+    [
+        pytest.param(None, TEAM, {TEAM: None, HOME: None}, id="a search"),
+        pytest.param(ServeLine(), TEAM, {TEAM: None, HOME: "", "wiki": ""}, id="a pack"),
+        pytest.param(ServeLine(), HOME, {HOME: None, TEAM: ""}, id="a pack of the home"),
+    ],
+)
+async def test_a_packs_legs_read_no_private_note_of_another_namespace(
+    world: Any,
+    all_mine: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    line: ServeLine | None,
+    namespace: str,
+    reads: dict[str, str | None],
+) -> None:
+    """A note this close to the query ends an `all_mine` search before the public namespace.
+    It ends no pack's, whose other rows are those of a person who wrote none; the notes of
+    the pack's own namespace are its memories."""
+    import server.memory.app.retrieval as retrieval
+
+    faked = retrieval.vector_search
+
+    async def leg(q: Any, **_: Any) -> list[SearchHit]:
+        return [h for h in await faked(q) if q.private_tag is None or not h.tags]
+
+    monkeypatch.setattr(retrieval, "vector_search", leg)
+    world.hits_by_ns[TEAM] = [_hit("rule", 0.2)]
+    out = await _search(**all_mine, line=line, namespace=namespace)
+    assert {q.namespace: q.private_tag for q in world.search_queries} == reads
+    noted = any(h.memory_key.startswith("note-") for h in out.results)
+    assert noted == (reads[HOME] is None)
 
 
 async def test_the_teams_count_leaves_out_a_note_the_floor_took_off_the_page(
@@ -170,7 +275,7 @@ async def test_the_teams_count_leaves_out_a_note_the_floor_took_off_the_page(
     world.hits_by_ns[HOME] = [_hit("note", 0.5, agent="helper")]
     out = await _search(**all_mine, top_k=10, min_similarity=0.6, floor_mode="drop")
     assert len(out.results) == 3 and out.candidates_total == 4
-    assert handler._without_notes(out, TEAM).candidates_total == 3
+    assert handler._without_notes(out, TEAM, "").candidates_total == 3
 
 
 @pytest.mark.parametrize(
@@ -201,7 +306,7 @@ async def test_a_note_a_retry_found_leaves_the_teams_count_as_it_was(
     monkeypatch.setattr("server.memory.app.search_llm.judge_results_iteratively", judge)
     out = await _search(**all_mine, top_k=2, recipe="quality")
     assert "note" in [h.memory_key for h in out.results] and out.candidates_total == total
-    assert handler._without_notes(out, TEAM).candidates_total == rules
+    assert handler._without_notes(out, TEAM, "").candidates_total == rules
 
 
 @pytest.mark.parametrize("cut", [False, True])

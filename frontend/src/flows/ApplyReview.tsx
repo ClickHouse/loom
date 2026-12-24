@@ -21,6 +21,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { APPLY_NOTHING, CHANGE_WORDS, LOCK_REASON_HINT, applyTo, changeSummary } from "../lib/bulkChangeWords";
+import { DELETED_STAY_REFUSED, EDIT_INSTEAD } from "../lib/deletedMemories";
 import { displayAgent, fmtInt } from "../lib/format";
 import { randomId } from "../views/assistant/conversations";
 import { ApplyChangeFields, CHANGE_START, changeBlock, changeMissing, isChange } from "./ApplyChangeFields";
@@ -486,7 +487,7 @@ export function ApplyReview({
             )}
             {action === "delete" && (
               <p className="m-0 text-sm text-text-muted">
-                Deleted memories can be restored for 14 days from Recently deleted.
+                {DELETED_STAY_REFUSED} {EDIT_INSTEAD}
               </p>
             )}
           </>

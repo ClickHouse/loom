@@ -375,7 +375,7 @@ module ClickHouse
       CODE = "CROSS_SITE_REQUEST"
     end
 
-    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another query or filters, or for another…
+    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `session.receipt`, `session.list`, `entity.history`) was made for another…
     class CursorFiltersChanged < Error
       CODE = "CURSOR_FILTERS_CHANGED"
     end
@@ -395,7 +395,7 @@ module ClickHouse
       CODE = "CURSOR_ORDER_CHANGED"
     end
 
-    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form this build does not read: start…
+    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `session.receipt`, `session.list`, `entity.history`) was issued in a form…
     class CursorVersionUnknown < Error
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
@@ -590,7 +590,7 @@ module ClickHouse
       CODE = "IDEMPOTENT_TAKEN_OVER"
     end
 
-    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body, or a call without a token named a namespace but no org on a server that is not single-user.
+    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token named no org+namespace, a call with no token named a namespace but no org on a server that is not single-user, or an MCP code read named no namespace and cannot read the default.
     class IdentityIncomplete < Error
       CODE = "IDENTITY_INCOMPLETE"
     end

@@ -144,6 +144,22 @@ const ITEM_LINKS: Record<string, string> = {
   "ui.item_links.retry": "Retry",
 };
 
+// The Properties panel's Facets block: its caption and column heads, the Explain toggle,
+// its states, and the words of each value's origin.
+const FACETS: Record<string, string> = {
+  "ui.facets.title": "Facets",
+  "ui.facets.field": "Field",
+  "ui.facets.values": "Values",
+  "ui.facets.explain": "Explain",
+  "ui.facets.explain_loading": "Reading where each value came from…",
+  "ui.facets.explain_retry": "Retry",
+  "ui.facets.explain_unserved": "This server does not explain facets yet.",
+  "ui.facets.from": "{rule} · {input}",
+  "ui.facets.entry": "map entry {n}",
+  "ui.facets.generation": "template {generation}",
+  "ui.facets.inputs": "from {inputs}",
+};
+
 // The `ui.review.*` group: a place's Agent drafts and protected prefixes, a collection's
 // Document rules dialog, a document's protection and the Protected filter, each with its wording.
 const REVIEW: Record<string, string> = {
@@ -386,6 +402,11 @@ describe("DOCS_TEXT", () => {
   it("holds the ui.item_links group, each key with its wording and no key past it", () => {
     const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.item_links.")));
     expect(served).toEqual(ITEM_LINKS);
+  });
+
+  it("holds the ui.facets group, each key with its wording and no key past it", () => {
+    const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.facets.")));
+    expect(served).toEqual(FACETS);
   });
 
   it("holds the ui.review group, each key with its wording and no key past it", () => {

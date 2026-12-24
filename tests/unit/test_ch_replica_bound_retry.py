@@ -132,3 +132,29 @@ def test_a_missing_node_elsewhere_is_still_retried() -> None:
         "Op #0, path: /clickhouse/tables/01/loom/memory/replicas/r1. (KEEPER_EXCEPTION)"
     )
     assert ch_errors.is_replica_bound_error(DatabaseError(msg))
+
+
+async def test_the_retry_line_quotes_the_error_through_error_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The log line gives ClickHouse's words, not the driver's prefix, with each
+    `BY '<password>'` after an IDENTIFIED cut out: a CREATE USER or ALTER USER can fail on
+    a replica that lost its Keeper session."""
+    import logging
+
+    from tests.unit.ch_fake import server_error
+
+    c = _client()
+    calls = {"n": 0}
+
+    async def fn() -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise server_error("Session expired: ALTER USER `u` IDENTIFIED BY 'Aa1-pw'", 999)
+        return "ok"
+
+    caplog.set_level(logging.WARNING, logger="server.core.ch")
+    assert await c._with_retry("execute", fn) == "ok"
+    (line,) = [r.getMessage() for r in caplog.records if "replica-bound" in r.getMessage()]
+    assert "(Code: 999. DB::Exception: Session expired: ALTER USER" in line
+    assert "Aa1-" not in caplog.text

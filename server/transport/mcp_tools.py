@@ -42,7 +42,7 @@ from server.memory.api.models_loom_search import BODIES, SearchInput, SearchOutp
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
-from server.memory.domain import code_change, prompt_fence, served_label
+from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
@@ -1317,7 +1317,8 @@ def _memory_section_lines(
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
     of date, contradicted, refuted, set aside, upstream changed, undecided, an unconfirmed
     meeting or chat decision, or scoped) carries its label before its served text and no
-    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
+    `[use: …]`; a hit that names what a replaced decision was about says so after its label
+    (`replaced_names.lead`). Both stand under their legend (`served_label.legend`). An
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
@@ -1358,8 +1359,9 @@ def _memory_section_lines(
         )
         for h, event in zip(shown, events, strict=True)
     ]
+    names_leads = [replaced_names.lead(h) for h in shown]
     writers = [str(event.get("writer") or "") for event in events]
-    if legend := served_label.legend(labels, writer_shown=any(writers)):
+    if legend := served_label.legend(labels + names_leads, writer_shown=any(writers)):
         out.append(legend)
     disputes = [
         (
@@ -1372,8 +1374,16 @@ def _memory_section_lines(
     ]
     leads, under = place_dispute_items(disputes)
     read_named = False
-    for h, event, writer, lbl, lead, claims, noted in zip(
-        shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
+    for h, event, writer, lbl, names_lead, lead, claims, noted in zip(
+        shown,
+        events,
+        writers,
+        labels,
+        names_leads,
+        leads,
+        under,
+        unshown_notes(disputes),
+        strict=True,
     ):
         excerpt = _memory_excerpt(h)
         ns_label = h.get("namespace") or "-"
@@ -1384,7 +1394,7 @@ def _memory_section_lines(
         by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else ""
         rest = rest_mark(h)
-        said = served_label.lead(lbl) + (f"{lead} " if lead else "")
+        said = served_label.lead(lbl) + names_lead + (f"{lead} " if lead else "")
         note = ""
         if noted and not claims:
             # No item is printed under the hit: the note ends its own text.
@@ -1500,9 +1510,9 @@ def _not_read(payload: dict[str, Any]) -> str:
 
 
 def _covered(payload: dict[str, Any]) -> list[str]:
-    """The first line of the text: the coverage summary, which says what the answer
-    covers (each section searched or not and why; at another time, the time, the one
-    namespace searched and what is today's)."""
+    """The line on what the answer covers: the coverage summary (each section searched or
+    not and why; at another time, the time, the one namespace searched and what is
+    today's)."""
     summary = (payload.get("coverage") or {}).get("summary")
     return [str(summary)] if summary else []
 
@@ -1848,7 +1858,8 @@ def search_answer(
     cut: SearchCut | None = None,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, the audience the answer
+    summary clients read first — where an answer that found nothing looked (`searched`),
+    what the answer covers, the tracker verdict, the counts, the audience the answer
     was read for, the reply budget's cut, the options served otherwise than sent, a line
     for each name a person marked not an entity, then each section's hits, those of
     documents followed by a line when `knowledge.cut.next` lists more — and the lean
@@ -1934,7 +1945,8 @@ def search_answer(
     if live_lines and arguments.get("bodies") == "none":
         structured = {**structured, "live": _live_without_bodies(structured["live"])}
     text = (
-        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k, notes)
+        ([payload["searched"]] if payload.get("searched") else [])
+        + _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k, notes)
         + _covered(payload)
         + lines
     )

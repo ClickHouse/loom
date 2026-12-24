@@ -44,6 +44,7 @@ from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
     SERVED_STATUSES,
@@ -1465,6 +1466,54 @@ async def rows_at_keys(
     return rows
 
 
+# The heads read for one slice of keys: every session can write one at a shared key. More
+# than these raise, since a head left out would read as a deleted memory.
+_HEADS_MAX = 20_000  # not a setting: a scale bound
+# Each writer's newest row at some keys, whatever its status, in one namespace or more.
+_HEADS_AT_KEYS_SQL = f"""
+        SELECT namespace, memory_key,
+               argMax(toString(memory_id), version) AS mid,
+               max(version) AS head_version,
+               argMax(toString(status), version) AS head_status,
+               argMax(content_sha256, version) AS head_sha,
+               -- argMax skips NULLs: take it over the flag, or a restored row reads deleted.
+               argMax(tombstoned_at IS NOT NULL OR ifNull(expires_at <= now(), 0), version)
+                   AS gone,
+               argMax(pinned, version) AS head_pinned,
+               argMax({attested_sql()}, version) AS head_verified/*newest_label*/
+        FROM loom.memory
+        WHERE org = {{org:String}} AND /*key*/ AND memory_key IN {{keys:Array(String)}}
+        GROUP BY namespace, memory_key, agent, user_id, session_id
+        HAVING /*label*/
+        LIMIT {{lim:UInt32}}
+        """
+
+
+async def heads_at_keys(
+    org: str, namespaces: Sequence[str], keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[Head]]:
+    """{(namespace, key): every writer's head} of `keys` in `namespaces`. ClickHouse's rows
+    under either authority: under the Postgres authority the caller reads inside
+    `pg_validation.published_reads`. Raises past `_HEADS_MAX`."""
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    sql = await label_scope.filled(_HEADS_AT_KEYS_SQL, params, org=org, targets=namespaces)
+    heads: dict[tuple[str, str], list[Head]] = {}
+    rows = await query_all_sliced(ch or _default_client(), sql, params, "keys", ceiling=_HEADS_MAX)
+    for r in rows:
+        heads.setdefault((str(r["namespace"]), str(r["memory_key"])), []).append(
+            Head(
+                memory_id=str(r["mid"]),
+                version=int(r["head_version"]),
+                status=str(r["head_status"]),
+                content_sha256=hash_text(r["head_sha"]),
+                gone=bool(r["gone"]),
+                pinned=bool(r["head_pinned"]),
+                verified=bool(r["head_verified"]),
+            )
+        )
+    return heads
+
+
 async def served_heads_holding(
     org: str,
     namespace: str,
@@ -1922,14 +1971,14 @@ _BULK_FETCH_SQL = """
         SELECT
             memory_id,
             org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, value, confidence, version, pinned,
+            memory_key, memory_type, value, confidence, version, pinned, pinned_by,
             created_at, updated_at, expires_at, on_expire, expire_reason,
             valid_at, valid_to, temporal_anchor, temporal_confidence,
             status, requires_review, run_id, source_trace, source_resource_id, char_limit,
             tags, entities, files,
             content_sha256, duplicate_of, superseded_by, recall_count, last_recalled_at,
-            verified_by, verified_at, verified_sha256, confirmed_at, sensitivity, actor,
-            source_class, lock_mode, lock_reason, lock_until, locked_by, locked_at
+            verified_by, verified_at, verified_sha256, verified_via, confirmed_at, sensitivity,
+            actor, source_class, lock_mode, lock_reason, lock_until, locked_by, locked_at
         FROM loom.memory
         WHERE org = {org:String}
           AND /*key*/
@@ -2437,12 +2486,12 @@ async def list_by_namespace(
             memory_id,
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type, value, 0 AS value_truncated, confidence, version, pinned,
-            char_limit,
+            pinned_by, char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
-            content_sha256, verified_by, verified_at, verified_sha256, confirmed_at, actor,
-            source_class
+            content_sha256, verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
+            actor, source_class
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         {order_clause}
@@ -2480,12 +2529,12 @@ async def _locate_then_preview(
             memory_id,
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type, value_len > 2048 AS value_truncated,
-            confidence, version, pinned, char_limit,
+            confidence, version, pinned, pinned_by, char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
-            content_sha256, verified_by, verified_at, verified_sha256, confirmed_at, actor,
-            source_class
+            content_sha256, verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
+            actor, source_class
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         {order_clause}

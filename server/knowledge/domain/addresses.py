@@ -21,6 +21,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import unquote
 
 from server.core.keyed_hash import contains_contact
 from server.knowledge.domain.document_access import source_id
@@ -135,6 +136,13 @@ def person_address(principal: str) -> str:
     ValueError("contact_in_clear") for a contact-shaped principal: it has no plain person
     address."""
     return entity_address(PERSON_KIND, principal)
+
+
+def holds_contact(text: str) -> bool:
+    """Whether `text` holds a contact as it stands or percent-decoded once: an address
+    keeps its query byte for byte, and an email in a query value is most often encoded
+    (`?attendee=ada%40example.com`)."""
+    return contains_contact(text) or ("%" in text and contains_contact(unquote(text)))
 
 
 def is_person_address(address: str) -> bool:

@@ -977,6 +977,130 @@ async def test_under_clickhouse_a_hold_on_another_writers_document_keeps_no_reco
     )
 
 
+def _original_of(api: _Api, uri: str) -> bytes:
+    """The original the document at `uri` serves."""
+    r = httpx.get(
+        f"{api.url}/v1/knowledge.download",
+        params={"org": api.org, "namespace": api.ns, "source_uri": uri},
+        headers=api.headers,
+        timeout=60.0,
+    )
+    assert r.status_code == 200, r.text[:400]
+    return r.content
+
+
+async def _waits_at_another_writers_held_document(url: str, mint: Any, records: _Records) -> None:
+    """Another writer and a user upload the same bytes to one namespace, each as a
+    document of their own, and a hold keeps the other writer's. The user's erasure
+    erases the user's document, keeps both upload records, waits at the held document
+    and passes its census. Once the hold is released the leg finishes that row: the
+    user's record is deleted, the other writer's document serves its original with its
+    writer's record, and a census of the user counts nothing."""
+    org, tag = unique_org("eraseheldsame"), uuid.uuid4().hex[:6]
+    ns, user, other = f"ehs-{tag}", f"u-{tag}", f"o-{tag}"
+    theirs, own = f"doc://theirs-{tag}.md", f"doc://own-{tag}.md"
+    same = _bytes_of(theirs)
+    writer = _uploader(url, mint, org, ns, other)
+    writer.add(theirs, original=same)
+    _uploader(url, mint, org, ns, user).add(own, original=same)
+    of_other, of_user = ((who, ns, _sha(same)) for who in (other, user))
+    assert await records(org) == sorted([of_other, of_user])
+    api = _admin(url, mint, org, ns)
+    assert _place(api, theirs) == "H-1"
+
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
+    assert out["status"] == "completed", out
+    status = api.ok("erasure.status", erasure_id=out["erasure_id"])
+    assert status["held_skipped"] == 1
+    assert status["waiting_on_holds"] == [
+        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+    ]
+    assert api.live(theirs) and not api.live(own)
+    assert await records(org) == sorted([of_other, of_user])
+    assert _left(out["census"]) == {}
+
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 1
+    assert api.live(theirs) and _original_of(writer, theirs) == same
+    assert await records(org) == [of_other]
+    assert _left(await _census(org, "user_id", user)) == {}
+
+
+async def _takes_the_record_of_shared_bytes_at_the_release(
+    url: str, mint: Any, records: _Records
+) -> None:
+    """A user and another writer upload the same bytes to one namespace, each as a
+    document of their own, and a hold keeps the user's. Once the user's erasure ran,
+    the hold is released and the leg finished the row, the user's document and upload
+    record are gone, the other writer's document serves its original with its writer's
+    record, and a census of the user counts nothing."""
+    org, tag = unique_org("eraseheldshare"), uuid.uuid4().hex[:6]
+    ns, user, other = f"ehb-{tag}", f"u-{tag}", f"o-{tag}"
+    held, same_bytes = f"doc://held-{tag}.md", f"doc://same-{tag}.md"
+    shared = _bytes_of(held)
+    _uploader(url, mint, org, ns, user).add(held, original=shared)
+    writer = _uploader(url, mint, org, ns, other)
+    writer.add(same_bytes, original=shared)
+    of_other, of_user = ((who, ns, _sha(shared)) for who in (other, user))
+    assert await records(org) == sorted([of_other, of_user])
+    api = _admin(url, mint, org, ns)
+    assert _place(api, held) == "H-1"
+
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
+    assert out["status"] == "completed", out
+    assert api.live(held) and await records(org) == sorted([of_other, of_user])
+    assert _left(out["census"]) == {}
+
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 1
+    assert not api.live(held)
+    assert api.live(same_bytes) and _original_of(writer, same_bytes) == shared
+    assert await records(org) == [of_other]
+    assert _left(await _census(org, "user_id", user)) == {}
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_record_of_bytes_a_held_document_of_another_writer_names_goes_at_the_release(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _waits_at_another_writers_held_document(
+        control_plane_url, mint_test_token, _pg_upload_records
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_a_users_record_of_bytes_a_held_document_of_another_writer_names_goes_at_the_release(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _waits_at_another_writers_held_document(
+        control_plane_url, mint_test_token, _ch_upload_records(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_record_of_bytes_a_released_document_shares_goes_at_the_release(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _takes_the_record_of_shared_bytes_at_the_release(
+        control_plane_url, mint_test_token, _pg_upload_records
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_a_users_record_of_bytes_a_released_document_shares_goes_at_the_release(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _takes_the_record_of_shared_bytes_at_the_release(
+        control_plane_url, mint_test_token, _ch_upload_records(ch_client)
+    )
+
+
 # Reads the hashes of an org's stored originals.
 _Originals = Callable[[str], Awaitable[list[str]]]
 

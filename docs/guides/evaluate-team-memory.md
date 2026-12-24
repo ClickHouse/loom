@@ -20,7 +20,14 @@ Loom memory evaluation on http://localhost:7777 (dev/evaluate-3fa9c01b, removed 
 pass  1 Agent A recorded a pinned decision about src/retry.py
 pass  2 Agent B found it by search and by opening the file
 pass  3 The decision changed, and recall returns only the new one
-...
+pass  4 What did we believe before? "waits 2 seconds", from 23:18:28 to 23:18:29 UTC
+pass  5 Another agent's write to the pinned key was refused (409 PINNED_CONFLICT)
+        A plain write cannot replace a pinned memory. To stop agents changing what a person
+        pinned, turn on Protected memories in a namespace where people sign in.
+pass  6 Exported to Markdown and read back: text, pin and file link are the same
+pass  Control: a question no memory answers got "nothing found"
+Removing what the run made takes up to a minute.
+7 of 7 passed in 3 s. ...
 ```
 
 A failed step prints what it expected and what the server answered, and the run goes on. The exit code is 0 when every step passed, 1 when one failed and 2 when the run could not start. `--json` prints one object for a script, and `--keep` leaves the data for you to look at.
@@ -32,7 +39,7 @@ A failed step prints what it expected and what the server answered, and the run 
 - It reads and changes no memory you already have.
 - On a server with sign-in, it needs a token that may create a namespace and write in it.
 
-The sections below send the same calls by hand, in a namespace of their own. On a server with sign-in, add `-H "Authorization: Bearer $LOOM_API_KEY"` to each call and name your organization in place of `dev`. The commands that run in the container do not see your shell's variables: export `LOOM_API_KEY` and pass it with `exec -e LOOM_API_KEY loom loom ...`. Create the namespace first:
+The sections below send the same calls by hand, in a namespace of their own. They need `curl` and `jq`. On a server with sign-in, add `-H "Authorization: Bearer $LOOM_API_KEY"` to each call and name your organization in place of `dev`. The commands that run in the container do not see your shell's variables: export `LOOM_API_KEY` and pass it with `exec -e LOOM_API_KEY loom loom ...`. Create the namespace first:
 
 ```bash
 curl -s http://localhost:7777/v1/namespace.register -H 'Content-Type: application/json' -d '{
@@ -126,7 +133,7 @@ curl -s http://localhost:7777/v1/memory.set -H 'Content-Type: application/json' 
 
 **Proves it:** the server answers 409 `PINNED_CONFLICT`, and `memory.get` still answers 5 seconds.
 
-**Does not prove:** that no agent can ever change it. This is a plain write; an agent that sends `"pinned": true` itself, or unpins the memory first, is not stopped by the pin.
+**Does not prove:** that no agent can ever change it. This is a plain write; an agent that sends `"pinned": true` itself, or unpins the memory first, is not stopped by the pin. To stop agents changing what a person pinned, turn on [Protected memories](../features/memory/conflicts-and-refusal.md#protected-memories) in a namespace where people sign in.
 
 ## 6. Export to Markdown and read it back
 

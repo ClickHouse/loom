@@ -2683,6 +2683,14 @@
             "brief_save": [
               "body",
               "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "receipt": [
+              "body",
+              "options"
             ]
           }
         },
@@ -3986,7 +3994,8 @@
           "machine_authored",
           "fields",
           "fresh",
-          "links"
+          "links",
+          "explain"
         ],
         "get_many": [
           "items",

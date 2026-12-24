@@ -71,6 +71,7 @@ and `degraded` holds `<op>: code_links_dropped`, for example
 | `fact_scope`, `fact_branch`, `fact_scope_label` | Where a memory kept for one session, branch or person applies, its branch, and the label a line prints ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent on a row that applies everywhere.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `fact_scope_ended`                              | A session memory whose session idled, or a branch memory written before its branch merged ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `contradicted_by_user`                          | The date of the newest user correction that marks the hit as said to be wrong ([marked memories](user-corrections.md#marked-memories)); `""` when nothing marks it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `names_replaced`, `names_replaced_more`         | What the hit names that a decision was about, when that decision was replaced or set aside since: the newest one, and how many more there are ([a name a replaced decision was about](history-and-provenance.md#a-name-a-replaced-decision-was-about)); absent otherwise. It moves no hit.                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total`,
 `namespaces_searched`, `pending_extraction`, `degraded` and `next`.
@@ -629,6 +630,35 @@ as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
 
+### Where an empty answer looked
+
+An answer that found nothing says where it looked, in one sentence in `searched`:
+"Nothing found. Searched: payments and your private notes, nothing else."
+
+- **Which answers have it.** A `memory.search` with no hit in any of its lists, a
+  `memory.get` that answers `found: false`, and a `loom_search` with no hit in any section.
+  Over MCP the text of each starts with it, and a search that abstains has it too,
+  beside the nearest memories. An answer that found something, a later `page` and a
+  `loom_search` that ran neither its memory nor its knowledge section have none.
+- **What it names.** The addressed namespace, unless `namespaces` leaves it out, then the
+  others the read was over: those `namespace_scope` or `namespaces` added, and in
+  `loom_search` those of the memory and knowledge sections. An `all_mine` search that ended
+  on a close match before it reached a namespace does not name it: search that one by name.
+  It names five and counts the others.
+- **Your private notes** are named to every person whose
+  [private notes](../../architecture/security.md#private-notes) the read looks for, whether
+  or not they have written one. A service account, a token that does not reach the person's
+  own namespace and a read at another time do not name them.
+- **What was cut.** A namespace or the private notes that failed or were not read in time
+  are in a second sentence instead: "Not searched in time: deploy." So is a taken-up
+  namespace whose matches were dropped because their rows were not read. In `loom_search` a
+  namespace that one of the two sections searched is in the first sentence, and
+  `coverage` names the section that failed.
+- **What it leaves out.** Memories the caller may not read are never counted or mentioned.
+  The sentence is the same whether or not one matched in another person's private notes or
+  in a namespace the caller does not reach. For the same reason a repository is named as
+  searched when the permission checks of its connected documents ran out of time.
+
 ### Paging
 
 `candidates_total` is the size of the fused pool, counted in rows. One key holds a row
@@ -889,8 +919,9 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   no further, so where rows a service account attested fill it, the page holds fewer
   than `top_k` rows.
 - **A row attested moments ago can be absent from a `reviewed_only` search** until its
-  search copy carries the attestation; the vector reconcile worker repairs a copy that
-  missed it.
+  search copy carries the attestation: `memory.verify` writes it there after it answers,
+  and `memory.proposal_decide` before it answers an acceptance. The vector reconcile
+  worker repairs a copy that missed it.
 
 ## Related
 

@@ -35,6 +35,8 @@ from server.knowledge.domain.item_links import (
     DERIVATION_TABLE,
     ENDS_TABLE,
     EPOCH,
+    FACET_ITEMS_TABLE,
+    FACET_TABLE,
     FAILED_ALONE,
     LINK_TABLE,
     AliasKey,
@@ -549,6 +551,28 @@ FROM (
     ORDER BY owner_uri, alias_key, canonical_address, version DESC
     LIMIT 1 BY owner_uri, alias_key, canonical_address)
 WHERE removed = 0"""
+# Every live facet a page's items hold, read by item and written to the field-keyed
+# table, whose view copies the tombstones back; named column by column, as the two tables
+# differ.
+_FACET_COLUMNS: Final = (
+    "org, namespace, field, value, source_uri, value_type, value_number, value_time, "
+    "value_version, source_name, rule_id, revision, explain, removed, removed_at, agent, "
+    "user_id, session_id, actor, source_class, version"
+)
+_FACETS_IN_PAGE: Final = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri > {after:String} AND source_uri <= {last:String} "
+    f"AND source_uri IN (SELECT source_uri {_PAGE_ITEMS})"
+)
+_RETRACT_FACETS: Final = f"""INSERT INTO {FACET_TABLE} ({_FACET_COLUMNS})
+SELECT org, namespace, field, value, source_uri, value_type, value_number, value_time,
+       value_version, source_name, rule_id, revision, explain, 1, now64(3, 'UTC'), agent,
+       user_id, session_id, {{actor:String}}, source_class, greatest(version + 1, {{now_ns:UInt64}})
+FROM (
+    SELECT * FROM {FACET_ITEMS_TABLE} WHERE {_FACETS_IN_PAGE}
+    ORDER BY source_uri, field, value, version DESC
+    LIMIT 1 BY source_uri, field, value)
+WHERE removed = 0"""
 # A page's records still `pending`: one a wave wrote `current` since the page's link
 # statement read may hold rows its tombstones did not read, so the next pass selects it.
 _RETRACT_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
@@ -613,15 +637,17 @@ async def retract_source_rows(
     links_per_item: int,
     ch: _CHClient | None = None,
 ) -> int:
-    """Tombstone the live links of `prefixes` and every alias owned by the items whose
-    pending or current record `source_name` wrote. Their `current` records are marked
-    `pending` first; then, a page of items at a time in address order, the page's link
-    tombstones, its alias tombstones, and its records still `pending` marked `retracted`.
+    """Tombstone the live links of `prefixes`, every alias and every facet owned by the
+    items whose pending or current record `source_name` wrote. Their `current` records
+    are marked `pending` first; then, a page of items at a time in address order, the
+    page's link tombstones, its alias tombstones, its facet tombstones, and its records
+    still `pending` marked `retracted`.
     The first page holds as many items with `links_per_item` links (the most an item may
     hold) as one page's link rows allow (`first_page`), so it fits the per-statement bound
     of a turn lease or claim (`leases.statement_bound`), and the statement deadline
-    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the link rows per
-    item of the page before (`next_page`). Each statement reads the page's range of
+    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the rows per item
+    of the page before's largest statement (`next_page`), so a page of items with many
+    facets and few links is bounded too. Each statement reads the page's range of
     addresses. A failure leaves the records of the page it cut and of every page after it
     `pending`, so a retry starts at the cut page with a first page again: each attempt keeps
     what its whole pages wrote, and retries converge. While the source stays active, each
@@ -655,13 +681,11 @@ async def retract_source_rows(
             if bounds is None or not (items := int(bounds["items"])):
                 return written
             ranged = {**params, "after": after, "last": str(bounds["last"])}
-            link_rows = await client.execute(
-                _RETRACT_LINKS, ranged, settings=_RETRACT_BLOCKS, dedup=False
-            )
-            written += link_rows
-            for sql in (_RETRACT_ALIASES, _RETRACT_RECORDS):
-                written += await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
-            page, after = next_page(items, link_rows, floor=floor), ranged["last"]
+            most = 0  # the rows of the page's largest statement
+            for sql in (_RETRACT_LINKS, _RETRACT_ALIASES, _RETRACT_FACETS, _RETRACT_RECORDS):
+                rows = await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
+                written, most = written + rows, max(most, rows)
+            page, after = next_page(items, most, floor=floor), ranged["last"]
 
 
 async def mark_source_pending(

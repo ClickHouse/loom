@@ -55,14 +55,20 @@ compares itself with that snapshot at boot and on every heartbeat. A different r
 secret (its tokens and stored credentials would not open elsewhere) or a
 different MUST_MATCH value (its vectors would be in another space) is drift:
 the process is not ready, so the load balancer sends it nothing, and
-`/v1/health` reports the `config_drift` problem with what differs. Not-ready
+`/v1/health` reports the `config_drift` problem with what differs. A
+`LOOM_EMBEDDING_BASE_URL` value names a host, so only a platform admin's answer carries
+it; anyone else's, the readiness reason in `/v1/health/ready` and the workers lease's
+reason name the setting alone. `loom deployment publish --check`, run with a replica's env,
+prints every value that differs, and the server log carries them too. Not-ready
 only stops new connections, so the process also answers every API, MCP and
 sign-in call with `503 CONFIG_DRIFT` and closes the connection: a client's
 retry lands on a replica that agrees. The values
 compared are the env's: a model switch from the dashboard is the deployment's
 (every replica reads it from ClickHouse), so it is no drift, and a replica
 started with the same env after it is ready.
-`/v1/health` `deployment_config` shows the last check and the live hosts.
+`/v1/health` `deployment_config` shows the last check and how many live hosts serve, and,
+in a platform admin's answer, who published the snapshot (`loom deployment publish`
+stamps its host name).
 
 The lease holder never publishes over a snapshot it drifts from: a replica
 with the wrong root secret or embedding model that wins the lease stays not
