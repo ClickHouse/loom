@@ -436,6 +436,19 @@ class _OntologyRef(BaseModel):
     confirmed_note: Annotated[str, CONTENT] = ""
 
 
+class TermWarning(BaseModel):
+    code: str
+    # What is wrong and how to fix it.
+    text: str
+
+
+class ExtractionOffer(BaseModel):
+    # The accepted entity types extraction chooses from.
+    types_accepted: int
+    # How many of them extraction offers per input, the first by name.
+    offered_per_input: int
+
+
 class _OntologyEntry(BaseModel):
     kind: str
     name: str
@@ -453,9 +466,23 @@ class _OntologyEntry(BaseModel):
     to_types: list[str] = Field(default_factory=list)
     attributes: list[_RelationAttribute] = Field(default_factory=list)
     aliases: list[str] = Field(default_factory=list)
-    # `seed`: Loom's vocabulary, not stored for the namespace; `namespace`: registered
-    # here.
+    # Where the term comes from: `seed`, Loom's vocabulary, whether or not this namespace
+    # stores a row of it; `namespace`, registered here.
     origin: _Origin = "namespace"
+    # Set when this namespace keeps its own copy of an inherited term; later changes to
+    # the inherited term do not reach it.
+    copy_of: Literal["seed"] | None = None
+    # True when the term is hidden in this namespace; it neither labels, filters nor
+    # reaches agents here.
+    hidden: bool = False
+    # Relations from the seed: whether memory facts use this relation's aliases and
+    # inverse here; null for other terms.
+    memory_facts: bool | None = None
+    # True when this namespace chose memory-facts use itself (Use or Stop using);
+    # inherit_memory_facts drops that choice.
+    memory_facts_own: bool = False
+    # Problems with this term: relation_lemma_collision, alias_ambiguous.
+    warnings: list[TermWarning] = Field(default_factory=list)
     # Operational facts about the term, delivered to agents in full.
     usage_notes: Annotated[str, CONTENT] = ""
     # The entry's code refs in repositories you can read, '<owner/name>:<path>[#<Symbol>]'.
@@ -529,6 +556,9 @@ class NamespaceRegisterOntologyOutput(AudienceEcho):
     # False when the stored entry already equalled the request: nothing was stored and
     # nothing needs retrying.
     written: bool = True
+    # On a seed relation: whether the saved row follows the seed's relation fields or
+    # keeps a copy of them; null on the namespace's own terms.
+    layer_effect: Literal["follows", "copies"] | None = None
 
 
 class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
@@ -569,6 +599,12 @@ class NamespaceListOntologyOutput(AudienceEcho):
     # `kind`, a `status` other than accepted, or `origin` seed, which read only some of
     # them.
     delivery: VocabularyDelivery | None = None
+    # How many accepted entity types extraction chooses from, and how many it offers per
+    # input.
+    extraction: ExtractionOffer | None = None
+    # Problems with the vocabulary as a whole: types_over_offer when more entity types are
+    # accepted than extraction offers per input.
+    section_warnings: list[TermWarning] = Field(default_factory=list)
 
 
 _ValidateSeverity = Literal["error", "warning", "info"]

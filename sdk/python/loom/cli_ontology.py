@@ -8,6 +8,9 @@ refs and, for a relation, whether it is transitive.
       --add-code-ref acme/billing:models/customer.py#Customer --namespace billing
   loom ontology retire customer --namespace billing --apply
   loom ontology restore customer --namespace billing --apply
+  loom ontology hide blocks --namespace billing --apply
+  loom ontology set caused_by --memory-facts --namespace billing --apply
+  loom ontology verbs --namespace billing
   loom ontology closure depends_on --from checkout --namespace billing
   loom ontology stale --namespace billing
   loom ontology confirm customer --seen 3f2a9c1e0b7d --note "still the paying account" \\
@@ -15,14 +18,27 @@ refs and, for a relation, whether it is transitive.
   loom ontology try "Why is the invoice total off?" --file models/invoice.py
 
 `list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,
-pending, retired, or rejected for a retired term that was never accepted), DELIVERED
-(whether agents are told the term when its name or code comes up: accepted, with usage
-notes or code refs), REFS, the code refs you can read with the others counted as hidden,
-and STATE: possibly stale when code a ref points at was renamed, changed or removed since
-the term was accepted or last confirmed, waiting while a new ref waits for its first
+pending, retired, rejected for a retired term that was never accepted, or hidden for a
+seed relation hidden in the namespace), ORIGIN (namespace for the namespace's own term,
+seed for a relation Loom ships, seed copy where the namespace sets its relation fields),
+MEMORY_FACTS (for a seed relation, whether memory facts use its aliases and inverse here),
+DELIVERED (whether agents are told the term when its name or code comes up: accepted, with
+usage notes or code refs), REFS, the code refs you can read with the others counted as
+hidden, STATE: possibly stale when code a ref points at was renamed, changed or removed
+since the term was accepted or last confirmed, waiting while a new ref waits for its first
 check, else current (not resolved is added, for an admin, while a ref's code could not be
-found). Without --status it lists every status; --stale lists the possibly stale terms
-only.
+found), and WARN, the number of the term's warnings, which `show` prints. Without --status
+it lists every status; --stale lists the possibly stale terms only.
+
+Every namespace inherits Loom's seed relations. `hide` turns one off in the namespace and
+`unhide` turns it back on; `follow` drops the namespace's copy of its relation fields, so
+the seed's apply again. `set --memory-facts` has memory facts use a seed relation, so that
+facts stored under its aliases and inverse read as the relation; `--no-memory-facts` stops
+it and `--inherit-memory-facts` returns to the seed's default, not used. A seed relation
+is hidden, never retired.
+
+`verbs` lists the verbs the namespace's facts store that no term of its vocabulary holds,
+as stored (lemmatised), with how many facts and memories state each.
 
 `stale` prints each possibly stale term with what changed and the `confirm` command that
 records it still holds, with a --seen for each commit you read the change at. `confirm`
@@ -46,17 +62,18 @@ that file: the exact text, the terms in it and the terms the prompt names but do
 deliver, with why. It reads no memory, so a governed definition that wins over a term
 without code refs is not shown.
 
-`set`, `retire` and `restore` print what they would change and send nothing without
---apply; `set` also prints the line agents would read for the term as edited, and fails
-as --apply would on a code ref the server refuses. `set` re-sends the stored description,
-cardinality and status, so editing a pending term's notes keeps it pending; --code-ref
-and --alias replace a list, --add-... and --remove-... change the stored one, and
---no-code-refs and --no-aliases clear it (refs in repositories you cannot read are
-kept). `retire` of a pending term rejects it,
-and `restore` brings a rejected term back as pending and any other retired term back as
-accepted. With --apply each saves only over the term as it read it: a term someone changed
-or added since is refused, naming who and when, and a save that would leave the term as it
-stands changes nothing.
+`set`, `retire`, `restore`, `hide`, `unhide` and `follow` print what they would change
+and send nothing without --apply; `set` also prints the line agents would read for the
+term as edited, whether saving a seed relation copies it, and fails as --apply would on a
+code ref the server refuses. `set` re-sends the stored description, cardinality and
+status (a seed relation's status only with --status), so editing a pending term's notes
+keeps it pending; --code-ref and --alias replace a list, --add-... and --remove-... change
+the stored one, and --no-code-refs and --no-aliases clear it (refs in repositories you
+cannot read are kept). `retire` of a pending term rejects it, and `restore` brings a
+rejected term back as pending and any other retired term back as accepted. With --apply
+each saves only over the term as it read it: a term someone changed or added since is
+refused, naming who and when, and a save that would leave the term as it stands changes
+nothing.
 
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
@@ -101,6 +118,8 @@ from loom.errors import NotAppliedError, NotFound, Overloaded, PreconditionFaile
 
 LIST_OP = "namespace.list_ontology"
 REGISTER_OP = "namespace.register_ontology"
+SET_INHERITED_OP = "namespace.set_inherited_ontology"
+VERBS_OP = "namespace.ontology_verbs"
 CONFIRM_OP = "namespace.confirm_ontology"
 TRAVERSE_OP = "facts.traverse"
 TRY_OP = "namespace.try_ontology"
@@ -112,7 +131,64 @@ _ARTICLE = {"entity_type": "an", "relation_verb": "a", "attribute": "an"}
 _WIRE_STATUS = {"accepted": "accepted", "pending": "pending", "retired": "tombstoned"}
 # The characters of a description the extraction prompt shows.
 _DESCRIPTION_SHOWN = 160
-_HEADER = ("KIND", "NAME", "STATUS", "DELIVERED", "REFS", "STATE")
+_HEADER = (
+    "KIND",
+    "NAME",
+    "STATUS",
+    "ORIGIN",
+    "MEMORY_FACTS",
+    "DELIVERED",
+    "REFS",
+    "STATE",
+    "WARN",
+)
+# The action `set_inherited_ontology` takes for each command, and the flag of each
+# memory-facts action.
+_INHERITED_ACTION = {"hide": "hide", "unhide": "show", "follow": "follow"}
+_MEMORY_FACTS_FLAG = {
+    "use_for_memory_facts": "--memory-facts",
+    "stop_using_for_memory_facts": "--no-memory-facts",
+    "inherit_memory_facts": "--inherit-memory-facts",
+}
+# What --apply did, and what a change the term already had says.
+_INHERITED_DONE = {
+    "hide": "Hid {name} in {namespace}.",
+    "show": "{name} shows again in {namespace}.",
+    "follow": "{namespace} follows the seed's {name} again.",
+    "use_for_memory_facts": "{name} is used for memory facts in {namespace}.",
+    "stop_using_for_memory_facts": "{name} is no longer used for memory facts in {namespace}.",
+    "inherit_memory_facts": "{namespace} takes {name}'s memory-facts use from the seed again.",
+}
+_INHERITED_SAME = {
+    "hide": "{name} is already hidden in {namespace}; nothing changed",
+    "use_for_memory_facts": (
+        "{name} is already used for memory facts in {namespace}; nothing changed"
+    ),
+    "stop_using_for_memory_facts": (
+        "{name} is already not used for memory facts in {namespace}; nothing changed"
+    ),
+    "inherit_memory_facts": (
+        "{namespace} already inherits {name}'s memory-facts use from the seed; nothing changed"
+    ),
+}
+# A refusal that leaves nothing to do, as the command words it.
+_INHERITED_NOTHING = {
+    "not_hidden": "{name} is not hidden in {namespace}; nothing to unhide",
+    "not_copied": "{namespace} does not keep a copy of {name}; nothing to follow",
+}
+# The command that does to the namespace's own term what each action would do to a seed
+# relation: the server's refusal names the register op instead.
+_OWN_TERM_COMMAND = {"hide": "retire", "show": "restore"}
+_OLDER_SERVER_INHERITED = (
+    "this server does not support hiding, showing or following inherited terms yet; "
+    "try again after the upgrade"
+)
+_OLDER_SERVER_MEMORY_FACTS = (
+    "this server does not support choosing the relations memory facts use yet; "
+    "try again after the upgrade"
+)
+_OLDER_SERVER_VERBS = "this server cannot list stored verbs yet; try again after the upgrade"
+_VERBS_MAX = 50
 _REFS_UNREAD = (
     "the server could not read every code ref the term stores, so a code ref change "
     "could drop the ones it hid; try again when it can"
@@ -220,6 +296,13 @@ def add_parser(sub: Any) -> None:
         const="retired",
         help="only retired and rejected terms: --status retired",
     )
+    statuses.add_argument(
+        "--hidden",
+        dest="status",
+        action="store_const",
+        const="hidden",
+        help="only the seed relations hidden in the namespace",
+    )
     listing.add_argument("--stale", action="store_true", help="only the possibly stale terms")
     show = _action(actions, "show", "every field of one term")
     _name_arguments(show, "the term, or KIND/NAME")
@@ -243,10 +326,22 @@ def add_parser(sub: Any) -> None:
     for verb, help, sends in (
         ("retire", "retire a term, or reject a pending one", "retire the term"),
         ("restore", "bring a retired or rejected term back", "restore the term"),
+        ("hide", "turn a seed relation off in the namespace", "hide the term"),
+        ("unhide", "turn a hidden seed relation back on", "show the term"),
+        ("follow", "drop the namespace's copy of a seed relation's fields", "follow the seed"),
     ):
         action = _action(actions, verb, f"{help}; a dry run without --apply")
         _name_arguments(action, "the term")
         add_apply_flags(action, sends=sends)
+    verbs = _action(actions, "verbs", "verbs facts store that the vocabulary does not hold")
+    verbs.add_argument(
+        "--limit",
+        type=int,
+        choices=range(1, _VERBS_MAX + 1),
+        default=20,
+        metavar="N",
+        help=f"the most verbs listed, most memories first, up to {_VERBS_MAX} (default: 20)",
+    )
     _closure_arguments(
         _action(
             actions,
@@ -349,6 +444,21 @@ def _set_arguments(p: argparse.ArgumentParser) -> None:
         choices=tuple(_WIRE_STATUS),
         help=_STATUS_HELP + " (default: the stored status; accepted for a new term)",
     )
+    use = p.add_mutually_exclusive_group()
+    for option, action, help in (
+        ("--memory-facts", "use_for_memory_facts", "a seed relation only: memory facts use it"),
+        (
+            "--no-memory-facts",
+            "stop_using_for_memory_facts",
+            "a seed relation only: memory facts stop using it",
+        ),
+        (
+            "--inherit-memory-facts",
+            "inherit_memory_facts",
+            "a seed relation only: memory facts use it as the seed's default says (not used)",
+        ),
+    ):
+        use.add_argument(option, dest="memory_facts", action="store_const", const=action, help=help)
 
 
 def _nodes_max(text: str) -> int:
@@ -387,12 +497,30 @@ def _closure_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def status_word(entry: Mapping[str, Any]) -> str:
-    """The status a person reads: a tombstoned term is retired, or rejected when it was
-    never accepted."""
+    """The status a person reads: a tombstoned term is hidden (a seed relation), retired,
+    or rejected when it was never accepted."""
     status = str(entry.get("status") or "")
+    if entry.get("hidden"):
+        return "hidden"
     if status != "tombstoned":
         return status
     return "rejected" if entry.get("rejected") else "retired"
+
+
+def _origin_cell(entry: Mapping[str, Any]) -> str:
+    """namespace, seed or seed copy; '-' from a server that does not say."""
+    origin = str(entry.get("origin") or "-")
+    return f"{_line(origin)} copy" if entry.get("copy_of") else _line(origin)
+
+
+def _memory_facts_cell(entry: Mapping[str, Any]) -> str:
+    """yes or no for a seed relation; '-' for another term."""
+    used = entry.get("memory_facts")
+    return "-" if used is None else "yes" if used else "no"
+
+
+def _warn_cell(entry: Mapping[str, Any]) -> str:
+    return str(len(entry.get("warnings") or ())) if entry.get("warnings") else "-"
 
 
 def _kind_word(kind: object) -> str:
@@ -444,9 +572,12 @@ def render_list(answer: Mapping[str, Any], *, stale: bool = False) -> str:
             _line(e.get("kind")),
             _line(e.get("name")),
             status_word(e),
+            _origin_cell(e),
+            _memory_facts_cell(e),
             _delivered_cell(e),
             _refs_cell(e),
             _state_cell(e),
+            _warn_cell(e),
         )
         for e in entries
     ]
@@ -464,6 +595,7 @@ def render_list(answer: Mapping[str, Any], *, stale: bool = False) -> str:
             "vocabulary_entries_max and not delivered; retire some, or ask an operator to "
             "raise the limit."
         )
+    lines += [_line(w.get("text")) for w in answer.get("section_warnings") or ()]
     return "\n".join(lines)
 
 
@@ -502,10 +634,18 @@ def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
         field("to types", ", ".join(entry.get("to_types") or ()))
         attributes = [a.get("name") for a in entry.get("attributes") or () if isinstance(a, dict)]
         field("attributes", ", ".join(map(str, attributes)))
-    if entry.get("origin") == "seed":
+    if entry.get("memory_facts") is not None:
+        field("memory facts", "used" if entry["memory_facts"] else "not used")
+    # A seed relation the namespace stores no row of has no digest of its own.
+    if entry.get("sha256") == "absent":
         lines.append("  origin: Loom's seed vocabulary, not registered in this namespace")
     else:
+        if entry.get("origin") == "seed":
+            copied = "copied here" if entry.get("copy_of") else "following its fields"
+            field("origin", f"Loom's seed vocabulary, {copied}")
         field("changed", f"{entry.get('updated_at')} by {entry.get('created_by') or '-'}")
+    for warning in entry.get("warnings") or ():
+        field("warning", warning.get("text"))
     if confirm:
         lines.append(f"  {confirm}")
     return "\n".join(lines)
@@ -670,10 +810,14 @@ def _using(args: argparse.Namespace, name: str, term: Mapping[str, Any]) -> None
 
 
 async def _list(args: argparse.Namespace, agent: Any) -> int:
-    body: dict[str, Any] = {"status": _WIRE_STATUS[args.status] if args.status else None}
+    hidden = args.status == "hidden"
+    status = "tombstoned" if hidden else _WIRE_STATUS[args.status] if args.status else None
+    body: dict[str, Any] = {"status": status}
     if args.kind:
         body["kind"] = args.kind
     answer = await agent.call(LIST_OP, body)
+    if hidden:
+        answer = {**answer, "entries": [e for e in answer.get("entries") or () if e.get("hidden")]}
     if args.json:
         if args.stale:
             entries = answer.get("entries") or []
@@ -825,7 +969,8 @@ def _set_body(
 ) -> dict[str, Any]:
     """The `namespace.register_ontology` body of `set`. A stored term's description,
     cardinality and status are sent back unless a flag changes them: the register replaces
-    the first two with what is sent and reads an omitted status as accepted."""
+    the first two with what is sent, and reads an omitted status as accepted for the
+    namespace's own term and as the stored one for a seed relation."""
     stored = term or {}
     declared = [str(r) for r in stored.get("code_refs_declared") or ()]
     shown = [str(r) for r in stored.get("code_refs") or ()]
@@ -835,7 +980,12 @@ def _set_body(
         body["description"] = description
     if stored.get("cardinality"):
         body["cardinality"] = stored["cardinality"]
-    status = _WIRE_STATUS[args.status] if args.status else stored.get("status")
+    # A seed relation's status is its hide and memory-facts use, which a register keeps:
+    # sent only when --status asks for it, or when it is hidden, which a server a release
+    # behind would otherwise store as accepted.
+    applies = stored.get("origin") == "seed" and stored.get("status") != "tombstoned"
+    kept = None if applies else stored.get("status")
+    status = _WIRE_STATUS[args.status] if args.status else kept
     if status:
         body["status"] = status
     if args.usage_notes is not None:
@@ -886,7 +1036,7 @@ def _changes(term: Mapping[str, Any] | None, body: Mapping[str, Any]) -> list[st
         lines += _list_changes("code refs", shown, after)
     if "transitive" in body and body["transitive"] != bool(stored.get("transitive")):
         lines.append("transitive: no -> yes" if body["transitive"] else "transitive: yes -> no")
-    if term and body.get("status") != term.get("status"):
+    if term and "status" in body and body["status"] != term.get("status"):
         lines.append(f"status: {status_word(term)} -> {status_word(body)}")
     return lines
 
@@ -934,6 +1084,13 @@ async def _registered(
         if reason == "relation_fields_on_kind":
             if body.get("kind") == "entity_type" and "aliases" in body:
                 raise _Stop(1, _OLDER_SERVER_ALIASES) from e
+        elif detail.get("other_origin") == "seed" and detail.get("other"):
+            hide = ["loom", "ontology", "hide", str(detail["other"])]
+            hide += ["--kind", str(detail.get("other_kind") or "relation_verb")]
+            command = cli_output.printed_command(
+                hide, cli_output.session_words(args), ["--namespace", agent.namespace]
+            )
+            e.add_note(f"hide {_line(detail['other'])} with `{command}`")
         elif reason.startswith("ref_") and type(index) is int and 0 < index <= len(refs):
             e.add_note(f"code ref {index} is {_quoted(refs[index - 1])}")
         raise
@@ -1006,7 +1163,35 @@ def _preview_lines(name: str, kind: str, answer: Mapping[str, Any]) -> list[str]
     return lines
 
 
+# The flags of `set` that send a register; the memory-facts flags send none of them.
+_REGISTER_FLAGS = (
+    "description",
+    "usage_notes",
+    "code_ref",
+    "add_code_ref",
+    "remove_code_ref",
+    "alias",
+    "add_alias",
+    "remove_alias",
+    "transitive",
+    "status",
+)
+
+
+async def _set_memory_facts(args: argparse.Namespace, agent: Any) -> int:
+    """`set --memory-facts`, `--no-memory-facts` or `--inherit-memory-facts`: an action of
+    its own, so no register flag goes with it."""
+    sent = [f for f in _REGISTER_FLAGS if getattr(args, f) is not None]
+    if sent or args.no_code_refs or args.no_aliases:
+        flag = _MEMORY_FACTS_FLAG[args.memory_facts]
+        raise _Stop(2, f"{flag} is a change of its own; run set again for the other fields")
+    kind, term = await _existing(agent, args)
+    return await _set_inherited(args, agent, kind, term, args.memory_facts)
+
+
 async def _set(args: argparse.Namespace, agent: Any) -> int:
+    if args.memory_facts:
+        return await _set_memory_facts(args, agent)
     kind, term, listing = await _resolved(agent, args.name, args.kind)
     kind = kind or "entity_type"
     if term is not None:
@@ -1035,6 +1220,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
                 f"agents read its first {_DESCRIPTION_SHOWN} characters; "
                 "put operational detail in --usage-notes"
             )
+        lines += _layer_lines(term, tried, agent.namespace)
         if tried is not None:
             lines += _preview_lines(str(body["name"]), kind, tried)
         print("\n".join([*lines, APPLY_HINT]))
@@ -1063,6 +1249,157 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
     return 0
 
 
+def _layer_lines(
+    term: Mapping[str, Any] | None, tried: Mapping[str, Any] | None, namespace: str
+) -> list[str]:
+    """Whether saving a seed relation keeps it following the seed or makes a copy, as the
+    try answer's `layer_effect` says; none for the namespace's own term."""
+    effect = (tried or {}).get("layer_effect")
+    ns = _line(namespace)
+    if effect == "copies":
+        return [f"makes a copy for {ns}; later seed changes no longer reach it"]
+    if effect == "follows":
+        return [f"saves {ns}'s own fields; {ns} keeps following the seed"]
+    if term is not None and term.get("origin") == "seed":
+        return ["this server cannot tell whether saving copies the term"]
+    return []
+
+
+async def _inherited(args: argparse.Namespace, agent: Any) -> int:
+    """`hide`, `unhide` or `follow` of a seed relation."""
+    kind, term = await _existing(agent, args)
+    return await _set_inherited(args, agent, kind, term, _INHERITED_ACTION[args.action])
+
+
+async def _set_inherited(
+    args: argparse.Namespace, agent: Any, kind: str, term: Mapping[str, Any], action: str
+) -> int:
+    """One `namespace.set_inherited_ontology` action: its dry run prints what it changes,
+    and --apply sends it over the term as read (`if_match_sha256`)."""
+    name, namespace = str(term["name"]), agent.namespace
+    words = {"name": _line(name), "namespace": _line(namespace)}
+    body: dict[str, Any] = {"kind": kind, "name": name, "action": action}
+    if args.dry_run:
+        body["dry_run"] = True
+    elif term.get("sha256"):
+        body["if_match_sha256"] = term["sha256"]
+    try:
+        answer: dict[str, Any] = await agent.call(SET_INHERITED_OP, body)
+    except NotFound as e:
+        if e.code == "UNKNOWN_OP" or not (e.detail or {}).get("code"):
+            older = _OLDER_SERVER_MEMORY_FACTS if action in _MEMORY_FACTS_FLAG else None
+            raise _Stop(1, older or _OLDER_SERVER_INHERITED) from e
+        raise
+    except PreconditionFailed as e:
+        detail = e.detail or {}
+        if detail.get("reason") != "ontology_entry_moved":
+            raise
+        raise _Stop(1, _moved(args, agent, body, detail)) from e
+    except ValidationError as e:
+        if (stop := _inherited_refusal(args, agent, body, e, term)) is not None:
+            raise stop from e
+        raise
+    entry, previous = answer.get("entry") or {}, answer.get("previous") or {}
+    # Nothing to change when the term served after it is the one served before.
+    same = entry.get("sha256") == previous.get("sha256")
+    if args.json:
+        print(_dump(answer))
+    elif same:
+        print(_INHERITED_SAME.get(action, "{name}: nothing changed").format(**words))
+    elif args.dry_run:
+        lines = [_line(answer.get("consequence"))]
+        if folds := answer.get("folds"):
+            lines.append(f"spellings: {', '.join(map(_line, folds))}")
+        print("\n".join([*lines, APPLY_HINT]))
+    else:
+        print(_INHERITED_DONE[action].format(**words))
+    cli_output.print_notes(answer)
+    return 0
+
+
+def _inherited_refusal(
+    args: argparse.Namespace,
+    agent: Any,
+    body: Mapping[str, Any],
+    e: ValidationError,
+    term: Mapping[str, Any],
+) -> _Stop | None:
+    """How the command words a refusal of the action `body` sends over `term` as read,
+    None to raise it as the server words it: a refusal that leaves nothing to do exits 0,
+    `hide` or `unhide` of the namespace's own term names its `retire` or `restore`, a
+    memory-facts change of a pending copy names the commands that accept or drop it (after
+    the `unhide` of a hidden one), and a spelling one of its own terms holds is noted with
+    that term's retire."""
+    detail = e.detail or {}
+    reason, name, namespace = str(detail.get("reason") or ""), str(body["name"]), agent.namespace
+    words = {"name": _line(name), "namespace": _line(namespace)}
+    if (nothing := _INHERITED_NOTHING.get(reason)) is not None:
+        return _Stop(0, nothing.format(**words))
+    session = cli_output.session_words(args)
+    if reason == "not_inherited" and (verb := _OWN_TERM_COMMAND.get(str(body["action"]))):
+        argv = ["loom", "ontology", verb, name, "--kind", str(body["kind"])]
+        command = cli_output.printed_command(argv, session, ["--namespace", namespace])
+        own = f"{words['name']} is {words['namespace']}'s own term"
+        return _Stop(1, f"{own}; {verb} it with `{command}`")
+    if reason == "pending_copy":
+        kind, scope = ["--kind", str(body["kind"])], ["--namespace", namespace, "--apply"]
+        accept = ["loom", "ontology", "set", name, *kind, "--status", "accepted"]
+        follow = ["loom", "ontology", "follow", name, *kind]
+        steps = (
+            f"accept it with `{cli_output.printed_command(accept, session, scope)}`, or drop "
+            f"the copy with `{cli_output.printed_command(follow, session, scope)}`, first"
+        )
+        if term.get("hidden"):
+            unhide = ["loom", "ontology", "unhide", name, *kind]
+            return _Stop(
+                1,
+                f"{words['name']} is a hidden pending copy in {words['namespace']}; show it "
+                f"with `{cli_output.printed_command(unhide, session, scope)}`, then {steps}",
+            )
+        return _Stop(1, f"{words['name']} is pending in {words['namespace']}; {steps}")
+    if reason == "relation_spelling_taken" and detail.get("other_origin") == "namespace":
+        other = str(detail.get("other") or "")
+        argv = ["loom", "ontology", "retire", other]
+        argv += ["--kind", str(detail.get("other_kind") or "relation_verb")]
+        command = cli_output.printed_command(argv, session, ["--namespace", namespace, "--apply"])
+        e.add_note(f"retire {_line(other)} with `{command}`")
+    return None
+
+
+def render_verbs(answer: Mapping[str, Any]) -> str:
+    """The stored verbs no term holds, most memories first, and whether more exist."""
+    ns = _line(answer.get("namespace"))
+    if answer.get("skipped") == "not_memory":
+        return f"{ns} holds no memories' facts, so no verb is stored there."
+    verbs = [v for v in answer.get("verbs") or () if isinstance(v, Mapping)]
+    if not verbs:
+        return f"No verb outside {ns}'s vocabulary is stored on two or more memories."
+    cells = [("STORED_AS", "FACTS", "MEMORIES")] + [
+        (_line(v.get("stored")), str(v.get("facts") or 0), str(v.get("memories") or 0))
+        for v in verbs
+    ]
+    widths = [max(len(row[i]) for row in cells) for i in range(3)]
+    lines = [
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in cells
+    ]
+    if answer.get("truncated"):
+        lines.append(f"More verbs may exist: raise --limit (up to {_VERBS_MAX}).")
+    return "\n".join(lines)
+
+
+async def _verbs(args: argparse.Namespace, agent: Any) -> int:
+    try:
+        answer = await agent.call(VERBS_OP, {"limit": args.limit})
+    except NotFound as e:
+        if e.code == "UNKNOWN_OP" or not (e.detail or {}).get("code"):
+            raise _Stop(1, _OLDER_SERVER_VERBS) from e
+        raise
+    print(_dump(answer) if args.json else render_verbs(answer))
+    cli_output.print_notes(answer)
+    return 0
+
+
 def _still_stale(
     args: argparse.Namespace, agent: Any, entry: Mapping[str, Any], role: str | None
 ) -> str:
@@ -1083,6 +1420,14 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     vocabulary fields are left out, which keeps them."""
     kind, term = await _existing(agent, args)
     name, restore = str(term["name"]), args.action == "restore"
+    if term.get("origin") == "seed":
+        # A seed relation is hidden and shown, never retired or restored.
+        verb, done = ("unhide", "show it") if restore else ("hide", "hide it")
+        argv = ["loom", "ontology", verb, name, "--kind", kind]
+        command = cli_output.printed_command(
+            argv, cli_output.session_words(args), ["--namespace", agent.namespace]
+        )
+        raise _Stop(1, f"{_line(name)} comes from the seed; {done} with `{command}`")
     if (term.get("status") == "tombstoned") != restore:
         raise _Stop(0, f"{_line(name)} is {status_word(term)}; nothing to {args.action}")
     # A term never accepted comes back pending, so extraction does not read it unreviewed.
@@ -1354,6 +1699,10 @@ _RUNNERS: dict[str, Callable[[argparse.Namespace, Any], Coroutine[Any, Any, int]
     "confirm": _confirm,
     "retire": _retire_or_restore,
     "restore": _retire_or_restore,
+    "hide": _inherited,
+    "unhide": _inherited,
+    "follow": _inherited,
+    "verbs": _verbs,
     "closure": _closure,
     "try": _try,
 }

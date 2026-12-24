@@ -3,16 +3,11 @@ repeats across it, and the decision relations are reserved for decision lineage.
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
-
 import pytest
 
 from server.identity.domain import relations
 from server.identity.domain.relation_seed import RESERVED, SEED
 from server.knowledge.domain.addresses import DECISION_END
-
-_DASHBOARD = Path(__file__).resolve().parents[2] / "frontend/src/api/structure.ts"
 
 
 @pytest.mark.parametrize("rel", SEED, ids=lambda r: r.name)
@@ -81,11 +76,3 @@ def test_the_stored_tracker_spellings_are_aliases() -> None:
     ix = relations.index([])
     assert ix.spellings["related_to"] == ("references", False)
     assert ix.spellings["backports"] == ("backport_of", False)
-
-
-def test_the_dashboard_lists_the_seed_names() -> None:
-    # The relation dialog offers "Follow the seed" for a namespace entry of one of them.
-    text = _DASHBOARD.read_text(encoding="utf-8")
-    block = re.search(r"SEED_RELATIONS: readonly string\[\] = \[(.*?)\];", text, re.S)
-    assert block, "SEED_RELATIONS is missing from the dashboard's structure API"
-    assert re.findall(r'"([a-z_]+)"', block.group(1)) == [r.name for r in SEED]

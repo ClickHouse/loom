@@ -1444,6 +1444,93 @@ def test_n_stores_provenance_only_once_n_1_stops(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
 
 
+class _SeedLayerBuilds:
+    """N and N-1 over one namespace's vocabulary: N refuses a seed relation's first row
+    503 `rollout_incomplete` until its `open_after`-th call past N-1's stop (from the first
+    call when `early`), then stores `follows` for a register and `unused` for Stop using,
+    or `accepted` for both when `accepts`; N-1 lists the rows N stored beside an own term.
+    `steps` lists the stops, starts and N's calls."""
+
+    def __init__(self, *, open_after: int, early: bool = False, accepts: bool = False) -> None:
+        self.open_after, self.early, self.accepts = open_after, early, accepts
+        self.stopped = False
+        self.past_stop = 0
+        self.rows: dict[str, str] = {}
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.steps.append("stop")
+
+    def start(self) -> None:
+        self.stopped = False
+        self.steps.append("start")
+
+    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        assert build == "N"
+        self.steps.append(op)
+        self.past_stop += self.stopped
+        if not (self.early or (self.stopped and self.past_stop >= self.open_after)):
+            return _ROLLOUT
+        stored = "follows" if op == "namespace.register_ontology" else "unused"
+        self.rows[str(body["name"])] = "accepted" if self.accepts else stored
+        return 200, {}
+
+    def call(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert (build, op) == ("N-1", "namespace.list_ontology")
+        assert (body["origin"], body["status"]) == ("namespace", None)
+        rows = [{"name": name, "status": status} for name, status in self.rows.items()]
+        return {"entries": [*rows, {"name": "closes", "status": "accepted"}]}
+
+
+@pytest.mark.parametrize(
+    ("carried", "world", "failures"),
+    [
+        # Refused beside N-1, and twice more until the fleet read drops N-1.
+        pytest.param(False, {"open_after": 3}, 0, id="waits-for-the-fleet"),
+        # Two refusals missing, and rows stored beside N-1.
+        pytest.param(False, {"open_after": 1, "early": True}, 3, id="beside-n-1"),
+        # Neither call served within the wait, and no row for N-1 to serve.
+        pytest.param(False, {"open_after": 10_000}, 3, id="never-reopens"),
+        pytest.param(False, {"open_after": 1, "accepts": True}, 1, id="accepted"),
+        pytest.param(True, {"open_after": 1}, 0, id="base-carries-it"),
+    ],
+)
+def test_n_stores_a_seed_relations_row_only_once_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: bool,
+    world: dict[str, Any],
+    failures: int,
+) -> None:
+    """Fails when N stores a seed relation's row beside a replica of N-1, stores none
+    within REOPEN_WAIT_S of N-1's stop, or stores a status N-1 reads as accepted. N-1
+    starts again before its read, and nothing is asked beside a base build that carries
+    the layer gate migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if carried:
+        (migrations / "396_ontology_layer_gate.sql").write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    builds = _SeedLayerBuilds(**world)
+    scenario = object.__new__(mixed_version.Scenario)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = builds.answer  # type: ignore[method-assign,assignment]
+    scenario.call = builds.call  # type: ignore[method-assign,assignment]
+    scenario.seed_layers_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert builds.steps == []
+        return
+    refused = ["namespace.register_ontology", "namespace.set_inherited_ontology", "stop"]
+    assert (builds.steps[:3], builds.steps[-1]) == (refused, "start")
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
 class _WithdrawalBuilds:
     """N and N-1 as the withdrawal case meets them, over one key's head and the texts
     refused. N-1 answers a `memory.delete_version` that carries `withdraw_version` with

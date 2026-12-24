@@ -5900,6 +5900,45 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::NamespaceTryOntologyOutput>, crate::CallFailure> {
         self.call("namespace.try_ontology", &request, options).await
     }
+    /// Call `namespace.set_inherited_ontology`.
+    pub async fn namespace_set_inherited_ontology(
+        &self,
+        request: crate::NamespaceSetInheritedOntologyInput,
+    ) -> Result<crate::NamespaceSetInheritedOntologyOutput, crate::Error> {
+        self.namespace_set_inherited_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.set_inherited_ontology` with per-request options and metadata.
+    pub async fn namespace_set_inherited_ontology_with_options(
+        &self,
+        request: crate::NamespaceSetInheritedOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceSetInheritedOntologyOutput>, crate::CallFailure>
+    {
+        self.call("namespace.set_inherited_ontology", &request, options)
+            .await
+    }
+    /// Call `namespace.ontology_verbs`.
+    pub async fn namespace_ontology_verbs(
+        &self,
+        request: crate::NamespaceOntologyVerbsInput,
+    ) -> Result<crate::NamespaceOntologyVerbsOutput, crate::Error> {
+        self.namespace_ontology_verbs_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.ontology_verbs` with per-request options and metadata.
+    pub async fn namespace_ontology_verbs_with_options(
+        &self,
+        request: crate::NamespaceOntologyVerbsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceOntologyVerbsOutput>, crate::CallFailure> {
+        self.call("namespace.ontology_verbs", &request, options)
+            .await
+    }
     /// Call `mentor.brief`.
     pub async fn mentor_brief(
         &self,

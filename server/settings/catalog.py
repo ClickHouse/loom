@@ -10510,6 +10510,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.list_mine": 120,
     "namespace.list_ontology": 60,
     "namespace.mark_seen": 50,
+    # The snapshot (cached) and one grouped read of the namespace's triple rows, capped as
+    # the tune report's verb read is.
+    "namespace.ontology_verbs": 400,
     "namespace.register": 30,
     "namespace.register_category": 400,
     # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
@@ -10521,6 +10524,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.
     "namespace.rollback": 10000,
     "namespace.search_categories": 150,
+    # One fleet check and one keyed read under the vocabulary claim, then one insert; a
+    # memory-facts action adds one grouped read of the triple rows of its spellings.
+    "namespace.set_inherited_ontology": 400,
     # Bounded by namespace size.
     "namespace.snapshot": 2000,
     "namespace.summary": 300,

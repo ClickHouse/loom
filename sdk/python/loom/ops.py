@@ -504,12 +504,14 @@ OpName = Literal[
     "namespace.list_mine",
     "namespace.list_ontology",
     "namespace.mark_seen",
+    "namespace.ontology_verbs",
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
     "namespace.restore",
     "namespace.rollback",
     "namespace.search_categories",
+    "namespace.set_inherited_ontology",
     "namespace.snapshot",
     "namespace.summary",
     "namespace.taxonomy",
@@ -1110,12 +1112,14 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.list_mine",
     "namespace.list_ontology",
     "namespace.mark_seen",
+    "namespace.ontology_verbs",
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
     "namespace.restore",
     "namespace.rollback",
     "namespace.search_categories",
+    "namespace.set_inherited_ontology",
     "namespace.snapshot",
     "namespace.summary",
     "namespace.taxonomy",
@@ -6664,6 +6668,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "namespace.ontology_verbs": OpSpec(
+        "namespace.ontology_verbs",
+        "NamespaceOntologyVerbsInput",
+        "NamespaceOntologyVerbsBody",
+        "NamespaceOntologyVerbsOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
+        False,
+        True,
+    ),
     "namespace.register": OpSpec(
         "namespace.register",
         "NamespaceRegisterInput",
@@ -6735,6 +6751,18 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "namespace.set_inherited_ontology": OpSpec(
+        "namespace.set_inherited_ontology",
+        "NamespaceSetInheritedOntologyInput",
+        "NamespaceSetInheritedOntologyBody",
+        "NamespaceSetInheritedOntologyOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        True,
+        False,
     ),
     "namespace.snapshot": OpSpec(
         "namespace.snapshot",
@@ -9233,7 +9261,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.list": {"audience": "audience"},
     "namespace.list_accessible": {"reply_offset": ""},
     "namespace.list_categories": {"reply_offset": "", "audience": "audience"},
+    "namespace.ontology_verbs": {"reply_offset": "", "audience": "audience"},
     "namespace.search_categories": {"reply_offset": "", "audience": "audience"},
+    "namespace.set_inherited_ontology": {"audience": "audience"},
     "namespace.snapshot": {"audience": "audience"},
     "namespace.summary": {"reply_offset": "", "audience": "audience"},
     "namespace.taxonomy": {"reply_offset": "", "audience": "audience"},
@@ -9659,11 +9689,13 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_namespace_list_mine": "namespace.list_mine",
     "loom_namespace_list_ontology": "namespace.list_ontology",
     "loom_namespace_mark_seen": "namespace.mark_seen",
+    "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
     "loom_namespace_register": "namespace.register",
     "loom_namespace_register_category": "namespace.register_category",
     "loom_namespace_register_ontology": "namespace.register_ontology",
     "loom_namespace_rollback": "namespace.rollback",
     "loom_namespace_search_categories": "namespace.search_categories",
+    "loom_namespace_set_inherited_ontology": "namespace.set_inherited_ontology",
     "loom_namespace_summary": "namespace.summary",
     "loom_namespace_taxonomy": "namespace.taxonomy",
     "loom_namespace_try_ontology": "namespace.try_ontology",
@@ -40090,6 +40122,8 @@ class NamespaceListOntologyOutput(TypedDict, total=False):
     namespace: Required[str]
     derived_max_path: NotRequired[Optional[int]]
     delivery: NotRequired[Optional["VocabularyDelivery"]]
+    extraction: NotRequired[Optional["ExtractionOffer"]]
+    section_warnings: NotRequired[list["TermWarning"]]
 
 
 class OntologyEntry(TypedDict, total=False):
@@ -40108,6 +40142,11 @@ class OntologyEntry(TypedDict, total=False):
     attributes: NotRequired[list["RelationAttribute"]]
     aliases: NotRequired[list[str]]
     origin: NotRequired[Literal["seed", "namespace"]]
+    copy_of: NotRequired[Optional[Literal["seed"]]]
+    hidden: NotRequired[bool]
+    memory_facts: NotRequired[Optional[bool]]
+    memory_facts_own: NotRequired[bool]
+    warnings: NotRequired[list["TermWarning"]]
     usage_notes: NotRequired[str]
     code_refs: NotRequired[list[str]]
     code_refs_declared: NotRequired[list[str]]
@@ -40130,6 +40169,11 @@ class RelationAttribute(TypedDict, total=False):
     type: Required[str]
     enum: NotRequired[list[str]]
     required: NotRequired[bool]
+
+
+class TermWarning(TypedDict, total=False):
+    code: Required[str]
+    text: Required[str]
 
 
 class EntitySpec(TypedDict, total=False):
@@ -40172,6 +40216,11 @@ class VocabularyDelivery(TypedDict, total=False):
     capped: Required[int]
 
 
+class ExtractionOffer(TypedDict, total=False):
+    types_accepted: Required[int]
+    offered_per_input: Required[int]
+
+
 class NamespaceMarkSeenInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -40187,6 +40236,52 @@ class NamespaceMarkSeenBody(TypedDict, total=False):
 class NamespaceMarkSeenOutput(TypedDict, total=False):
     namespace: Required[str]
     seen_at: Required[str]  # date-time as ISO-8601 text
+
+
+class NamespaceOntologyVerbsInput(TypedDict, total=False):
+    "Verbs stored in this namespace's facts that its vocabulary does not hold, with their"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+    stored_form_of: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceOntologyVerbsBody(TypedDict, total=False):
+    "Verbs stored in this namespace's facts that its vocabulary does not hold, with their"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+    stored_form_of: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceOntologyVerbsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    verbs: NotRequired[list["OntologyVerb"]]
+    truncated: NotRequired[bool]
+    stored_forms: NotRequired[dict[str, str]]
+    skipped: NotRequired[Optional[Literal["not_memory"]]]
+
+
+class OntologyVerb(TypedDict, total=False):
+    stored: Required[str]
+    facts: Required[int]
+    memories: Required[int]
 
 
 class NamespaceRegisterInput(TypedDict, total=False):
@@ -40473,6 +40568,7 @@ class NamespaceRegisterOntologyOutput(TypedDict, total=False):
     entry: NotRequired[Optional["OntologyEntry"]]
     sha256: NotRequired[str]
     written: NotRequired[bool]
+    layer_effect: NotRequired[Optional[Literal["follows", "copies"]]]
 
 
 class NamespaceRestoreInput(TypedDict, total=False):
@@ -40690,6 +40786,76 @@ class CategoryHit(TypedDict, total=False):
     similarity: Required[float]
 
 
+class NamespaceSetInheritedOntologyInput(TypedDict, total=False):
+    "Follow, hide or show a seed term in this namespace, or choose whether memory facts"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "follow",
+            "hide",
+            "show",
+            "use_for_memory_facts",
+            "stop_using_for_memory_facts",
+            "inherit_memory_facts",
+        ]
+    ]
+    if_match_sha256: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceSetInheritedOntologyBody(TypedDict, total=False):
+    "Follow, hide or show a seed term in this namespace, or choose whether memory facts"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "follow",
+            "hide",
+            "show",
+            "use_for_memory_facts",
+            "stop_using_for_memory_facts",
+            "inherit_memory_facts",
+        ]
+    ]
+    if_match_sha256: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceSetInheritedOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    kind: Required[str]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "follow",
+            "hide",
+            "show",
+            "use_for_memory_facts",
+            "stop_using_for_memory_facts",
+            "inherit_memory_facts",
+        ]
+    ]
+    entry: Required["OntologyEntry"]
+    previous: Required["OntologyEntry"]
+    written: Required[bool]
+    consequence: Required[str]
+    folds: NotRequired[list[str]]
+    dry_run: NotRequired[bool]
+
+
 class NamespaceSnapshotInput(TypedDict, total=False):
     "Freeze a namespace's curated state as a portable JSON payload."
 
@@ -40848,6 +41014,7 @@ class TryEntry(TypedDict, total=False):
     usage_notes: NotRequired[Optional[str]]
     code_refs: NotRequired[Optional[list[str]]]
     transitive: NotRequired[Optional[bool]]
+    cardinality: NotRequired[Optional[Literal["", "one", "many"]]]
     inverse: NotRequired[Optional[str]]
     direction: NotRequired[Optional[str]]
     authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
@@ -40889,6 +41056,7 @@ class NamespaceTryOntologyOutput(TypedDict, total=False):
     capped: NotRequired[int]
     budget_tokens: NotRequired[int]
     preview: NotRequired[Optional["TryPreview"]]
+    layer_effect: NotRequired[Optional[Literal["follows", "copies"]]]
 
 
 class TriedEntry(TypedDict, total=False):
