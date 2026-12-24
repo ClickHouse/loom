@@ -509,8 +509,8 @@ operation.
   **Content** or from an `extractor_audit_due` worklist entry;
   `loom call knowledge.links.audit`. Not served over MCP: a person grades the links an
   agent reads, so over HTTP `sample` and `label` refuse anyone but a person (403
-  `person_only`), and `status`, which answers counts alone, takes any namespace admin's
-  token ([link profiles](#link-profiles)).
+  `person_only`), and `status`, which answers counts, the interval and the serving state,
+  no item text, takes any namespace admin's token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -2888,7 +2888,8 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
+served text for a value read from the revision served. Over MCP a copied document's facet
+values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
 answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
 pass ([facets](../guides/source-profiles.md#facets)).
 

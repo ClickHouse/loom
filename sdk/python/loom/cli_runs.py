@@ -123,7 +123,7 @@ from typing import Any
 
 from loom import cli_fields, cli_output, cli_run_ref, cli_runs_active
 from loom.cli_apply import add_apply_flags
-from loom.cli_curator import _line, _session, _session_options
+from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_docs import Stop
 from loom.cli_person import (
     LINK_SOURCE_WORDS,
@@ -590,13 +590,14 @@ def _grade_lines(run: Mapping[str, Any]) -> list[str]:
 
 
 def _figure_lines(answer: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
-    """What the run used, wrote, recalled and observed, then its turns, cost, time
-    and budget. Turns and cost are a session's: a run that names none has neither."""
-    recalled = _number(answer.get("recalled", -1))
+    """What the run used and wrote, how many keys its recorded searches returned or its close
+    listed as served, what it observed, then its turns, cost, time and budget. Turns and cost
+    are a session's: a run that names none has neither."""
+    keys = int(_number(answer.get("recalled", -1)))
     lines = [
         _fact("used", _keys(run.get("memories_used"))),
         _fact("wrote", _keys(run.get("memories_written"))),
-        _fact("recalled", "not recorded" if recalled < 0 else recalled),
+        _fact("recall history", "not recorded" if keys < 0 else _plural(keys, "key")),
         _fact("observations", _number(answer.get("observations"))),
     ]
     if _names_one(run.get("session_id")):

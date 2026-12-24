@@ -1415,6 +1415,15 @@ class EntityOps:
             "_ops.EntityHistoryOutput", await self._agent.call("entity.history", body, **options)
         )
 
+    async def suggestions(
+        self, body: _ops.EntitySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.EntitySuggestionsOutput:
+        """`entity.suggestions`."""
+        return cast(
+            "_ops.EntitySuggestionsOutput",
+            await self._agent.call("entity.suggestions", body, **options),
+        )
+
 
 class ErasureOps:
     """The `erasure.*` operations."""

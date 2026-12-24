@@ -17601,17 +17601,6 @@ in ClickHouse as before.
      contributor leaves what N wrote and that a build that runs none of the new facet
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
-750. **Search ranks what is settled and holds here above what does not** (no migration; a new
-     score component): N's `memory.search` and `search.query` move an undecided memory, one
-     that applies only to another session, branch or person than the request's, and one
-     tagged only with other repositories than the request's below the next
-     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
-     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
-     the order of the same search, and with a small `top_k` its rows, differ by replica while
-     both serve. Either build reads a page the other parked, in the order it was parked.
-     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
-     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
-     rule.
 
 750. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
      are rule 266's). N's parse reads a document's frontmatter with the passages a
@@ -17690,6 +17679,18 @@ in ClickHouse as before.
      nothing is rewritten back and N-1 reads N's rows the same way.
      `tests/unit/test_ledger_scrub_args.py` checks N's side; the mixed-version gate does
      not check this rule.
+
+753. **Search ranks what is settled and holds here above what does not** (no migration; a new
+     score component): N's `memory.search` and `search.query` move an undecided memory, one
+     that applies only to another session, branch or person than the request's, and one
+     tagged only with other repositories than the request's below the next
+     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
+     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
+     the order of the same search, and with a small `top_k` its rows, differ by replica while
+     both serve. Either build reads a page the other parked, in the order it was parked.
+     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
+     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
+     rule.
 
 753. **A derive reads the text a read serves, and every item is derived again once the
      fleet does** (`382_served_text_derive_gate.sql`, no statement;

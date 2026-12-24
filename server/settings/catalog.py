@@ -9712,6 +9712,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The cluster's identity read, then its decisions by name; namespace-wide, one page
     # of each list the call answers.
     "entity.history": 150,
+    # A page of suggestions and its counts, the records of each kind on the page, and the
+    # items mentioning its name-only ends, one statement per `item_links.END_ARMS_MAX`
+    # ends, with their heads.
+    "entity.suggestions": 300,
     # Multi-table scan; not on hot path.
     "erasure.export": 2000,
     "erasure.list": 150,

@@ -828,7 +828,7 @@ async def mark_source_pending(
 
 # --- Reads of a links read ---------------------------------------------------------------
 
-END_ARMS_MAX: Final = 128  # not a setting: the per-key arms of one `end_rows` statement
+END_ARMS_MAX: Final = 128  # not a setting: the per-key arms of one statement (`_arm_rows`)
 END_STATEMENTS_AT_ONCE: Final = 4  # not a setting: the statements one read runs at once
 ALIASES_READ_MAX: Final = 64  # not a setting: the alias addresses one item is linked by
 # A position in an end key's rows, column by column, as the primary index prunes it.
@@ -891,6 +891,33 @@ def _arm(
         f"{_position_term(i, at, params)}{filters} "
         f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}})"
     )
+
+
+async def _arm_rows(
+    client: _CHClient,
+    keys: Sequence[int],
+    after: Mapping[int, LinkPosition | RowPosition],
+    columns: str,
+    filters: str,
+    params: Mapping[str, Any],
+    tail: str = "",
+) -> list[dict[str, Any]]:
+    """The rows of one `_arm` per key of `keys` under `UNION ALL`, each past its position
+    in `after` (a key absent from it reads from its start): END_ARMS_MAX arms a statement
+    ending in `tail`, END_STATEMENTS_AT_ONCE statements at once."""
+
+    async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
+        bound = dict(params)
+        arms = []
+        for i, k in enumerate(part):
+            bound[f"k{i}"] = k
+            arms.append(_arm(i, after.get(k), columns, filters, bound))
+        return await client.query_all(" UNION ALL ".join(arms) + tail, params=bound)
+
+    pages = await bounded_gather(
+        END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))
+    )
+    return [r for page in pages for r in page]
 
 
 def _end_row(r: Mapping[str, Any]) -> EndRow:
@@ -962,20 +989,8 @@ async def end_rows(
     if terms.where:
         filters += f" AND {terms.where}"
     columns = _END_COLUMNS.format(served=terms.served)
-    client = ch or _default_client()
-
-    async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
-        bound = dict(params)
-        arms = []
-        for i, k in enumerate(part):
-            bound[f"k{i}"] = k
-            arms.append(_arm(i, after.get(k), columns, filters, bound))
-        return await client.query_all(" UNION ALL ".join(arms), params=bound)
-
-    pages = await bounded_gather(
-        END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))
-    )
-    return [_end_row(r) for page in pages for r in page]
+    rows = await _arm_rows(ch or _default_client(), keys, after, columns, filters, params)
+    return [_end_row(r) for r in rows]
 
 
 async def _each_part[T](
@@ -1081,6 +1096,78 @@ async def owned_alias_addresses(
             str(r["alias_address"])
         )
     return out
+
+
+# --- The mentions of entity addresses ----------------------------------------------------
+
+_MENTION_COLUMNS: Final = "namespace, owner_uri, end_key"
+# The live `mentions` links asserted in the readable namespaces, in `item_link_ends`' key
+# order: ClickHouse reads in that order, and a row of a namespace the reader cannot read
+# never fills a limit.
+_MENTIONS_WHERE: Final = (
+    "relation = 'mentions' AND direction = 'in' AND removed = 0 "
+    "AND namespace IN {readable:Array(String)}"
+)
+# A read in key order stops near its LIMIT only in blocks of one granule of
+# `item_link_ends` (index_granularity 1024) and without buffering: by default each part's
+# first block runs to max_block_size rows, about 65,000.
+_ENDS_IN_ORDER: Final = " SETTINGS max_block_size = 1024, read_in_order_use_buffering = 0"
+MENTION_ENDS: Final = (
+    f"SELECT {_MENTION_COLUMNS} FROM {ENDS_TABLE} FINAL WHERE org = {{org:String}} "
+    f"AND end_key IN {{keys:Array(UInt64)}} AND {_MENTIONS_WHERE} "
+    f"ORDER BY {_ARM_ORDER} LIMIT {{limit:UInt32}}{_ENDS_IN_ORDER}"
+)
+
+
+def _mentions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int]]:
+    return [(str(r["namespace"]), str(r["owner_uri"]), int(r["end_key"])) for r in rows]
+
+
+async def mention_ends(
+    org: str,
+    keys: Sequence[int],
+    readable: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, int]]:
+    """`(namespace, owner_uri, end_key)` of the live `mentions` links into `keys` asserted
+    in `readable`, in key order, at most `limit`: one read, none for no key or no
+    namespace."""
+    if not keys or not readable:
+        return []
+    params = {
+        "org": org,
+        "keys": sorted(set(keys)),
+        "readable": sorted(set(readable)),
+        "limit": limit,
+    }
+    return _mentions(await (ch or _default_client()).query_all(MENTION_ENDS, params=params))
+
+
+async def mention_examples(
+    org: str,
+    keys: Sequence[int],
+    readable: Sequence[str],
+    *,
+    per_key: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, int]]:
+    """The same rows, at most `per_key` of each of `keys`: one `_arm` a key, so a key many
+    items mention is read only to its own LIMIT; none for no key or no namespace."""
+    if not keys or not readable:
+        return []
+    params = {"org": org, "readable": sorted(set(readable)), "per_end": per_key}
+    rows = await _arm_rows(
+        ch or _default_client(),
+        sorted(set(keys)),
+        {},
+        _MENTION_COLUMNS,
+        f" AND {_MENTIONS_WHERE}",
+        params,
+        _ENDS_IN_ORDER,
+    )
+    return _mentions(rows)
 
 
 # --- The candidates of a `not_linked` filter ---------------------------------------------
