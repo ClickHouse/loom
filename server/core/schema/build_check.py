@@ -16,14 +16,6 @@ import secrets
 import string
 from typing import Any
 
-
-def probe_token() -> str:
-    """A token no stored row holds: drawn for each probe, since any fixed word
-    ends up in stored text (an agent's recorded session quotes this file).
-    Alphabetic, so every tokenizer keeps it whole."""
-    return "".join(secrets.choice(string.ascii_lowercase) for _ in range(24))
-
-
 # A patch part stores only the columns its UPDATE wrote, so it never stores a
 # MATERIALIZED column and is left out.
 PARTS_SQL = """
@@ -55,9 +47,11 @@ def index_probe_sql(table: str, expr: str, *, in_partition: bool) -> str:
     over the whole table or, with `in_partition`, over `{partition:String}`.
     `table` and `expr` are never request input."""
     where = "_partition_id = {partition:String} AND " if in_partition else ""
+    # Drawn per probe: stored text can hold any fixed word, this module's own included.
+    token = "".join(secrets.choice(string.ascii_lowercase) for _ in range(24))
     return (
         f"EXPLAIN json = 1, indexes = 1 SELECT 1 FROM {table} "
-        f"WHERE {where}hasAnyTokens({expr}, ['{probe_token()}'])"
+        f"WHERE {where}hasAnyTokens({expr}, ['{token}'])"
     )
 
 
