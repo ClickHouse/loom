@@ -118,27 +118,30 @@ def test_load_refuses_a_store_that_holds_another_org_s_memory(tmp_path: Path) ->
     assert int(written["n"]) == 0
 
 
-class _Merging(KeptLocalCH):
-    """Reports two running merges, then one, then none."""
+def _merging(running: list[int]) -> SimpleNamespace:
+    """A client whose `system.merges` reads give `running` in turn; any other read finds
+    no row of another org, and every write is taken."""
 
-    def __init__(self, path: Path) -> None:
-        super().__init__(path)
-        self.running = [2, 1, 0]
+    def query(sql: str, parameters: dict[str, Any] | None = None) -> SimpleNamespace:
+        return SimpleNamespace(result_rows=[[running.pop(0) if "system.merges" in sql else 0]])
 
-    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
-        if "system.merges" in sql:
-            return SimpleNamespace(result_rows=[[self.running.pop(0)]])
-        return super().query(sql, parameters)
+    return SimpleNamespace(command=lambda sql, settings=None: None, query=query)
 
 
-@needs_local
-def test_load_returns_once_no_merge_runs(tmp_path: Path) -> None:
-    ch = _Merging(tmp_path / "ch")
+def test_load_returns_once_no_merge_ran_for_five_seconds() -> None:
+    # a merge, a gap between two steps, another merge, then five idle readings
+    running = [2, 0, 1, 0, 0, 0, 0, 0, 3]
     slept: list[float] = []
 
-    load(argparse.Namespace(sizes="4", batch=4), ch=ch, sleep=slept.append)
+    load(argparse.Namespace(sizes="4", batch=4), ch=_merging(running), sleep=slept.append)
 
-    assert slept == [2.0, 2.0] and ch.running == []
+    assert len(slept) == 8 and running == [3]
+
+
+def test_load_stops_waiting_after_ten_minutes_of_merges(capsys: pytest.CaptureFixture[str]) -> None:
+    load(argparse.Namespace(sizes="4", batch=4), ch=_merging([1] * 600), sleep=lambda s: None)
+
+    assert "still merge after 10 minutes" in capsys.readouterr().out
 
 
 class _QueryLog(KeptLocalCH):
