@@ -6,6 +6,7 @@ import {
   installApi,
   memoryDetail,
   posted,
+  servedMemory,
   sessionReceiptFixture,
   sessionTimelineFixture,
   settled,
@@ -16,19 +17,12 @@ import {
 // keep the reader's place. What each row says is SessionTimeline.test.tsx's.
 
 const NOW = Date.now();
-const at = (minutes: number) => new Date(NOW - 3 * 3_600_000 + minutes * 60_000).toISOString();
-const memory = (memory_key: string, over: Record<string, unknown> = {}) => ({
-  namespace: "team",
-  memory_key,
-  version: "2",
-  since: "current",
-  pinned: false,
-  verified: false,
-  used: false,
-  likely_used: false,
-  misled: false,
-  ...over,
-});
+const TIMELINE = sessionTimelineFixture(NOW);
+const WHOLE = sessionReceiptFixture(NOW);
+const COST = WHOLE.cost as Record<string, unknown>;
+// The fixtures' first code step, a minute after the session's first read.
+const START = Date.parse(String(WHOLE.first_ts)) + 60_000;
+const at = (minutes: number) => new Date(START + minutes * 60_000).toISOString();
 const read = (minutes: number, trigger: string, cause: string, items: Record<string, unknown>[]) => ({
   ts: at(minutes),
   request_id: `req-${minutes}`,
@@ -37,22 +31,21 @@ const read = (minutes: number, trigger: string, cause: string, items: Record<str
   operation: "context.pack",
   items,
 });
-const TIMELINE = sessionTimelineFixture(NOW);
-const WHOLE = sessionReceiptFixture(NOW);
-const COST = WHOLE.cost as Record<string, unknown>;
 const RECEIPT = {
   ...WHOLE,
   reads: [
     read(-1, "session_start", "", [
-      memory("mergetree/parts-limit", { pinned: true, used: true }),
-      memory("mergetree/settings-owner", { since: "changed" }),
-      memory("deploy/token-ttl", { since: "deleted", misled: true }),
-      memory("deploy/freeze-window", { likely_used: true }),
-      memory(`deploy/${"retry-limits-of-the-merge-queue-".repeat(4)}x`, { namespace: "platform" }),
+      servedMemory("mergetree/parts-limit", { pinned: true, used: true }),
+      servedMemory("mergetree/settings-owner", { since: "changed" }),
+      servedMemory("deploy/token-ttl", { since: "deleted", misled: true }),
+      servedMemory("deploy/freeze-window", { likely_used: true }),
+      servedMemory(`deploy/${"retry-limits-of-the-merge-queue-".repeat(4)}x`, { namespace: "platform" }),
     ]),
-    read(2, "error", "make test", [memory("tests/clickhouse-binary", { used: true })]),
-    read(6, "file", "src/Storages/MergeTree/MergeTreeSettingsImplementation.cpp", [memory("core/settings-review")]),
-    read(33, "agent_search", "", [memory("core/partition-drop"), memory("core/partition-ttl")]),
+    read(2, "error", "make test", [servedMemory("tests/clickhouse-binary", { used: true })]),
+    read(6, "file", "src/Storages/MergeTree/MergeTreeSettingsImplementation.cpp", [
+      servedMemory("core/settings-review"),
+    ]),
+    read(33, "agent_search", "", [servedMemory("core/partition-drop"), servedMemory("core/partition-ttl")]),
   ],
   totals: { reads: 4, memories: 9 },
 };
