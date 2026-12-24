@@ -666,8 +666,9 @@ answers a platform admin alone.
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route
 `internal:privacy-removal`, which no review policy refuses), so a removal that stops
 between the two leaves a record the purge finds. Under the Postgres authority the removal
-first asks, in the read a list delete uses, whether an address it was given has a head
-above the row it read of it, or a head and no row. With one, the whole call is refused
+first asks, in the read a list delete uses, whether an address of the call (one it was
+given, or the live summary a recording's transcript takes with it) has a head above the
+row it read of it, or a head and no row. With one, the whole call is refused
 with 409 (`HeadMoved`) before it writes a record, a tombstone or an audit row
 ([storage authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,

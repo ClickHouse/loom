@@ -27,6 +27,7 @@ from tests.unit.test_document_removals import (
     ORG,
     RULE,
     _head,
+    _Holds,
     _remove,
     _World,
 )
@@ -115,6 +116,36 @@ async def test_a_refused_removal_leaves_an_open_record_as_it_is(
         await _remove([ONE], cause="rule", change_id="c1", decided=RULE)
     assert world.records(ONE) == [before]
     assert (world.tombstoned, world.audits, settled) == ([], [], [])
+
+
+# Fails when a refused call records a deferral for an address a hold covers.
+async def test_a_refused_removal_beside_a_hold_defers_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch, settled: list[list[Removal]]
+) -> None:
+    _head_read(monkeypatch, ONE)
+    world.heads = {TWO: _head(DOC_B)}
+    with pytest.raises(HeadMoved) as refused:
+        await _remove([ONE, TWO], held=_Holds({TWO: (7,)}))
+    assert refused.value.source_uri == ONE
+    assert _nothing_written(world, settled)
+
+
+# Fails when a head read that fails is taken as no head: the error leaves the call and
+# nothing is written.
+async def test_a_head_read_that_fails_leaves_the_removal_with_its_error(
+    world: _World, monkeypatch: pytest.MonkeyPatch, settled: list[list[Removal]]
+) -> None:
+    class Unread(RuntimeError):
+        pass
+
+    async def unread(org: str, namespace: str, read: dict[str, int]) -> str | None:
+        raise Unread
+
+    monkeypatch.setattr(app.writes, "unpublished_head", unread)
+    world.heads = {ONE: _head()}
+    with pytest.raises(Unread):
+        await _remove([ONE])
+    assert _nothing_written(world, settled)
 
 
 # Fails when `expected` is compared first: the call answers `moved` from a row that is
@@ -337,8 +368,8 @@ async def test_a_removal_goes_on_where_the_facts_read_answered_the_head(
     assert world.tombstoned == [([ONE], app.REVIEW_ROUTE, ACTOR)]
 
 
-# Fails when the head read is compared with a version other than the one the facts read
-# answered: a write that commits between the two reads refuses the call.
+# Fails when a head one version above the row the facts read answered does not refuse
+# the call: a write that commits between the two reads.
 async def test_a_removal_is_refused_when_a_write_commits_between_its_two_reads(
     world: _World, stores: _Stores, settled: list[list[Removal]]
 ) -> None:
