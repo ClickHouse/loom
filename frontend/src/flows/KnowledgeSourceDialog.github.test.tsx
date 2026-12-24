@@ -5,6 +5,7 @@
  * shown.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addKnowledgeSource } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
@@ -29,10 +30,8 @@ vi.mock("../lib/sharedReads", async (importOriginal) => ({
 }));
 
 const NS = { org: "acme", namespace: "research" };
-const SECRET = "c2VjcmV0LWtleS1ib2R5LWZvci10ZXN0cw";
-// The label is a variable so the repository's secret scan reads no key block here.
-const LABEL = "PRIVATE KEY";
-const KEY = `-----BEGIN ${LABEL}-----${SECRET}-----END ${LABEL}-----`;
+const SECRET = "c2VjcmV0LWtleS1ib2R5...ZXN0cw";
+const KEY = "-----BEGIN PRIVATE KEY-----c2VjcmV0LWtleS1ib2R5...ZXN0cw-----END PRIVATE KEY-----";
 const RULE: AccessRule = {
   reader_policy: "collection_wide",
   reason: "",
@@ -148,7 +147,7 @@ describe("a GitHub add", () => {
     expect(JSON.parse(String(body.credential))).toEqual({
       app_id: "12345",
       installation_id: 42,
-      private_key: `-----BEGIN ${LABEL}-----\n${SECRET}\n-----END ${LABEL}-----\n`,
+      private_key: "-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWtleS1ib2R5...ZXN0cw\n-----END PRIVATE KEY-----\n",
     });
     fireEvent.click(add);
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith("issues", undefined, true, true));
@@ -247,6 +246,25 @@ describe("a GitHub add", () => {
     expect(screen.queryByRole("checkbox", { name: /private repositories/ })).toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: /^Repositories/ }), { target: { value: "acme/secret" } });
     expect(screen.getByRole("checkbox", { name: /private repositories: acme\/secret/ })).not.toBeChecked();
+  });
+
+  it("reads the key from a file and keeps the ignore lists in a collapsed Filters part", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun));
+    const user = userEvent.setup();
+    const { container } = open();
+    fill();
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nAAAA...BBBB\n-----END RSA PRIVATE KEY-----\n";
+    await user.upload(screen.getByLabelText("Read the key from a file"), new File([pem], "acme.private-key.pem"));
+    // The one-line field shows the key without its line breaks; the form keeps them.
+    await waitFor(() => expect(screen.getByLabelText(/^App private key/)).toHaveValue(pem.replaceAll("\n", "")));
+    const filters = screen.getByText("Filters").closest("details") as HTMLElement;
+    expect(filters).not.toHaveAttribute("open");
+    fireEvent.change(within(filters).getByLabelText("Issues with these labels"), { target: { value: "wontfix" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByRole("list", { name: "Checks" });
+    expect(JSON.parse(String(lastBody().credential)).private_key).toBe(pem);
+    expect(lastBody().items).toEqual([{ type: "repository", owner: "acme", name: "api", ignore_labels: ["wontfix"] }]);
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("is not offered to a caller who cannot add a shared credential", () => {

@@ -352,11 +352,13 @@ def readable_id(detail: Mapping[str, Any], key: str, kind_options: Mapping[str, 
     reads them: its last turn found it public, or the stored attestation covers its id
     (`attested_ids`). None otherwise, for an entry that records no privacy too: a
     repository made private, or made again as private, after a person's statement is
-    never read."""
+    never read. An entry left `private_unattested` is not public whatever its `private`
+    says, since a turn that records no privacy keeps the one an earlier turn wrote."""
     repo_id = repo_id_in(detail, key)
     if repo_id is None:
         return None
-    public = detail["github_repositories"][key].get("private") is False
+    entry = detail["github_repositories"][key]
+    public = entry.get("private") is False and entry.get("status_reason") != "private_unattested"
     return repo_id if public or repo_id in attested_ids(kind_options) else None
 
 

@@ -378,6 +378,8 @@ async def test_a_repository_no_turn_listed_reads_no_access_unsent(
         {"private": True, "status": "no_access", "status_reason": "private_unattested"},
         {"private": True, "status": "rate_limited"},
         {"status": "ok"},  # no privacy recorded
+        # A turn that records no privacy found it private and kept the earlier `private`.
+        {"private": False, "status": "no_access", "status_reason": "private_unattested"},
     ],
 )
 async def test_a_private_repository_no_statement_covers_reads_no_access_unsent(
@@ -432,6 +434,8 @@ def test_repo_id_in_takes_only_a_positive_id(value: Any, expected: int | None) -
         ({"repo_id": 7}, (), None),
         ({"repo_id": 7}, (7,), 7),
         ({"private": False}, (), None),
+        ({"repo_id": 7, "private": False, "status_reason": "private_unattested"}, (), None),
+        ({"repo_id": 7, "private": False, "status_reason": "private_unattested"}, (7,), 7),
     ],
 )
 def test_readable_id_reads_a_private_repository_only_under_a_statement_of_its_id(

@@ -407,15 +407,16 @@ operation.
   namespace's readers are its intended audience, which MCP refuses. It covers the
   private repositories the source holds when it is given, so one added or made private
   later needs it again. In the dashboard, Library → Sources → Add a source → GitHub
-  issues takes the App's id, the installation's id and its private key, the repositories
-  and the labels and logins to leave out; Check answers a checklist (credential,
-  permissions, repositories, private repositories, issues and the source's mode) whose
-  refused line keeps Add off, and a private repository needs the statement ticked before
-  Add. Edit items adds a repository by name, and asks for the statement when the update
-  is refused for a private one. `knowledge.source.check` answers the same checklist in
-  `checks`. The Library lists
-  the source; each repository's state is in the `repositories` sync block of
-  `knowledge.source.list` and `knowledge.source.inspect`, in
+  issues takes the App's id, the installation's id and its private key (pasted or read
+  from a file), the repositories, and under Filters the labels and logins to leave out;
+  a repository's description is set afterwards on the source's card (Edit card…).
+  Check answers a checklist (credential, permissions, repositories, private
+  repositories, issues and the source's mode) whose refused line keeps Add off, and a
+  private repository needs the statement ticked before Add. Edit items adds a
+  repository by name, and asks for the statement when the update is refused for a
+  private one. `knowledge.source.check` answers the same checklist in `checks`. The
+  Library lists the source; each repository's state is in the `repositories` sync
+  block of `knowledge.source.list` and `knowledge.source.inspect`, in
   `loom knowledge source inspect` and in the source's details under **Repositories**,
   and `ops.incidents` names the repositories of a failing source that could not be read.
   A listing page that GitHub keeps failing with a server error or no answer, asked again

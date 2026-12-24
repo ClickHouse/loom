@@ -12,6 +12,7 @@ import type { CodeRepoSummary } from "../api/code";
 import { Chip } from "../components/ui/Chip";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { described, fieldError } from "../components/ui/fieldError";
+import { Summary } from "../components/ui/Summary";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
@@ -243,10 +244,15 @@ export function DatabaseRefusal({
   );
 }
 
-/** The chosen kind's ids and filters, as the server's config for that kind takes them. */
-/** A github source's App: its id, the installation's id and its private key, which a
- *  password field holds and the add sends as one JSON credential. */
+const READ_KEY_FILE = "Read the key from a file";
+
+/** A github source's App: its id, the installation's id and its private key, pasted into
+ *  a password field or read from a file, which the add sends as one JSON credential. */
 function GithubCredentialFields({ form, set }: { form: SourceForm; set: SetField }) {
+  const keyFile = useRef<HTMLInputElement>(null);
+  const readKey = async (picked: File | undefined) => {
+    if (picked) set("credential", await picked.text());
+  };
   return (
     <>
       <TextField
@@ -267,12 +273,27 @@ function GithubCredentialFields({ form, set }: { form: SourceForm; set: SetField
         autoComplete="new-password"
         onChange={(v) => set("credential", v)}
       />
+      <div>
+        <Button type="secondary" htmlType="button" iconLeft="upload" onClick={() => keyFile.current?.click()}>
+          {READ_KEY_FILE}
+        </Button>
+        <input
+          ref={keyFile}
+          type="file"
+          accept=".pem"
+          className="sr-only"
+          aria-label={READ_KEY_FILE}
+          tabIndex={-1}
+          onChange={(e) => void readKey(e.target.files?.[0])}
+        />
+      </div>
       <p className="text-xs text-text-muted">{GITHUB_INSTALLATION_HELP}</p>
     </>
   );
 }
 
-/** A github source's repositories, and the ignore lists each of them takes. */
+/** A github source's repositories, and the ignore lists each of them takes in a collapsed
+ *  Filters part. */
 function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
   return (
     <>
@@ -284,31 +305,35 @@ function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
         value={form.repositories}
         onChange={(v) => set("repositories", v)}
       />
-      <fieldset className="space-y-3">
-        <legend className="text-sm">Leave out, in every repository (comma-separated)</legend>
-        <TextField
-          label="Issues with these labels"
-          autoComplete="off"
-          value={form.ignoreLabels}
-          onChange={(v) => set("ignoreLabels", v)}
-        />
-        <TextField
-          label="Issues opened by these logins"
-          autoComplete="off"
-          value={form.ignoreIssueAuthors}
-          onChange={(v) => set("ignoreIssueAuthors", v)}
-        />
-        <TextField
-          label="Comments by these logins"
-          autoComplete="off"
-          value={form.ignoreCommentAuthors}
-          onChange={(v) => set("ignoreCommentAuthors", v)}
-        />
-      </fieldset>
+      <details className="rounded-lg border border-border">
+        <Summary className="px-3 py-2.5 text-sm">Filters</Summary>
+        <fieldset className="space-y-3 px-3 pb-3">
+          <legend className="text-sm">Leave out, in every repository (comma-separated)</legend>
+          <TextField
+            label="Issues with these labels"
+            autoComplete="off"
+            value={form.ignoreLabels}
+            onChange={(v) => set("ignoreLabels", v)}
+          />
+          <TextField
+            label="Issues opened by these logins"
+            autoComplete="off"
+            value={form.ignoreIssueAuthors}
+            onChange={(v) => set("ignoreIssueAuthors", v)}
+          />
+          <TextField
+            label="Comments by these logins"
+            autoComplete="off"
+            value={form.ignoreCommentAuthors}
+            onChange={(v) => set("ignoreCommentAuthors", v)}
+          />
+        </fieldset>
+      </details>
     </>
   );
 }
 
+/** The chosen kind's ids and filters, as the server's config for that kind takes them. */
 function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
   if (linearTeams(form)) return <LinearTeamFields form={form} set={set} restricted={restricted} />;
   if (notionWorkspace(form))

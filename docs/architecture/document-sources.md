@@ -4555,15 +4555,16 @@ installation of a GitHub App that the deployment's operator creates and installs
   through the source's installation (`read_item_github.read_github_item`), its redirect
   never followed. The address must name an issue of one of the source's repositories,
   and the sync state must hold GitHub's id of that repository and show it readable as a
-  turn reads it, public as its last turn found it or private under a statement that
-  covers its id, before any request goes out. An address outside them, a repository no
+  turn reads it, public as its last turn found it (an entry left `private_unattested`
+  is not) or private under a statement that covers its id, before any request goes
+  out. An address outside them, a repository no
   turn has listed and a private one no statement covers read `no_access` with nothing
   sent: the credential reads nothing past what a turn reads, and the id is what tells a
   transfer (`moved`) from a rename of its own repository (`unknown`). A present issue
   answers its state, `#<number> <title>`, its link and its revision as the turn stamps
   the copy, ignore lists' digest included, so an unchanged issue reads unchanged; its
-  text, body and comments composed as a turn composes them, is read only when the copy
-  has no revision and the issue changed. A 404 or 410 reads `gone` and a transfer
+  text (body and comments composed as a turn composes them) is read only when asked for
+  and when the issue's revision differs from the copy's. A 404 or 410 reads `gone` and a transfer
   `moved`, which ask the source's sync to run; only the sync's own lookup retires a
   copy. A 403 that is no rate limit reads `no_access`. A rate limit answers
   `fresh_unavailable: rate_limited`; a refused credential, an installation that holds

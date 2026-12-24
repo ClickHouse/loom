@@ -17,11 +17,14 @@ export function SourceChecklist({ lines }: { lines: readonly KnowledgeSourceChec
     <ul role="list" aria-live="polite" aria-label="Checks" className="space-y-1 text-sm">
       {lines.map((line) => {
         const icon = OUTCOME_ICONS[line.outcome];
+        // A step this build does not know reads by its name, one named like an inherited
+        // property too.
+        const step = Object.hasOwn(CHECK_STEPS, line.name) ? CHECK_STEPS[line.name] : line.name;
         return (
           <li key={line.name} className="flex items-start gap-1.5">
             <Icon name={icon.name} size="sm" color={icon.color} aria-hidden="true" className="mt-0.5 shrink-0" />
             <span className="min-w-0 break-words">
-              <strong>{`${CHECK_STEPS[line.name] ?? line.name}: ${CHECK_OUTCOMES[line.outcome]}.`}</strong>
+              <strong>{`${step}: ${CHECK_OUTCOMES[line.outcome]}.`}</strong>
               {line.detail ? <span className="text-text-muted">{` ${line.detail}`}</span> : null}
             </span>
           </li>
