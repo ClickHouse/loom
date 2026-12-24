@@ -3333,8 +3333,8 @@ def test_a_copy_never_names_a_computed_column() -> None:
 
 @functools.cache
 def _final_stage() -> str:
-    """The Dockerfile's last stage, the image's."""
-    return (REPO_ROOT / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
+    """The Dockerfile's last stage, the image's, each instruction on one line."""
+    return (REPO_ROOT / "Dockerfile").read_text().rsplit("\nFROM ", 1)[1].replace("\\\n", " ")
 
 
 def _in_image(path: PurePosixPath) -> list[PurePosixPath]:
@@ -3357,6 +3357,33 @@ def _in_image(path: PurePosixPath) -> list[PurePosixPath]:
             elif src in path.parents:
                 landed.append(into / path.relative_to(src))
     return landed
+
+
+def test_the_image_ships_every_operator_tool_the_server_names() -> None:
+    """Each `scripts/ops` tool the server's code names, in a message or a fix it reports, is
+    in the image with the `scripts` modules it imports and their packages. Fails when a
+    message names a tool the image lacks, as the vector codec refusal and the health
+    checks' fixes did."""
+    named = {
+        name
+        for path in (REPO_ROOT / "server").rglob("*.py")
+        for name in re.findall(r"scripts[/.]ops[/.](\w+)", path.read_text())
+    }
+    assert {"table_rebuild", "vector_codec_rebuild", "materialize_partitions"} <= named
+    todo = [PurePosixPath("scripts", "ops", f"{name}.py") for name in sorted(named)]
+    shipped: set[PurePosixPath] = set()
+    while todo:
+        path = todo.pop()
+        if path in shipped:
+            continue
+        shipped.add(path)
+        assert path in _in_image(path), path
+        imports = re.findall(
+            r"^from (scripts(?:\.\w+)+) import", (REPO_ROOT / path).read_text(), re.M
+        )
+        todo += [PurePosixPath(*module.split(".")).with_suffix(".py") for module in imports]
+    for package in {parent / "__init__.py" for path in shipped for parent in path.parents[:-1]}:
+        assert package in _in_image(package), package
 
 
 def test_the_image_ships_the_tool_the_boot_refusals_name() -> None:

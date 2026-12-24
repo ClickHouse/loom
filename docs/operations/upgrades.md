@@ -59,9 +59,9 @@ The journal, numbering, runner directives and the rules for writing a migration 
   running in `system.mutations` and waits on it instead of issuing its statement again
   ([migrations](../development/migrations.md)).
 - **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
-  itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
-  table before the deploy ([upgrade procedure](#upgrade-procedure), step 2); the strict dry
-  run catches it. Loom Lite copies the rows at boot instead: the boot takes time in
+  itself and fails the boot on one with rows. Run
+  `python -P -m scripts.ops.table_rebuild --table <t>` for that table before the deploy
+  ([upgrade procedure](#upgrade-procedure), step 2); the strict dry run catches it. Loom Lite copies the rows at boot instead: the boot takes time in
   proportion to the table and needs free disk about its size
   ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
@@ -1304,21 +1304,14 @@ Upgrading to the first release after 1.4 does not roll: it is
 
    - `python -P -m scripts.ops.table_rebuild --table <t> --dry-run`, then again with
      `--yes` in place of `--dry-run`.
-   - A `--yes` run stopped part way ends with a `next:` line; for a killed run, `--dry-run`
-     prints it. Follow it, except after the exchange: when it reads `swapped:` or asks for
-     the rename the exchange left undone, and the run's log does not show both of its
-     `post-swap delta rows:` lines, rows written during the exchange may be only in the old
-     table. Run that rename first, then `--rollback --yes`, which copies the rows written
-     since the swap back, then `--drop-pre-rebuild --yes` and `--yes` again. A rollback
-     stopped part way names `--rollback --since <v> --yes` in its `next:` line, with the
-     version its `rollback:` line printed: run it before the drop and before an erasure.
-     After a rollback's exchange the drop runs the rollback's checks first: it keeps the
-     copy, and names what to run, while the copy holds a key the live table lacks or holds
-     at an older version, or a delete or update reached one of the two tables alone. Most
-     erasures after the rollback reach the live table alone, so each of those blocks the
-     drop until the statement its `next:` line names runs on the copy too. While a mutation
-     listing may be cut, the drop refuses as the rollback does, until the check by hand
-     below and `--drop-pre-rebuild --history-checked --yes`.
+   - A `--yes` run stopped part way ends with a `next:` line; for a killed run,
+     `--dry-run` prints it. Follow it, except after the exchange: when it reads `swapped:`
+     or asks for the rename the exchange left undone, and the run's log does not show both
+     of its `post-swap delta rows:` lines, rows written during the exchange may be only in
+     the old table. Run that rename first, then `--rollback --yes`, which copies the rows
+     written since the swap back, then `--drop-pre-rebuild --yes` and `--yes` again. What
+     a rollback checks, and each stop after the exchange, is in
+     [after a table rebuild stops](#after-a-table-rebuild-stops).
    - Some refusals wait for an earlier pending file. A `--yes` that stops on
      `does not restate its columns (differs on [...])` can need a column that file adds,
      as migration 272's rebuild of `operator_edges` needs migration 257's. A precheck can
@@ -1400,119 +1393,6 @@ Upgrading to the first release after 1.4 does not roll: it is
    Read its log, then run `kubectl -n loom delete job <name>`. Until then `new_job` refuses
    that name.
 
-   The swap keeps the old table as `loom.<t>_pre_rebuild`, which step 5 drops. A namespace
-   erasure does not reach `loom.operator_edges_pre_rebuild`, which holds link explanations
-   and evidence, and an org deletion's delete waits there on the copy's stopped merges:
-   drop that one with `--drop-pre-rebuild --yes` once the result is checked, before an
-   erasure runs
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 481).
-
-   A `--rollback` copies back the rows of the new layout at or above the old table's
-   newest version at its exchange, which its `rollback:` line prints. It then copies back
-   each old key the new-layout copy holds at a newer version than the live table, or that
-   the live table lacks: a row written after the swap at an older version, as an edge that
-   `memory.move` carries to a new key keeps its `created_at`. It reads both tables for
-   that, and logs `ROLLED BACK:` only when no such key is left. A row written after the
-   swap below that version and at exactly the version the live table holds for its old key
-   stays in the copy.
-
-   Most erasures reach one of the two tables alone, while an org deletion and a `code_*`
-   namespace purge reach both, so before its exchange, before each copy and after its last
-   read the rollback checks that each delete or update `system.mutations` lists on one
-   table ran on the other too, and that none still runs on the new layout. One erasure
-   saga's delete on both tables reads as one, and a later erasure of the same rows as
-   another; an org deletion's runs outside a saga, so the rollback names each table's for
-   the other, which deletes nothing more there. On the old table it reads those since the
-   new layout's metadata time: its creation, or a later `ALTER` of it (an index, a setting,
-   a TTL), which leaves a delete on the old table before that `ALTER` uncompared. These
-   times come from the replicas' clocks, which it takes to agree.
-
-   A table keeps its last `finished_mutations_to_keep` finished mutations (100 by
-   default, 0 keeps all), so the rollback refuses once the new layout lists that many,
-   or the old table that many since. It refuses too once the new layout's setting changed
-   since its creation, since raising it does not bring back what a lower value dropped
-   (one lowered and then reset to its default reads as unchanged), when a Replicated
-   new layout's oldest listed mutation id is not `0000000000` (one dropped or killed),
-   and when the old table was altered since that creation, as a setting lowered and
-   raised again leaves it. Check by hand that each erasure since the time the swapping
-   run's `swap:` line says its checks cover from reached both tables (`system.query_log`
-   lists the statements while its TTL keeps them, each under the name its table had
-   when it ran, which the exchange swapped, and each node its own: on a cluster read
-   `clusterAllReplicas('<cluster>', system.query_log)`, with `--session_timezone=UTC`, the
-   zone of every time the tool prints), then run the command its `next:` line names with
-   `--history-checked`, or restore a backup taken before the upgrade. A resume that command
-   names later keeps the flag once the command read its start or when it was given a time.
-   The check covers each erasure until the command starts, or until the earlier of that
-   start and the time the flag is given, in UTC as one word, as a `next:` line names it for
-   the time its run's check covered to (`--history-checked 2000-01-31T23:59:59Z`; `new_job`
-   passes it as it is). Past that flag a listing that may have dropped a mutation created
-   since that time, or a table altered since, refuses, naming a new check by hand and the
-   flag bare, and a listing cut before it cannot show that its table lacks a delete the
-   other took, so the command leaves one from before that time to the check and names one
-   since to run only if the query log shows the table lacks it.
-
-   When a delete or update reached one table alone or still runs on the new layout, or a
-   listing may be cut, the rollback's first check refuses (exit 3), on a `--since` resume
-   too, and a later one stops it (exit 6). After a stop past its exchange keep the rollback
-   copy, which alone holds the rows written since the swap. For a delete or update its
-   `next:` line names the `ALTER TABLE` statements to run (once it has exchanged, a
-   delete on the live table again too, for the rows a copy back wrote after it) and, for
-   a lightweight update the old layout took since the run started (a `--since` resume does
-   not see one from before it started), the `UPDATE` to run on the copy, found in the query
-   log; then the wait for the new layout's mutations, and the command to run after it. For
-   a cut listing it names the check by hand above and the command with `--history-checked`.
-   A statement on the old-layout table is accepted while its merges are stopped and runs
-   once the rollback starts them; a rollback that could not start them exits 7 and names
-   the `SYSTEM START MERGES` to run before its `--since`, as a later stop's `next:` line
-   does first. A delete run again removes every row its condition matches then, so run it
-   before the application writes to that scope again.
-
-   A rebuild stops after the swap (exit 6) when its old table took a delete after the
-   run's last check that the live table did not, or when the live table took one from the
-   exchange on, before the post-swap copies and steps brought rows from the old table. Its
-   `next:` line names each statement to run on the live table, and a lightweight update to
-   run again by hand, then what the swap leaves. An org deletion in that window reaches
-   both tables under a tag of its own on each and is named too. A `--yes` run that exited
-   6 made that check: run the statements its `next:` line names, not `--yes`. Once the
-   live table lists as many finished mutations as it keeps, its listing may be cut: the
-   stop then names the run again by hand of each delete the live table took since the
-   exchange that its `next:` line does not name, and an old-table delete the listing does
-   not name only to run if the live table took no such statement, unless the old table had
-   not finished it when the steps began.
-
-   A run interrupted after its exchange, before the check, leaves it to `--yes` again,
-   which compares the old table from the new layout's metadata time: its creation, unless
-   an ALTER since the swap moved it. On a table with steps it runs them again and names
-   each delete the live table took since its creation too, which its `system.mutations`
-   listing starts at. On a table without steps it checks the old table alone: run again by
-   hand each delete the live table took between the exchange time on the swapping run's
-   `swap:` line and the interruption.
-
-   The resume refuses when the two tables differ on a column, as after an ALTER that
-   added, dropped or changed one; while the old table's listing may have dropped a delete
-   since the new layout's metadata time, as the rollback checks; or, with steps, while
-   `system.mutations` may have dropped one of the live table's deletes.
-   `--history-checked` then runs it: after a column difference or an old-table cut once
-   the old table's deletes are checked by hand, from the times on the swapping run's
-   `swap:` line (the server's, in UTC with the date), and with a cut live listing on the
-   understanding that each live delete its `next:` line does not name is run again by hand
-   after it, as that line says. A listing found cut after the resume's first check stops
-   the run (exit 6): the live table's, on a table with steps, with the same step, and the
-   old table's, with steps or without, naming the check by hand of both tables.
-
-   With a cut live listing, on a table with steps or without, a delete the old table took
-   that the live table's listing does not name is named to run only if the query log shows
-   the live table took no such statement (the same condition: an erasure step's carries
-   the same `erasure:<saga>:` tag with a digest of its own, and a lightweight one reads
-   `DELETE FROM`), unless the old table had not finished it when the steps began, which
-   brought its rows back.
-
-   Another ALTER since the swap (an index, a setting, a TTL, a column's comment) moves the
-   new layout's metadata time with no column difference, and the run does not refuse: its
-   `next:` line names the time it read from, and when that is later than the exchange time
-   on the `swap:` line, check by hand that each delete or update since the time that line
-   says its checks cover from is on both tables.
-
    When `loom migrate --dry-run` lists a migration and the deployment takes
    [native backups](./backup-and-recovery.md#native-backups), run
    `loom backup run --group content --full` now: a governance or memory backup at the new
@@ -1522,21 +1402,29 @@ Upgrading to the first release after 1.4 does not roll: it is
    for governance and memory once they pass an hour; a migration that rewrites content
    tables makes that window as long as the content backup.
 
-   A deployment of the Postgres authority moving to a build that keeps
-   knowledge document heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by
-   hand: the newer build refuses to boot with it set, and under that authority no
-   retention TTL reaches `loom.documents`, and a namespace's `retention_days` does not
-   reach `loom.chunks` either
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). A
-   [cell](../architecture/cells.md) moving to a build that marks its sessions and
-   carries the org triggers (rule 47) first points its `LOOM_PG_DSN` straight at
-   Postgres, past any pooler ([Postgres](./postgres.md)), and a later cell prepared and
-   then backed out by unsetting `LOOM_CELL` is cleared first
-   ([troubleshooting](./troubleshooting.md#a-process-with-loom_cell-unset-is-gated)):
-   the newer build gates its processes on its state. On a later cell already prepared,
-   the newer build's first migrating boot creates the org triggers, so an older pod
-   still running there has every insert of a tenant org's row refused (an unmapped
-   error to its callers) until it is replaced: roll the cell out in one step.
+   A deployment of the Postgres authority moving to a build that keeps knowledge document
+   heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by hand: the newer build
+   refuses to boot with it set, and under that authority no retention TTL reaches
+   `loom.documents`, and a namespace's `retention_days` does not reach `loom.chunks`
+   either ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). A
+   [cell](../architecture/cells.md) moving to a build that marks its sessions and carries
+   the org triggers (rule 47) first points its `LOOM_PG_DSN` straight at Postgres, past
+   any pooler ([Postgres](./postgres.md)), and a later cell prepared and then backed out
+   by unsetting `LOOM_CELL` is cleared first
+   ([troubleshooting](./troubleshooting.md#a-process-with-loom_cell-unset-is-gated)): the
+   newer build gates its processes on its state. On a later cell already prepared, the
+   newer build's first migrating boot creates the org triggers, so an older pod still
+   running there has every insert of a tenant org's row refused (an unmapped error to its
+   callers) until it is replaced: roll the cell out in one step.
+
+   The swap keeps the old table as `loom.<t>_pre_rebuild`, which step 5 drops. A namespace
+   erasure does not reach `loom.operator_edges_pre_rebuild`, which holds link explanations
+   and evidence, and an org deletion's delete waits there on the copy's stopped merges:
+   drop that one with `--drop-pre-rebuild --yes` once the result is checked, before an
+   erasure runs
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 481). The
+   content backup above takes the copy as one more table, though a restore never brings it
+   back, so that backup takes longer by the copy's size.
 
 3. Complete the write pause and settlement steps of the
    [memory writer fence cutover](#memory-writer-fence-cutover) before starting a
@@ -2081,6 +1969,124 @@ Upgrading to the first release after 1.4 does not roll: it is
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
+
+### After a table rebuild stops
+
+A rollback stopped part way names `--rollback --since <v> --yes` in its `next:` line, with
+the version its `rollback:` line printed: run it before the drop and before an erasure.
+After a rollback's exchange the drop runs the rollback's checks first: it keeps the copy,
+and names what to run, while the copy holds a key the live table lacks or holds at an
+older version, or a delete or update reached one of the two tables alone. Most erasures
+after the rollback reach the live table alone, so each of those blocks the drop until the
+statement its `next:` line names runs on the copy too. While a mutation listing may be
+cut, the drop refuses as the rollback does, until the check by hand below and
+`--drop-pre-rebuild --history-checked --yes`.
+
+A `--rollback` copies back the rows of the new layout at or above the old table's
+newest version at its exchange, which its `rollback:` line prints. It then copies back
+each old key the new-layout copy holds at a newer version than the live table, or that
+the live table lacks: a row written after the swap at an older version, as an edge that
+`memory.move` carries to a new key keeps its `created_at`. It reads both tables for
+that, and logs `ROLLED BACK:` only when no such key is left. A row written after the
+swap below that version and at exactly the version the live table holds for its old key
+stays in the copy.
+
+Most erasures reach one of the two tables alone, while an org deletion and a `code_*`
+namespace purge reach both, so before its exchange, before each copy and after its last
+read the rollback checks that each delete or update `system.mutations` lists on one
+table ran on the other too, and that none still runs on the new layout. One erasure
+saga's delete on both tables reads as one, and a later erasure of the same rows as
+another; an org deletion's runs outside a saga, so the rollback names each table's for
+the other, which deletes nothing more there. On the old table it reads those since the
+new layout's metadata time: its creation, or a later `ALTER` of it (an index, a setting,
+a TTL), which leaves a delete on the old table before that `ALTER` uncompared. These
+times come from the replicas' clocks, which it takes to agree.
+
+A table keeps its last `finished_mutations_to_keep` finished mutations (100 by default, 0
+keeps all), so the rollback refuses once the new layout lists that many, or the old table
+that many since. It refuses too once the new layout's setting changed since its creation,
+since raising it does not bring back what a lower value dropped (one lowered and then
+reset to its default reads as unchanged), when a Replicated new layout's oldest listed
+mutation id is not `0000000000` (one dropped or killed), and when the old table was
+altered since that creation, as a setting lowered and raised again leaves it. Check by
+hand that each erasure since the time the swapping run's `swap:` line says its checks
+cover from reached both tables (`system.query_log` lists the statements while its TTL
+keeps them, each under the name its table had when it ran, which the exchange swapped, and
+each node its own: on a cluster read `clusterAllReplicas('<cluster>', system.query_log)`,
+with `--session_timezone=UTC`, the zone of every time the tool prints), then run the
+command its `next:` line names with `--history-checked`, or restore a backup taken before
+the upgrade. A resume that command names later keeps the flag once the command read its
+start or when it was given a time. The check covers each erasure until the command starts,
+or until the earlier of that start and the time the flag is given, in UTC as one word, as
+a `next:` line names it for the time its run's check covered to
+(`--history-checked 2000-01-31T23:59:59Z`; step 2's `new_job` passes it as it is). Past
+that flag a listing that may have dropped a mutation created since that time, or a table
+altered since, refuses, naming a new check by hand and the flag bare, and a listing cut
+before it cannot show that its table lacks a delete the other took, so the command leaves
+one from before that time to the check and names one since to run only if the query log
+shows the table lacks it.
+
+When a delete or update reached one table alone or still runs on the new layout, or a
+listing may be cut, the rollback's first check refuses (exit 3), on a `--since` resume
+too, and a later one stops it (exit 6). After a stop past its exchange keep the rollback
+copy, which alone holds the rows written since the swap. For a delete or update its
+`next:` line names the `ALTER TABLE` statements to run (once it has exchanged, a
+delete on the live table again too, for the rows a copy back wrote after it) and, for
+a lightweight update the old layout took since the run started (a `--since` resume does
+not see one from before it started), the `UPDATE` to run on the copy, found in the query
+log; then the wait for the new layout's mutations, and the command to run after it. For
+a cut listing it names the check by hand above and the command with `--history-checked`.
+A statement on the old-layout table is accepted while its merges are stopped and runs
+once the rollback starts them; a rollback that could not start them exits 7 and names
+the `SYSTEM START MERGES` to run before its `--since`, as a later stop's `next:` line
+does first. A delete run again removes every row its condition matches then, so run it
+before the application writes to that scope again.
+
+A rebuild stops after the swap (exit 6) when its old table took a delete after the
+run's last check that the live table did not, or when the live table took one from the
+exchange on, before the post-swap copies and steps brought rows from the old table. Its
+`next:` line names each statement to run on the live table, and a lightweight update to
+run again by hand, then what the swap leaves. An org deletion in that window reaches
+both tables under a tag of its own on each and is named too. A `--yes` run that exited
+6 made that check: run the statements its `next:` line names, not `--yes`. Once the
+live table lists as many finished mutations as it keeps, its listing may be cut: the
+stop then names the run again by hand of each delete the live table took since the
+exchange that its `next:` line does not name, and an old-table delete the listing does
+not name only to run if the live table took no such statement, unless the old table had
+not finished it when the steps began.
+
+A run interrupted after its exchange, before the check, leaves it to `--yes` again,
+which compares the old table from the new layout's metadata time: its creation, unless
+an ALTER since the swap moved it. On a table with steps it runs them again and names
+each delete the live table took since its creation too, which its `system.mutations`
+listing starts at. On a table without steps it checks the old table alone: run again by
+hand each delete the live table took between the exchange time on the swapping run's
+`swap:` line and the interruption.
+
+The resume refuses when the two tables differ on a column, as after an ALTER that
+added, dropped or changed one; while the old table's listing may have dropped a delete
+since the new layout's metadata time, as the rollback checks; or, with steps, while
+`system.mutations` may have dropped one of the live table's deletes.
+`--history-checked` then runs it: after a column difference or an old-table cut once
+the old table's deletes are checked by hand, from the times on the swapping run's
+`swap:` line (the server's, in UTC with the date), and with a cut live listing on the
+understanding that each live delete its `next:` line does not name is run again by hand
+after it, as that line says. A listing found cut after the resume's first check stops
+the run (exit 6): the live table's, on a table with steps, with the same step, and the
+old table's, with steps or without, naming the check by hand of both tables.
+
+With a cut live listing, on a table with steps or without, a delete the old table took
+that the live table's listing does not name is named to run only if the query log shows
+the live table took no such statement (the same condition: an erasure step's carries
+the same `erasure:<saga>:` tag with a digest of its own, and a lightweight one reads
+`DELETE FROM`), unless the old table had not finished it when the steps began, which
+brought its rows back.
+
+Another ALTER since the swap (an index, a setting, a TTL, a column's comment) moves the
+new layout's metadata time with no column difference, and the run does not refuse: its
+`next:` line names the time it read from, and when that is later than the exchange time
+on the `swap:` line, check by hand that each delete or update since the time that line
+says its checks cover from is on both tables.
 
 ### Upgrading ClickHouse
 

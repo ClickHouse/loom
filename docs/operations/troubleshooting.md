@@ -384,7 +384,7 @@ lists the checks that prove a call reached the intended provider.
   - If the effect differs, write a new migration that reconciles the schema; never edit
     an applied file ([migrations](../development/migrations.md)).
   - A boot that fails on a table "with rows in the old layout" needs
-    `scripts/ops/table_rebuild.py` for that table first
+    `python -P -m scripts.ops.table_rebuild --table <t>` for that table first
     ([upgrades](./upgrades.md#how-migrations-run)).
 
 ### Requests fail with 503 SCHEMA_PENDING

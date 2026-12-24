@@ -75,7 +75,9 @@ _CREATE_RE = re.compile(
 _ORDER_RE = re.compile(r"^\s*ORDER BY\s+(.+?)\s*$", re.MULTILINE)
 _VERSION_RE = re.compile(r"\bENGINE\s*=\s*ReplacingMergeTree\(\s*`?(\w*)", re.IGNORECASE)
 _PARTITION_RE = re.compile(r"^\s*PARTITION BY\s+(.+?)\s*$", re.MULTILINE)
-CONSISTENT = {"select_sequential_consistency": 1}
+# Every replica's newest parts, and no query condition cache: these reads decide which rows
+# survive before a copy is dropped (`server.core.ch.decision_settings`).
+CONSISTENT = {"select_sequential_consistency": 1, "use_query_condition_cache": 0}
 
 
 class RebuildBlocked(RuntimeError):
