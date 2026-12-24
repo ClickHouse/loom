@@ -8,11 +8,12 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from server.auth import identity_index, namespace_rows
+from server.auth import field_access, identity_index, namespace_rows
 from server.auth.grant_claims import account_change
 from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_registry
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.field_classes import check_defined
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import is_public
 from server.erasure.domain.failure_reason import caller_audit_subject
@@ -70,7 +71,7 @@ async def handle_namespace_snapshot(
     # each one active, so a pending join request would come back as a grant.
     if pg.enabled():
         grant_rows = await pg.fetch_rows(
-            "SELECT subject, role, granted_by FROM loom.namespace_grants"
+            "SELECT subject, role, granted_by, field_classes FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT}",
             input.org,
             input.namespace,
@@ -78,7 +79,7 @@ async def handle_namespace_snapshot(
     else:
         grant_rows = await ch.query_all(
             """
-            SELECT subject, role, granted_by
+            SELECT subject, role, granted_by, field_classes
             FROM loom.namespace_grants FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND {live}
@@ -90,6 +91,7 @@ async def handle_namespace_snapshot(
             subject=g["subject"],
             role=g["role"],
             granted_by=g.get("granted_by") or "",
+            field_classes=list(g.get("field_classes") or []),
         )
         for g in grant_rows
     ]
@@ -195,8 +197,11 @@ async def handle_namespace_snapshot(
 async def _restore_payload(
     input: NamespaceRestoreInput, version_base: int
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Validate all restored values before the namespace or its grants change. Returns the
-    rows, and how many the restore leaves out as erased and as protected."""
+    """Check the restored rows before the namespace or its grants change: what the columns
+    can hold, the blacklist, the org's memories limit and the required suites. The texts
+    the target's writers deleted are read after both are written
+    (`memory_snapshot.refuse_forgotten`). Returns the rows, and how many the restore
+    leaves out as erased and as protected."""
     memories, erased = await memory_snapshot.without_erased(
         input.org, input.target_namespace, input.payload.memories
     )
@@ -211,7 +216,7 @@ async def _restore_payload(
         )
     )
     rows, protected = await memory_snapshot.without_protected(rows, ch=get_client())
-    await blacklist_guard.enforce_rows(rows)
+    await blacklist_guard.enforce_named(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
     # whole here, counting each key whose last restored row is live as a new head.
     last: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -357,6 +362,14 @@ async def handle_namespace_restore(
                 counts={"erased_skipped": 0, **done},
             )
 
+        # None is restored under the reserved subject `public` (a snapshot an older build
+        # took may hold one). The grants' classes are written as grants.create writes
+        # them: each defined, once every live replica reads them.
+        grants = [g for g in payload.grants if not is_public(g.subject)]
+        if classes := [c for g in grants for c in g.field_classes]:
+            check_defined(classes, field="payload.grants")
+            await field_access.require_rollout()
+
         version_base = _time.time_ns()
         rows, erased, protected = await _restore_payload(input, version_base)
         now = naive_utc_now_seconds()
@@ -369,6 +382,9 @@ async def handle_namespace_restore(
         await _write_target_row(input, target_existing, caller, now)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
+    # Outside the claim on the target: the read grows with the payload and with what the
+    # target's writers deleted, and the claim bounds a change to seconds.
+    await memory_snapshot.refuse_forgotten(rows, ch=ch)
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
     pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)
@@ -376,9 +392,7 @@ async def handle_namespace_restore(
     await _restore_types(ch, input, now)
 
     # Grants. granted_by = caller so the restore is traceable; the
-    # original granted_by stays in the snapshot payload. None is restored under the
-    # reserved subject `public` (a snapshot an older build took may hold one).
-    grants = [g for g in payload.grants if not is_public(g.subject)]
+    # original granted_by stays in the snapshot payload.
     if grants:
         await grants_repo.insert_rows(
             [
@@ -391,6 +405,8 @@ async def handle_namespace_restore(
                     "granted_by": caller,
                     "revoked_at": None,
                     "version": version_base + i,
+                    # As the snapshot recorded them: none for one an older build took.
+                    "field_classes": list(g.field_classes),
                 }
                 for i, g in enumerate(grants)
             ],

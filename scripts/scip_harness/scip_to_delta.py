@@ -150,9 +150,10 @@ _TS: _TsContext | None = None
 class _GoContext:
     """The Go compiler tier names a symbol the way the fast
     tier does (`lang_go.go_scope`): the repository directory dotted, then
-    the package clause — `lib.proto.proto::Block::Rows`, `root.clickhouse::
-    Open`. scip-go's own `<module>/<pkgpath>::Name` carries a `/`, which the
-    name gate classes as native, so the compiler tier's Go
+    the package clause — `lib.proto.proto::Block::Rows`, and `/.clickhouse::
+    Open` for a package at the top level, which the fast tier names `/`
+    (`name_scope.TOP_LEVEL_SCOPE`). scip-go's own `<module>/<pkgpath>::Name`
+    carries a `/`, which the name gate classes as native, so the compiler tier's Go
     rows would never bind for Go callers, and one definition under two
     qualified names would count as two candidates. The package clause is read from the
     first non-test `.go` file of the package directory in the checkout
@@ -188,8 +189,9 @@ class _GoContext:
 
     @staticmethod
     def dir_scope(directory: str) -> str:
+        """A directory's scope as `lang_go.go_dir_scope` spells it: dotted, the top level `/`."""
         d = directory.strip("/")
-        return d.replace("/", ".") if d else "root"
+        return d.replace("/", ".") if d else "/"
 
     def clause(self, rel_dir: str, pkg_path: str) -> str:
         if rel_dir in self._clauses:

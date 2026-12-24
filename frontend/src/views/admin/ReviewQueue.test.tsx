@@ -14,7 +14,7 @@ import type {
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { readReviewCounts, reviewDecided, useStore } from "../../lib/state";
-import { invalidateShared, resetReviewWork } from "../../lib/sharedReads";
+import { invalidateShared, resetReviewWork, sharedHealth } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
@@ -1133,7 +1133,7 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("button", { name: "Browse" }));
     expect(tabNames()).toEqual([
       "Auto-resolved",
-      "Stewardship",
+      "Owners & review dates",
       "Schema checks",
       "Curator",
       "Conflicts",
@@ -1754,7 +1754,7 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("The steward's review of the item is overdue.", {}, WAIT)).toBeVisible();
     expect(vi.mocked(namespaceWorklist).mock.calls[0][1]).toMatchObject({ kinds: OTHER_KINDS, limit: 20 });
     await userEvent.click(screen.getByRole("button", { name: "Open refund_window in the Review queue" }));
-    await waitFor(() => selected(/Stewardship/), WAIT);
+    await waitFor(() => selected(/Owners & review dates/), WAIT);
   });
 
   // Fails when the Review queue stops counting the Slack channels that wait for their
@@ -1875,6 +1875,75 @@ describe("ReviewQueue", () => {
       screen.getByText("These count memories, not conflicts: a memory can be in more than one conflict."),
     ).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
+  });
+
+  // Fails when the card says memories wait for a resolver that is not running.
+  it.each([
+    ["job_model_key_missing:conflict_resolver_model", "Waiting for the resolver, which is off: its model has no key"],
+    ["conflict_resolver_off", "Waiting for the resolver, which is off"],
+    ["job_model_key_missing:memory_extract_verify_models", "Waiting for the resolver"],
+    ["", "Waiting for the resolver"], // health does not answer
+  ])("heads the waiting memories by what health says of the resolver: %s", async (code, label) => {
+    const one = { plugin_captured: 1, caller_written: 0, agent_written: 0, unknown: 0 };
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({
+      total: 1,
+      backlog: { pending_judgement: one, resolver_judged: one, cosine_only: one },
+    });
+    const problems = [{ code, severity: "warn", message: "It does not run.", fix: "Set the key." }];
+    invalidateShared("health");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ problems }), { status: code ? 200 : 500 })),
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      invalidateShared("health");
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const card = await screen.findByRole("region", { name: label }, WAIT);
+    await act(async () => void (await sharedHealth()));
+    expect(within(card).getByRole("heading", { name: label })).toBeVisible();
+    expect(screen.getAllByRole("region", { name: /^Waiting for the resolver/ })).toHaveLength(1);
+  });
+
+  // Fails when the label outlives the fix, when a first read that failed is never made again,
+  // or when a later one that fails takes the label back.
+  it("follows what health says of the resolver each minute, and keeps it through a failed read", async () => {
+    vi.useFakeTimers();
+    const one = { plugin_captured: 1, caller_written: 0, agent_written: 0, unknown: 0 };
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({
+      total: 1,
+      backlog: { pending_judgement: one, resolver_judged: one, cosine_only: one },
+    });
+    const off = { code: "conflict_resolver_off", severity: "warn", message: "It is off.", fix: "Turn it on." };
+    let problems: readonly unknown[] | null = null; // null: health does not answer
+    invalidateShared("health");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ problems }), { status: problems ? 200 : 500 })),
+    );
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      invalidateShared("health");
+    });
+    const label = () => screen.getByRole("region", { name: /^Waiting for the resolver/ }).getAttribute("aria-label");
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(label()).toBe("Waiting for the resolver");
+    for (const [next, expected] of [
+      [[off], "Waiting for the resolver, which is off"],
+      [null, "Waiting for the resolver, which is off"],
+      [[], "Waiting for the resolver"],
+    ] as const) {
+      problems = next;
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+      expect(label()).toBe(expected);
+    }
   });
 
   // Fails when a server one build behind, which sends no `agent_written` and counts those
@@ -2290,7 +2359,7 @@ describe("ReviewQueue", () => {
     seed("ns-a");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    await openBrowse(/Stewardship/);
+    await openBrowse(/Owners & review dates/);
     expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
     expect(listStewardship).not.toHaveBeenCalled();
     cleanup();
@@ -2301,8 +2370,8 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
     expect(listStewardship).not.toHaveBeenCalled();
-    await openBrowse(/Stewardship/);
-    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    await openBrowse(/Owners & review dates/);
+    expect(await screen.findByText("No review owners yet", {}, WAIT)).toBeVisible();
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     // The tab is in the address, so a reload opens it.
@@ -2317,8 +2386,8 @@ describe("ReviewQueue", () => {
     window.history.replaceState(null, "", `${QUEUE}?tab=stewardship`);
     seed("ns-a", "writer");
     render(<ReviewQueue />);
-    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
-    selected(/Stewardship/);
+    expect(await screen.findByText("No review owners yet", {}, WAIT)).toBeVisible();
+    selected(/Owners & review dates/);
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     // The address keeps the tab, so a reload opens it again.
@@ -2335,7 +2404,7 @@ describe("ReviewQueue", () => {
       seed("ns-a", role);
       render(<ReviewQueue />);
       await screen.findByText("value of city", {}, WAIT);
-      await openBrowse(/Stewardship/);
+      await openBrowse(/Owners & review dates/);
       expect(listSchemaChecks).not.toHaveBeenCalled();
       await openBrowse(/Schema checks/);
       if (role) {
@@ -2482,12 +2551,12 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(1), WAIT);
-    selected(/Stewardship/);
+    selected(/Owners & review dates/);
     // The keys are the page's: the address keeps them while the tab is open.
     expect(address()).toBe(`${QUEUE}?tab=stewardship&${item}`);
     await userEvent.click(screen.getByRole("button", { name: "To decide" }));
     expect(address()).toBe(`${QUEUE}?tab=conflicts`);
-    await openBrowse(/Stewardship/);
+    await openBrowse(/Owners & review dates/);
     expect(address()).toBe(`${QUEUE}?tab=stewardship`);
   });
 
@@ -2633,6 +2702,21 @@ describe("ReviewQueue", () => {
     expect(curatorStatus).not.toHaveBeenCalled();
     await openBrowse(/Curator/);
     await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1), WAIT);
+  });
+
+  it("explains both peer review and when an author can publish a skill", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=skills`);
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ skill_draft: 1 }));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByText(
+        /You can approve another writer.*publish your own draft after an admin approves/i,
+        {},
+        WAIT,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("An admin of ns-a decides these.")).toBeNull();
   });
 
   /** A skill of ns-a whose draft waits, as an administrator of the namespace lists it. */
@@ -4854,7 +4938,7 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     const browse = within(await screen.findByRole("navigation", { name: "Browse the review queue" }));
-    for (const name of ["Conflicts", "Definitions", "Reports", "Stewardship", "Curator"]) {
+    for (const name of ["Conflicts", "Definitions", "Reports", "Owners & review dates", "Curator"]) {
       expect(browse.getByRole("button", { name })).toBeVisible();
     }
     await userEvent.click(browse.getByRole("button", { name: "Schema checks" }));

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any, Literal
 
 import httpx
+from loom_source_worker.loom_client import DOCUMENT_TURNS
 from loom_source_worker.service_backend import Profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import Listed, Page, SourceReader, SyncDocument
@@ -45,7 +46,9 @@ class Loom:
         if op in self.fails:
             raise self.fails[op]
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
         self._record("claim", {"readers": readers, "profile_digests": digests})
         if self.due <= 0:
             return {"status": "none", "retry_after_s": self.retry_after_s}

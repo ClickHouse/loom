@@ -989,7 +989,7 @@ curator_draft: 2 waiting, settled by admin (learnings.review)
   The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
   read one with `loom learnings show REF --source-kind curator_draft --namespace support` (REF: a row's first cell, listed with `--kind curator_draft`)
 skill_draft: 1 waiting, settled by admin (skill.decide)
-  A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
+  Writers can approve another person's skill draft. An administrator can publish it, send it back or approve it so the author can publish that revision.
   read one with `loom skill show support/REF --revision N` (REF: a row's first cell, listed with `--kind skill_draft`; N: its revision)
 document_draft: 1 waiting, settled by writer (knowledge.draft_decide)
   An agent's edit to a published document, or its new document that replaces one, is held as a draft: readers get the published revision until a person with writer role publishes the draft, or rejects it with a note.

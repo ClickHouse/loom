@@ -282,16 +282,7 @@ export function StewardshipReviewDialog({
                 {note}
               </p>
             ))}
-            {reviews.length > 0 && (
-              <ul aria-label="Reviews" className="m-0 list-none space-y-1 p-0 text-sm">
-                {reviews.map((r) => (
-                  <li key={`${r.reviewed_at}/${r.reviewed_by}`}>
-                    {resultLabel(r.result)} by {reviewer(r.reviewed_by)}, <ListTime time={r.reviewed_at} />
-                    {r.of_current_content === false && <span className="text-text-muted"> · of earlier content</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
+            {reviews.length > 0 && <ReviewRecords reviews={reviews} />}
             {shown.sha ? (
               <>
                 <p className="m-0 text-xs text-text-muted">
@@ -347,6 +338,76 @@ export function StewardshipReviewDialog({
           </Button>
         </ModalFooter>
       )}
+    </Modal>
+  );
+}
+
+function ReviewRecords({ reviews }: { reviews: StewardshipReview[] }) {
+  return (
+    <ul aria-label="Reviews" className="m-0 list-none space-y-1 p-0 text-sm">
+      {reviews.map((r) => (
+        <li key={`${r.reviewed_at}/${r.reviewed_by}`}>
+          {resultLabel(r.result)} by {reviewer(r.reviewed_by)}, <ListTime time={r.reviewed_at} />
+          {r.of_current_content === false && <span className="text-text-muted"> · of earlier content</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A viewer can read the records without opening the form for a writer. */
+export function ReviewHistory({
+  org,
+  namespace,
+  target,
+  onClose,
+}: {
+  org: string;
+  namespace: string;
+  target: ItemTarget;
+  onClose: () => void;
+}) {
+  const [reviews, setReviews] = useState<StewardshipReview[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useAbortableEffect(
+    async (signal, live) => {
+      try {
+        const answer = await getStewardship({ org, namespace }, target, { signal });
+        if (live()) setReviews(answer.reviews ?? []);
+      } catch (e) {
+        if (live()) setError(errorLine(e, { read: true }));
+      }
+    },
+    [org, namespace, target],
+  );
+  return (
+    <Modal
+      open
+      title="Review history"
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <div className="space-y-3 text-sm">
+        <p className="m-0 wrap-anywhere">{targetName(target)}</p>
+        {error ? (
+          <Alert role="alert" state="danger" text={error} />
+        ) : reviews === null ? (
+          <Loading label="Loading review history" />
+        ) : reviews.length ? (
+          <ReviewRecords reviews={reviews} />
+        ) : (
+          <p className="m-0">
+            No reviews recorded. A writer can choose Review from this item's menu to check the content and record the
+            outcome.
+          </p>
+        )}
+      </div>
+      <ModalFooter>
+        <Button type="secondary" htmlType="button" onClick={onClose}>
+          Close
+        </Button>
+      </ModalFooter>
     </Modal>
   );
 }

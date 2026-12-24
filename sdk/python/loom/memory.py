@@ -988,7 +988,12 @@ class MemoryClient:
         self.schema: MemorySchemaClient = MemorySchemaClient(agent)
 
     def _set_coalescer(self) -> _SetCoalescer | None:
-        if not bool(getattr(self._agent, "coalesce_sets", False)):
+        # A client that requires labelled writes sends each set as `memory.set`, the op
+        # that labels it: `memory.bulk_set` stores its rows unlabelled.
+        transport = getattr(self._agent, "transport", None)
+        if not bool(getattr(self._agent, "coalesce_sets", False)) or getattr(
+            transport, "require_write_labels", False
+        ):
             return None
         if self._coalescer is None or self._coalescer._transport is not self._agent.transport:
             self._coalescer = _SetCoalescer(self._agent.transport)
@@ -2404,8 +2409,10 @@ class MemoryClient:
         key is listed when its newest version differs between the two: `kind` is
         `added`, `revised`, `retired`, `deleted` or `restored`, with
         `version_before` and `version_after`, `changed_at`, and the `actor`,
-        `source_class` and `source_trace` of the after version. No entry carries
-        a value: read the two texts with `get(key, version=...)`.
+        `source_class` and `source_trace` of the after version. The `actor` of a
+        `deleted` change is the writer of the removed version: the audit log
+        (`audit.list`) names who removed it. No entry carries a value: read the
+        two texts with `get(key, version=...)`.
 
         `agent`, `user_id` and `session_id` keep the list to one agent, user or
         session; left out, the list holds every one the token may read. `kinds`

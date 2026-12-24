@@ -33,7 +33,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -42,7 +42,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
-from server.core import governance_journal, keyed_hash, leases, pg
+from server.core import governance_journal, leases, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
 from server.core.datetimes import naive_utc_now
@@ -66,11 +66,13 @@ from server.erasure.domain.person_hash import (
 )
 from server.erasure.domain.scope_sentences import requester_view
 from server.erasure.domain.scopes import (
+    MAX_IDENTIFIERS,
     SCOPE_VERSIONS_MIGRATION,
+    UNNAMED_LABEL_MIGRATION,
     DecisionReach,
+    IdentifiedHashes,
     SpeakerScope,
     hash_speaker_scope,
-    hashed_identifiers,
     parse_speaker_scope,
     speaker_summary_of,
 )
@@ -122,7 +124,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
-from server.memory.app import entity_key, speaker_decisions
+from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import MemoryKey, pr_citation
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -512,14 +514,25 @@ def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
     return json.dumps({**_fresh_detail(), "view": view}, sort_keys=True, separators=(",", ":"))
 
 
-def _stored_requester(org: str, requester: str, scope: SpeakerScope) -> str:
-    """The requester as stored: the person's own email or Slack id stored as its hash."""
-    for kind, values in (("email", scope.emails), ("slack_id", scope.slack_user_ids)):
+def _ledger_person(org: str, scope: SpeakerScope, found: IdentifiedHashes) -> HashedPerson:
+    """The person a request names, hashed as the ledger stores them: the request's ids and
+    `found`, the hashes of the upstream ids its preview found by the person's stored
+    identity (`speaker_items.read_identified`)."""
+    person = HashedPerson.of_request(org, scope)
+    return replace(
+        person, slack_ids=person.slack_ids | found.slack_ids, uids=person.uids | found.uids
+    )
+
+
+def _stored_requester(requester: str, person: HashedPerson) -> str:
+    """The requester as stored: one of the person's own emails or Slack member ids (one
+    the preview found by their stored identity included) as its hash."""
+    for kind, hashes in (("email", person.emails), ("slack_id", person.slack_ids)):
         try:
-            mine = person_hash(org, kind, requester)  # type: ignore[arg-type]
+            mine = person_hash(person.org, kind, requester)  # type: ignore[arg-type]
         except ValueError:
             continue
-        if any(person_hash(org, kind, v) == mine for v in values):  # type: ignore[arg-type]
+        if mine in hashes:
             return f"person:{mine}"
     return requester
 
@@ -532,24 +545,33 @@ async def prepare(
 ) -> ErasureRequestInput:
     """The request with its scope checked against the preview record and stored hashed:
     it must name the record (else `preview_stale`: a client older than the server built
-    it) and no namespace may already keep `erasure_keep_out_max_entries` people out, both
-    checked before anything is read; the record must hold the scope's namespaces (else
-    `preview_stale`: an earlier build's preview, or one past its 89 days), the preview's
-    hash must be the record's with this narrowing applied and each mirror it names a
-    live mirror of a scope namespace (else `preview_mismatch`), and no passage of the
-    person the preview showed in a selected document may have changed (`_narrowed`). Each
-    namespace's record is read once, and its selected documents loaded, before those
-    checks answer in that order. Last, every request waits for every replica to run
-    SCOPE_VERSIONS_MIGRATION: a build before it judges a decision against the head alone,
-    not the version below it the decision was mined from, reads the scope's namespaces
-    past the listed documents by their heads alone, and parses no scope stored with
-    `scope_versions`. It implies MIRROR_VERSIONS_MIGRATION and PERSON_SOURCES_MIGRATION,
-    whose builds read a mirror by every version, the upstream ids and the mirror lines,
-    and accept a passage its source removed since the preview, SPEAKER_ERASURE_MIGRATION,
-    before which a build reads no speaker scope, and the read receipts' MIGRATION_V2,
-    before which a build resumes the saga without `speaker.receipts`.
-    `report`: the (namespace, report id) of the removal request the erasure answers, kept
-    in the stored scope."""
+    it) and no namespace may already keep `erasure_keep_out_max_entries` people out,
+    both checked before anything is read. The upstream ids the preview found by the
+    person's stored identity, which a record young enough to confirm holds as hashes,
+    then join the request's of their kind (chat member ids or other upstream ids), and
+    each kind must hold at most MAX_IDENTIFIERS (else VALIDATION_FAILED), checked before
+    any namespace's record is read: each selected document is judged, and the scope
+    stored, with them whatever the request names. The record must hold the scope's
+    namespaces (else `preview_stale`: an earlier build's preview, or one past its 89
+    days, which adds no id), the preview's hash must be the record's with this narrowing
+    applied and each mirror it names a live mirror of a scope namespace (else
+    `preview_mismatch`), and no passage of the person the preview showed in a selected
+    document may have changed (`_narrowed`). Each namespace's record is read once, and
+    its selected documents loaded, before those checks answer in that order. Last, every
+    request waits for every replica to run SCOPE_VERSIONS_MIGRATION: a build before it
+    judges a decision against the head alone, not the version below it the decision was
+    mined from, reads the scope's namespaces past the listed documents by their heads
+    alone, and parses no scope stored with `scope_versions`. It implies
+    MIRROR_VERSIONS_MIGRATION and PERSON_SOURCES_MIGRATION, whose builds read a mirror
+    by every version, the upstream ids and the mirror lines, and accept a passage its
+    source removed since the preview, SPEAKER_ERASURE_MIGRATION, before which a build
+    reads no speaker scope, and the read receipts' MIGRATION_V2, before which a build
+    resumes the saga without `speaker.receipts`. A request that selects `sm.UNNAMED` in
+    a document waits for UNNAMED_LABEL_MIGRATION instead, which implies it: a build
+    before it selects no turn or entry by that label. A requester who is the person, by
+    an id the request names or one the record adds, is stored as `person:<hash>`;
+    `input` keeps the added ids for its audit row. `report`: the (namespace, report id)
+    of the removal request the erasure answers, kept in the stored scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -565,15 +587,28 @@ async def prepare(
                 namespace=ns,
                 setting=KEEP_OUT_MAX_SETTING,
             )
-    person = HashedPerson.of_request(org, scope)
+    found = await speaker_items.read_identified(
+        org, scope.preview_id, scope.namespaces, limit=MAX_IDENTIFIERS + 1
+    )
+    person = _ledger_person(org, scope, found)
+    for what, ids in (("Slack member ids", person.slack_ids), ("upstream ids", person.uids)):
+        if len(ids) > MAX_IDENTIFIERS:
+            raise ValidationError(
+                f"The {what} sent and those the preview found from the person's email are "
+                f"more than {MAX_IDENTIFIERS}, the most one erasure takes; send fewer, or "
+                "build the request from the preview answer"
+            )
+    unnamed = sm.label_hash(org, sm.UNNAMED)
     parts: dict[str, str] = {}
     narrowed: dict[str, dict[str, tuple[str, ...]]] = {}
     stale: list[dict[str, str]] = []
+    selects_unnamed = False
     for ns in scope.namespaces:
         record = await speaker_items.read_preview(org, scope.preview_id, ns)
         if record is None:
             continue
         choices = _choices(org, scope, ns, record)
+        selects_unnamed = selects_unnamed or any(unnamed in n for n, _t in choices.values())
         parts[ns] = sm.preview_namespace_sha256(
             {uri: names for uri, (names, _turns) in choices.items()},
             {uri: turns for uri, (names, turns) in choices.items() if names},
@@ -596,7 +631,9 @@ async def prepare(
             reason="preview_stale",
             documents=stale,
         )
-    await machines.require_fleet(get_client(), SCOPE_VERSIONS_MIGRATION)
+    gate = UNNAMED_LABEL_MIGRATION if selects_unnamed else SCOPE_VERSIONS_MIGRATION
+    await machines.require_fleet(get_client(), gate)
+    input._identified = found  # the audit row names them too (request_audit_subject)
     return input.model_copy(
         update={
             "scope_value": hash_speaker_scope(
@@ -606,8 +643,9 @@ async def prepare(
                 narrowed=narrowed,
                 decisions_reach=decisions_reach,
                 report=report,
+                identified=found,
             ),
-            "requester": _stored_requester(org, input.requester, scope),
+            "requester": _stored_requester(input.requester, person),
             "preview_sha256": "",
         }
     )
@@ -735,19 +773,17 @@ def request_audit_subject(input: ErasureRequestInput, response: Any) -> dict[str
         scope = parse_speaker_scope(input.scope_value)
     except ValueError:
         return {"scope_type": "speaker", "scope": "{}", "reference": input.reference}
-    # The stored scope's distinct hashes, so the counts are its own: "Ana@acme.com" and
-    # "ana@acme.com" are one email.
-    ids = hashed_identifiers(input.org, scope)
-    emails, slack_ids, names = ids["emails"], ids["slack_user_ids"], ids["speaker_names"]
-    uids = ids["upstream_ids"]
+    # The person as the ledger's stored scope holds them, so the counts and hashes are its
+    # own: each kind's distinct hashes ("Ana@acme.com" and "ana@acme.com" are one email),
+    # the ids `prepare` added from the preview record among them.
+    person = _ledger_person(input.org, scope, input._identified)
+    counts = len(person.emails), len(person.slack_ids), len(person.names), len(person.uids)
     return {
         "scope_type": "speaker",
-        "scope": speaker_summary_of(
-            scope.namespaces, len(emails), len(slack_ids), len(names), len(uids)
-        ),
-        "person_sha256": sorted([*emails, *slack_ids, *uids]),
+        "scope": speaker_summary_of(scope.namespaces, *counts),
+        "person_sha256": sorted(person.emails | person.slack_ids | person.uids),
         "reference": input.reference,
-        "requester": _stored_requester(input.org, input.requester, scope),
+        "requester": _stored_requester(input.requester, person),
         "preview_sha256": input.preview_sha256,
     }
 
@@ -1413,24 +1449,18 @@ def entity_reach(scope: SpeakerScope) -> tuple[str, ...] | None:
     return None if scope.decisions_reach == "org" else scope.namespaces
 
 
-async def _entity_keys(run: SpeakerRun) -> list[str]:
-    """The person keys of the stored scope's emails, already `person_hash` values: the
-    keys a record holding one of them stores. EntityKeyUnavailable while the entity hash
-    key cannot be loaded."""
-    await entity_key.ensure()
-    return keyed_hash.contact_keys(run.scope.emails)
-
-
 async def step_entities(run: SpeakerRun) -> int:
     """The person's entity records in reach, those joined to them, their aliases, pair
     rows and the mention links naming them (`saga_steps.erase_entity_person`), found by
     the stored scope's emails. A scope with no email reads nothing."""
-    from server.erasure.app.saga_steps import erase_entity_person  # it imports this module
+    # saga_steps imports this module
+    from server.erasure.app.saga_steps import erase_entity_person, scope_entity_keys
 
     if not run.scope.emails:
         return 0
+    keys = await scope_entity_keys(run.scope.emails)
     return await erase_entity_person(
-        run.org, await _entity_keys(run), user_id=None, namespaces=entity_reach(run.scope)
+        run.org, keys, user_id=None, namespaces=entity_reach(run.scope)
     )
 
 
@@ -2522,9 +2552,9 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     for table, n in code.items():
         _bump(out, table, n)
     if run.scope.emails:
-        from server.erasure.app.saga_steps import entity_person_residue
+        from server.erasure.app.saga_steps import entity_person_residue, scope_entity_keys
 
-        person_keys = await _entity_keys(run)
+        person_keys = await scope_entity_keys(run.scope.emails)
         reach = entity_reach(run.scope)
         for table, n in (await entity_person_residue(run.org, person_keys, reach)).items():
             _bump(out, table, n)

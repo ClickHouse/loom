@@ -3950,7 +3950,7 @@ const DocRow = memo(function DocRow({
         { label: "Replace content", icon: "refresh", reason: writeReason, onSelect: () => replace(r) },
         { label: "Edit details", icon: "pencil", reason: writeReason, onSelect: () => edit(r) },
         { label: "Move to…", icon: "arrow-right", reason: writeReason, onSelect: () => move(r) },
-        { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
+        { label: "Owners & review dates…", icon: "user", onSelect: () => actions.steward(r) },
         ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
       ];
   const menu: RowMenuItem[] = [

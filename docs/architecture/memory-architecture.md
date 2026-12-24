@@ -70,8 +70,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 1. **Resolve the type** (`_set_resolve_type`). The namespace's type configuration may
    retype the row; the response names `retyped_from`.
 2. **Fetch the live row** (`_set_fetch_existing`), beside it the pinned row that holds the
-   key and scope under any agent or session (`conflict_candidates.pinned_key_holders`), and
-   the namespace's write configuration.
+   key and scope under any agent or session (`conflict_candidates.pinned_key_holders`),
+   and the namespace's write configuration. A write whose label names a namespace
+   (`_write_label`) continues its key in the target's derived shadow, where its row lands
+   (`_stored_in`): the live row is read there, and a pin or a conditional write holds the
+   key lock there, a conditional write the target's key lock too. Its label set and
+   removal entries are stored right before the row (`_store_label_state`), and its version
+   row, search document and chunks land in the shadow with the label's columns. The write
+   configuration, the conflict check and every policy are the target's, and nothing the
+   write does flags, retires or projects into the target's rows
+   ([labels](labels.md#storing-a-labelled-write)).
 3. **Guard the existing row** (`_guard_existing_row`). A byte-identical value is a
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
@@ -100,7 +108,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    head already checked by the guards under the key's write lock. An expired physical
    row stays attached to the write, so its locks and pin still hold and Postgres
    admission checks that row's exact version before replacing it. Lifecycle status and
-   `valid_to` do not make an exact-key-readable row absent.
+   `valid_to` do not make an exact-key-readable row absent. A labelled write stored apart
+   compares a hash, when it continues no head, with the head a reader is served in place
+   of its row, and its `absent` fails over every such head
+   ([labels](labels.md#storing-a-labelled-write)).
    Pending proposals carry `requires_review` through revisions, rejection, deletion and
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
@@ -457,6 +468,13 @@ Deciding that takes a strong model (`LOOM_CONFLICT_RESOLVER_MODEL`, `gpt-6.1-sol
 call per row with all its peers), and a call takes seconds, so it runs on the leader,
 after the write (`memory/workers/conflict_resolver.py`, `memory/app/conflict_resolver.py`).
 
+Loom never moves a job that can retire, hide or drop a memory to another model by itself:
+the job runs on its shipped default or on a model the operator names. The resolver's
+limits are cut-offs on the model's own stated confidence, which does not carry over between
+models, so they belong to the model they were measured on. Without that model's key the
+resolver judges nothing, and `/v1/health` lists it (`server/llm/job_models.py`). A job that
+only advises may fall back, as the session brief does.
+
 What the resolver keeps, whatever runs beside it
 (`tests/integration/test_conflict_resolver_invariants_ch.py` checks each under concurrent
 memory.set, memory.pin, memory.delete, Undo and erasure requests):
@@ -513,7 +531,10 @@ never drains, and its latest writes are the ones reads need judged), the re-chec
 oldest. A row still owed after `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_OWED_AGE_DAYS` (30) days
 is no longer judged; it stays as it was written. The age is its vector row's, the write
 time of the revision owed. Neither reads a namespace that
-`namespace.delete` soft-deleted; its rows are judged if it is registered again.
+`namespace.delete` soft-deleted; its rows are judged if it is registered again. Neither
+reads a derived shadow: it holds rows of several label sets whose readers differ, and a
+cluster is read with no label set, so a row would be judged against another set's. No
+row there is ever flagged or left owed ([labels](labels.md#storing-a-labelled-write)).
 
 **The cluster.** A row is judged against up to `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_PEERS`
 (8) live peers of its `memory_type`, nearest first, at cosine
@@ -704,10 +725,10 @@ five minutes of a pass, instead of waiting the interval.
 the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or `none`, else on; an explicit
 value wins. Over `none` a Models & keys configuration resolves it again by the same rule,
 and the judge stays `LOOM_CONFLICT_RESOLVER_MODEL`, which that configuration does not set.
-Without the model's key (one boot warning), writes are still marked, and the judge never
-takes the fake client that stands in for the key: the pass reads nothing, the worker
-warns once (and logs once when the key is back), and the rows stay owed, so they are
-judged once the key is set, in the environment or the dashboard.
+Without the model's key (a boot warning and a `/v1/health` entry), writes are still
+marked, and the judge never takes the fake client that stands in for the key: the pass
+reads nothing, the worker warns once (and logs once when the key is back), and the rows
+stay owed, so they are judged once the key is set, in the environment or the dashboard.
 
 ## `memory.bulk_set` and `memory.set_from_messages`
 
@@ -2600,7 +2621,17 @@ Restores, rollback reinstatements and consolidated summaries run the current tar
 blacklist before writing. A namespace restore checks its payload before creating the
 target or its grants, then rechecks the values after its own grant writes. A rollback
 checks all planned live reinstatements in bounded slices before its first batch, then
-reads each batch's heads afresh. Under Postgres each commit holds the
+reads each batch's heads afresh. Both also read the refusal ledger for the rows they
+would write (`refusals.without_forgotten`) before their first batch: a restore a batch
+at a time after its grant writes, outside the claim on the target, and a rollback in the
+same slices as its blacklist check. A refusal of either kind names the refused rows by
+their identity in the namespace, `memory_key`, `agent`, `user_id` and `session_id`: a
+deletion refuses a text for one user's rows, so a key and an agent do not say which row
+is refused. `refused_rows` lists the first 50 in the order of the payload or the plan,
+each identity once, and `refused_rows_total` counts every refused row. Each row a
+pattern refuses counts one hit of that pattern, as each refused entry of a
+`memory.bulk_set` does. The write fence still refuses a deletion that lands after the
+read. Under Postgres each commit holds the
 policy generations captured before the guard; a changed policy refuses the commit.
 ClickHouse namespace restores write bounded batches so their Keeper holders remain
 live through admission and insertion. A failed later batch leaves earlier inserts in

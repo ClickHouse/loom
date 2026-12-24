@@ -3063,8 +3063,6 @@ describe("SourcesList", () => {
         destinations={destinations}
       />,
     );
-    /** Adds design-docs to `label`, describing `repo` when given, and waits for the dialog
-     *  to close or to say what the source was added without. */
     const item = (text: string) =>
       [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === text);
     /** Picks the item `text` of the open select. */
@@ -3072,6 +3070,8 @@ describe("SourcesList", () => {
       await waitFor(() => expect(item(text)).toBeTruthy());
       await userEvent.click(item(text) as HTMLElement);
     };
+    /** Adds design-docs to `label`, describing `repo` when given, and waits for the dialog
+     *  to close or to say what the source was added without. */
     const addTo = async (label: string, repo?: string) => {
       await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
       await userEvent.click(await screen.findByRole("button", { name: /Destination/ }));
@@ -3202,9 +3202,12 @@ describe("SourcesList", () => {
     await userEvent.click(await screen.findByRole("radio", { name: "Linear" }));
     await userEvent.click(screen.getByRole("radio", { name: "Teams" }));
     // The place in view, by the list this page read.
-    expect(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members })).toBeInTheDocument();
+    const members = await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members });
     expect(listed("col-team")).toBe(1);
-    // Research, by the list the dialog reads for it, once that answered.
+    await userEvent.click(members);
+    expect(members).toBeChecked();
+    // Research, by the list the dialog reads for it, once that answered: the choice goes
+    // with the option.
     const select = screen.getByRole("button", { name: /Destination/ });
     await userEvent.click(select);
     await pick("Research");

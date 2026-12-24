@@ -78,6 +78,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -274,7 +275,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   document_drafts: docsText("ui.review.tab"),
   duplicates: "Duplicates",
   definitions: "Definitions",
-  stewardship: "Stewardship",
+  stewardship: "Owners & review dates",
   schema_checks: "Schema checks",
   reports: "Reports",
   curator: "Curator",
@@ -289,7 +290,7 @@ const HOW_TO: Partial<Record<QueueTab, { title: string; steps: string[] }>> = {
   stewardship: {
     title: "Who can review an item?",
     steps: [
-      "An admin opens a shared memory’s More actions menu or a document’s row menu and chooses Stewardship.",
+      "An admin opens a shared memory’s More actions menu or a document’s row menu and chooses Owners & review dates.",
       "Choose a person with direct writer or admin access who can sign in, or an active group with members. Set a review interval of 30 to 730 days. The fallback steward covers existing assignments.",
       "A signed-in writer can choose Review from the item’s actions here. Confirm the content, ask for evidence or request a correction. A later edit calls for another review.",
     ],
@@ -389,7 +390,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
   { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
   { tab: "suggestions", kinds: ["change_request", SUGGESTION_KIND], icon: "share-network" },
-  { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece" },
+  { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece", own: "skill.review" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
   { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
@@ -464,6 +465,8 @@ export function whoDecides(
   if (work === null || work === "failed" || role === null) return null;
   const roles = kinds.flatMap((k) => (work.counts[k]?.settleRole ? [work.counts[k].settleRole] : []));
   if (roles.length === 0 || roles.some((r) => settles(role, r))) return null;
+  if (own && kinds.includes("skill_draft"))
+    return "You can approve another writer’s draft and publish your own draft after an admin approves it.";
   return `${roles.includes("writer") ? "A writer" : "An admin"} of ${namespace} decides ${own ? "the rest" : "these"}.`;
 }
 
@@ -2054,12 +2057,21 @@ function sourcesLine(c: ConflictSourceCounts): string {
   ].join(" · ");
 }
 
+/** Why the resolver judges nothing, by the code of the `/v1/health` problem that says so. A
+ *  reviewer who does not run the deployment never sees that problem on the banner. */
+const RESOLVER_STOPPED: Record<string, string> = {
+  [`${JOB_KEY_MISSING}conflict_resolver_model`]: ", which is off: its model has no key",
+  [RESOLVER_OFF]: ", which is off",
+};
+
 /** The memories in conflict by where they stand with the resolver and where they came from;
  *  nothing while every count is zero. */
 function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
+  const problem = useHealthProblems().find((p) => Object.hasOwn(RESOLVER_STOPPED, p.code));
+  const stopped = problem ? RESOLVER_STOPPED[problem.code] : "";
   if (!backlog) return null;
   const states = [
-    ["Waiting for the resolver", backlog.pending_judgement],
+    [`Waiting for the resolver${stopped}`, backlog.pending_judgement],
     ["Judged by the resolver, still open", backlog.resolver_judged],
     ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;

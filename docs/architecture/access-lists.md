@@ -27,9 +27,12 @@ a native source writes it, keeps its bytes.
 | `checked_at` more than 5 minutes ahead of the server                                                   | `status: access_missing`, `reason: checked_at`; nothing written          |
 | `checked_at` up to 5 minutes ahead                                                                     | stored as the server's time, so the list is never trusted past its bound |
 
-A group admits nobody until the source's memberships are known: the access rule names
-the limit `groups_not_expanded`. `anyone` admits every signed-in reader, as it does for a
-native mirrored source.
+A group admits nobody until the source's memberships are known: the access rule of a
+source without an [identity stream](#identity-stream) names the limit
+`groups_not_expanded`. The limit follows the option, not the reads: a source with the
+stream on names no limit even while its worker reads no groups (`no_identity_reader`),
+and its sync answer's `identities` shows whether the groups are being read. `anyone`
+admits every signed-in reader, as it does for a native mirrored source.
 
 ## Where a copy lands
 
@@ -95,6 +98,79 @@ still the latest, still mirrored, still decodes, and the caller reads its namesp
 check later in the request drops a source whose row was rewritten since. A copy refused
 only for its list's age, which the list otherwise admits the reader to, is counted
 `acl_stale` in the answer's coverage, as a native source's copy under a stale listing is.
+
+## Identity stream
+
+A worker source assigned with `identity_stream: true` reads its users and groups in
+identity turns of their own (`turn_kind: identities`), which hold the source's turn
+lease, so a source runs one turn of either kind at a time, and draw on its upstream
+budget under the method class `identity`. A document turn calls no identity read. Users
+become entity records of the source's `identity_kind` in its namespace, under the
+origin `stream:<source name>`; only an address the upstream verified becomes a record's
+contact match value. A mirrored source's group memberships are stored in
+`loom.knowledge_group_members` under the mirror, the group's name spelled as a list
+entry is (trimmed, lower-cased), its members as verified addresses and its `read_at` the
+turn's start. A mirrored source's first identity turn with groups makes its namespace's
+mirror when it has none, as a document turn's first upload with a list does.
+
+A listed group admits a reader while its row is within the source's
+`permission_lag_bound_s`, the bound a copy's own list is judged by, and nobody after.
+A read trusts the memberships only while the stream is on: once it is off, no
+membership of the source is read and its groups admit nobody, however recent the rows.
+An identity turn starts half the bound after the last whole one, so the memberships are
+read again before they expire; one that did not end whole leaves `read_at` where it was,
+and its unsent groups age out. The last page of a whole turn retires the groups it did
+not send. A claimed identity turn is recorded in the source's sync state as failed until
+its last page lands, with the users and groups it sent so far, so a turn whose lease
+lapses stays failed, waits as a failed one does and is counted failed when the next is
+claimed, and the source's document turns run meanwhile. The sync answer's `identities`
+shows the identity clock, how the last turn ended, and how it recorded its users
+(`users_status`: `kind_unknown` when the namespace defines no entity kind of the
+source's `identity_kind`).
+
+A reader in more of one source's groups than
+`LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` is admitted there only by an entry that
+names them. The count is stored as the source's over-cap row, the group `''`, which no
+list can name: its members are the readers past the cap, or `*` when more than 20,000
+are or the count could not be read. A crawl publication counts the whole membership set
+it writes. The last page of every identity turn counts every live group the source
+holds, which over a turn that did not end whole includes groups it did not send and only
+caps more readers; a page that stores groups for a source with no live over-cap row
+writes one of `*` in the same insert, so no group admits anyone before a count. The read
+fetches the row in the statement that fetches the listed groups, which compares each
+member with the reader's verified addresses in ClickHouse: only whether a row names the
+reader, and whether the over-cap row is `*`, leaves it. A group's membership is judged
+as read at the older of its own row's `read_at` and the over-cap row's, so an over-cap
+row past the bound leaves every group of its source stale: a group-listed copy is then
+counted `acl_stale`, and an [explanation](#explaining-access) answers
+`membership_stale`. A source without an over-cap row, which only a crawl publication of
+an earlier build leaves, caps nobody. A change of the setting applies from each source's
+next count. An [explanation](#explaining-access) of a reader the row names answers
+`group_cap_exceeded`, and of a group member while the row is `*`, `group_cap_unknown`.
+Each over-cap row an identity turn writes is counted in
+`loom.knowledge.access.group_cap` (`exceeded` when it names a reader, `unreadable` when
+the count failed); a read keeps no diagnostic of a mirror, and a crawl publication runs
+as private work, so neither counts. The cap counts a person's groups: a bot that reads
+as a group its source's `reads_as` maps it to
+([who may read](document-sources.md#who-may-read)) is admitted while that group's row is
+within the source's bound, whoever its members, and no over-cap row applies to it.
+
+The [governance journal](governance-journal.md#governance-field-changes) records the
+over-cap row by rules of its own (`governance_fields.ROW_KINDS`), the reverse of a
+group's: a new over-cap row, or a reader it adds, restricts, and the record of a new row
+carries its readers; a reader it drops, or its tombstone, widens. A group's own row
+widens with a member it adds and restricts with one it drops or its tombstone. A
+widening of either is made again by `knowledge.source.sync_now` for a crawled source,
+and by the source's next identity turn, due within half its bound, for a worker source.
+While a build without the over-cap row serves, its crawl publication tombstones a crawl
+source's over-cap row and journals the tombstone by a group's rules, as a restriction,
+although it lifts the cap.
+
+A build without identity turns stores a source's options without `identity_stream`
+each time it assigns, pauses or resumes the source (an update of its discovery switch or
+its `reads_as` mapping keeps them), which ends its identity turns, and its groups admit
+nobody from that write until the stream is assigned again
+([rolling upgrades](rolling-upgrades.md)).
 
 ## Default deny
 
@@ -503,7 +579,7 @@ access decision:
   (`org_admin`, `platform_admin`), the second for a person with a verified email in the
   org unless the caller is a platform admin;
 - whether a group a copy's list names holds the person (`listed_group`,
-  `membership_stale`), never which group;
+  `membership_stale`, `group_cap_exceeded`, `group_cap_unknown`), never which group;
 - whether reads withhold the item (`copy_withheld`), whoever the person is: its source's
   state, which `knowledge.source.list` shows a viewer of an assigned source, and the
   catalogue a reader of a source set to withhold, as its deletion clock.
@@ -527,6 +603,8 @@ access decision:
 | `listed_domain`      | The person's verified domain is on the list                                                                                      |
 | `listed_group`       | The person is in a listed group whose membership was read within the bound                                                       |
 | `membership_stale`   | A listed group holds the person, but its membership was read past the bound                                                      |
+| `group_cap_exceeded` | A listed group holds the person, but they are in more of the source's groups than allowed                                        |
+| `group_cap_unknown`  | A listed group holds the person, but the source's over-cap count is not known for them                                           |
 | `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone                                             |
 | `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them                                                   |
 

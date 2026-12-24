@@ -34,6 +34,7 @@ from ..sync_types import (
     MAX_FACETS,
     MAX_LINKS,
     NAME_SYNTAX,
+    IdentityUser,
     LinkOut,
     Page,
     ReaderError,
@@ -400,15 +401,22 @@ async def _permissions(bench: Bench) -> str:
     return ""
 
 
-async def _identity_lists(bench: Bench) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+async def _identity_lists(
+    bench: Bench,
+) -> tuple[list[IdentityUser], list[str], list[tuple[str, str]]]:
+    """The users, group ids and (member, group) memberships the identity reader reads in
+    one pass."""
     reader = bench.subject.identities
     assert reader is not None  # checked by the offline step
-    deadline = bench.deadline
-    return (
-        await reader.users(deadline=deadline),
-        await reader.groups(deadline=deadline),
-        await reader.memberships(deadline=deadline),
-    )
+    users: list[IdentityUser] = []
+    groups: list[str] = []
+    memberships: list[tuple[str, str]] = []
+    async for page in reader.identities(deadline=bench.deadline):
+        users.extend(page.users)
+        for group in page.groups:
+            groups.append(group.id)
+            memberships.extend((member, group.id) for member in group.members)
+    return users, groups, memberships
 
 
 async def _identities(bench: Bench) -> str:
@@ -419,16 +427,18 @@ async def _identities(bench: Bench) -> str:
     if want is None:
         raise NoEvidence
     users, groups, memberships = await _identity_lists(bench)
-    found = (sorted(users), sorted(groups), sorted(map(tuple, memberships)))
-    expected = (sorted(want.users), sorted(want.groups), sorted(want.memberships))
+    found = (sorted(user.id for user in users), sorted(groups), sorted(memberships))
+    expected = (sorted(want.users), sorted(want.groups), sorted(map(tuple, want.memberships)))
     return "identities_incomplete" if found != expected else ""
 
 
 async def _identities_live(bench: Bench) -> str:
-    """The upstream lists people, and every membership names a listed user and group."""
+    """The upstream lists people, and every member of a group is the verified email of a
+    listed user."""
     users, groups, memberships = await _identity_lists(bench)
-    known_users, known_groups = set(users), set(groups)
-    if not users or any(u not in known_users or g not in known_groups for u, g in memberships):
+    verified = {user.email.lower() for user in users if user.email_verified and user.email}
+    known_groups = set(groups)
+    if not users or any(m.lower() not in verified or g not in known_groups for m, g in memberships):
         return "identities_incomplete"
     return ""
 

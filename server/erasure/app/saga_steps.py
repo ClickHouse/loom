@@ -17,6 +17,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -787,6 +788,15 @@ async def _verified_person_hashes(org: str, user_id: str) -> list[str]:
     )
 
 
+async def scope_entity_keys(email_hashes: Iterable[str]) -> list[str]:
+    """The entity person keys of a stored speaker scope's emails, which it holds as
+    `person_hash(org, "email", e)` values: the keys `person_identity.email_keys` draws
+    from each clear email, sorted and distinct. EntityKeyUnavailable while the entity hash
+    key cannot be loaded: the caller fails closed."""
+    await entity_key.ensure()
+    return keyed_hash.contact_keys(email_hashes)
+
+
 async def census_contact_keys(org: str, scope_type: str, scope_value: object) -> list[str]:
     """The entity person keys a census of the scope counts a person's entity rows under:
     the user's verified emails' (`verified_contact_keys`, those the saga's row pins
@@ -955,9 +965,10 @@ async def _retire_personal(
 
 
 async def _step_retire_knowledge_sources_by_ns(org: str, namespace: _NS) -> int:
-    """First of all, so no source writes back what the later steps erase. Under the
-    Postgres authority `pg_knowledge_sources.retire` has retired the sources just before,
-    and this step retires the rows the first boot left in ClickHouse."""
+    """Before every step that deletes a document or a job, so no source writes back what
+    the later steps erase. Under the Postgres authority `pg_knowledge_sources.retire` has
+    retired the sources just before, and this step retires the rows the first boot left in
+    ClickHouse."""
     from server.core import pg
 
     if pg.enabled():
@@ -978,10 +989,11 @@ async def _step_delete_catalog_index_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _step_retire_pg_knowledge_sources_by_ns(org: str, namespace: _NS) -> int:
-    """Under the Postgres authority, first of all: the sources retired as
-    `knowledge_sources.retire` retires them on ClickHouse alone, under each namespace's
-    lease, then any registry row still active or holding a credential retired in the
-    statement that marks the step (a Postgres restore's replay finds those)."""
+    """Under the Postgres authority, before every step that deletes a document or a job:
+    the sources retired as `knowledge_sources.retire` retires them on ClickHouse alone,
+    under each namespace's lease, then any registry row still active or holding a
+    credential retired in the statement that marks the step (a Postgres restore's replay
+    finds those)."""
     names = namespaces_of(namespace)
     retired = await retire_sources_of(org, names, wait_s=_SOURCE_RETIRE_WAIT_S)
     return retired + await pg_steps.retire_pg_sources_by_namespace(org, names)

@@ -867,6 +867,44 @@ def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
         ]
 
 
+def test_a_refused_restore_lists_the_rows_it_names(wire, capsys) -> None:
+    """Fails when `loom call` prints the sentence of a refused namespace restore or
+    rollback, which names one row, and not the rows the server listed nor how many it
+    counted beyond them: the person takes one row out and is refused again. A row
+    prints the user and the session it has, so two rows of one key and agent are told
+    apart, and each name stands between quotes, so a key that ends as the line does is
+    not read as another row's."""
+    call = ["call", "namespace.restore", "target_namespace=n", "--org", "acme"]
+    said = "'k2' (agent 'a'): the value is refused by a previous deletion; 5 more rows are refused"
+    refused = {"code": "VALIDATION_FAILED", "message": said, "reason": "forgotten"}
+    rows = [
+        {"memory_key": "k2", "agent": "a", "user_id": "-", "session_id": "-"},
+        {"memory_key": "k\x1b[2J4", "agent": "b", "user_id": "u1", "session_id": "-"},
+        {"memory_key": "it's (agent x)", "agent": "a", "user_id": "-", "session_id": "s9"},
+        {"memory_key": "k2", "agent": "a", "user_id": "u1", "session_id": "s1"},
+    ]
+    wire.status = 422
+    wire.body = {"detail": {**refused, "refused_rows": rows, "refused_rows_total": 6}}
+    assert cli.main(call) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.splitlines() == [
+        f"loom call: [VALIDATION_FAILED] {said}",
+        "  reason: forgotten",
+        "  'k2' (agent 'a')",
+        "  'k\\x1b[2J4' (agent 'b', user 'u1')",
+        "  'it\\'s (agent x)' (agent 'a', session 's9')",
+        "  'k2' (agent 'a', user 'u1', session 's1')",
+        "  and 2 more not listed",
+    ]
+    # Every refused row listed, or a count that is not a whole number: no count line.
+    for total in (4, None, True, "6"):
+        wire.body["detail"]["refused_rows_total"] = total
+        assert cli.main(call) == 1
+        last = capsys.readouterr().err.splitlines()[-1]
+        assert last == "  'k2' (agent 'a', user 'u1', session 's1')"
+
+
 def _protected(**more: Any) -> dict[str, Any]:
     """The refusal of a change to a protected memory."""
     refused = {"code": "LOCKED", "message": "it is protected", "reason": "memory_protected"}
@@ -1002,12 +1040,75 @@ def test_token_create_sends_the_toolset_and_prints_the_setups_that_mount_it(wire
 
 
 def test_token_create_personal_posts_to_the_personal_route(wire) -> None:
+    wire.body = {"token": "jwt", "live_accounts": True}
     argv = ["token", "create", "--personal", "--namespace", "app", "--namespace", "app-notes"]
     assert cli.main(argv) == 0
     assert wire.seen[0][1:] == (
         "/v1/me/personal_tokens.create",
-        {"namespaces": ["app", "app-notes"], "ttl_days": None},
+        {"namespaces": ["app", "app-notes"], "ttl_days": None, "live_accounts": True},
     )
+
+
+def test_a_personal_mint_without_live_accounts_prints_the_token_then_says_so(wire, capsys) -> None:
+    """Fails when a personal token a server a release behind minted without the claim
+    (its answer has no `live_accounts`) is not printed, or nothing says it searches no
+    connected account live: the token list does not show the claim."""
+    wire.body = {"token": "jwt", "name": "laptop"}
+    assert cli.main(["token", "create", "--personal"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == wire.body
+    assert err == (
+        "not applied by this server: live_accounts; the token was made without it; "
+        "it searches no connected account live; make another once the server is upgraded\n"
+    )
+
+
+def test_a_personal_mint_without_a_toolset_or_live_accounts_names_both(wire, capsys) -> None:
+    """The guide's own command against a server a release behind: one line names both
+    fields and what each missing means."""
+    wire.body = {"token": "jwt"}
+    argv = ["token", "create", "--personal", "--toolset", "coding+context", "--namespace", "app"]
+    assert cli.main(argv) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == wire.body
+    assert err == (
+        "not applied by this server: toolset, live_accounts; the token was made without "
+        "them; add ?toolset=<name> to the MCP URL above; it searches no connected account "
+        "live; make another once the server is upgraded\n"
+    )
+
+
+def test_token_create_personal_can_turn_its_live_accounts_off(wire) -> None:
+    assert cli.main(["token", "create", "--personal", "--no-live-accounts"]) == 0
+    assert wire.seen[0][1:] == (
+        "/v1/me/personal_tokens.create",
+        {"namespaces": "*", "ttl_days": None, "live_accounts": False},
+    )
+
+
+def test_the_sdk_refuses_live_accounts_on_a_standard_token_before_a_call(wire) -> None:
+    async def go() -> None:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            with pytest.raises(ValueError, match="personal token only"):
+                await agent.account.create_token(live_accounts=False)
+            await agent.account.create_token(personal=True, live_accounts=False)
+        finally:
+            await agent.close()
+
+    asyncio.run(go())
+    assert [(path, body.get("live_accounts")) for _, path, body in wire.seen] == [
+        ("/v1/me/personal_tokens.create", False)
+    ]
+
+
+def test_no_live_accounts_without_personal_is_refused_before_a_call(wire, capsys) -> None:
+    """Only a personal token reads connected accounts live: the flag on a Standard token
+    would do nothing, so the parser refuses it and nothing is sent."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["token", "create", "--no-live-accounts"])
+    assert exc.value.code == 2 and wire.seen == []
+    assert "--no-live-accounts applies only with --personal" in capsys.readouterr().err
 
 
 def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsys) -> None:
@@ -1025,7 +1126,13 @@ def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsy
     assert "try again" not in err
 
 
-@pytest.mark.parametrize("body", [{"token": "jwt", "toolset": None}, {"token": "jwt"}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"token": "jwt", "toolset": None, "live_accounts": True},
+        {"token": "jwt", "live_accounts": True},
+    ],
+)
 def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict[str, Any]) -> None:
     """Fails when an answer whose toolset echo is null or absent returns as if applied, or
     when the error loses the token, which no later call shows again."""
@@ -1050,6 +1157,45 @@ def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict
     assert (err.fields, err.stored, err.answer) == (("toolset",), True, body)
     assert not err.retryable
     assert wire.seen[0][1] == "/v1/me/personal_tokens.create"
+
+
+@pytest.mark.parametrize(
+    ("asked", "body", "dropped"),
+    [
+        (True, {"token": "jwt"}, ("live_accounts",)),
+        (None, {"token": "jwt"}, ("live_accounts",)),
+        (True, {"token": "jwt", "live_accounts": False}, ("live_accounts",)),
+        (True, {"token": "jwt", "live_accounts": True}, ()),
+        (False, {"token": "jwt"}, ()),
+    ],
+)
+def test_a_personal_token_asked_to_read_live_accounts_raises_unless_the_answer_says_so(
+    wire, asked: bool | None, body: dict[str, Any], dropped: tuple[str, ...]
+) -> None:
+    """Fails when a server a release behind, which mints a personal token without the
+    claim and echoes none, answers `live_accounts=True` as if applied: the token list does
+    not show the claim, so the caller would never learn its agent reads no connected
+    account live. Asked off, a token without the claim is what was asked."""
+    from loom.errors import NotAppliedError
+
+    wire.body = body
+
+    async def go() -> NotAppliedError | None:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            await agent.account.create_token(personal=True, live_accounts=asked)
+        except NotAppliedError as e:
+            return e
+        finally:
+            await agent.close()
+        return None
+
+    err = asyncio.run(go())
+    if not dropped:
+        assert err is None
+        return
+    assert err is not None
+    assert (err.fields, err.stored, err.answer) == (dropped, True, body)
 
 
 def test_create_token_takes_any_toolset_the_answer_names(wire) -> None:

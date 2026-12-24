@@ -639,6 +639,18 @@ def _working_memory(ch: Any, unfinished: Unfinished) -> Step:
     return working_memory_boot.mode_step(ch, unfinished)
 
 
+def _label_sets(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import label_state_boot
+
+    return label_state_boot.sets_step(ch, unfinished)
+
+
+def _label_removals(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import label_state_boot
+
+    return label_state_boot.removals_step(ch, unfinished)
+
+
 def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
     from server.code.app import scip_boot
 
@@ -1034,6 +1046,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:audit_keys": _copy_audit_keys,
     # The live working-memory blocks; the ClickHouse table is kept.
     "heads_copied:working_memory": _working_memory,
+    # The label sets and removal entries labelled writes stored; the ClickHouse rows stay.
+    "heads_copied:label_sets": _label_sets,
+    "heads_copied:label_removals": _label_removals,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
     "queue_carried:code_scip_batches": _code_scip_batches,
     # The tokens and bots, revoked and disabled ones too.
@@ -1473,19 +1488,20 @@ async def provider_report() -> None:
     """What the two providers resolved to, said once at boot.
 
     One INFO line naming the LLM provider/model an unset
-    LOOM_LLM_PROVIDER was inferred to and from what (silent when explicit).
-    Then the embedder dim probe, which catches a LOOM_EMBEDDING_MODEL vs
+    LOOM_LLM_PROVIDER was inferred to and from what (silent when explicit),
+    and one line per job its model settings keep from running. Then the
+    embedder dim probe, which catches a LOOM_EMBEDDING_MODEL vs
     LOOM_EMBEDDING_DIM mismatch; when the probe fails, the width stays
     LOOM_EMBEDDING_DIM. Last, a warning per knowledge window setting past the
     embedder's limit, which its windows are cut at instead.
     """
     from server.embedding import embedder as _embedder_mod
-    from server.llm.client import log_conflict_resolver_resolution, log_llm_provider_resolution
+    from server.llm.client import log_job_problems, log_llm_provider_resolution
     from server.settings import log_unknown_env_keys
 
     log_unknown_env_keys()
     log_llm_provider_resolution()
-    log_conflict_resolver_resolution()
+    log_job_problems()
     try:
         await _embedder_mod.probe_embedding_dim()
     except Exception as e:  # noqa: BLE001 — an unreachable embedder never fails boot

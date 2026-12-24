@@ -71,6 +71,7 @@ from server.knowledge.domain.source_probe_state import ProbeStatus
 from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
+    IDENTITY_KIND_PATTERN,
     LINEAR_DATA_SETS,
     LINEAR_DEFAULT_INCLUDE,
     MAX_BACKFILL_DAYS,
@@ -969,6 +970,26 @@ _SOURCE_PARTICIPANTS = (
     "first sync pass."
 )
 _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lacks; '' otherwise."
+_MISSING_SCOPES = (
+    "Recording source: each option it was given that its credential cannot serve, with the "
+    "scope it lacks; [] otherwise. The participant scope stays in missing_scope."
+)
+
+
+# A recording source's option a credential may lack a scope for.
+MissingScopeFeature = Literal["meeting_transcripts", "summaries"]
+
+
+class KnowledgeSourceMissingScope(BaseModel):
+    """A recording source's option its credential cannot serve, and the scope it lacks."""
+
+    feature: MissingScopeFeature = Field(
+        description="What the source cannot do without the scope: read meeting transcripts "
+        "made without a cloud recording, or read the meeting store's summaries."
+    )
+    scope: str = Field(description="The first scope of the feature the credential lacks.")
+
+
 _CARD_WRITTEN = (
     "The source's card as stored after the call, with this call's lint advice; null when "
     "the call set no card field. A call that sets the card answers the items, `include`, "
@@ -1212,6 +1233,9 @@ class KnowledgeSourceProbe(BaseModel):
     # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
     # the two).
     missing_scope: str = ""
+    missing_scopes: list[KnowledgeSourceMissingScope] = Field(
+        default_factory=list, description=_MISSING_SCOPES
+    )
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None
@@ -1437,6 +1461,45 @@ class KnowledgeSourceBlockIssue(BaseModel):
         description="Why it was ignored: block_malformed (the body did not parse, repeated "
         "a key, held a nested value or was past 8 KiB), block_missing_required, "
         "block_invalid_enum, or block_untrusted (its author is not in the rule's list)."
+    )
+
+
+class KnowledgeSourceIdentities(BaseModel):
+    """The identity clock of a source whose worker reads its users and groups."""
+
+    read_at: str = Field(
+        default="",
+        description="When the last whole identity turn (one that read every user and "
+        "group) started, ISO UTC; empty when none has. Each group admits its members while "
+        "its own membership row, and its source's over-cap row, were read within the "
+        "source's permission_lag_bound_s: a turn that does not end whole still refreshes "
+        "the groups it sent and the over-cap row.",
+    )
+    status: str = Field(
+        default="",
+        description="How the last identity turn ended: ok, partial (not every user or group "
+        "was read, or the over-cap readers could not be counted), rate_limited, failed or "
+        "no_identity_reader (the worker runs no reader of users and groups for the source); "
+        "empty before the first. A turn is failed from its claim until its last page lands: "
+        "while it runs, and once its lease lapsed with no last page.",
+    )
+    users: int = Field(
+        default=0, description="Users the last identity turn sent, so far while it runs."
+    )
+    groups: int = Field(
+        default=0, description="Groups the last identity turn sent, so far while it runs."
+    )
+    users_status: str = Field(
+        default="",
+        description="How the last identity turn recorded its users: ok; kind_unknown (the "
+        "namespace defines no entity kind of the source's identity_kind, so no user was "
+        "recorded); records_pending (entity records could not be written then, and the next "
+        "turn sends the users again); empty before any page.",
+    )
+    due_at: str = Field(
+        default="",
+        description="When the next identity turn may start, ISO UTC: half the bound after "
+        "read_at, later after a turn that did not end ok.",
     )
 
 
@@ -1682,6 +1745,28 @@ class KnowledgeSourceSync(BaseModel):
         "since the current full listing began; not asked again until the next one, and "
         "their copies stay. Null for every other source.",
     )
+    summaries_written: int | None = Field(
+        default=None,
+        description="Recording source: meeting summaries the last sync pass wrote. Null for "
+        "every other source.",
+    )
+    summary_gone: int | None = Field(
+        default=None,
+        description="Recording source: meetings the last sync pass found no summary of at the "
+        "store; a stored summary stays. Null for every other source.",
+    )
+    summary_withheld: int | None = Field(
+        default=None,
+        description="Recording source: meeting summaries the last sync pass did not copy, "
+        "or retired, because the meeting names a person the namespace's attribution opt-out "
+        "list or a speaker erasure holds, or because a list or the meeting's stored map "
+        "could not be read. Null for every other source.",
+    )
+    no_transcript: int | None = Field(
+        default=None,
+        description="Recording source: meetings the last sync pass found no transcript of, "
+        "still waiting for one or given up. Null for every other source.",
+    )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,
         description="The purge that a revocation of the source's credential started "
@@ -1779,6 +1864,7 @@ class KnowledgeSourceSync(BaseModel):
         description="The links the last sync pass did not store because the namespace's "
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "derived_relation (a derived rule's name, under which no link is stored), "
+        "relation_reserved (a decision relation, which only decision lineage writes), "
         "endpoint_type or self_link. Empty when none was.",
     )
     facets_written: int = Field(
@@ -1933,6 +2019,11 @@ class KnowledgeSourceSync(BaseModel):
     # switched_off, switch_unread, no_model, held, held:<code> or pass_bound. '' when
     # none.
     extract_error: str = ""
+    identities: KnowledgeSourceIdentities | None = Field(
+        default=None,
+        description="Only for a source assigned to a worker subject with identity_stream on: "
+        "its identity turns, which read its users and groups; null for every other source.",
+    )
 
 
 class KnowledgeSourceAccessRule(BaseModel):
@@ -2482,6 +2573,9 @@ class KnowledgeSourceEntry(BaseModel):
     exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
+    missing_scopes: list[KnowledgeSourceMissingScope] = Field(
+        default_factory=list, description=_MISSING_SCOPES
+    )
     rule_counts: dict[str, int] = Field(
         default_factory=dict,
         description="Active exclusion rules by kind; served to every reader.",
@@ -2755,7 +2849,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "meeting ids] (ids scope), users: [1-500 store user ids or emails] (users scope), "
         "exclude_users: [up to 500] (users scope), backfill_days: 1-3650 (users scope, "
         "default 30), participants_notified: true once the notice in detail.notice was given "
-        "to the people whose meetings it reads (never stored)}; every recording option goes "
+        "to the people whose meetings it reads (never stored), transcripts: all|cloud (default "
+        "all: a meeting with no cloud transcript is read from its meeting transcript), "
+        "summaries: true to copy the store's summary of each meeting as a machine-authored "
+        "document derived from its transcript (default false)}; every recording option goes "
         "in config, none in kind_options.",
     )
     include: list[str] | None = Field(
@@ -3037,7 +3134,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     config: dict[str, Any] | None = Field(
         default=None,
         description="Recording only: the whole config, replacing the stored one and checked "
-        "as on add; default unchanged.",
+        "as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, "
+        "transcripts, summaries); default unchanged.",
     )
     mine_decisions: bool | None = Field(
         None,
@@ -3599,6 +3697,13 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # lookup answers; none of them is known as a person. Answered with `reads_as`; None
     # where it is.
     reads_as_unchecked: list[str] | None = None
+    # Whether the worker of a source assigned to a worker subject also reads its users and
+    # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every
+    # other source.
+    identity_stream: bool = False
+    # With `identity_stream`: the entity kind the source's users are recorded as; ''
+    # otherwise.
+    identity_kind: str = ""
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -3693,6 +3798,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
+    missing_scopes: list[KnowledgeSourceMissingScope] = Field(
+        default_factory=list, description=_MISSING_SCOPES
+    )
     time_precision_counts: dict[str, int] = Field(
         default_factory=dict,
         description="Meeting and chat documents of the source by the time precision of their "
@@ -3814,6 +3922,9 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
     # the two).
     missing_scope: str = ""
+    missing_scopes: list[KnowledgeSourceMissingScope] = Field(
+        default_factory=list, description=_MISSING_SCOPES
+    )
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None
@@ -4144,6 +4255,21 @@ class WorkerAssignFields(BaseModel):
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null: off for a new source, kept for a held one."
+    )
+    identity_stream: bool | None = Field(
+        None,
+        description="Whether the worker also reads the source's users and groups, in identity "
+        "turns of their own under the source's upstream budget: users become entity records "
+        "of `identity_kind` in this namespace, and a mirrored source's group memberships "
+        "admit their members to copies whose access list names the group while the "
+        "memberships are within the source's permission_lag_bound_s. null: off for a new "
+        "source, kept for a held one.",
+    )
+    identity_kind: str | None = Field(
+        None,
+        pattern=f"^{IDENTITY_KIND_PATTERN.pattern}$",
+        description="The entity kind the source's users are recorded as, a kind the "
+        "namespace's ontology defines. null: person for a new source, kept for a held one.",
     )
     preview_sha256: str = Field(
         "",
