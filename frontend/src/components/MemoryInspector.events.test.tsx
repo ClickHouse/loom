@@ -498,6 +498,7 @@ describe("MemoryInspector recheck due", () => {
   it("confirms a verified memory with revoke false and the shown hash, then reads it again", async () => {
     vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
     await openDrawer(DUE);
+    const decisions = useStore.getState().reviewDecisions;
     vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, recheck_at: "2026-12-17 08:00:00", recheck_due: false });
     await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
     expect(confirmAction).toHaveBeenCalledWith({
@@ -513,6 +514,8 @@ describe("MemoryInspector recheck due", () => {
       expect(toast).toHaveBeenCalledWith("Marked still true; it is no longer due for a recheck.", "ok"),
     );
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+    // The Review queue lists the due fact: its counts and its Other tab read again.
+    expect(useStore.getState().reviewDecisions).toBe(decisions + 1);
   });
 
   // Fails when the done line says the recheck time moved on before a read of the row shows
@@ -520,11 +523,14 @@ describe("MemoryInspector recheck due", () => {
   it("says only the attestation while the read after Still true still finds the memory due", async () => {
     vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
     await openDrawer(DUE);
+    const decisions = useStore.getState().reviewDecisions;
     vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, version: 4, verified_at: ATTESTED.verified_at });
     await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked still true.", "ok"));
     expect(toast).toHaveBeenCalledTimes(1);
     expect(due()).toBeVisible();
+    // Still due: the Review queue keeps listing it, so nothing reads it again.
+    expect(useStore.getState().reviewDecisions).toBe(decisions);
   });
 
   // Fails when a read with no recheck state, from a server a release behind, or a read of

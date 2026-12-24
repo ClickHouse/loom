@@ -525,7 +525,7 @@ export const WORKLIST_MAX_LIMIT = 100;
  *  rows are listed; every kind is counted either way. */
 export async function namespaceWorklist(
   scope: Scope,
-  opts: RequestOpts & { limit?: number; kinds?: string[] } = {},
+  opts: RequestOpts & { limit?: number; kinds?: string[]; fresh?: boolean } = {},
 ): Promise<NamespaceWorklist> {
   return post<NamespaceWorklist>(
     "/v1/namespace.worklist",
@@ -534,6 +534,8 @@ export async function namespaceWorklist(
       namespace: scope.namespace,
       ...(opts.limit === undefined ? {} : { limit: opts.limit }),
       ...(opts.kinds === undefined ? {} : { kinds: opts.kinds }),
+      // Sequential consistency: a read right after a decision holds it on any replica.
+      ...(opts.fresh ? { fresh: true } : {}),
     },
     opts.signal,
   );

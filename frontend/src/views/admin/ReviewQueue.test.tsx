@@ -1766,6 +1766,61 @@ describe("ReviewQueue", () => {
     await waitFor(() => selected(/Owners & review dates/), WAIT);
   });
 
+  // Fails when a row the drawer settled stays listed or counted under Other until the page
+  // is loaded again: Still true on the only due fact says the decision, and the tab reads
+  // its rows and its count again, the rows with sequential consistency.
+  it("drops a fact marked still true in the drawer from Other and its count, with no reload", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ recheck_due: 1 }, "writer"));
+    const waiting = {
+      org: ORG,
+      namespace: "ns-a",
+      computed_at: "2026-12-10T08:00:00",
+      window_days: 30,
+      kinds: [
+        {
+          kind: "recheck_due",
+          total: 1,
+          truncated: false,
+          reason: "Past the time its writer set to look at it again.",
+          settle_op: "memory.verify",
+          settle_role: "writer",
+        },
+      ],
+      items: [],
+      entries: [
+        {
+          kind: "recheck_due",
+          target_kind: "memory",
+          target_key: "vendor/rate_limit",
+          agent: "docs",
+          ref: "",
+          revision: null,
+          state: "due",
+          label: "vendor/rate_limit",
+          waiting_since: "2026-12-09T15:00:00",
+        },
+      ],
+      served_recorded: true,
+      served_covers: "",
+    };
+    vi.mocked(namespaceWorklist).mockResolvedValue(waiting);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Other1/), WAIT);
+    expect(await screen.findByText("Past the time its writer set to look at it again.", {}, WAIT)).toBeVisible();
+    vi.mocked(namespaceWorklist).mockResolvedValue({
+      ...waiting,
+      kinds: [{ ...waiting.kinds[0], total: 0 }],
+      entries: [],
+    });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}, "writer"));
+    act(() => reviewDecided());
+    expect(await screen.findByText("Nothing else waits for a decision.", {}, WAIT)).toBeVisible();
+    await waitFor(() => expect(tabNames()).toContain("Other"), WAIT);
+    expect(vi.mocked(namespaceWorklist).mock.calls.at(-1)?.[1]).toMatchObject({ kinds: OTHER_KINDS, fresh: true });
+  });
+
   // Fails when the Review queue stops counting the Slack channels that wait for their
   // notice, or Other stops listing them with the way to Document sources.
   it("counts the channels waiting for their notice on Other and opens Document sources for one", async () => {

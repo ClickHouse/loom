@@ -4,7 +4,8 @@ import { ListState } from "../../components/ui/ListState";
 import { TableSkeleton } from "../../components/Skeleton";
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { useAbortableEffect } from "../../lib/hooks";
-import { useIdentity } from "../../lib/state";
+import { readAfterDecision } from "../../lib/sharedReads";
+import { useIdentity, useStore } from "../../lib/state";
 import { NOTHING_IN_WHAT_WAS_READ } from "../../lib/worklistWords";
 import { KindSection, worklistKindLabel } from "../assistant/cards/WorklistBody";
 import { CardSection } from "../assistant/cards/section";
@@ -23,14 +24,19 @@ export function OtherDecisionsPanel({ kinds }: { kinds: string[] }) {
   const [answer, setAnswer] = useState<NamespaceWorklist | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
+  // A decision made anywhere on the page, the drawer's Still true included, reads the rows
+  // again, the first time with sequential consistency, so the row it settled leaves.
+  const decisions = useStore((s) => s.reviewDecisions);
   useAbortableEffect(
     (signal, live) => {
       setError(null);
-      namespaceWorklist(identity, { kinds, limit: ROWS, signal })
+      readAfterDecision(`other:${identity.org}/${identity.namespace}`, (fresh) =>
+        namespaceWorklist(identity, { kinds, limit: ROWS, signal, fresh }),
+      )
         .then((r) => live() && setAnswer(r))
         .catch((e) => live() && setError(e));
     },
-    [identity.org, identity.namespace, reload],
+    [identity.org, identity.namespace, reload, decisions],
   );
   if (error)
     return <ListState kind="error" things="what else waits" error={error} onRetry={() => setReload((n) => n + 1)} />;

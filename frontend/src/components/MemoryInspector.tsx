@@ -1327,7 +1327,8 @@ export function MemoryInspector({
       const cleared = clearedMarks({ ...marks, recheck: marks.recheck && rechecked });
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : stillTrueDoneLine(cleared), "ok");
       for (const e of unread) rereadFailed(e);
-      if (marks.replaced) reviewDecided();
+      // The Review queue lists both marks: its counts and its Other tab read again.
+      if (marks.replaced || (marks.recheck && rechecked)) reviewDecided();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
