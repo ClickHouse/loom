@@ -193,6 +193,7 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 
 def _cmd_extract_pr(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError
+    from server.code.app import pr_history_source
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.app.repo_scope import trunk_namespace_of
     from server.code.app.run_links import repo_id_of_entry
@@ -200,7 +201,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.domain.pr_decisions import READ_BACK_FORGES
     from server.code.domain.pr_lexemes import strip_for_read_back
-    from server.code.store.index import pr_decision_reads
+    from server.code.store.index import CodeRepo, pr_decision_reads
     from server.code.workers import pr_history
     from server.memory.app.pr_decision_extract import PrText, extract_pr
     from server.memory.domain import decision_extract as dx
@@ -222,6 +223,10 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                 f"error: {cfg.repo}'s PRs are on neither GitHub nor a Forgejo host",
                 file=sys.stderr,
             )
+            return 1
+        # As the backfills do: a dry run writes no edge, so it need not wait.
+        if not args.dry_run and (waits := await pr_history_source.settle(cfg, CodeRepo())):
+            print(f"error: {waits}", file=sys.stderr)
             return 1
         try:
             pr = await pr_history.merged_pr(cfg, args.pr)

@@ -1404,15 +1404,15 @@ async def _read_back(run: SpeakerRun, ns: str) -> list[MemoryKey]:
     logins = await run.logins()
     if not logins and not run.person.uids:
         return []
-    repositories = await person_rows.citation_repositories(run.org, ns) if logins else ()
+    repository = await person_rows.citation_repository(run.org, ns) if logins else ""
     cited: set[str] = set()
     after = 0
-    while repositories and (
+    while repository and (
         prs := await speaker_code_rows.authored_changes(
             run.org, ns, logins, after=after, limit=DECISION_BATCH
         )
     ):
-        cited.update(pr_citation(repo, n) for repo in repositories for n in prs)
+        cited.update(pr_citation(repository, n) for n in prs)
         if len(prs) < DECISION_BATCH:
             break
         after = prs[-1]

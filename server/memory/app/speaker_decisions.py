@@ -364,10 +364,10 @@ async def read_back(
 async def name_authors(
     org: str,
     doc_namespace: str,
-    repositories: Collection[str],
+    repository: str,
     authors: Callable[[list[int]], Awaitable[dict[int, str]]],
 ) -> bool:
-    """Write, on each edge of `doc_namespace` citing a change of one of `repositories`
+    """Write, on each edge of `doc_namespace` citing a change of `repository`
     (lower-cased) and naming no author yet, the author `authors` answers for the change's
     number, as the person key of their code-host login: for a history about to be deleted,
     whose rows alone tied the decision to its author. The key goes with the edge, which the
@@ -379,7 +379,7 @@ async def name_authors(
         of: list[tuple[LineageEdge, int]] = []
         for e in page:
             cited = None if e.speaker_keys else parse_pr_citation(e.source_uri)
-            if cited is not None and cited.repo.lower() in repositories:
+            if cited is not None and cited.repo.lower() == repository:
                 of.append((e, cited.number))
         logins = await authors(sorted({n for _edge, n in of}))
         pairs = [

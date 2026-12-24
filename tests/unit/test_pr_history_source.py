@@ -161,27 +161,19 @@ async def test_nothing_is_deleted_while_a_decision_waits_for_its_author(
     ch, cfg = _CH(), _entry()
     assert "not read" in await step.settle(cfg, CodeRepo(ch))
     assert ch.writes == []
-    # What an older build cited, and what this one cites before the step has run.
-    assert named.await_args.args[:3] == (
-        cfg.org,
-        cfg.namespace,
-        {"github.com/org/app", "github.com/fork/app"},
-    )
+    # The rows are org/app's, so they name no author of a fork/app PR of the same number.
+    assert named.await_args.args[:3] == (cfg.org, cfg.namespace, "github.com/org/app")
 
 
 @pytest.mark.asyncio
 async def test_the_citations_follow_the_repository_the_history_was_read_from() -> None:
-    async def cited(cfg: Any, **state: str) -> set[str]:
-        return set(await step.cited_repositories(cfg, CodeRepo(_CH(**state))))
+    async def cited(cfg: Any, **state: str) -> str:
+        return await step.cited_repository(cfg, CodeRepo(_CH(**state)))
 
-    assert await cited(_entry("Org/App", "https://github.com/org/app.git")) == {
-        "github.com/org/app"
-    }
-    assert await cited(_entry(), pr_history_source="fork/app") == {"github.com/fork/app"}
-    assert await cited(_entry(), pr_history_source="team/app") == {
-        "github.com/team/app",
-        "github.com/fork/app",
-    }
+    assert await cited(_entry("Org/App", "https://github.com/org/app.git")) == "github.com/org/app"
+    assert await cited(_entry()) == "github.com/org/app"
+    assert await cited(_entry(), pr_history_source="fork/app") == "github.com/fork/app"
+    assert await cited(_entry(), pr_history_source="team/app") == "github.com/team/app"
 
 
 def test_the_gate_constant_names_its_file() -> None:

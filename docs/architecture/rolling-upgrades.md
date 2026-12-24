@@ -18998,7 +18998,10 @@ in ClickHouse as before.
      which N-1 keeps in every rewrite and erases with the edge. While `machines.fleet_at`
      finds a live replica below the migration, N neither deletes nor reads such an entry,
      and the pass and the backfill commands say so: N-1 would read `org/app` into it
-     again. Every other entry is read as before and gets no row, which N-1 ignores. Rolled
+     again. Nor does N read a decision from such an entry's pull requests before the step
+     has run: the read-back worker leaves its queue alone and
+     `loom decisions extract-pr --apply` waits as the backfills do. Every other entry is
+     read as before and gets no row, which N-1 ignores. Rolled
      back to N-1, such an entry reads by its name again, from the cursors N left; before N
      serves again, remove the entry and add it again, since the row says its history is
      the remote's. `tests/unit/test_pr_history_source.py` and

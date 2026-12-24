@@ -19,10 +19,11 @@ from typing import Any
 
 import pytest
 
-from server.code.app import pr_decisions_state
+from server.code.app import pr_decisions_state, pr_history_source
 from server.code.app.index import erasing
 from server.code.domain.index import repos
 from server.code.domain.pr_decisions import RETRY_BASE_S, RETRY_MAX_S, PrDecisionsState
+from server.code.store.index import CodeRepo
 from server.code.store.index import pr_decision_reads as store
 from server.code.store.index.pr_decision_reads import Head, ReadRow
 from server.code.workers import pr_decisions as worker
@@ -146,6 +147,7 @@ class World:
         self.answer: Callable[[int], ExtractReport] = lambda n: _report("written")
         self.entries = [_entry()]
         self.held = True
+        self.history_of = ""  # the repository the entry's step recorded, '' for none
 
 
 @pytest.fixture
@@ -163,6 +165,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def states(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], PrDecisionsState]:
         return {p: w.switch for p in pairs}
+
+    async def get_state(_repo: Any, org: str, ns: str, key: str) -> str:
+        assert key == pr_history_source.STATE_KEY
+        return w.history_of
 
     async def not_erased(org: str, ns: str) -> bool:
         return False
@@ -199,6 +205,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(pr_decisions_state, "model_ok", lambda: w.model)
     monkeypatch.setattr(erasing, "being_erased", not_erased)
     monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(CodeRepo, "get_state", get_state)
     monkeypatch.setattr(worker, "extract_pr", extract)
     monkeypatch.setattr(worker, "finish_writes", finish)
     monkeypatch.setattr(worker, "emit_worker_cost_event_for", emit)
@@ -227,6 +234,19 @@ async def test_switch_off_counts_then_ages_out(world: World) -> None:
     # the reason is written once, not at every pass
     await worker.run_pass()
     assert world.queue.marks_of(1) == [{"reason": "switch_off"}]
+
+
+async def test_rows_queued_from_another_repository_are_not_read(world: World) -> None:
+    """Fails when a PR queued from the repository the entry is named after is read before the
+    step of `pr_history_source` has run: its decision would cite the remote's PR of the same
+    number, and the step might delete the history that names its author first."""
+    world.entries = [replace(_entry(), git_remote="https://github.com/fork/shop.git")]
+    world.queue.add(4)
+    await worker.run_pass()
+    assert world.read == [] and world.queue.marks == []
+    world.history_of = "fork/shop"
+    await worker.run_pass()
+    assert world.read == [4]
 
 
 async def test_too_short_calls_no_model(world: World) -> None:

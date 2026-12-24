@@ -570,7 +570,7 @@ async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
     }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", _answering(client, answers, read))
-        patch.setattr(person_rows, "citation_repositories", AsyncMock(return_value={"acme/app"}))
+        patch.setattr(person_rows, "citation_repository", AsyncMock(return_value="acme/app"))
         await speaker_saga._record_decisions(_speaker_run(uri), sw.NS)
     # The selection first, then the listed page's two loads, the edges citing the document
     # with no head, the late edges, the changes the person authored and the edges reading

@@ -15,7 +15,7 @@ import pytest
 
 from server.cli import decisions as cli
 from server.clients.github import MergedPR
-from server.code.app import repo_scope
+from server.code.app import pr_history_source, repo_scope
 from server.code.app.index import repo_registry
 from server.code.domain.index import repos
 from server.code.store.index import pr_decision_reads
@@ -179,6 +179,23 @@ def test_extract_pr_off_github_and_forgejo_exits_1(
     stub = _Cli(monkeypatch, remote=remote, forge=forge)
     assert cli._cmd_extract_pr(_args("--apply")) == 1
     assert "acme/shop's PRs are on neither GitHub nor a Forgejo host" in capsys.readouterr().err
+    assert stub.forge_reads == 0 and stub.extracted == []
+
+
+def test_extract_pr_writes_nothing_before_the_history_is_the_remotes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """While an entry's stored history is another repository's, a decision read from the
+    remote's PR would take the author of that repository's PR of the same number."""
+
+    async def settle(cfg: Any, _repo: Any) -> str:
+        return f"{cfg.label}: PR history not read"
+
+    monkeypatch.setattr(pr_history_source, "settle", settle)
+    stub = _Cli(monkeypatch, remote="https://github.com/fork/shop.git")
+    stub.body = "Retry with backoff, since a fixed delay overloaded the store. " * 10
+    assert cli._cmd_extract_pr(_args("--apply")) == 1
+    assert "PR history not read" in capsys.readouterr().err
     assert stub.forge_reads == 0 and stub.extracted == []
 
 

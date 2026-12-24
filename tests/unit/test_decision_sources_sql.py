@@ -347,7 +347,7 @@ async def test_a_decision_is_the_named_authors_or_else_the_citations(
     async def authors(numbers: list[int]) -> dict[int, str]:
         return {n: "Org" for n in numbers if n == 4}
 
-    assert await speaker_decisions.name_authors("o", "docs", {"github.com/org/app"}, authors)
+    assert await speaker_decisions.name_authors("o", "docs", "github.com/org/app", authors)
     held = await _keys(ch)
     assert {k for k, v in held.items() if v == ["uid:github:Org"]} == {"old", "old_refused"}
 

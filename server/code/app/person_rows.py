@@ -32,14 +32,14 @@ def login_repositories(org: str) -> dict[str, str]:
     return {cfg.namespace: cfg.remote_repo for cfg in _by_login(org)}
 
 
-async def citation_repositories(org: str, ns: str) -> frozenset[str]:
-    """The repositories, lower-cased, that the citation of a decision read back from `ns`'s
-    stored history may name (`pr_history_source.cited_repositories`); none unless `ns` is an
+async def citation_repository(org: str, ns: str) -> str:
+    """The repository, lower-cased, that the citation of a decision read back from `ns`'s
+    stored history names (`pr_history_source.cited_repository`); '' unless `ns` is an
     entry of `org` whose history names its authors by login (`_by_login`)."""
     for cfg in _by_login(org):
         if cfg.namespace == ns:
-            return await pr_history_source.cited_repositories(cfg, CodeRepo())
-    return frozenset()
+            return await pr_history_source.cited_repository(cfg, CodeRepo())
+    return ""
 
 
 def histories_elsewhere(org: str) -> dict[str, tuple[str, str]]:
@@ -82,7 +82,7 @@ async def rows_of(
 
 __all__ = [
     "authors_by_namespace",
-    "citation_repositories",
+    "citation_repository",
     "histories_elsewhere",
     "login_repositories",
     "rows_of",

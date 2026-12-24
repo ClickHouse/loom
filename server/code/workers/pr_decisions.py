@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from server.code.app import pr_decisions_state
+from server.code.app import pr_decisions_state, pr_history_source
 from server.code.app.index import erasing
 from server.code.app.index.pass_budget import PassBudget, cut_key, rotate_to
 from server.code.app.index.repo_registry import refresh_db_repos
@@ -37,7 +37,7 @@ from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain.event_coverage import display_repo
 from server.code.domain.index.repos import configured_repos
 from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, WaitReason
-from server.code.store.index import pr_decision_reads
+from server.code.store.index import CodeRepo, pr_decision_reads
 from server.code.store.index.pr_decision_reads import BLANK, ReadRow
 from server.core import leases, org_registry
 from server.core.background import TaskSet
@@ -176,8 +176,8 @@ async def _trunk(
         now = naive_utc_now()
         with own_write_reads():  # the marks this worker wrote a moment ago
             due = await pr_decision_reads.due(ch, org, ns, now_ns=time.time_ns(), limit=DUE_READ)
-            if not due:
-                return
+            if not due or not await pr_history_source.settled(cfg, CodeRepo()):
+                return  # a history of another repository's: its step drops the queued rows
             today = await pr_decision_reads.read_today(
                 ch, org, ns, since=now.replace(hour=0, minute=0, second=0, microsecond=0)
             )

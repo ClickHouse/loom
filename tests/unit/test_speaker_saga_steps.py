@@ -1963,17 +1963,17 @@ async def test_late_and_read_back_decisions_outside_the_reach_are_counted_not_pu
         cited.append(uris)
         return [back_here, back_there]
 
-    async def repositories(org: str, ns: str) -> frozenset[str]:
-        return frozenset({"a/b", "c/b"})
+    async def repository(org: str, ns: str) -> str:
+        return "a/b"
 
-    monkeypatch.setattr(speaker_saga.person_rows, "citation_repositories", repositories)
+    monkeypatch.setattr(speaker_saga.person_rows, "citation_repository", repository)
     monkeypatch.setattr(speaker_saga.speaker_code_rows, "authored_changes", authored_changes)
     monkeypatch.setattr(speaker_saga.speaker_decisions, "read_back", read_back)
     run = _run(world, upstream_ids=[LOGIN])
     await _recorded_planning(run)
     await speaker_saga.step_decisions(run)
     assert world.decisions() == {late_here, back_here}
-    assert cited == [{"pr:a/b#41", "pr:c/b#41"}]
+    assert cited == [{"pr:a/b#41"}]
     assert run.counts["decisions_outside_scope"] == 2
 
 

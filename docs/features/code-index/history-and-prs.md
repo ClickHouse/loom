@@ -91,7 +91,8 @@ repository it is named after or because the operator moved its remote, has that 
 deleted once, before the next read, and collected again from the window's start. The
 decisions read back from that history stay, each with the login of the pull request's
 author, so that a person's erasure still finds them. During a rolling upgrade this waits
-until every server runs the new version, and the entry's history is not read meanwhile
+until every server runs the new version, and neither the entry's history nor a decision
+from its pull requests is read meanwhile
 ([rolling upgrades](../../architecture/rolling-upgrades.md), rule 794).
 
 A description can end with a Loom decisions block: the decisions behind the change,

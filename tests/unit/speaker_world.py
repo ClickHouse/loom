@@ -984,7 +984,7 @@ class World:
         monkeypatch.setattr(speaker_code_rows, "logins_of", logins_of)
         monkeypatch.setattr(speaker_code_rows, "strip_text_rows", strip_text_rows)
         monkeypatch.setattr(speaker_code_rows, "count_code_rows", count_code_rows)
-        monkeypatch.setattr(person_rows, "citation_repositories", none_read)
+        monkeypatch.setattr(person_rows, "citation_repository", none_read)
         monkeypatch.setattr(speaker_decisions, "read_back", none_read)
         monkeypatch.setattr(
             person_rows, "login_repositories", lambda org: dict.fromkeys(w.code_hosted, "acme/app")

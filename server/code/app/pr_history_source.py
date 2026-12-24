@@ -11,6 +11,10 @@ A decision read back from a PR of the other repository stays. The deleted row wa
 it to the PR's author, so the step first writes the author on the decision's lineage edge,
 where a person erasure finds it (`speaker_decisions.read_back`).
 
+Until the step has run, this build mines no decision for the entry (`settled`): the rows
+queued are the other repository's PRs, and a PR read from the remote would share its number
+with one of them. So every decision the step finds cites the repository its row was read from.
+
 It is for installations that ran such a build. Once none is left, this module and its calls
 can go, and a citation names `display_repo` alone.
 """
@@ -22,7 +26,6 @@ from typing import Any, Final
 
 from server.auth import machines
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
-from server.code.domain.event_coverage import display_repo
 from server.core import governance_journal
 from server.core.ch import get_client, own_write_reads
 from server.workers import pass_context
@@ -42,7 +45,7 @@ async def settle(cfg: Any, repo: Any) -> str:
     """'' once the entry's stored PR history is its remote's, so it may be read; else why it
     may not be read yet. An entry that is not read from GitHub was always read from its
     remote or its mirror. The record is written last: a step cut short is done again."""
-    if cfg.pr_source != "github" or await _is_the_remotes(cfg, repo):
+    if await settled(cfg, repo):
         return ""
     if not await machines.fleet_at(get_client(), PR_HISTORY_SOURCE_MIGRATION):
         return (
@@ -74,11 +77,16 @@ async def settle(cfg: Any, repo: Any) -> str:
     return ""
 
 
-async def cited_repositories(cfg: Any, repo: Any) -> frozenset[str]:
-    """The repositories a decision read back from the entry's stored history may cite
-    (`display_repo`), lower-cased: the one the history was read from, and the remote's,
-    which this build cites from its first pass, before the step has run too."""
-    return frozenset({f"github.com/{await _source(cfg, repo)}".lower(), display_repo(cfg).lower()})
+async def settled(cfg: Any, repo: Any) -> bool:
+    """Whether the entry's stored PR history is its remote's, so a decision may be mined from
+    it, or from a PR read from the remote, and cite the remote's repository."""
+    return cfg.pr_source != "github" or await _is_the_remotes(cfg, repo)
+
+
+async def cited_repository(cfg: Any, repo: Any) -> str:
+    """The repository a decision read back from the entry's stored history cites
+    (`display_repo`), lower-cased: the one the history was read from."""
+    return f"github.com/{await _source(cfg, repo)}".lower()
 
 
 async def _authors_kept(cfg: Any, repo: Any) -> bool:
@@ -91,7 +99,7 @@ async def _authors_kept(cfg: Any, repo: Any) -> bool:
         return found
 
     return await speaker_decisions.name_authors(
-        cfg.org, cfg.namespace, await cited_repositories(cfg, repo), authors
+        cfg.org, cfg.namespace, await cited_repository(cfg, repo), authors
     )
 
 

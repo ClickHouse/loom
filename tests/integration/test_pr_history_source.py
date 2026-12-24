@@ -634,13 +634,14 @@ async def test_each_author_of_a_number_two_repositories_share_is_erased_alone(
     left: list[str],
 ) -> None:
     """The step deletes the row that says who wrote org/app's 4; its decisions, one of them
-    in another namespace, still go with their author, and no other's do."""
+    in another namespace, still go with their author, and no other's do: not that of
+    fork/app's 4, whose decision was there before the step and named no author."""
     cfg = entry()
     await _older_build_read(cfg)
     await _mined(cfg, "org4", "pr:github.com/org/app#4")
     await _mined(cfg, "org4too", "pr:github.com/org/app#4", namespace="notes")
-    assert (await w.run_pass()).errors == []
     await _mined(cfg, "fork4", "pr:github.com/fork/app#4")
+    assert (await w.run_pass()).errors == []
     assert await _titles(cfg) == FORKS_OWN
     await _erase(cfg, who)
     assert sorted(await _decisions(cfg)) == left
