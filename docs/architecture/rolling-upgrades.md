@@ -18635,19 +18635,25 @@ in ClickHouse as before.
      and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate
      does not check this rule.
 
-782. **The approvals list keeps only the requests the token can decide** (no migration):
+783. **The approvals list keeps only the requests the token can decide** (no migration):
      N keeps each request `grants.pending_for_me` reads only where the gate admits the
      token as the namespace's admin, the check `grants.approve` makes there, the
      requests in the namespaces the token's subject administers included, and for a token
-     with a role map it reads only the namespaces the map names at admin. N-1 lists every
+     with a role map it reads only the namespaces the map names at admin. So N lists no
+     request on a restricted namespace to a token whose own role is below admin, such as
+     the `writer` sign-in of a person who is no org admin, and none on a namespace whose
+     settings carry a default label, which the gate refuses to everyone. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
-     creator holds no admin grant, and to a token with a role map that acts for no one,
-     those the map does not name. While both builds serve, a poll that lands on N-1 lists
-     such a token those requests and a poll on N leaves them out, so the dashboard's bell
-     can count them on one poll and not the next; `grants.approve` refuses them on both
-     builds, which check the same gate. They stay off every list once every replica runs
-     N. Nothing is stored, so a rollback needs no step. The mixed-version gate does not
-     check this rule; `tests/unit/test_grants_pending_for_me.py` and
+     creator holds no admin grant; to a token with a role map that acts for no one,
+     those the map does not name; on a restricted namespace, to a token whose own role is
+     below admin; and those on a namespace with a default label. While both builds serve,
+     a poll that lands on N-1 lists those requests to the token and a poll on N leaves
+     them out, so the dashboard's bell can count them on one poll and not the next;
+     `grants.approve` refuses them on both builds, which check the same gate. They stay
+     off every list once every replica runs N. Nothing is stored, so a rollback needs no
+     step. The mixed-version gate does not check this rule;
+     `tests/unit/test_grants_pending_for_me.py`,
+     `tests/unit/test_platform_admin_registry_reads.py` and
      `tests/unit/test_delegation_routes.py` check N's side.
 
 ## What checks them

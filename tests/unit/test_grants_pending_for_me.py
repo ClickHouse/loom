@@ -361,8 +361,14 @@ _IN_A = _request("ns-a", "carol", datetime(2026, 9, 18, 12), has_admin=True)
 _IN_B = _request("ns-b", "dan", datetime(2026, 9, 18, 11), has_admin=True)
 
 
-def _held(monkeypatch: pytest.MonkeyPatch, ranks: dict[str, dict[str, str]]) -> None:
-    """Each subject's live grants, by namespace, as the grant cache reads them."""
+def _held(
+    monkeypatch: pytest.MonkeyPatch,
+    ranks: dict[str, dict[str, str]],
+    *,
+    restricted: frozenset[str] = frozenset(),
+) -> None:
+    """Each subject's live grants, by namespace, as the grant cache reads them, and the
+    namespaces the directory restricts."""
     import server.identity.app.namespace_classification as nc
     from server.core import grant_cache
 
@@ -371,7 +377,7 @@ def _held(monkeypatch: pytest.MonkeyPatch, ranks: dict[str, dict[str, str]]) -> 
         return grant_cache.GrantMap(ranks={ns: grant_rank(r) for ns, r in held.items()})
 
     monkeypatch.setattr(grant_cache, "_read", _read)
-    monkeypatch.setitem(nc._cache, ORG, (1e12, frozenset()))
+    monkeypatch.setitem(nc._cache, ORG, (1e12, restricted))
 
 
 @pytest.mark.asyncio
@@ -440,6 +446,40 @@ async def test_a_sign_in_admin_is_shown_the_requests_of_every_namespace_they_adm
     _held(monkeypatch, {"boss": {"ns-a": "admin", "ns-b": "admin"}})
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     assert [(r.namespace, r.subject) for r in out.rows] == [("ns-a", "carol"), ("ns-b", "dan")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("roles", "listed"),
+    [
+        # A person who is no org admin signs in as `writer`: the restricted gate reads the
+        # token's own role, below admin, so `grants.approve` refuses them on `ns-b`.
+        ((Role.WRITER,), ["ns-a"]),
+        # An org admin's sign-in carries `org_admin`, which reaches admin there.
+        ((Role.ORG_ADMIN,), ["ns-a", "ns-b"]),
+    ],
+)
+async def test_a_restricted_namespace_is_listed_only_to_a_token_whose_own_role_is_admin(
+    monkeypatch: pytest.MonkeyPatch, roles: tuple[Role, ...], listed: list[str]
+) -> None:
+    """On a restricted namespace the gate also needs the token's own role at admin, beside
+    the person's direct admin grant and the name in the claim (a sign-in names each
+    restricted namespace its person holds a grant on). A sign-in whose own role is below
+    admin cannot approve the request there, so it is not listed to it."""
+    _wire(
+        monkeypatch,
+        _token(roles=roles, namespaces=("personal", "ns-b")),
+        [_IN_A, _IN_B],
+        admitted=set(),
+    )
+    _real_gate(monkeypatch)
+    _held(
+        monkeypatch,
+        {"boss": {"ns-a": "admin", "ns-b": "admin"}},
+        restricted=frozenset({"ns-b"}),
+    )
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    assert [r.namespace for r in out.rows] == listed
 
 
 @pytest.mark.asyncio
