@@ -446,7 +446,8 @@ curator's 30-day read of `used` labels stays inside what the table keeps.
 
 - **Readers count the last N - 1 days.** `include_usage`'s counters, the usage fold's
   `used_cited` credit, retractions and clock, the quarantine's rejection count, the
-  `misleading` group of `memory.clean_up`, an import's check of the rows its agent already
+  `misleading` group of `memory.clean_up`, an
+  [OKF import](../integrations/okf.md#limits)'s check of the rows its agent already
   reinforced and `run.retract_credit` count only credits whose time is inside the last
   N - 1 days. A label and its compensations share that time, so
   they enter and leave the window together. The day short of the TTL covers clocks up to

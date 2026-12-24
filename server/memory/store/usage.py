@@ -378,7 +378,7 @@ async def evidence_recorded_by(
     The buffer is read first, since an event only moves from it to the table; one that a
     flush has taken and not yet stored is in neither. The statement ends once every id
     has answered; an id with no such event is read through all its events in the window.
-    None is sent when the buffer answers for every id. A failed read raises."""
+    No statement is sent when the buffer answers for every id. A failed read raises."""
     wanted = {str(i) for i in memory_ids if i}
     buffered = wanted & {
         str(e["memory_id"])
