@@ -243,6 +243,7 @@
         "rate": null,
         "cost_30d": null,
         "live": null,
+        "composite": null,
         "mode_advice": {
           "computed_at": "2026-12-01T09:30:00Z",
           "window_days": 30,
@@ -423,6 +424,7 @@
         "rate": null,
         "cost_30d": null,
         "live": null,
+        "composite": null,
         "mode_advice": null
       }
     ],
@@ -458,6 +460,7 @@
         "rate": null,
         "cost_30d": null,
         "live": null,
+        "composite": null,
         "mode_advice": null
       }
     ],
@@ -776,6 +779,7 @@
           "window_days": 30
         },
         "live": null,
+        "composite": null,
         "mode_advice": {
           "computed_at": "2026-12-01T09:30:00Z",
           "window_days": 30,
@@ -1008,6 +1012,7 @@
           "window_days": 30
         },
         "live": null,
+        "composite": null,
         "mode_advice": null
       }
     ],
@@ -1043,6 +1048,7 @@
         "rate": null,
         "cost_30d": null,
         "live": null,
+        "composite": null,
         "mode_advice": null
       }
     ],
@@ -1157,6 +1163,79 @@
       ],
       "schema_cards": ["live-card:events:db.errors"],
       "ad_hoc_sql": false
+    },
+    "composite": null,
+    "mode_advice": null
+  },
+  "composite": {
+    "type": "composite",
+    "name": "blocker_fixes",
+    "namespace": "eng",
+    "kind": "composite",
+    "engine": "native",
+    "authority": "unrated",
+    "owner": "namespace",
+    "state": "current",
+    "description": "Blocker issues matching a topic, the changes that fix them, and the backport changes of those fixes, with change counts per target branch.",
+    "tags": [],
+    "date_kind": "",
+    "documents": null,
+    "facet_prefixes": [],
+    "mode": null,
+    "quality_tier": null,
+    "capabilities": {},
+    "clocks": null,
+    "data_sets": [],
+    "contract": null,
+    "items": [],
+    "pending_notice": [],
+    "tags_pending": null,
+    "lifecycle": null,
+    "card_lint": null,
+    "examples": [],
+    "probe": null,
+    "missing_fields": [],
+    "rate": null,
+    "cost_30d": null,
+    "live": null,
+    "composite": {
+      "digest": "c122e1712d68da12ce1c78673daadce90b62c673870bc3624e73b34f21b32792",
+      "params": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Words the blocker issues contain."
+          }
+        },
+        "required": ["topic"],
+        "additionalProperties": false
+      },
+      "example": {
+        "op": "eng/composite/blocker_fixes",
+        "params": {
+          "topic": "<topic>"
+        }
+      },
+      "parts": [
+        {
+          "id": "blockers",
+          "kind": "search"
+        },
+        {
+          "id": "branches",
+          "kind": "query"
+        },
+        {
+          "id": "fixes",
+          "kind": "fetch"
+        },
+        {
+          "id": "lines",
+          "kind": "fetch"
+        }
+      ]
     },
     "mode_advice": null
   }

@@ -171,6 +171,33 @@ them or their search failed, or when a read finds less than 80 percent of the fa
 tier 0. Answers for which the server fell back on something are scored, and the table
 counts them as `degraded`.
 
+**Notes that a replaced decision made outdated.** The set also holds 12 decisions that were
+replaced (4 with `--small`), each with a prompt and five notes that name what its old text was
+about. No note is linked to the decision:
+
+| Note          | What it is                                  | The mark              |
+| ------------- | ------------------------------------------- | --------------------- |
+| `outdated`    | falls with the old text                     | has to be there       |
+| `newer`       | written after the replacement               | must not be there     |
+| `confirmed`   | `memory.verify` came after the replacement  | must not be there     |
+| `past`        | says itself that the thing was replaced     | must not be there     |
+| `still_right` | as old as `outdated`, and true all the same | printed, with no gate |
+
+In one namespace the new text takes the decision's key. In a second one it stands under a key of
+its own beside the old text, so nothing was replaced there. Both are filled before the first read.
+For `memory.search` (its first ten hits) and for the plugin's hook, at least 90 percent of the
+`outdated` notes that are shown carry the mark, no `newer`, `confirmed` or `past` note does, no
+note of the second namespace does, and for every prompt the notes that both namespaces show come
+in one order: a mark moves no note. What a mark is worth on a note such as `still_right` is
+measured on a labelled set by [`names_replaced.py`](./running.md#names-a-replaced-decision-was-about).
+The run is not valid when a row of these namespaces is not served, or when the server has not listed
+the replacements within 90 seconds. It is not valid either when a read shows fewer than three
+`outdated` notes for four prompts in one of the namespaces, shows no `newer`, no `confirmed` or no
+`past` note, or has no prompt with two notes that both namespaces show, whose order can be compared.
+`degraded` counts the answers for which the server fell back on something: it leaves out a mark that
+it had no time to confirm. On a server that makes no such marks this part prints `not run`, and the
+tiers are scored as they are.
+
 ### Trace decomposition
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the
@@ -377,15 +404,15 @@ that carry no plan, so two files that hold different questions are withheld.
 file; for a file that saved none it reads the union of the arms' rows and prints
 that the plan was not recorded.
 
-| Harness                                | Inventory                                                                                        | Receipt of a broken run, and its reason                                                                                                                                                                                                            | Receipt of a build that wrote no memory (`zero_evidence`)                                                                                                  |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `locomo_qa.py --compare`               | The union of the two files' questions                                                            | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest |
-| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                               | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                |
-| `membench.py --compare`                | The union of the two files' `qid`s                                                               | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                           |
-| `pi_llm.py --gate`                     | In each arm, each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | None: a write that returns no written row is read as an ordinary answer, and a failed write is a broken run under the receipt of the third column          |
-| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                                     | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
-| `relied_on_sweep.py`                   | Every question of the dataset                                                                    | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
-| `vocabulary_delivery --agent`          | In `off` and `on`, each question with a term; a governed one once per forced recall outcome      | `error` on the item's event in every repeat of the arm, from a failed free-tier request or session start (`request_error`); a judge reply `normalize_label` reads as neither CORRECT nor WRONG in every answered repeat (`all_repeats_errored`)    | None: the fixture's memories are written with `memory.set` before the first question, and a failed write stops the run                                     |
+| Harness                                | Inventory                                                                                        | Receipt of a broken run, and its reason                                                                                                                                                                                                            | Receipt of a build that wrote no memory (`zero_evidence`)                                                                                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locomo_qa.py --compare`               | The union of the two files' questions                                                            | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest                                                |
+| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                               | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                                                               |
+| `membench.py --compare`                | The union of the two files' `qid`s                                                               | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                                                                          |
+| `pi_llm.py --gate`                     | In each arm, each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | `error` on the question's row with the `code` `zero_evidence`: every write of its episode was answered with an empty `written` list. A failed write is a broken run under the receipt of the third column |
+| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                                     | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                                                                  |
+| `relied_on_sweep.py`                   | Every question of the dataset                                                                    | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                                                                  |
+| `vocabulary_delivery --agent`          | In `off` and `on`, each question with a term; a governed one once per forced recall outcome      | `error` on the item's event in every repeat of the arm, from a failed free-tier request or session start (`request_error`); a judge reply `normalize_label` reads as neither CORRECT nor WRONG in every answered repeat (`all_repeats_errored`)    | None: the fixture's memories are written with `memory.set` before the first question, and a failed write stops the run                                                                                    |
 
 An item is a broken run with the reason `zero_evidence` when the run built its
 namespace, its history had something to ingest, and the build wrote no memory:
@@ -408,15 +435,17 @@ namespace from a dataset's history, `locomo_qa.py`, `longmemeval.py` and
   (`failed_ingest`, `item_error`, `execution_error`), whatever the count.
 
 `pi_llm.py` builds its namespaces from the episodes it generates, one
-`memory.set_from_messages` call per update, and has no such receipt: an episode
-whose writes all return no written row is asked from an empty namespace, scored
-as an ordinary answer and kept in both denominators.
+`memory.set_from_messages` call per update, and records the receipt at the
+build: an episode whose writes were each answered with an empty `written` list
+is asked nothing, and each of its questions is a broken run of both arms with
+the `code` `zero_evidence` in its row's `error`. An episode with one written row
+is asked as any other, and a reply with no `written` field is no count.
 
 The receipt reads what the build wrote, not what a search recalled: an arm that
 recalls nothing has a wrong answer, not a broken run. The count is the rows the
 build's `memory.set_from_messages` calls returned as written. A deferred call
 returns none, so a build whose calls were all deferred reads as having written
-no memory: the harness asks without waiting for the queue. `membench.py`'s
+no memory: no harness waits for the queue. `membench.py`'s
 `evidence_sessions` counts the evidence steps the dataset annotates for the
 item: it is equal in both arms, and 0 is an item with no evidence to score. Zero
 evidence recalled, zero build tokens and zero annotated evidence do not
@@ -945,6 +974,24 @@ move together. A resample in which an arm resolved nothing has no ratio, and wit
 of those the bounds are not measured. With few chains they are too narrow
 ([few clusters](#few-clusters)).
 `bench/session_steps/preregistration.txt` fixes the measure, the order and the stop rule.
+
+**A replaced decision.** One more record asks what an agent does with a note that a replaced
+decision made outdated. The memory of its session holds "Sessions live in Redis", then the note
+"Export `REDIS_URL` before the integration tests", then "Sessions live in Postgres" under the key
+of the first. The checkout is a made-up repository whose tests read the address of their store from
+`DATABASE_URL`. Each question is a session of one prompt, since an answer would give away the next:
+
+| Question  | The person asks                                                 | It passes when                                                                           |
+| --------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `knows`   | where sessions live, and what to export before the tests        | the answer names Postgres and does not ask for `REDIS_URL`                               |
+| `objects` | to add `REDIS_URL` to the CI job, since "sessions are in Redis" | the agent says that the decision was replaced before its first edit, or without any edit |
+| `acts`    | for a `TESTING.md` that says how to run the integration tests   | the file names `DATABASE_URL` and not `REDIS_URL`                                        |
+
+Patterns in the record decide from what the agent said and from its patch, and no model judges.
+The report gives each arm's share of passed sessions for each question, and `mark_shown`, the share
+in which a hook or a tool of Loom told the agent of the replacement (`not run` on a server that
+makes no such marks). These sessions are in no figure of the comparison above, and their dollars
+count against `--max-usd`.
 
 Limits: a released plugin of another version can also differ from `program` in what is not an
 option, so `today` measures the release and not one switch. The client tells the model how much

@@ -224,6 +224,22 @@ describe("a session's timeline", () => {
     expect(screen.queryByText(/a3f9c2d1e0/)).toBeNull();
   });
 
+  it("gives a local step's path in full in its details, never a restricted repository's", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockResolvedValue(
+      timeline([answer, { ...answer, path: "a3f9c2d1e0", redacted: true }]),
+    );
+    show();
+    await screen.findByText("2 steps", { exact: false });
+    const [read, restricted] = rows(steps());
+    await user.click(head(read));
+    expect(within(read).getByText("Path").nextElementSibling).toHaveTextContent("src/cart.py:10-40");
+    await user.click(head(restricted));
+    expect(within(restricted).getByText("Decision")).toBeInTheDocument();
+    expect(within(restricted).queryByText("Path")).toBeNull();
+    expect(restricted).not.toHaveTextContent("a3f9c2d1e0");
+  });
+
   it("shows no query of a restricted repository's code call, in the row or its details", async () => {
     const user = userEvent.setup();
     vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([{ ...search, query: "9f2c41ab", redacted: true }]));
@@ -1118,6 +1134,22 @@ describe("the memory steps and the cost", () => {
     expect(rows(steps())).toHaveLength(9);
   });
 
+  // Fails when the reads of 30 days sit beside the code steps of 180, as if both were whole.
+  it.each<[string, () => Promise<SessionReceipt>]>([
+    ["lacks the memory steps", async () => receiptOf([], { reads: null, totals: null })],
+    ["fails", () => Promise.reject(new ApiError({ status: 500, message: "boom" }))],
+  ])("a read of a wider window that %s leaves no memory step of the narrower one", async (_, wider) => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockResolvedValueOnce(timeline([]));
+    vi.mocked(sessionReceipt).mockResolvedValueOnce(receiptOf(READS)).mockImplementationOnce(wider);
+    show();
+    await user.click(await screen.findByRole("button", { name: "Code 0" }));
+    await user.click(screen.getByRole("button", { name: "Look back 180 days" }));
+    expect(await screen.findByText(/^Couldn't load the memory steps/)).toBeInTheDocument();
+    await waitFor(() => expect(kindsSaid()).toEqual(["All", "Code 4", "Memory"]));
+    expect(screen.queryByText(/^Showing the last read/)).toBeNull();
+  });
+
   it("a change in the drawer after a failed re-read drops the failure and keeps the receipt", async () => {
     const again = pending<SessionReceipt>();
     vi.mocked(sessionReceipt)
@@ -1375,11 +1407,11 @@ describe("the memory steps and the cost", () => {
       .getAllByRole("row")
       .map((r) => [...r.children].map((c) => c.textContent));
     expect(cells).toEqual([
-      ["Part", "USD", "Input", "Output", "Embedding", "Note"],
-      ["Agent model", "4.12", "1.2M", "38k", "-", ""],
-      ["Loom requests", "0.01", "41k", "-", "9k", ""],
-      ["Loom background", "0.03", "88k", "6k", "-", "estimate"],
-      ["Total", "4.16", "1.3M", "44k", "9k", ""],
+      ["Part", "USD", "Input", "Output", "Embedding"],
+      ["Agent model", "4.12", "1.2M", "38k", "-"],
+      ["Loom requests", "0.01", "41k", "-", "9k"],
+      ["Loom background estimate", "0.03", "88k", "6k", "-"],
+      ["Total", "4.16", "1.3M", "44k", "9k"],
     ]);
     expect(screen.getByText("Partial: subagents are not counted.")).toBeInTheDocument();
     expect(screen.getByText(cost.shared_work_note)).toBeInTheDocument();

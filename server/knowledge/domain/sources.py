@@ -25,7 +25,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import github_values
 from server.core.errors import BadConfigError, ValidationError
@@ -209,6 +209,10 @@ SLACK_MINING_NOTICE_MIGRATION = 359
 # process runs it: an older build would read it as a source with no page or database, and
 # a full turn of it would retire every copy the source holds.
 NOTION_WORKSPACE_MIGRATION = 378
+# The migration whose build first runs a page store source's id pass and reads its
+# `unshare_bound_s` option. The option is set only once every live process runs it: an
+# older build runs no pass, so it would never hold the bound the option sets.
+NOTION_UNSHARE_MIGRATION = 384
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -237,7 +241,7 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "shared_drive": frozenset({"id"}),
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
-    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
+    "github": {"repository": frozenset({"id", "owner", "name", "pulls", *IGNORE_LISTS})},
     "notion": {
         "page": frozenset({"id"}),
         "database": frozenset({"id"}),
@@ -340,6 +344,7 @@ DOCUMENT_MAPS = frozenset(
         "pictures_checked",
         "child_pages",
         "data_sources",
+        "unshare_seen",
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
@@ -1064,7 +1069,9 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     """A GitHub repository by its owner and name, its `id` the two lower-cased as
     `<owner>/<name>`; an item that names neither takes them from its `id`. A sent `id`
     must name the same repository. Each ignore list is stripped, each entry once whatever
-    its case, and stored lower-cased: GitHub compares labels and logins without case."""
+    its case, and stored lower-cased: GitHub compares labels and logins without case.
+    `pulls` (its change requests become documents too) is stored only when true, so an
+    item sent with it false and one sent without are the same item."""
     owner, name, sent = raw.get("owner"), raw.get("name"), raw.get("id")
     if owner is None and name is None and isinstance(sent, str) and sent.count("/") == 1:
         owner, name = sent.split("/")
@@ -1080,6 +1087,11 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     for listed in IGNORE_LISTS:
         if listed in raw:
             item[listed] = _ignore_list(raw[listed], f"{where}.{listed}")
+    pulls = raw.get("pulls", False)
+    if not isinstance(pulls, bool):
+        raise BadConfigError(f"{where}.pulls: true or false")
+    if pulls:
+        item["pulls"] = True
     return item
 
 
@@ -1441,11 +1453,12 @@ def turn_mapped(src: KnowledgeSource) -> bool:
     """Whether `src`'s meeting and chat documents get turn maps, from its sync
     (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
     the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
-    exports and a Slack source's threads and channel-days. A recording source of a
-    removed provider keeps transcripts that never get one."""
+    exports, a Slack source's threads and channel-days and a Notion source's meeting
+    pages. A recording source of a removed provider keeps transcripts that never get
+    one."""
     if src.kind == "recording":
         return src.config.get("provider") == "zoom"
-    return src.kind in {"gdrive", "slack"}
+    return src.kind in {"gdrive", "slack", "notion"}
 
 
 # `AccessRule.reader_policy`: who reads the copies a source stores
@@ -1904,6 +1917,8 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A page store's: the blocks the pages the last turn wrote left out, by type.
+    "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
     "secrets_masked": int,
     "secrets_held": int,
@@ -1947,6 +1962,9 @@ SYNC_FIELDS: dict[str, type] = {
     # probe while it failed (`source_probe_state`).
     "disabled": dict,
     "probe": dict,
+    # The last machine blocks the last turn's derives ignored, each {address, block,
+    # reason}.
+    "block_issues": list,
 }
 
 
@@ -1966,6 +1984,9 @@ def clear_disabled(detail: dict[str, Any]) -> bool:
     detail.pop("disabled", None)
     detail["status"] = detail["error"] = ""
     return True
+
+
+_BLOCK_ISSUE_KEYS: Final = ("address", "block", "reason")
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
@@ -2013,6 +2034,12 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
 
     if (traversal := traversal_shown(state)) is not None:
         shown["traversal"] = traversal
+    if isinstance(issues := shown.get("block_issues"), list):
+        shown["block_issues"] = [
+            {k: i[k] for k in _BLOCK_ISSUE_KEYS}
+            for i in issues
+            if isinstance(i, dict) and all(isinstance(i.get(k), str) for k in _BLOCK_ISSUE_KEYS)
+        ]
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")
@@ -2059,6 +2086,12 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
 # a private repository with no attestation, a rename), paused by a rate limit, or left out
 # of the installation (its issues are retired after the second complete list that lacks it).
 REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
+# A repository's `pulls_status` and `ids_status` (`source_sync_github`): one of
+# BACKFILL_STATUSES while the full listing that names its every item again is due or under
+# way, `deferred` once a rate limit cut it short.
+BACKFILL_STATUSES = ("backfilling", "deferred")
+IDS_STATUSES = ("ok", *BACKFILL_STATUSES)
+PULLS_STATUSES = (*IDS_STATUSES, "missing_permission")
 
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -2066,8 +2099,9 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     status and why, since when a page of its listing has been stuck and at which size
     while that is why it is `no_access` (the `stuck` record names the reason it set), when
     a rate limit lets its reads go on, when its last listing that reached its end started,
-    the stamp its next listing starts from and its stored copies. Ids, times and counts
-    only; [] for any other source."""
+    the stamp its next listing starts from, its stored copies and pull requests among
+    them, and how its pull requests' and its node ids' backfills stand. Ids, times and
+    counts only; [] for any other source."""
     found = state.get("github_repositories")
     if not isinstance(found, Mapping):
         return []
@@ -2090,6 +2124,8 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
             isinstance(stuck, Mapping) and status == "no_access" and stuck.get("reason") == reason
         ):
             stuck = {}  # none, or one an older build kept past a status it set otherwise
+        pulls, ids = text(entry, "pulls_status"), text(entry, "ids_status")
+        backfilling = pulls in BACKFILL_STATUSES or ids in BACKFILL_STATUSES
         out.append(
             {
                 "repository": name,
@@ -2101,6 +2137,10 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "last_synced_at": text(entry, "listed_at"),
                 "stamp": text(entry, "stamp"),
                 "documents": count(entry, "documents"),
+                "pulls_status": pulls if pulls in PULLS_STATUSES else "",
+                "pull_documents": count(entry, "pull_documents"),
+                "ids_status": ids if ids in IDS_STATUSES else "",
+                "backfill_stamp": text(entry, "full_since") if backfilling else "",
             }
         )
     return out
@@ -2247,6 +2287,7 @@ __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
+    "BACKFILL_STATUSES",
     "BUDGET_UNAVAILABLE",
     "CHAT_KIND",
     "CHECKS_HELD_RECORDED",
@@ -2273,6 +2314,7 @@ __all__ = [
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
+    "IDS_STATUSES",
     "IGNORE_LISTS",
     "ITEM_FIELDS",
     "KINDS",
@@ -2304,6 +2346,7 @@ __all__ = [
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "NOTION_EXCLUSIONS",
+    "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
     "PASSED_STATUSES",
     "PAUSED",
@@ -2314,6 +2357,7 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "PULLS_STATUSES",
     "READS_AS",
     "READS_AS_MAX_CHARS",
     "READS_AS_MAX_PRINCIPALS",

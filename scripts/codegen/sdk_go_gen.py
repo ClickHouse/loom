@@ -297,7 +297,11 @@ class Emitter:
         if props and extra == {}:
             # typed fields on an open object: a map keeps every key and map indexing
             return f"map[string]{_RAW}"
-        if "patternProperties" in schema or (props and isinstance(extra, dict)):
+        patterned = schema.get("patternProperties", {})
+        if not props and len(patterned) == 1 and extra is True:
+            # keys of one pattern, which the server checks: a map of their one value type
+            return f"map[string]{self.render(next(iter(patterned.values())))}"
+        if patterned or (props and isinstance(extra, dict)):
             raise ValueError(f"unsupported Go object schema: {schema}")
         if not props:
             if extra is False or ("properties" in schema and "additionalProperties" not in schema):

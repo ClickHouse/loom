@@ -420,11 +420,12 @@ class _Dependencies:
         (`_definition_called`), so the file of any other link is read when the index holds
         no id at the link's place (`placed`). A link on a class that holds its own id there
         is not read, so the calls of a method whose id's row names another file are not
-        followed until a range finds them. The loop of `_backfill` asks, so the read of the
-        file counts against its budget. The calls of an id are read once for the links of
-        one file, whichever of them asks first: a class and each of its methods ask for
-        some of the same ids. A file of tests is not read: the read of calls leaves out
-        their call sites."""
+        followed: a change to what the method calls made between the link's anchor and this
+        computation is never marked, and a later range marks only the changes of its own
+        commits. The loop of `_backfill` asks, so the read of the file counts against its
+        budget. The calls of an id are read once for the links of one file, whichever of
+        them asks first: a class and each of its methods ask for some of the same ids. A
+        file of tests is not read: the read of calls leaves out their call sites."""
         path, name = a["path"], a["qualified_name"]
         places = _callees(a, called)
         if is_test_path(path) or (not _shares_ids(path) and (path, name) in placed):
@@ -591,8 +592,21 @@ class _Dependencies:
         `init`. Of two Go files, one whose directory has another package scope
         (`go_dir_scope`) is in another package, and its names hold that scope (`go_scope`),
         so no id of the two is the same and neither file is read, though the local names of
-        `a/` and `a/b/` may match. Two directories may have one scope: the root and `root/`,
-        or `a/b/` and `a.b/`."""
+        `a/` and `a/b/` may match. Two directories may have one scope: the root and `root/`
+        in Go, or `a/b/` and `a.b/`. HCL names the top level `/`, which no dotted directory
+        holds, so `main.tf` and `root/variables.tf` share no id. The condition is necessary
+        except for the scope `lane_units.dotted_scope` gives a file at the top level, `root.`
+        and its stem, which a file of that stem in `root/` has under another local name:
+        `root.app::run` is `root.app.run` in `app.rb` and `run` in `root/app.rb`, so the
+        two can share its id and neither is read for the other. It is not sufficient: some
+        files it reads can hold no definition with the id.
+        `local_name` falls back to the caller's own directory, so a caller in a directory
+        named like the callee's file (`web/app/x.ts` calling `web/app.ts`, `pkg/` beside
+        `pkg.py`) gives the callee its own local name, though the caller's names hold its
+        own file. Two HCL files of one module give a name one local name, and a valid
+        module declares it once. A Rust caller gives a C or C++ callee its own name, and
+        Rust names always hold the crate. Such a file is read once a pass and finds
+        nothing."""
         if path == place[0] or local_name(place[1], path) != _local(place):
             return place
         if language(path) == language(place[0]) == "go" and _go_scope(path) != _go_scope(place[0]):
@@ -639,7 +653,11 @@ def _shares_ids(path: str) -> bool:
     file may have the same id. In C and C++: a static function, one in an anonymous
     namespace, `main`. In Go: a function of two files that build for two platforms by
     their names (`open_linux.go`, `open_windows.go`) with no `//go:build` line or the same
-    one, or two `init` functions on the same line (`init@L<n>`)."""
+    one, or two `init` functions on the same line (`init@L<n>`). Two files of one module
+    path in another language, such as `lib/index.mjs` and `lib/index.cjs`, can share an id
+    too, but are not counted here: a link's own file is read only when the index holds no
+    id at the link's place (`_callees_with_own_file`), and a caller's file only where the
+    callee has its local name there (`_definition_called`)."""
     return pathless(path) or language(path) == "go"
 
 

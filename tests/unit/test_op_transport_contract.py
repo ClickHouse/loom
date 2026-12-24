@@ -109,6 +109,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "session.receipt": {"session_id": "s"},
     "code.paths_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
+    # A dataset of kind `dataset` names its source and its id.
+    "knowledge.query": {"datasets": [{"source_uri": "doc://a", "dataset_id": "d"}]},
     # MCP serves the session scope alone, so the positive control sends that one.
     "erasure.request": {
         "scope_type": "session",
@@ -218,6 +220,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
     # A live source's spec is approved by its digest, 64 lower-case hex characters.
     "live.source.approve": {"digest": "a" * 64},
+    # A composite read's version is approved by its digest likewise.
+    "knowledge.composite.approve": {"digest": "a" * 64},
     # A live request runs calls or reads a page of a handle, never both; a call names an
     # operation, or a live source with a statement.
     "live.query": {"calls": [{"op": "team/events/daily", "params": {}}]},

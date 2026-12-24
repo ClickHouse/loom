@@ -597,7 +597,7 @@ async def _inject_identifier_memories(
                         case_insensitive=case_insensitive,
                         # Identity eligibility must match the main retrieval leg — else the
                         # injected rows (prepended to synthesis at rank 1.0) can carry
-                        # another agent's/user's private or expired memories on a shared
+                        # another agent's/user's own or expired memories on a shared
                         # namespace.
                         scope=getattr(search_input, "scope", "private"),
                         agent=getattr(search_input, "agent", "*"),

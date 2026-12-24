@@ -824,17 +824,26 @@ async def _read(
 
 
 async def live_versions(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    every_reader: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Each source's live document version, in one read of each source's version
-    only, not its content; a source with no live document is absent."""
+    only, not its content; a source with no live document is absent. With
+    `every_reader`, so is one whose live document carries a removal entry: what is
+    taken from a document once and served to every reader of the namespace is taken
+    only from one each of them reads."""
     if not source_uris:
         return {}
     ch = ch or _default_client()
+    removed = " AND empty(reach_removed)" if every_reader else ""
     rows = await ch.query_all(
         "SELECT source_uri, version FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
+        f" AND source_uri IN {{uris:Array(String)}} AND superseded_at IS NULL{removed}"
         " LIMIT {n:UInt32}",
         params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
     )
@@ -2679,8 +2688,9 @@ async def agent_opens(
     distinct agents, last read. Rows from `skip_consumers` and bench traffic are
     left out, and so is a call that continues a cut reply (its `reply_offset`
     recorded past 0: `knowledge.get` continues by no other position), a later page
-    of a read already counted; `source_uris` (when not empty) narrows to those
-    documents. A primary-key range on (org, namespace) and the window."""
+    of a read already counted, and a read whose address an erasure rewrote, so a document
+    stored at the marker itself is not counted; `source_uris` (when not empty) narrows to
+    those documents. A primary-key range on (org, namespace) and the window."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -2690,7 +2700,7 @@ async def agent_opens(
         WHERE org = {org:String} AND namespace = {ns:String}
           AND ts >= now64(3) - toIntervalDay({days:UInt8})
           AND operation = 'knowledge.get' AND success
-          AND args['source_uri'] != '' AND args['reply_offset'] IN ('', '0')
+          AND args['source_uri'] NOT IN ('', {erased:String}) AND args['reply_offset'] IN ('', '0')
           AND consumer NOT IN {skip:Array(String)} AND traffic_class != 'bench'
           AND (empty({uris:Array(String)}) OR has({uris:Array(String)}, args['source_uri']))
         GROUP BY source_uri
@@ -2703,6 +2713,7 @@ async def agent_opens(
             "days": days,
             "skip": list(skip_consumers),
             "uris": source_uris,
+            "erased": ERASED,
         },
     )
 

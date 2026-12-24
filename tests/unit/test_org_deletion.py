@@ -617,6 +617,7 @@ def job(local: _Reads, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Store
     monkeypatch.setattr(org_scope, "object_residue", _no_objects)
     monkeypatch.setattr(org_scope, "delete_objects", _none)
     monkeypatch.setattr(org_delete, "drop_instance_transfers", _none)
+    monkeypatch.setattr(org_delete, "delete_check_cursors_by_org", _none)
     monkeypatch.setattr(org_delete.backends, "all_backends", lambda: [])
 
     async def _mark(org: str) -> dict[str, Any]:

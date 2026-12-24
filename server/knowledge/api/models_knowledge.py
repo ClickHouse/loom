@@ -45,6 +45,7 @@ from server.core.read_envelope import (
     CoverageNotes,
     CoverageView,
     Cut,
+    LegCoverage,
     RerankLeg,
     SourceCoverage,
 )
@@ -100,6 +101,15 @@ from server.knowledge.api.models_docset import (
     clean_uri_prefixes,
     known_source_classes,
 )
+from server.knowledge.api.models_facets import (
+    FACET_COUNT_FIELDS_WIRE,
+    FACET_COUNTS_DESCRIPTION,
+    FACET_VALUES_DESCRIPTION,
+    FACETS_DESCRIPTION,
+    FacetField,
+    FacetFieldCounts,
+    FacetFilters,
+)
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_links import (
     ExpandRequest,
@@ -126,12 +136,14 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
+from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
     PROPERTY_KEY_CHARS_MAX,
     PROPERTY_VALUE_CHARS_MAX,
+    Frontmatter,
 )
 from server.knowledge.domain.hidden_text import Served
 from server.knowledge.domain.hit_folding import CopyKey, CopyRank
@@ -466,6 +478,8 @@ class _SearchHit(Evidence):
             data.pop("linked", None)
         if self.linked_cut is None:
             data.pop("linked_cut", None)
+        if self.facets is None:  # only a hit of a search whose `fields` names them
+            data.pop("facets", None)
         return data
 
     use_guidance: UseGuidance | None = None
@@ -623,6 +637,10 @@ class _SearchHit(Evidence):
     # knowledge.get that reads them; absent when `linked` holds every link. A reply
     # budget that leaves `linked` out counts its links here too, reason `reply_budget`.
     linked_cut: NodeCut | None = None
+    # With `fields` naming `facets`: the item's facet values by field, each field's values
+    # sorted, as knowledge.get serves them; `{}` for an item with none. Absent on every hit
+    # of a search whose `fields` does not name it.
+    facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -756,7 +774,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # change, one unscored hit per document; it reads by words alone, so it serves
     # `search_mode` as lexical with no reranker and no `narrow_spans`, each named in
     # `applied`. With no word in the query it needs `contains` or a filter (`sources`,
-    # `kinds`, `uri_prefix`, `tags`, `since`, `until`). Default relevance: hits best first.
+    # `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`, `linked_to`,
+    # `not_linked`). Default relevance: hits best first.
     order: Literal["relevance", "recent"] = "relevance"
     # The `next_cursor` of the page before, to read the next page of a search with
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
@@ -902,7 +921,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
     # document hit's `source_uri`, `namespace`, `ref` and `next`, a live result's `id`,
     # `url` and `source`. An unknown name is refused (reason `unknown_field`). Unset =
-    # every field.
+    # every field but a document hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: `results` and `live.results` as `columns`, `rows` (one array per hit, null
     # where a hit lacks the field) and `constants` (the columns equal on every hit).
@@ -924,6 +943,25 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # links of its document you may read under `linked`. Refused with `known_as_of`;
     # unset adds nothing.
     expand: ExpandRequest | None = None
+    # Facets: refused with `known_as_of`, which reads no facet. A field no source in scope
+    # declares refuses with `unknown_facet`, naming the declared ones.
+    facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
+    # At most knowledge_facet_count_max_fields; more refuses with `limit_exceeded`.
+    facet_counts: list[FacetField] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=FACET_COUNT_FIELDS_WIRE,
+        fail_fast=True,
+        description=FACET_COUNTS_DESCRIPTION,
+    )
+    # No wire maximum: past the setting it is served at the setting and named in `applied`.
+    facet_values: int | None = Field(
+        default=None, ge=1, json_schema_extra=MCP_HIDDEN, description=FACET_VALUES_DESCRIPTION
+    )
+    # The facet conditions and counted fields as resolved against the declared fields
+    # (`facet_reads.FacetAsk`), set in process by a caller that resolved them before any
+    # section reads, so the search resolves them no second time. Never on the wire.
+    _facets: Any = PrivateAttr(default=None)
 
     # The options `search.query` does not take, each with why; the op reference lists them
     # and `tests/unit/test_search_option_parity.py` keeps the list whole. Not a field.
@@ -1088,6 +1126,20 @@ class KnowledgeSearchOutput(AudienceEcho):
     # With `format: "table"`: the columns present and equal on every hit, by name, left
     # out of `rows`; `{}` for a single hit.
     constants: Annotated[dict[str, Any] | None, CONTENT] = None
+    # With `facet_counts`: each field's values counted over every readable item that
+    # passes the request's filters and literal predicates, whatever the ranking (the count
+    # set); absent without `facet_counts`, or when the counts could not be read, which the
+    # coverage's `facet_counts` leg says.
+    facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
+    # Not on the wire: the coverage leg of counts that left items out, could not be read or
+    # ran past the caller's cut, and whether the request's mirror checks failed while they
+    # ran, which leaves the documents leg partly searched; the op's handler puts both in
+    # `coverage`.
+    _facet_leg: LegCoverage | None = PrivateAttr(default=None)
+    _facet_mirrors_unread: bool = PrivateAttr(default=False)
+    # Not on the wire: the request's resolved facet conditions, which the glossary's pass
+    # filters by without resolving them again.
+    _facet_filters: tuple[FacetPredicate, ...] = PrivateAttr(default=())
     # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
@@ -1165,6 +1217,8 @@ class KnowledgeSearchOutput(AudienceEcho):
             data.pop("dedupe_collapsed", None)
         if self.abstain_code is None:
             data.pop("abstain_code", None)
+        if self.facet_counts is None:
+            data.pop("facet_counts", None)
         return omit_none(data, TABLE_KEYS)  # set by the transport, for a table
 
 
@@ -1482,8 +1536,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
     # Linked items, hop by hop: relations, direction, depth, limit per node and cursor;
-    # strong links unless authority says otherwise. With `items`, one graph walks from
-    # every item. The answer's `graph` holds them; unset reads none.
+    # strong links unless authority says otherwise; derived: links computed at read from
+    # the namespace's rules. With `items`, one graph walks from every item. The answer's
+    # `graph` holds them; unset reads none.
     links: LinksRequest | None = None
     # `facets`: each of the item's facet values also names its rule and where it came
     # from (a metadata path, the title or the text with its span, a map entry, a template
@@ -1526,10 +1581,31 @@ class KnowledgeFacetExplain(BaseModel):
     generation: str | None = None
     # The facet fields a derived value was computed from.
     inputs: list[str] | None = None
+    # The machine block the value was read from: its rule id and version, `<id>@<version>`.
+    block: str | None = None
+    # Who wrote that block, case-folded.
+    author: Annotated[str | None, CONTENT] = None
+    # The dataset a dictionary rule named the value from, `<source uri>#<dataset id>`, and
+    # the snapshot it read.
+    dataset: str | None = None
+    snapshot: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), ("span", "excerpt", "entry", "generation", "inputs"))
+        return omit_none(
+            handler(self),
+            (
+                "span",
+                "excerpt",
+                "entry",
+                "generation",
+                "inputs",
+                "block",
+                "author",
+                "dataset",
+                "snapshot",
+            ),
+        )
 
 
 class HiddenPassageOut(BaseModel):
@@ -1680,8 +1756,9 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     # The documents to read in full (up to 50; this, `datasets` or both); unknown URIs
     # contribute nothing.
     source_uris: list[str] = Field(default_factory=list, max_length=50)
-    # Datasets to calculate over (up to 4, as knowledge.query takes them); one plan is
-    # proposed for the task, checked against their schemas and run over every row.
+    # Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets
+    # dataset refused); one plan is proposed for the task, checked against their schemas
+    # and run over every row.
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)
     # What to do with the documents and datasets: a question to answer or a summary to write.
     task: str = Field(min_length=1, max_length=4000)
@@ -1881,9 +1958,10 @@ class DocumentAnswer(FetchEvidence):
     synced_from: SyncedFrom | None = None
     # The scalar values of the document's YAML frontmatter, as text, by key: up to
     # knowledge_frontmatter_properties_max keys (32 by default) of 64 characters, values
-    # of up to 256. None for a copy of a source, on an `identified` answer, which returns
-    # no text, and when the answer leaves out text of the frontmatter: a hidden passage, or
-    # under `machine_authored: exclude` a document a machine wrote or a turn one wrote.
+    # of up to 256. None for a copy of a source and on an `identified` answer, which
+    # returns no text. Read from the text the answer serves: a frontmatter line it leaves
+    # out (a hidden passage, or under `machine_authored: exclude` a document a machine
+    # wrote or a turn one wrote) declares none.
     properties: Annotated[dict[str, str] | None, CONTENT] = None
     # Where the document's text is changed. Null, as `write_note` and `stale_sections`
     # are, when not found and on a read with `known_as_of` or `revision`: the three
@@ -1905,13 +1983,14 @@ class DocumentAnswer(FetchEvidence):
     replaced_by: ReplacedByOut | None = None
     # The documents this one replaces, each with who declared it and whether it is still
     # live, as you may know of them; [] when it replaces none, null when not read. When
-    # the answer leaves out text of the frontmatter, as for `properties`, only the
-    # documents a write's `replaces` field named.
+    # the answer leaves out text of the frontmatter, as for `properties`, a `frontmatter`
+    # one only while the frontmatter it serves still names it.
     replaces: list[ReplacesOut] | None = None
     # The decisions this document rests on, in frontmatter order, as you may know of
     # them; [] when it names none, null when its marks or its links were not read
     # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
-    # Null too, as `properties` is, when the answer leaves out text of the frontmatter.
+    # When the answer leaves out text of the frontmatter, as for `properties`, only those
+    # the frontmatter it serves still names.
     rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.
@@ -1997,6 +2076,9 @@ class DocumentAnswer(FetchEvidence):
     # The text the read serves from and the passages of it the original hid, which a page
     # is cut from; not served.
     _served: Served | None = PrivateAttr(default=None)
+    # The frontmatter the served text holds, read with the cut ranges blanked, when a cut
+    # reaches the stored one; None while the stored one is served whole. Not served.
+    _cut_frontmatter: Frontmatter | None = PrivateAttr(default=None)
     # What the page planner held for the answer beside its page's text, its margin
     # included; None when no page was cut to a reply budget. Not served.
     _beside_page: int | None = PrivateAttr(default=None)
@@ -2076,8 +2158,8 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # `knowledge_links_traverse_max_hops` is walked at that depth.
     applied: list[Applied] = Field(default_factory=list)
     # The request fields this answer did not apply: `links` and `explain` on a read at a
-    # past time, `links` on a read of a catalogue card, and `links.derived`, which this
-    # server does not serve.
+    # past time, `links` on a read of a catalogue card, and `links.derived` on a read of
+    # several documents, which serves no derived link.
     ignored_args: list[str] | None = None
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)

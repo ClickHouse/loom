@@ -400,13 +400,16 @@ worker starts at most 8.
 ### Revalidation
 
 Some kinds list or feed changes in a way that cannot report a deletion, a move, or an edit
-to a child record that leaves the parent's revision alone. Such a kind registers a
-revalidator (`server/knowledge/app/revalidation.py`), and each turn of one of its sources
+to a child record that leaves the parent's revision alone. Such a kind has a
+revalidator (`server/knowledge/app/revalidation.py`), as `github` does for its
+[open pull requests](#a-github-source), and each turn of one of its sources
 ends with a revalidation pass: the turn's last phase that reads the upstream, inside the
 turn's sync gate and on the turn's [upstream budget](upstream-budgets.md); only the
 [links catch-up](links.md#writing-links), which fetches nothing, runs after it. The pass
 runs only after a turn that ended `ok`, while neither the turn's document bound nor the
-pass's time bound is reached. A mirrored source runs none.
+pass's time bound is reached, and only for a source whose items ask for a re-read
+(`Revalidator.reads`: for `github`, a repository item that sets `pulls`). A mirrored
+source runs none.
 
 - **What it hands over.** The pass reads the source's copies in address order from where
   the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source
@@ -468,10 +471,11 @@ pass's time bound is reached. A mirrored source runs none.
   `system.query_log`, a statement digest or call site appended after it included
   ([query attribution](clickhouse.md#query-attribution)).
 
-A kind registers at import, with `revalidation.register(...)` and an object that has
-`kind`, `selects(copy)` and `revalidate(src, copies, run)`; a second registration for a
-kind raises. Each `RevalidationCopy` carries the copy's address, item id, revision, link,
-when its live version was written and the string values of its metadata, never its text.
+A kind's revalidator is the `REVALIDATOR` of the module `revalidation._MODULES` names for
+the kind, imported when a pass first asks for it: an object that has `kind`,
+`reads(src)`, `selects(copy)` and `revalidate(src, copies, run)`. Each
+`RevalidationCopy` carries the copy's address, item id, revision, link, when its live
+version was written and the string values of its metadata, never its text.
 `run.turn` is the turn's record, which the kind's write path takes, and `run.cut_by()`
 names the turn's bound once it is reached.
 
@@ -4286,8 +4290,9 @@ read, since a member who left would keep reading.
 
 ## A GitHub source
 
-A `github` source reads the issues of the repositories it names, through one
-installation of a GitHub App that the deployment's operator creates and installs:
+A `github` source reads the issues of the repositories it names, and the pull requests of
+those whose item sets `pulls`, through one installation of a GitHub App that the
+deployment's operator creates and installs:
 
 - **The installation.** The credential is the App's id (or client id), the installation's
   id and the App's private key, as JSON (`kinds.github.parse_credential`; no refusal
@@ -4295,7 +4300,8 @@ installation of a GitHub App that the deployment's operator creates and installs
   so the token holds every permission of the installation
   (`github_issues.installation`). An installation that holds any permission other than a
   read is refused, naming each one, and so is one without `issues: read` and
-  `metadata: read`: a source never holds a credential that could write. A permission
+  `metadata: read`, or without `pull_requests: read` while an item sets `pulls`: a
+  source never holds a credential that could write. A permission
   whose name has another shape is refused whatever its level, named
   `unrecognised_permission`, since what it grants is unknown. The level of a permission
   beyond read is named only where the answer states it as a string of 1 to 16
@@ -4312,8 +4318,11 @@ installation of a GitHub App that the deployment's operator creates and installs
   case, so `--item repository:o/r` names one. Its ignore lists (`ignore_labels`,
   `ignore_issue_authors`, `ignore_comment_authors`; at most 50 entries of at most 256
   characters each) are stored lower-cased, since GitHub compares labels and logins
-  without case. An issue with an ignored label or author is not written, and an ignored
-  commenter's comments are left out of the issue's copy. A change of a list changes every
+  without case. An issue or pull request with an ignored label or author is not written,
+  and an ignored commenter's comments are left out of its copy. `pulls` (false by
+  default, held only when true) writes the repository's pull requests too. An added item
+  replaces the held item of its repository, so a change of `pulls` sends the whole held
+  item with the field changed. A change of a list changes every
   issue's revision (`kinds.github.revision`: `updated_at`, then `#` and the first 8 hex
   of the lists' SHA-256), and the turn, which records the digest of the lists by
   repository (`ignore_digest`), then lists that repository whole, so each issue is
@@ -4328,7 +4337,21 @@ installation of a GitHub App that the deployment's operator creates and installs
   that is no rate limit) or answers moved refuses an add `SOURCE_UNREACHABLE` with
   reason `repository_unreadable`, naming each such repository in `repositories`; a check
   answers `reachable: false`.
-- **Documents.** Each issue, pull requests left out, is one `issue_thread` document at
+- **The checklist.** A probe answers one line for each step it ran, in order, in the
+  probe's `checks` on a dry run, an add and a check: `credential` (the App's key signs
+  and the installation answers), `permissions` (each one the installation holds),
+  `repositories` (how many answer), `private_repositories` (none private, `Attested`,
+  or `attention` naming each private one no attestation covers), `issues` (how many the
+  sample's first page listed) and `mode`, the mode the source reads at as its kind's
+  proven words and its terms allow, `index` for a read-only installation. Each line is
+  `passed`, `refused` or `attention` with a short detail that names no key, token,
+  title or issue text. A refusal carries the lines it reached in its `detail.checks`,
+  ending at the refused one: `permissions` for `permission_refused`, `repositories` for
+  `repository_unreadable`, `private_repositories` for `private_not_attested` (an add or
+  update without the attestation, where a dry run answers `attention`), and
+  `credential` for a credential in another form or one GitHub refuses. A check answers
+  the reached lines with `reachable: false`.
+- **Documents.** Each issue is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
   issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
   `source_created_at` is the issue's own `created_at` and its revision its
@@ -4344,6 +4367,91 @@ installation of a GitHub App that the deployment's operator creates and installs
   reason `too_large`. An issue's revision is its
   `updated_at`, so an edit that does not move it, as a comment's own edit may not,
   reaches the copy at the issue's next change.
+- **Pull requests.** GitHub lists pull requests among a repository's issues, and the
+  two share one sequence of numbers. A listed pull request is written only while its
+  repository's item sets `pulls` and the installation holds `pull_requests: read`, as one
+  `issue_thread` document at `github://<owner>/<repo>/pull/<number>` under the same item
+  id, `<owner>/<repo>#<number>`, so `uri_prefix: "github://o/r/pull/"` selects a
+  repository's pull requests. Its listing names it as an issue's names an issue, so its
+  revision, ignore lists, waits and retries are an issue's; a changed one is read by
+  itself in one GraphQL query (`github_issues.pull_detail`): its state, draft flag,
+  branches, merge time and merge commit, its labels, its latest 100 reviews and its
+  latest 100 comments, then older comment pages as an issue's, until the bodies read,
+  the reviews' included, reach the byte bound. Reviews have no older page: a query that
+  a server error let answer only at a smaller size has them read again by themselves at
+  the size it asked, and the pull request waits unwritten while that read fails, so a
+  copy never holds fewer reviews because a request failed. It is composed as an issue is
+  (`kinds.github_pulls`), with head lines `Pull request: <base> ← <head>` and, once
+  merged, `Merged:` and `Merge commit:`; a draft reads `open (draft)`, and its state tag
+  is `state:open`, `state:closed` or `state:merged`. Its reviews are turns among its
+  comments, by submission time: `Review (<verdict>):` over a review's body, or
+  `Review (approved).` and `Review (changes requested).` alone for one with no body. A
+  pending review and a commented or dismissed one with no body are left out, and so are
+  review comments on lines of code. Its metadata holds `source_change_state`,
+  `source_draft`, `source_merged_at`, `source_base_ref`, `source_head_ref` and
+  `source_merge_commit`, each only when set, which the kind's default facet rules read
+  (`kinds.github.DEFAULT_PROFILE`: `state`, `merged_at`, `base_ref`, `head_ref` and
+  `merge_commit`), and `source_text_sha256`, its composed text's SHA-256. A default rule
+  whose id or field one of the source's own facet rules states, one this build does not
+  read included, is left to the source's rule (`source_profile.default_facets`), and the
+  defaults are never stored, so the profile a source shows holds its own rules alone. The
+  fields of the defaults a source applies are declared as its own rules' fields are
+  (`facet_reads.declared_of`), so a search's `facets` and `facet_counts`, a document
+  set's facet filters and the `facet_fields` of `knowledge.source.list` take them. The
+  sweep never asks for a stored pull
+  request, since GitHub neither deletes nor transfers one; its copy is retired by its
+  rule or its repository's scope. Each one written adds 1 to
+  `loom.knowledge.change_requests_written`.
+- **Turning pull requests on and off.** The first turn that reads a repository's pull
+  requests, after `pulls` is set or the installation gains the permission, lists the
+  repository whole from its first issue (`phase: list`), since its listing of changes
+  names only those changed after its stamp: `pulls_status` is `backfilling` until that
+  listing ends, then `ok`, and `deferred` while a rate limit or the upstream budget cut
+  it, which the next turn resumes from its cursor. A repository whose item sets `pulls`
+  while the installation does not read pull requests is `missing_permission`: its
+  issues are read, its stored pull requests are kept as they are, and the turn does not
+  fail. An item that no longer sets `pulls` retires its repository's stored pull requests
+  by rule (`rule`), and `pull_documents` reads 0 once they are gone.
+- **Node ids.** Each document stores GitHub's node id of its item as
+  `source_document_id` (at most 128 characters; none for an entry without one): an
+  issue's from its listing's entry, a pull request's from its detail, where it differs
+  from the node id of its entry in the issues listing. A transfer keeps the id and
+  changes the owner, repository and number, so a copy's `synced_from.document_id` holds
+  across it. An issue stored without the id is fetched again whenever a listing names it,
+  at its stored revision, and written with it. A repository that holds one is listed
+  whole once (`ids_status` `backfilling`, or `deferred` while a rate limit holds it,
+  then `ok`), so every such copy gets its id.
+- **Turns of an earlier build.** During a rolling upgrade a turn of the previous release
+  writes neither pull requests nor node ids, and moves a repository's listing cursors and
+  records a change of its ignore lists without the record of them that each turn of this
+  build leaves (`cursors_left`). The next turn of this build lists the repository's
+  changes again from the stamp it left, so the pull requests that turn passed over are
+  written and the issues it wrote get their node ids. It lists the repository whole again
+  when that turn took up a change of the ignore lists, which wrote every issue again
+  without its node id and left the stored pull requests composed under the old lists, or
+  moved a full listing while the repository reads pull requests or runs a backfill, since
+  that listing passed over them; a backfill stays `backfilling` until a full listing of
+  this build ends. Until every replica runs this build, a full listing that turns of
+  both builds share starts again at each turn of this build that finds it moved. The two
+  builds also derive a source's copies at different facet digests, since this build's
+  hold the kind's default rules: each build that finds the source's derivation idle at
+  the other's target starts a catch-up lap over every copy, issues included, and each
+  copy the previous build derives again loses the default facets' values, so a pull
+  request's `state`, `merged_at`, `base_ref`, `head_ref` and `merge_commit` come and go
+  until the roll ends.
+- **Open pull requests read again.** The issues listing moves a pull request's
+  `updated_at` for an edit of the pull request, but a review may leave it in place. The
+  [revalidation pass](#revalidation) at the end of a turn of a source with an item that
+  sets `pulls` hands the kind's revalidator (`revalidation_github.GithubChanges`) the
+  stored pull requests whose `source_change_state` is `open` among the copies due: each
+  is read again by itself, through the installation the turn opened, composed as the
+  turn composes it, and written again only when
+  its composed text has another `source_text_sha256`, at its stored revision, which the
+  listing's own stamp still matches. One GitHub answers missing for is counted `gone`
+  and kept; one of a repository whose item no longer sets `pulls`, or every one while
+  the installation does not read pull requests, is `skipped`, and so is one whose page
+  fails with a server error or no answer, asked once. A rate limit ends the pass
+  `rate_limited`.
 - **People.** Each author and commenter is a participant named by login and keyed by
   GitHub's numeric user id as `id:<n>` (`store_kind: github`; the turn map's
   `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a
@@ -4400,9 +4508,10 @@ installation of a GitHub App that the deployment's operator creates and installs
   `ok` turn that ends a repository's full listing, once every repository has had one,
   reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
   listing of another kind does.
-- **A page that fails.** A page of issues, of an issue's comments or of the
-  installation's list that GitHub answers with a 500, 502, 503 or 504, or does not answer
-  (no connection, a cut body, the request's timeout), is asked again at half the size,
+- **A page that fails.** A page of issues, of an issue's or a pull request's comments
+  (its detail query included) or of the installation's list that GitHub answers with a
+  500, 502, 503 or 504, or does not answer (no connection, a cut body, the request's
+  timeout), is asked again at half the size,
   never below `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, after a pause of 1 s that doubles up to
   16 s, `LOOM_KNOWLEDGE_PAGE_RETRIES` times at most (`page_step.fetch_stepping`): with the
   defaults, at 100, 50, 25, 12, 6, 3, then 1. An upstream that times out on a page of
@@ -4438,9 +4547,9 @@ installation of a GitHub App that the deployment's operator creates and installs
     another status is not shown; `loom knowledge source inspect` prints the repository as
     `stuck` with the command that syncs the source again, and the source details show it
     as stuck with the size its next page fails at.
-  - _A comment page_ still failing makes its issue wait unwritten with reason
-    `comments_stuck`, since a copy with fewer comments would replace the stored one; the
-    stamp stays below the issue's change, as for any wait. The comment page after one that
+  - _A comment page_ still failing makes its issue or pull request wait unwritten with
+    reason `comments_stuck`, since a copy with fewer comments would replace the stored
+    one; the stamp stays below its change, as for any wait. The comment page after one that
     answered smaller is asked at the full size again, and a page that answered smaller
     does not count against the read's page bound, so a failure never cuts the comments a
     copy holds.
@@ -4448,18 +4557,25 @@ installation of a GitHub App that the deployment's operator creates and installs
     is no evidence: each repository it did not name is looked up, and no withdrawal is
     counted. The probe asks each page once, so a check never waits on the retries.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
-  repository, its id, status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`),
-  reason, the end of a rate limit's pause, the start of its last listing that reached its
-  end (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
+  repository, its id, whether it was private when a turn last found it (`private`), its
+  status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`), reason, the end of
+  a rate limit's pause, the start of its last listing that reached its end (`listed_at`,
+  which `synced_at` reads for each issue) and of the last such listing that read its pull
+  requests with no backfill under way (`pulls_listed_at`, which `synced_at` reads for
+  each pull request, so a copy the listing passes over while the installation does not
+  read pull requests keeps the time it was last listed), its stamp, its full listing's
   cursor, phase (`list`, then `sweep`) and start (`full_started_at`), the start of its
   last one that reached its end (`full_listed_at`), its sweep's cursor (`swept_after`),
   whether the installation listed it (`in_installation`) and how many complete whole
   lists lacked it since (`withdrawn_listings`), the digest of its ignore lists, the
   stored issues they leave out that no turn retired yet, by number with the revision of
-  each one's copy (`ruled`), where a page of its listing is stuck (`stuck`), and its
-  stored copies; keys this build does not write are kept. The entry of a repository that
-  is no longer an item stays while a copy of it is left, then goes. List and inspect serve
-  it as the sync block's `repositories`. The source's `no_access` holds the names of the
+  each one's copy (`ruled`), where a page of its listing is stuck (`stuck`), its stored
+  copies and the pull requests among them (`pull_documents`), and how its pull requests'
+  and its node ids' backfills stand (`pulls_status`, `ids_status`); keys this build does
+  not write are kept. The entry of a repository that is no longer an item stays while a
+  copy of it is left, then goes. List and inspect serve it as the sync block's
+  `repositories`, with `backfill_stamp`, the full listing's cursor while a backfill is
+  `backfilling` or `deferred`. The source's `no_access` holds the names of the
   repositories that are `no_access` (20 at most), which `ops.incidents` names beside the
   failing source. A turn logs one line per repository with its counts and status, and one
   per retirement with its candidates by rule, the copies retired and deferred and what the
@@ -4494,7 +4610,8 @@ installation of a GitHub App that the deployment's operator creates and installs
     not read `ruled`, and is dropped. A change of the item's lists empties `ruled` and
     lists the repository whole at once (`phase: list`), which retires the issues the lists
     now leave out and writes again those they no longer do. An ignored commenter's
-    comments are left out of the issue (`ignore_comment_authors`); the issue stays.
+    comments are left out of the issue (`ignore_comment_authors`); the issue stays. A
+    stored pull request of an item that no longer sets `pulls` is retired by the rule too.
   - _Out of scope_ (`scope_change`). Every copy of a repository no longer an item is
     retired. So is every copy of one that two complete whole lists of the installation, a
     full interval apart, lacked: one the installation listed, or one outside it that
@@ -4536,6 +4653,31 @@ installation of a GitHub App that the deployment's operator creates and installs
   (`reset_at`); no other status is set and no lookup retires anything. A turn during the
   pause is refused at its first draw of the paused class, and after it each repository
   resumes from its stamp, its full listing's cursor or its sweep's.
+- **A live read.** `knowledge.get` with `fresh` reads a cited issue's own lookup now
+  through the source's installation (`read_item_github.read_github_item`), its redirect
+  never followed. The address must name an issue of one of the source's repositories,
+  and the sync state must hold GitHub's id of that repository and show it readable as a
+  turn reads it, public as its last turn found it (an entry left `private_unattested`
+  is not) or private under a statement that covers its id, before any request goes
+  out. An address outside them, a repository no
+  turn has listed and a private one no statement covers read `no_access` with nothing
+  sent: the credential reads nothing past what a turn reads, and the id is what tells a
+  transfer (`moved`) from a rename of its own repository (`unknown`). A pull request's
+  address of one of the source's repositories reads `unknown` with nothing sent: its turn
+  and the revalidation of the open ones read it again. A present issue
+  answers its state, `#<number> <title>`, its link and its revision as the turn stamps
+  the copy, ignore lists' digest included, so an unchanged issue reads unchanged; its
+  text (body and comments composed as a turn composes them) is read only when asked for
+  and when the issue's revision differs from the copy's. A 404 or 410 reads `gone` and a transfer
+  `moved`, which ask the source's sync to run; only the sync's own lookup retires a
+  copy. A 403 that is no rate limit reads `no_access`. A rate limit answers
+  `fresh_unavailable: rate_limited`; a refused credential, an installation that holds
+  more than reads and any other failure answer `unavailable`, and the copy is served as
+  stored. A read costs the lookup, and the comment query when the text is read; the
+  installation's token is minted at most once every 30 minutes for each org and
+  credential in a process and kept only in its memory, and a refused credential drops
+  it, so the next read mints the token again and checks the permissions again. Nothing
+  is written. A build with no `github` reader answers `no_binding`.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An
@@ -4590,9 +4732,10 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
   `{owner, repo, number}`;
 - when a copy was last confirmed current (`synced_at`): for `slack`, the channel's last
   recent listing for an item that listing reads again, else the channel's last finished
-  walk; for `github`, the start of the repository's last listing that reached its end;
-  for every other kind, the end of the source's last turn that completed without
-  an error (`last_complete_at` in the sync state's detail).
+  walk; for `github`, the start of the repository's last listing that reached its end,
+  for a pull request the last such listing that read its pull requests with no backfill
+  under way; for every other kind, the end of the source's last turn that completed
+  without an error (`last_complete_at` in the sync state's detail).
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
 `source_author` and `source_item_type` from what each kind's listing says of the item
@@ -4602,11 +4745,13 @@ offset, never an author holding an email address, at most 256 characters of a na
 `linear` project document's its `creator.displayName`, and a Slack thread's the writer
 of its parent message, by display name or an app's own name (none when only a member id
 names them). A `notion` page has none: the write reads `created_by.name`, and a page
-listing names its creator by id alone. A channel-day and a meeting transcript (a Meet
-export or a recording) have none either. A meeting transcript is created at the time
-its listing names, a Meet export's `createdTime`, and at the meeting's start only when
-the listing names none, as for a recording. A Slack thread is created with its parent
-message, whose time it carries even when retention's cut leaves the message out.
+listing names its creator by id alone; its item type is `meeting_transcript` when it
+holds a meeting block and `other_document` otherwise. A channel-day and a meeting
+transcript (a Meet export or a recording) have none either. A meeting transcript is
+created at the time its listing names, a Meet export's `createdTime`, and at the
+meeting's start only when the listing names none, as for a recording. A Slack thread is
+created with its parent message, whose time it carries even when retention's cut leaves
+the message out.
 
 A meeting or chat item's author is kept only while a turn's speaker or a participant
 still names them (`kinds.author_after`): a write checks after the speaker suppression,
@@ -4890,33 +5035,36 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   what it did with the page), `data_sources` (each data source's holder and the
   generation that last queried it), `queue` (the pages, databases, data sources and
   windows left, at most 5,000 pages; a page found past that waits in its mark) and
-  `checkpoint_at`. A turn goes on with the generation until the pass's budget is spent,
-  and one the budget stops is marked cut, so it records no complete turn. It handles each
-  page once a generation and writes its mark after the outcome, so a page a turn stops at
-  is handled again and no unchanged page's blocks are read twice. Each page is looked up
-  once a generation (a query's row arrives whole); one whose stored copy has its revision
-  has no block read, and what it held when last read joins the queue instead. A page
-  whose read or write fails on what may pass is marked to be handled again by the next
-  turn, in any phase: until its wait gives up when its blocks or write fail, until it
-  reads, is refused or is gone when its lookup fails; its stored copy counts as listed. A
-  generation starts when the last one is done and the full interval has passed, or for a
-  full sync request, once a request; a new one carries the old queue's work. A retry
-  request gives the pages it re-queues one more try in the current generation. An update
-  that replaces the workspace item with pages or databases drops the traversal's state,
-  `child_pages` included, and so does the record of a workspace turn that ran meanwhile:
-  the page turn would read every page the traversal knew as a child of its own pages.
+  `checkpoint_at`. After the edits since the stamp (below), a turn goes on with the id
+  pass when one is due (below), then with the generation until the pass's budget is
+  spent, and one the budget stops is marked cut, so it records no complete turn. It
+  handles each page once a generation and writes its mark after the outcome, so a page a
+  turn stops at is handled again and no unchanged page's blocks are read twice. Each page
+  is looked up once a generation (a query's row arrives whole); one whose stored copy has
+  its revision has no block read, unless the page turn reads that copy again
+  (`source_sync_notion.refetch_unchanged`), and what it held when last read joins the
+  queue instead. A page whose read or write fails on what may pass is marked to be handled
+  again by the next turn, in any phase: until its wait gives up when its blocks or write
+  fail, until it reads, is refused or is gone when its lookup fails; its stored copy
+  counts as listed. A generation starts when the last one is done and the full interval
+  has passed, or for a full sync request, once a request; a new one carries the old
+  queue's work. A retry request gives the pages it re-queues one more try in the current
+  generation. An update that replaces the workspace item with pages or databases drops
+  the traversal's state, `child_pages` included, and so does the record of a workspace
+  turn that ran meanwhile: the page turn would read every page the traversal knew as a
+  child of its own pages.
 - **The edits since the stamp come first.** Each turn first reads the search's pages
   edited after its stamp, newest first; a data-source row is a page, so the search lists
   an edited row and no data source is queried for it. A listed page whose stored copy has
-  the listed edit, read past the settle margin, costs no read, and a row the search shows
-  in an excluded data source costs none at all. The reading is a round that keeps its
-  search cursor in `changes`, so a turn the pass's budget cuts leaves the rest to the
-  next; once the round ends, the newest edit its first page listed is the stamp, unless a
-  search page of the round answered incomplete: the stamp then stays, the turn is marked
-  (`listing: incomplete search`), and the next round lists the same edits again. That
-  stamp is the reading's own: the source's stamp moves only on a turn that ended whole,
-  so a page that failed elsewhere in a turn would hold it, and each round would list a
-  longer window.
+  the listed edit, read past the settle margin, and a turn map costs no read, and a row
+  the search shows in an excluded data source costs none at all. The reading is a round
+  that keeps its search cursor in `changes`, so a turn the pass's budget cuts leaves the
+  rest to the next; once the round ends, the newest edit its first page listed is the
+  stamp, unless a search page of the round answered incomplete: the stamp then stays, the
+  turn is marked (`listing: incomplete search`), and the next round lists the same edits
+  again. That stamp is the reading's own: the source's stamp moves only on a turn that
+  ended whole, so a page that failed elsewhere in a turn would hold it, and each round
+  would list a longer window.
 - **Exclusions and fail-closed ancestry.** A page is kept out when it is a row of an
   excluded data source, an excluded person or integration created it, or a page or data
   source above it is kept out. An excluded id that names a database, stored past the 20
@@ -4939,9 +5087,70 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   a generation completes and was not incomplete, so an incomplete one leaves the next
   generation due as soon as the last complete one makes it; a workspace turn is never a
   full turn.
+- **The id pass.** Every source that holds its own token, with a workspace item or with
+  page and database items, also runs an id pass (`source_sync_notion_unshare`), due half
+  its unshare bound after the last one started. A workspace turn runs it after the edits
+  are read and before the generation; a page turn, after its listing and before a full
+  listing's retirement. It keeps its state under the sync state's `unshare` key (step,
+  search cursor, the pages left to look up, those whose lookup failed with the time the
+  bound counts from for each, counts and times) and, while its listing spans
+  turns, the stored pages the search listed in the `unshare_seen` map. It lists the
+  search's page ids, then looks up each stored page the search did not return: only a
+  lookup that answers not found, in the trash or archived retires, recorded as decided by
+  `lookup`. Absence from the search retires nothing, a page stored at more than one
+  address is decided once each of its copies is, and a page whose retirement waits on a
+  legal hold is not looked up again. A page whose lookup failed is asked again after the
+  pages not yet asked. A page it retires from a workspace source
+  leaves `child_pages`, so the next generation does not read it. A rate limit or
+  the end of the pass's time stops the pass alone, and the turn keeps what its own
+  reading completed
+  ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
 - **The fleet gate.** Workspace and exclusion items need migration 378 on every live
   process (`NOTION_WORKSPACE_MIGRATION`, [rolling upgrades](rolling-upgrades.md), rule
   744).
+
+### A page's copy
+
+Both turns compose a read page's copy the same way (`kinds.notion.page_document`) and
+write it through `native_write.write_native`, which runs the namespace's speaker
+suppression first:
+
+- **Text.** The page's rich-text properties lead it, one `<Property>: <text>` line each,
+  then its blocks' Markdown (`convert.page_markdown_spans`), where a meeting block writes
+  its summary, notes and transcript, each under a heading of its own. The client reads
+  the three sections through the ids the meeting block points to (`notion.page_blocks`,
+  within the page's request bound).
+- **Tags.** The first status property with a value, else the first select with one,
+  gives `state:<value>`; each select value and multi-select option gives
+  `prop-<slug>:<value>` (`kinds.notion.page_facets`). They reach the write as the kind's
+  own tags (`kind_tags`), outside the managed prefixes, so a catalog restamp keeps them.
+  The type of a property decides, never its name. At most 20 tags and 20 leading lines
+  are kept, and what is dropped is counted in the copy's `dropped` metadata by reason
+  (`tags_over_limit`, `lead_over_limit`, `value_empty`).
+- **Turn map.** Every page has one (`kinds.notion.page_turn_map`): a turn per run of
+  consecutive blocks one user created, each block's turn its own characters and never its
+  children's (`convert.BlockSpan`), so cutting one author's turns leaves every other
+  block whole. The participants are the page creator and each block's creator and last
+  editor by user id (`store_kind` `notion`, keyed `uid:notion:<id>`); a last editor of
+  another's block is marked `edits_unattributed`. A page holding a meeting block is a
+  `meeting` discussion, the summary one `agent` turn and each labelled transcript
+  paragraph a turn of its speaker; any other page is `other_document`, read by the
+  speaker reads (`discussion.turn_mapped_doc`) but naming no speaker in a hit. No user
+  id is written to the document's metadata.
+- **Counts.** A copy's `skipped_blocks` holds the blocks it left out by type, a meeting
+  section its block does not point to or the store cannot find among them
+  (`meeting_notes.<section>`); its `dropped` holds what its properties lost and a
+  transcript that names no speaker (`transcript_unlabelled`). The turn's sync state holds
+  the sum of the `skipped_blocks` of the pages it wrote, replaced each turn, which the
+  source's `sync.skipped_blocks` answers (`KnowledgeSourceSync`) and the source's details
+  in the dashboard list.
+- **The re-read of a copy with no map.** No backfill can map a page, since its blocks'
+  creators are not in its text. Each turn reads which of its stored copies' revisions
+  have a map (`source_sync_notion.stored_pages`, `discussion_turns.mapped_among`), and a
+  copy with none, stored before its map was kept or whose map's write failed after its
+  row, is read again at its unchanged revision at its next listing, until it has one
+  ([rolling upgrades](rolling-upgrades.md), rule 748). A turn that cannot read the maps
+  marks none, and the next one reads them again.
 
 ## Surfaces
 

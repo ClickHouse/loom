@@ -904,23 +904,25 @@ export function agentSessionsFixture(now = Date.now()): Record<string, unknown> 
   };
 }
 
+/** One memory a `session.receipt` read served, with no signal on it. */
+export const servedMemory = (memory_key: string, fields: Record<string, unknown> = {}) => ({
+  namespace: "team",
+  memory_key,
+  version: "2",
+  since: "current",
+  pinned: false,
+  verified: false,
+  used: false,
+  likely_used: false,
+  misled: false,
+  ...fields,
+});
+
 /** `session.receipt` for `agentSessionsFixture`'s own session: two answers that served it
  *  memories, one before its first code step and one between two, and what it cost. */
 export function sessionReceiptFixture(now = Date.now()): Record<string, unknown> {
   const start = now - 3 * 3_600_000;
   const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
-  const memory = (memory_key: string, fields: Record<string, unknown> = {}) => ({
-    namespace: "team",
-    memory_key,
-    version: "2",
-    since: "current",
-    pinned: false,
-    verified: false,
-    used: false,
-    likely_used: false,
-    misled: false,
-    ...fields,
-  });
   const cost = (usd: number, fields: Record<string, unknown> = {}) => ({
     usd,
     input_tokens: 0,
@@ -959,8 +961,8 @@ export function sessionReceiptFixture(now = Date.now()): Record<string, unknown>
         cause: "",
         operation: "context.pack",
         items: [
-          memory("mergetree/parts-limit", { pinned: true, used: true }),
-          memory("mergetree/settings-owner", { since: "changed" }),
+          servedMemory("mergetree/parts-limit", { pinned: true, used: true }),
+          servedMemory("mergetree/settings-owner", { since: "changed" }),
         ],
       },
       {
@@ -969,7 +971,7 @@ export function sessionReceiptFixture(now = Date.now()): Record<string, unknown>
         trigger: "file",
         cause: "src/Core/Settings.cpp",
         operation: "context.pack",
-        items: [memory("core/settings-review", { misled: true })],
+        items: [servedMemory("core/settings-review", { misled: true })],
       },
     ],
     totals: { reads: 2, memories: 3, used: 1, likely_used: 0, misled: 1, no_signal: 1 },
@@ -1137,10 +1139,150 @@ export function sourceRateFixture(over: Record<string, unknown> = {}): Record<st
   };
 }
 
-/** A viewer's and a namespace admin's `knowledge.catalog` page, as the server models write
- *  them (tests/unit/test_catalog_wire_fixture.py); the Catalogue's unit tests read them too. */
-export function catalogPages(): { viewer: Record<string, unknown>; admin: Record<string, unknown> } {
+/** A viewer's and a namespace admin's `knowledge.catalog` page and an approved composite
+ *  read's card, as the server models write them (tests/unit/test_catalog_wire_fixture.py);
+ *  the Catalogue's unit tests read them too. */
+export function catalogPages(): {
+  viewer: Record<string, unknown>;
+  admin: Record<string, unknown>;
+  composite: Record<string, unknown>;
+} {
   return JSON.parse(fs.readFileSync(new URL("../src/api/catalog.fixture.json", import.meta.url), "utf8"));
+}
+
+/** A composite read's declaration file: one parameter, a search and a fetch of what it
+ *  finds. */
+export const COMPOSITE_FILE = {
+  name: "blocker_fixes",
+  description: "Blocker issues matching a topic and the changes that fix them.",
+  params: [{ name: "topic", type: "string", required: true, description: "Words the blocker issues contain." }],
+  parts: [
+    { id: "blockers", kind: "search", request: { top_k: 20 }, bindings: [{ path: "query", param: "topic" }] },
+    {
+      id: "fixes",
+      kind: "fetch",
+      request: { links: { relations: ["fixed_by"], direction: "out", depth: 1 } },
+      bindings: [{ path: "items[].source_uri", part: "blockers", select: "addresses" }],
+    },
+  ],
+};
+
+const COMPOSITE_OPS: Record<string, string> = {
+  search: "search.query",
+  fetch: "knowledge.get",
+  query: "knowledge.query",
+  live: "live.query",
+};
+
+/** The digest the nth version stored here gets. */
+export const compositeDigest = (n: number) => `${n}`.repeat(12).padEnd(64, "0");
+
+export interface CompositeServer {
+  /** Every `knowledge.composite.*` body, tagged with `op`. */
+  calls: Record<string, unknown>[];
+  /** Every `knowledge.catalog` body. */
+  catalog: Record<string, unknown>[];
+}
+
+/**
+ * Answer the `knowledge.composite.*` ops and `knowledge.catalog` from a store of their own;
+ * call it after `installApi`, whose routes it takes over. A set stores a pending version
+ * (a dry run stores nothing) that supersedes the pending one; an approve makes it the
+ * serving version; a remove with a digest discards that pending version, and without one
+ * retires the name. The catalogue answers `page` with the card of each serving composite
+ * after its sources.
+ */
+export async function installComposites(page: Page, catalogPage: Record<string, unknown>): Promise<CompositeServer> {
+  const server: CompositeServer = { calls: [], catalog: [] };
+  const entries: Record<string, unknown>[] = [];
+  let stored = 0;
+  const entryOf = (body: Record<string, unknown>, digest: string): Record<string, unknown> => {
+    const ns = String(body.namespace);
+    const parts = (body.parts as Record<string, unknown>[]).map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      op: COMPOSITE_OPS[String(p.kind)],
+      namespace: ns,
+      request: p.request ?? {},
+      bindings: p.bindings ?? [],
+    }));
+    const params = ((body.params ?? []) as Record<string, unknown>[]).map((p) => ({
+      required: false,
+      default: null,
+      description: "",
+      ...p,
+    }));
+    return {
+      name: body.name,
+      digest,
+      state: "pending",
+      description: body.description,
+      params,
+      parts,
+      waves: [parts.map((p) => p.id)],
+      example: { op: `${ns}/composite/${String(body.name)}`, params: { topic: "<topic>" } },
+      set_at: "2026-12-01T09:30:00Z",
+      approved_at: null,
+      lint: [{ rule: "missing_limits", action: "advise", field: "description", detail: "" }],
+    };
+  };
+  const card = (e: Record<string, unknown>) => {
+    const template = catalogPages().composite;
+    return {
+      ...template,
+      name: e.name,
+      description: e.description,
+      composite: { ...(template.composite as Record<string, unknown>), digest: e.digest, example: e.example },
+    };
+  };
+  await page.route("**/v1/knowledge.catalog", async (route) => {
+    server.catalog.push(route.request().postDataJSON() as Record<string, unknown>);
+    const serving = entries.filter((e) => e.state === "approved").map(card);
+    const sources = [...((catalogPage.sources ?? []) as Record<string, unknown>[]), ...serving];
+    return route.fulfill({ json: { ...catalogPage, sources } });
+  });
+  await page.route("**/v1/knowledge.composite.*", async (route) => {
+    const op = new URL(route.request().url()).pathname.replace(/^\/v1\//, "");
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    server.calls.push({ op, ...body });
+    const named = (state: string) => entries.findIndex((e) => e.name === body.name && e.state === state);
+    if (op === "knowledge.composite.list") {
+      const shown = body.include_pending ? entries : entries.filter((e) => e.state === "approved");
+      return route.fulfill({ json: { composites: shown, applied: [], truncated: false } });
+    }
+    if (op === "knowledge.composite.set") {
+      const parts = (body.parts as Record<string, unknown>[]).map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        op: COMPOSITE_OPS[String(p.kind)],
+        valid: true,
+        errors: [],
+      }));
+      const digest = compositeDigest(body.dry_run ? stored + 1 : ++stored);
+      const entry = entryOf(body, digest);
+      const answer = { name: body.name, digest, parts, waves: entry.waves, lint: entry.lint };
+      if (body.dry_run) return route.fulfill({ json: { ...answer, state: null, stored: false } });
+      const pending = named("pending");
+      if (pending >= 0) entries.splice(pending, 1);
+      entries.push(entry);
+      return route.fulfill({ json: { ...answer, state: "pending", stored: true } });
+    }
+    if (op === "knowledge.composite.approve") {
+      const entry = entries.find((e) => e.name === body.name && e.digest === body.digest);
+      if (!entry) return route.fulfill({ status: 404, json: { detail: { code: "NOT_FOUND" } } });
+      const was = named("approved");
+      if (was >= 0) entries.splice(was, 1);
+      Object.assign(entry, { state: "approved", approved_at: "2026-12-01T10:00:00Z" });
+      return route.fulfill({ json: { name: body.name, digest: body.digest, state: "approved", changed: true } });
+    }
+    // knowledge.composite.remove
+    const removed = entries.filter(
+      (e) => e.name === body.name && (body.digest ? e.digest === body.digest && e.state === "pending" : true),
+    );
+    for (const e of removed) entries.splice(entries.indexOf(e), 1);
+    return route.fulfill({ json: { name: body.name, removed: removed.map((e) => e.digest) } });
+  });
+  return server;
 }
 
 /** One document source on the trunk's namespace, as `knowledge.source.list` writes it to a
@@ -2208,6 +2350,10 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
       case "/v1/knowledge.source.list_org":
         return json(orgSourcesPage(body));
+      // The Catalogue's Composite reads: none, until a spec installs its own
+      // (`installComposites`).
+      case "/v1/knowledge.composite.list":
+        return json({ composites: [], applied: [], truncated: false });
       case "/v1/knowledge.catalog": {
         calls.catalog.push(body);
         const pages = options.catalog ?? [];

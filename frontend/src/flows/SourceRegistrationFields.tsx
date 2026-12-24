@@ -12,6 +12,7 @@ import type { CodeRepoSummary } from "../api/code";
 import { Chip } from "../components/ui/Chip";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { described, fieldError } from "../components/ui/fieldError";
+import { Summary } from "../components/ui/Summary";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
@@ -24,6 +25,7 @@ import {
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
   fileTypesProblem,
+  GITHUB_INSTALLATION_HELP,
   isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
@@ -242,6 +244,111 @@ export function DatabaseRefusal({
   );
 }
 
+const READ_KEY_FILE = "Read the key from a file";
+
+/** A github source's App: its id, the installation's id and its private key, pasted into
+ *  a password field or read from a file, which the add sends as one JSON credential. */
+function GithubCredentialFields({ form, set }: { form: SourceForm; set: SetField }) {
+  const keyFile = useRef<HTMLInputElement>(null);
+  const readKey = async (picked: File | undefined) => {
+    if (picked) set("credential", await picked.text());
+  };
+  return (
+    <>
+      <TextField
+        label="App ID (or client ID)"
+        autoComplete="off"
+        value={form.githubAppId}
+        onChange={(v) => set("githubAppId", v)}
+      />
+      <TextField
+        label="Installation ID"
+        autoComplete="off"
+        value={form.githubInstallationId}
+        onChange={(v) => set("githubInstallationId", v)}
+      />
+      <PasswordField
+        label="App private key (PEM; stored encrypted, never shown again)"
+        value={form.credential}
+        autoComplete="new-password"
+        onChange={(v) => set("credential", v)}
+      />
+      <div>
+        <Button type="secondary" htmlType="button" iconLeft="upload" onClick={() => keyFile.current?.click()}>
+          {READ_KEY_FILE}
+        </Button>
+        <input
+          ref={keyFile}
+          type="file"
+          accept=".pem"
+          className="sr-only"
+          aria-label={READ_KEY_FILE}
+          tabIndex={-1}
+          onChange={(e) => void readKey(e.target.files?.[0])}
+        />
+      </div>
+      <p className="text-xs text-text-muted">{GITHUB_INSTALLATION_HELP}</p>
+    </>
+  );
+}
+
+/** A github repository's switch for its pull requests, in the add and edit forms. */
+export const PULLS_LABEL = "Pull requests";
+export const PULLS_HELP =
+  "Also read each repository's pull requests, with their reviews and comments. The GitHub App installation needs the Pull requests: read permission.";
+
+/** A github source's repositories, and the ignore lists each of them takes in a collapsed
+ *  Filters part. */
+function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
+  return (
+    <>
+      <TextAreaField
+        id="ksrc-repositories"
+        label="Repositories (owner/name or repository links, one per line)"
+        rows={3}
+        className="font-mono"
+        value={form.repositories}
+        onChange={(v) => set("repositories", v)}
+      />
+      <div>
+        <Switch
+          label={PULLS_LABEL}
+          checked={form.pulls}
+          onCheckedChange={(on) => set("pulls", on === true)}
+          aria-describedby="ksrc-pulls-help"
+        />
+        <p id="ksrc-pulls-help" className="mt-1 text-xs text-text-muted">
+          {PULLS_HELP}
+        </p>
+      </div>
+      <details className="rounded-lg border border-border">
+        <Summary className="px-3 py-2.5 text-sm">Filters</Summary>
+        <fieldset className="space-y-3 px-3 pb-3">
+          <legend className="text-sm">Leave out, in every repository (comma-separated)</legend>
+          <TextField
+            label="Issues with these labels"
+            autoComplete="off"
+            value={form.ignoreLabels}
+            onChange={(v) => set("ignoreLabels", v)}
+          />
+          <TextField
+            label="Issues opened by these logins"
+            autoComplete="off"
+            value={form.ignoreIssueAuthors}
+            onChange={(v) => set("ignoreIssueAuthors", v)}
+          />
+          <TextField
+            label="Comments by these logins"
+            autoComplete="off"
+            value={form.ignoreCommentAuthors}
+            onChange={(v) => set("ignoreCommentAuthors", v)}
+          />
+        </fieldset>
+      </details>
+    </>
+  );
+}
+
 /** The chosen kind's ids and filters, as the server's config for that kind takes them. */
 function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
   if (linearTeams(form)) return <LinearTeamFields form={form} set={set} restricted={restricted} />;
@@ -328,6 +435,8 @@ function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetFie
       );
     case "slack":
       return <SlackFields form={form} set={set} />;
+    case "github":
+      return <GithubFields form={form} set={set} />;
   }
 }
 
@@ -670,7 +779,7 @@ export function SourceRegistrationFields({
         )}
         {!worker && (
           <>
-            {connected && form.kind !== "recording" && form.kind !== "slack" ? (
+            {connected && form.kind !== "recording" && form.kind !== "slack" && form.kind !== "github" ? (
               <>
                 <SourceAccountField kind={form.kind} account={account} />
                 {destination?.hint && <p className="text-xs text-text-muted">{destination.hint}</p>}
@@ -685,7 +794,9 @@ export function SourceRegistrationFields({
                     options={LINEAR_CREDENTIAL_OPTIONS}
                   />
                 )}
-                {linearApp(form) ? (
+                {form.kind === "github" ? (
+                  <GithubCredentialFields form={form} set={set} />
+                ) : linearApp(form) ? (
                   <>
                     <TextField
                       label="Client ID"
@@ -805,7 +916,12 @@ export function SourceRegistrationFields({
         )}
         {/* A connected account's source takes no kind options. */}
         {form.credentialMode === "shared" && (
-          <SourceAuthorTags value={form.authorTags} onChange={(v) => set("authorTags", v)} id="ksrc-author-tags" />
+          <SourceAuthorTags
+            value={form.authorTags}
+            onChange={(v) => set("authorTags", v)}
+            id="ksrc-author-tags"
+            kind={form.kind}
+          />
         )}
         {form.credentialMode === "shared" && form.kind === "gdrive" && (
           <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />

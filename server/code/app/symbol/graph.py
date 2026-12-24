@@ -513,6 +513,7 @@ async def _spanned_registrations(
             seeds,
             up=direction == "callers",
             sent=overlay.registrations if overlay is not None else {},
+            unread=overlay.registrations_unread if overlay is not None else (),
             defined=overlay.symbols if overlay is not None else (),
             linked=linked,
         )

@@ -52,8 +52,10 @@ from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
     from server.knowledge.domain.facets import FacetResult
+    from server.knowledge.domain.machine_blocks import Evaluated
     from server.knowledge.domain.source_profile import StoredProfile
 
 # schemas/migrations/317_item_links.sql: the tables.
@@ -321,7 +323,9 @@ DERIVE_ALIAS_REASONS: Final = frozenset({AliasReason.LOOKUP_FORM, AliasReason.EX
 ALL_ALIAS_REASONS: Final = frozenset(AliasReason)
 # Why an assertion was refused by the relation registry, and why it was invalid: each is
 # counted on the owner's derivation record and the source's sync state, never stored.
-REFUSALS: Final = frozenset({"relation_unknown", "relation_retired", "endpoint_type", "self_link"})
+REFUSALS: Final = frozenset(
+    {"relation_unknown", "relation_retired", "derived_relation", "endpoint_type", "self_link"}
+)
 INVALIDS: Final = frozenset(
     {
         "address_invalid",
@@ -827,6 +831,10 @@ class FacetRuleCount:
     unmatched: int = 0
 
 
+# not a setting: the ignored machine blocks one sync turn's state lists
+BLOCK_ISSUES_KEPT: Final = 20
+
+
 @dataclass
 class LinkTally:
     """One sync turn's sum of its writes' counts, as the source's sync state records it."""
@@ -844,6 +852,9 @@ class LinkTally:
     facets_written: int = 0
     facets_dropped: int = 0
     facet_rules: dict[str, FacetRuleCount] = field(default_factory=dict)
+    # the last BLOCK_ISSUES_KEPT machine blocks the turn's derives ignored, oldest first:
+    # {"address", "block", "reason"}
+    block_issues: list[dict[str, str]] = field(default_factory=list)
 
     def add(self, c: WriteCounts) -> None:
         self.written += c.written
@@ -863,6 +874,12 @@ class LinkTally:
             self.facet_rules.setdefault(rule_id, FacetRuleCount()).dropped += n
         for rule_id, n in result.unmatched.items():
             self.facet_rules.setdefault(rule_id, FacetRuleCount()).unmatched += n
+
+    def add_block_issues(self, address: str, issues: Iterable[tuple[str, str]]) -> None:
+        """The blocks one item's derive ignored, as (block rule id, reason), the last
+        BLOCK_ISSUES_KEPT of the turn kept."""
+        self.block_issues += [{"address": address, "block": b, "reason": r} for b, r in issues]
+        del self.block_issues[:-BLOCK_ISSUES_KEPT]
 
     def add_extractors(self, counts: Mapping[str, ExtractorCount]) -> None:
         for label, c in counts.items():
@@ -899,6 +916,7 @@ class LinkTally:
                 rule_id: {"written": c.written, "dropped": c.dropped, "unmatched": c.unmatched}
                 for rule_id, c in sorted(self.facet_rules.items())
             },
+            "block_issues": list(self.block_issues),
         }
 
 
@@ -930,8 +948,15 @@ class DeriveInput:
     # there too
     facet_compiled: Mapping[str, Any] = field(default_factory=dict)
     facet_limit: int = 0
-    # the passages the stored text hides, which no facet value is read of
+    # the passages the stored text hides, which no facet value or machine block is read
+    # of, but a block written as an HTML comment, which the text hides by its form
     hidden: tuple[tuple[int, int], ...] = ()
+    # the item's turn map, read on the event loop for a profile with block rules: who
+    # wrote each block
+    turn_map: TurnMap | None = None
+    # the item's machine blocks under its profile's block rules, read in the
+    # contributors' step before any contributor runs; None for a profile with none
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -952,6 +977,10 @@ class Contribution:
     notes: tuple[MatchNote, ...] = ()
     # the facets contributor's values and drops; None from every other contributor
     facets: FacetResult | None = None
+    # the machine blocks the item's derive ignored, as (block rule id, reason), and
+    # every block it read, from the blocks contributor
+    block_issues: tuple[tuple[str, str], ...] = ()
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1208,11 +1237,13 @@ def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
 class WalkLimits:
     """The bounds of one links read, read from the settings once a request so one read
     never mixes values: the hops it walks, the nodes one answer lists (the items read
-    included) and the visible links past which a node it reaches is a hub."""
+    included), the visible links past which a node it reaches is a hub, and the most
+    items one step of a derived rule reads from: as many as a links read starts from."""
 
     max_hops: int
     max_nodes: int
     hub_degree: int
+    max_seeds: int
 
 
 class WalkPoint(NamedTuple):

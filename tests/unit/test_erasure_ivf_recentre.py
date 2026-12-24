@@ -39,6 +39,7 @@ import numpy as np
 import pytest
 
 from server.core import leases
+from server.core.ch import query_tag
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import ivf, methods
 from server.knowledge.app import vector_ivf_build
@@ -120,6 +121,20 @@ async def test_an_erasure_recentres_the_clusters_it_touched_before_the_rows_go(
     w.add("doc://late", cw.blob(3, 1, seed=5)[0], 0, user="bob")
     assert await _erase(w, "bob") == 1
     assert set(w.gens) == {6} and w.other_deletes == sent
+
+
+@pytest.mark.parametrize("outer", ["erasure.request req-1", "worker.erasure_recovery"])
+async def test_a_recentres_statements_keep_their_callers_tag_first(
+    monkeypatch: pytest.MonkeyPatch, outer: str
+) -> None:
+    """Fails when the step tags its statements with its own name alone:
+    `insights.store.usage_measures` counts a request's statements by the operation and
+    the request id first in the tag, and `insights.store.usage` counts a worker's by the
+    `worker.` prefix."""
+    w = _namespace(monkeypatch)
+    with query_tag(outer):
+        assert await _erase(w, "bob") == 16
+    assert w.tags == {f"{outer} {upkeep.RECENTRE_TAG}"}
 
 
 async def test_a_lease_held_past_the_wait_fails_the_step_with_nothing_deleted(

@@ -1090,7 +1090,7 @@ changes the stage the server reads from the tags.
 
 **Add memory** has a **Private** switch under **Value**, off by default. A note saved with it
 on goes to the person's own namespace, so the team cannot read it; the organisation's admins
-can ([private notes](../architecture/security.md#private-notes)). Where the server cannot keep
+can ([private notes](namespaces-and-sharing.md#private-notes)). Where the server cannot keep
 a note private for the caller, the switch is off and disabled, and the line under it says why
 and what to do. If a save asked for a private note and its answer does not say the note was
 kept private, the dialog stays open as an error that names the namespace the note is in, with
@@ -1100,7 +1100,10 @@ the page looks for it: a note it cannot find yet is reported as not confirmed pr
 says to look for the note and its badge on the Memories page.
 
 On a team's Memories page the person's private notes about that team stand among its memories
-at their dates, each with a **Private** badge. Only their owner is sent them.
+at their dates, each with a **Private** badge. Only their owner is sent them. A team memory
+that [applies to one person](memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)
+is not private: the tooltip of its badge **applies to you** says "Everyone in this namespace
+can read it."
 
 - **Counts.** The toolbar reads "312 memories, 4 private to you". The pager counts the team's
   memories alone, so a page can show more cards than its size. Under an agent filter or
@@ -1108,6 +1111,8 @@ at their dates, each with a **Private** badge. Only their owner is sent them.
 - **Filters, search and Recently deleted** show the notes that match, counted apart. A search
   returns at most three by similarity, and up to 50 that hold the words typed. When the team
   has no strong match, the low-confidence notice speaks of the team's memories alone.
+- **The header search** lists up to three that match among its best matches, each with the
+  badge. One opens in the namespace that holds it.
 - **More than 50.** The list first carries the newest 50. **Show all your private notes** reads
   the others.
 - **Bulk actions leave them out.** A private note has no checkbox, and while memories are
@@ -1193,7 +1198,7 @@ as documents** is on, documents drafted from its code, and what agents write the
 
 A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once the
 item merges or closes after the memory was written
-([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+([out-of-date memories](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 Its drawer shows the event, such as "Out of date: PR #4127 merged {day}, after this memory
 was written", with three actions:
 
@@ -2123,7 +2128,16 @@ page, with its query string. There a person can:
   collection the server also reads the collections inside it that the person reads, which
   the panel's hint names when the Library lists one, the panel says how many it left out
   past the server's cap, and a hit of one of them says which one it is in; each hit is cited by its revision and place, in lines, a key, pages
-  or slides, or rows, and opens its document.
+  or slides, or rows, and opens its document. Beside its filters, a facets panel lists the
+  [facet fields](knowledge.md#facets) the place's sources declare: each counted field's
+  values with how many readable items that pass the filters hold each, a value that
+  filters by itself, and a control by type for a field it does not count, under **More
+  fields**. Every pick that no control shows is listed with a remove button: under a
+  counted field, a bound set before it was counted; under a field it does not count, a
+  value its range control cannot hold. A pick of a field the place does not declare, such
+  as one kept from another place, is listed as not applied and is not sent, since the
+  search would be refused for it. `?passage_facets=` holds the picks. A later page of the
+  hits asks no counts and keeps those of the first.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;
 **Ask AI** beside the page narrows it), a tree beside the documents lists where they can
@@ -2446,7 +2460,7 @@ server's counts, flags and sentences and adds none of its own.
   to choose a shorter window.
 - **A row is one revision**, the most recently served first: its versions, when a memory
   revision was written, when it was first and last served, the runs that read it, their
-  grades (Pass, Fail, Ungraded), for a memory whether those runs reported relying on it
+  grades (Pass, Fail, Ungraded), for a memory whether those runs reported using it
   (Reported, Retrieved only, Unknown), and its readers. Under the row stand the server's
   sentence for the revision and its flags. A document has no write time column, and a
   skill's table has the versions, the runs and the grades only. The reads whose revision
@@ -2648,10 +2662,10 @@ took, "Cost $0.0123 · Took 4s": "(estimated)" follows a cost that holds an esti
 "Cost unknown" stands in for a cost Loom could not price
 ([how an answer ran](../architecture/assistant.md#how-an-answer-ran)). The label of every
 call follows it, a call that failed muted ("A read failed") (see
-[steps](../architecture/assistant.md#steps)), and under a SQL query's label the statement it
-ran, one comment line per document set leading it, in a box of capped height that scrolls,
-below a **Copy statement** button. An answer that read nothing shows the same line in its
-actions row. **Stop** ends an answer;
+[steps](../architecture/assistant.md#steps)), and under the label of a SQL query or a facet
+count the statement it ran (a SQL query's with one comment line per document set leading
+it), in a box of capped height that scrolls, below a **Copy statement** button. An answer
+that read nothing shows the same line in its actions row. **Stop** ends an answer;
 closing the panel or leaving the page does not. Once the text is complete Stop goes, and the
 answer shows "Checking sources…" until its check ends; the next question waits for that check.
 An answer whose check never came back (the connection was lost, or the page was left) reads
@@ -2782,7 +2796,7 @@ and by "falls to `<name>`" or "nobody can act"; "No steward; the namespace's fal
 `<name>`" when a fallback steward can act; "No steward"; or "Steward: not available" when
 the stewards could not be read. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
-numbers, which are the key's: "Served N× by A agents, of the namespace's M reads in the
+numbers, which are the key's: "Served N× to A agents, of the namespace's M reads in the
 last D days", then the runs the key was served to, "R runs: P passed, F failed, U ungraded
 of K readable here", with "(newest E examined)" when the key has more runs than were
 examined and "K of E examined runs are stored in this namespace" when some are stored
@@ -3190,7 +3204,7 @@ and Policies while the deployment checks history policies (`LOOM_POLICY_MODE` is
 | Rules      | **Policies**            | `/admin/policies`    | History policy rules, a dry run of a hypothetical call, and the decision ledger. With policies off, the page says so and how an operator turns them on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Rules      | **Holds and erasures**  | `/admin/legal-holds` | Two tabs. **Legal holds**: the namespace's [legal holds](memory/retention-and-erasure.md#legal-holds), and for an org admin every namespace's, each with its matter and how many documents it covers; a hold's panel lists its targets and documents, edits its matter, removes a target and releases it, after a preview of what the change lets run. A held document or source shows a namespace admin a **Legal hold** badge that opens its hold, as its row menu's **Open legal hold** does. On a release that places holds, **New legal hold…**, the panel's **Add targets…** and a document's or a source's **Place legal hold…** place one; this release hides them. **Erasures** (`?tab=erasures`): erasures with each one's details and, by role, erases or exports one namespace or what is filed under one user id; with no namespace selected only the org-wide scope is offered.                                                                                                                                                                                                                                                                                                                                                                            |
 | Rules      | **Regression suites**   | `/admin/suites`      | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Observe    | **Health**              | `/admin/health`      | Three tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; for an org admin, how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. **Sources**, for an org, platform or namespace admin: each document source's state, last sync, success age against its bound, last error, rate, failed items and last probe, with the totals of the sources the admin may see, and each live source with its breaker and outcomes; for an org or platform admin also a State filter ([every source's health](knowledge.md#every-sources-health)). `?tab=` names a tab or a section.                                                            |
+| Observe    | **Health**              | `/admin/health`      | Three tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; for an org admin, how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not served in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. **Sources**, for an org, platform or namespace admin: each document source's state, last sync, success age against its bound, last error, rate, failed items and last probe, with the totals of the sources the admin may see, and each live source with its breaker and outcomes; for an org or platform admin also a State filter ([every source's health](knowledge.md#every-sources-health)). `?tab=` names a tab or a section.                                                              |
 | Observe    | **Audit log**           | `/admin/activity`    | The audit feed, one readable line per event; the Exposure tab shows which readers read the namespace's memories and one user's owner report, and the Reads tab lists the read receipts of the namespaces the reader administers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Observe    | **Usage**               | `/admin/usage`       | Two tabs. **Spend**: LLM and embedding cost by day, operation, agent, user or model (by model, each row is that model's own cost, and an op of two models counts in both rows), or by turn, run or session (its **Cache read** column counts the prompt tokens read from the provider's cache; an assistant answer's run counts the answer's own model turns, the figure its completion reports, and not its tool calls'), the namespace's daily cap, and on **Coding agents** the coding agents' own model spend. **Clients** (`?tab=clients`): which clients connected in a window (`agents.connected`), with the namespaces each wrote to, its primary namespace and when it was last seen; confirms a new MCP connection works. A namespace admin can forget every memory one client holds there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Access     | **Users**               | `/admin/users`       | Org and platform admins only. **People** lists every subject with a grant or an owned namespace outside the restricted namespaces the admin cannot read, those grants (namespaces, collections and repositories) and roles, which accounts are org admins, last activity, and releasing a namespace whose owner lost their password. A platform admin, or an org admin of the org, makes an account an org admin or removes one (**Make org admin**, **Remove org admin**), after a confirmation that says what the role reaches; the org's last org admin cannot be removed there ([org admins](../guides/tokens-and-grants.md#org-admins)). When Loom cannot check which namespaces the admin can read, the page lists nobody, says so and offers **Retry**; **Load more accounts** answered that way adds nothing and says so; an answer that left something else out shows the "Part of this answer is missing:" notice of the Memories search above the list. **Credentials** (`?tab=credentials`) lists the stored credentials the admin answers for, within its view. **Bots** (`?tab=bots`) lists the registered bots ([the Bots tab](#the-bots-tab)).                                                                                                           |
@@ -3435,9 +3449,14 @@ The To decide tabs, in order:
   Above the queue, a card counts the memories in conflict, not the conflicts, by where
   they stand (waiting for the resolver, judged by the resolver and still open, or flagged
   by similarity alone) and by where they came from; it is left out while all its counts
-  are zero. **Show resolver suggestions** lists the pairs the
-  resolver judged an update, or says it has no suggestion for these conflicts.
-- **Proposals**: facts on trial, each accepted or rejected.
+  are zero. Open either key to inspect the exact memory. **Show resolver suggestions**
+  checks the loaded pairs and up to 500 more memories for
+  [current updates](memory/conflicts-and-refusal.md#the-conflict-resolver).
+  A contradiction still needs your decision. A separate rule-based suggestion considers
+  the keys and pins of the selected memory and its peers.
+- **Proposals** are suggested memories awaiting review. Acceptance makes the memory
+  available to ordinary searches. A disagreement then goes to Conflicts. The pass and
+  fail counts describe graded runs that used the proposal.
 - **Suggestions**, in two halves, each read on its own, so one that fails leaves the other.
   The first, **Changes agents ask for**, is what agents
   [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change) on pinned
@@ -3475,7 +3494,10 @@ The To decide tabs, in order:
 - **Document drafts**: for a writer, the agents' document drafts that wait for review,
   each opening its [draft review](#draft-review).
 - **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
-  for one agent, its near-duplicates. **Preview merges** asks the model for the merged
+  for one agent, its near-duplicates. **Review all duplicate memories** previews which
+  memory to keep in each complete group. Keep the canonical memory or the newest
+  by first write time. Uncheck any group to leave it alone. This needs no model.
+  **Preview merges** asks the model for the merged
   text of each cluster and writes nothing; under `LOOM_LLM_PROVIDER=none` it is
   unavailable and says why. **Merge selected** then merges the ticked clusters as
   previewed, with no model call, and a cluster whose memories changed since
@@ -3505,6 +3527,22 @@ The To decide tabs, in order:
   upstream, with the actions that settle them ([upstream changes](#upstream-changes)), then
   the memories that name something a replaced decision was about
   ([names](#memories-that-name-something-from-a-replaced-decision)).
+- **Entity suggestions**: for a namespace admin, the pairs of entity addresses Loom
+  suggests as one entity, with an **Open**, a **Decided** and a **Dropped** view and a
+  filter by entity kind
+  ([decisions on addresses](entity-graph.md#entity-suggestions-and-decisions-on-addresses)).
+  Each end says what it is, then its address: a record's names, origin, partition and
+  state, or a name-only mention's text with a link to the Library document of one item
+  that mentions it, in that item's namespace; then the pair's evidence and when it
+  opened. **Same**, **Different** and, in the Decided view, **Revoke** open a dialog that
+  first lists the mentions the decision resolves differently, before and after, and
+  records it with a reason. **Same** says which address the pair is shown as, and on two
+  records lets the admin pick it. A decided pair no decision holds any more, left so by
+  a revoke that failed part way, says so and offers **Revoke**, which finishes it. A pair
+  whose record is gone or retired, or a decision already gone, is said and the list read
+  again. To a role below admin, opened by its
+  address, the tab says who decides. A namespace with no entity kind says so. While a
+  replica still runs a build without the list, the tab says so.
 - **Meetings and chat**: the meeting and Slack decisions no person confirmed yet, and
   under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).
@@ -4146,7 +4184,7 @@ items are in each review state and how many have nobody to act, the inbox of the
 not posted, the newest reminder with a link to its task, and a link to the Stewardship
 tab), **Needs a second look**
 (facts with an open report that they are incorrect or outdated, facts reported harmful,
-and facts relied on by runs graded fail; a reported fact's count links to its report in
+and facts used by runs graded fail; a reported fact's count links to its report in
 the Reports tab, or to its reports there when it has several; under a reported fact's
 reason one line says where the newest correction on its report stands, such as
 "Correction prepared", with **Open the correction**, which opens it in the Corrections

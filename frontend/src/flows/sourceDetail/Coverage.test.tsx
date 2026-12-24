@@ -128,6 +128,30 @@ describe("Coverage: links of the last pass", () => {
     expect(linksBlock()).toBeNull();
   });
 
+  // Fails when an administrator cannot read which items' machine blocks the last pass
+  // ignored and why, or a reader of the place is shown them.
+  it("an administrator sees each ignored machine block and a reader none", async () => {
+    const issues = [
+      { address: "https://tracker.example.com/acme/41", block: "verdict", reason: "block_untrusted" },
+      { address: "https://tracker.example.com/acme/42", block: "verdict", reason: "block_malformed" },
+    ];
+    const withIssues = { ...DETAIL, sync: { ...DETAIL.sync, block_issues: issues } };
+    const { container } = show(withIssues, ADMIN);
+    const list = within(linksBlock() as HTMLElement).getByRole("list", { name: "Machine blocks ignored" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "verdict block untrusted in https://tracker.example.com/acme/41",
+      "verdict block malformed in https://tracker.example.com/acme/42",
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+    show(withIssues, READER);
+    expect(screen.queryByRole("list", { name: "Machine blocks ignored" })).toBeNull();
+  });
+
   // Fails when a pass that refused nothing lists an empty reasons list.
   it("a pass with no refusal lists no reasons", () => {
     show({ ...DETAIL, sync: { ...DETAIL.sync, links_refused: {} } }, ADMIN);
@@ -178,5 +202,44 @@ describe("Coverage: the backfill of a profile change", () => {
     cleanup();
     show(DETAIL, ADMIN);
     expect(screen.queryByText(/profile version/)).toBeNull();
+  });
+});
+
+const blocksBlock = () =>
+  screen.queryByRole("heading", { name: /^Blocks left out, last pass/ })?.closest("section") ?? null;
+
+describe("Coverage: blocks the last pass left out", () => {
+  const PAGES: KnowledgeSourceDetail = {
+    ...DETAIL,
+    kind: "notion",
+    sync: { ...DETAIL.sync, skipped_blocks: { pdf: 2, child_database: 1, audio: 0 } },
+  };
+
+  // Fails when an administrator cannot read which blocks the last pass left out of a page
+  // store's copies, or a type it left none of is listed.
+  it("an administrator sees one line per block type in name order", async () => {
+    const { container } = show(PAGES, ADMIN);
+    const section = within(blocksBlock() as HTMLElement);
+    expect(section.getByRole("heading", { name: /^Blocks left out, last pass \(.+\)$/ })).toBeInTheDocument();
+    const types = section.getByRole("list", { name: "Blocks left out, by type" });
+    expect(
+      within(types)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["child_database 1", "pdf 2"]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a reader of the place, a withheld source, a pass that left nothing out or an
+  // answer without the counts shows a block.
+  it("a reader, a withheld source, an empty count and an older answer show no block", () => {
+    const shown = [
+      show(PAGES, READER),
+      show(PAGES, ADMIN, true),
+      show({ ...PAGES, sync: { ...PAGES.sync, skipped_blocks: {} } }, ADMIN),
+      show(DETAIL, ADMIN),
+    ];
+    expect(blocksBlock()).toBeNull();
+    for (const s of shown) s.unmount();
   });
 });

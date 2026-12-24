@@ -19,6 +19,10 @@ go mod edit -replace=github.com/ClickHouse/loom/sdk/go=/path/to/loom/sdk/go
 The [Go SDK guide](https://loom.clickhouse.com/docs/reference/go-sdk) covers
 configuration, team access, and error handling.
 
+A refusal is a `*loom.Error`. Its `Detail` method returns the server's `detail`
+object as raw JSON, for a field such as `next`, the call that
+[asks a person for a refused change](https://loom.clickhouse.com/docs/reference/go-sdk#handle-errors-and-deadlines).
+
 Requests use up to three ordinary attempts by default, with separate
 15-second budgets for backoff and HTTP 429 waiting. Idempotent operations that
 are not read-only reuse their idempotency key across attempts. An append whose

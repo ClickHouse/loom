@@ -158,6 +158,9 @@ of one of those and an optional `maxItems` up to 50) and a `description`, which 
 model reads. A full answer holds at most 256 values, counting one per property and
 `maxItems` per array, so it fits the model's output cap. Strings take `enum`, `pattern`, `minLength` and `maxLength`; numbers take
 `minimum` and `maximum`, the constraints [typed records](./writing.md#typed-records) use.
+A `pattern` has a record field's bounds, 256 characters and 1 MiB of compiled memory:
+`profile_schema.set` refuses one past either with `VALIDATION_FAILED`, so bound a long
+repeat with `minLength` and `maxLength`.
 Every property is in every profile, `null` when the memories do not settle it, so the
 schema has no `required`; `additionalProperties` may only be `false`. A `title` is
 accepted at any level and ignored.

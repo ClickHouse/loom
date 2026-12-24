@@ -243,7 +243,7 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             # an address that serves no op) is a refusal.
             if args.lookup != "callers" or e.detail.get("code") != "RESOURCE_NOT_FOUND":
                 raise
-            cli_output.report("lookup", e)
+            cli_output.report("lookup", e, args)
             return NOTHING
     lines, notes, code = render(answer, args.target)
     if args.json:

@@ -151,6 +151,7 @@ async def _in_mirror(
     owed = await documents.publications_owed(src.org, src.mirror, suffix)
     with sequential_reads():  # a replica behind the last turn would show an older list
         copies = await store.every_copy(src.org, *home(src))
+    await sync.mark_refetch(src, copies)
     cycle = ListsCycle.of(detail)
     try:
         all_written, stopped_at = await _refresh_lists(

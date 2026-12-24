@@ -209,6 +209,7 @@ from server.knowledge.domain import (
     failures,
     hidden_text,
     kinds,
+    machine_blocks,
     rolling,
     slack_follow,
     source_fields,
@@ -229,7 +230,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
-from server.knowledge.domain.source_profile import StoredProfile
+from server.knowledge.domain.source_profile import StoredProfile, needs_refetch, strip_entries
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
@@ -616,6 +617,10 @@ class TurnResult:
     started_at: str = ""
     # The request worker ran the turn (`_sync_one` with `prompt`), which mines nothing.
     prompt: bool = False
+    # The kind's open session with its upstream (github: the installation its listing
+    # read through), which the turn's revalidation pass reads through too: in memory
+    # only, never in the sync state.
+    upstream: Any = field(default=None, repr=False)
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -2394,15 +2399,37 @@ async def stored_copies_with_room(
     (`index_with_room`). An incremental turn reads only the copies at the addresses it
     lists (`store.revisions_at`), and its room is read when a new item first needs it
     (`_source_full`). Either way a copy whose links are behind its text is marked
-    `links_behind` (`item_links_write.behind`), so an unchanged item is derived again."""
+    `links_behind` (`item_links_write.behind`), so an unchanged item is derived again,
+    and one only a fetch makes whole is marked for it (`mark_refetch`)."""
     if turn.full or listed is None:
         every = await store.every_copy(src.org, *home(src), pictures=pictures)
         await item_links_write.behind(src, every)
+        await mark_refetch(src, every)
         return index_with_room(turn, every)
     turn.bound = settings.knowledge_source_max_documents
     copies = await store.revisions_at(src.org, *home(src), listed)
     await item_links_write.behind(src, copies)
+    await mark_refetch(src, copies)
     return {d["file_id"]: d for d in copies}
+
+
+async def mark_refetch(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
+    """Mark each of the stored `copies` a listing read that a strip rule the source's
+    profile no longer runs as it did left without text (`boilerplate_refetch` "1",
+    `needs_refetch`): only the upstream holds that text, so the listing fetches it again
+    at its revision (`sync_item`). The profile is read, once a pass, only when a copy
+    names a rule that stripped it; nothing is marked when it cannot be read (logged), and
+    the next pass reads it again."""
+    if not any(c.get("stripped_by") for c in copies):
+        return
+    try:
+        entries = strip_entries((await source_profile.read(src)).profile)
+    except Exception as e:  # noqa: BLE001 — an unread profile marks no copy; the next pass reads it again
+        log.warning("profile of a source in %s unread: %s", src.org, type(e).__name__)
+        return
+    for c in copies:
+        if (by := c.get("stripped_by")) and needs_refetch(by.split(","), entries):
+            c["boilerplate_refetch"] = "1"
 
 
 def index_with_room(turn: TurnResult, copies: list[dict[str, str]]) -> dict[str, dict[str, str]]:
@@ -2556,7 +2583,8 @@ async def retire_absent(
     *,
     copies: Sequence[dict[str, str]] | None = None,
     mechanism_of: Callable[[str], Mechanism] | None = None,
-) -> bool:
+    mark_cut: bool = True,
+) -> set[str]:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
     item's id to its address; `copies` are the documents judged, those of the part of
@@ -2578,17 +2606,20 @@ async def retire_absent(
     are its own candidates; one listed at another address by that lookup. The confirmed
     ones are retired a page at a time once the lookups end, even when the lookups spent
     the pass's time: each already counted in the pass's document bound, which bounds them
-    as it bounds the lookups. A stop asked for ends them (`PassStopped`). The addresses
-    retired join `turn.addresses_touched`. Answers whether every document judged was
-    decided: False when unread holds decided none, or when the pass bound or a stop `gone`
-    answered ended the lookups early."""
+    as it bounds the lookups. The pass's bound reached ends the lookups and marks the turn
+    cut, unless `mark_cut` is False: a caller that keeps its own place among its candidates
+    resumes there, and the turn keeps its stamp. A stop asked for ends them
+    (`PassStopped`). The addresses retired join `turn.addresses_touched`. Answers the file
+    ids of the documents it left undecided: every one when unread holds decided none, else
+    each from where the pass bound or a stop `gone` answered ended the lookups; one already
+    deferred under a hold that still keeps it is decided, unasked."""
     docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
     held = await turn_holds(src, turn)
     if held is None:
-        return False
+        return {doc["file_id"] for doc in docs}
     namespace = home(src)[0]
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     relisted = {
@@ -2610,26 +2641,28 @@ async def retire_absent(
         )
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
-        return False
+        return {doc["file_id"] for doc in docs}
+    # One whose retirement waits on a hold that still keeps it is decided, unasked.
+    waits = kept.keys() & waiting
+    pending = [doc for doc in absent if doc["source_uri"] not in waits]
     decisions: dict[Mechanism, Decided] = {}  # one per mechanism, the listing's digest once
     moved = document_removals.decided_for(src, "lookup")
     doomed: dict[Decided, list[str]] = {}
-    whole = True  # no bound or stop ended the lookups before the last document
-    for doc in absent:
+    stop = len(pending)  # where a bound or a stop ended the lookups
+    for n, doc in enumerate(pending):
         uri = doc["source_uri"]
-        if uri in kept and uri in waiting:
-            continue  # its retirement waits on the hold already
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
-            turn.mark(TurnMark.PASS_BOUND, bound=bound)
-            whole = False
+            if mark_cut:
+                turn.mark(TurnMark.PASS_BOUND, bound=bound)
+            stop = n
             break
         run.left -= 1
         decided = moved
         if address is None:
             found_gone = await gone(doc["file_id"])
             if found_gone is None:
-                whole = False
+                stop = n
                 break
             if not found_gone:
                 continue
@@ -2643,6 +2676,15 @@ async def retire_absent(
             turn.deferred += await _defer_retired(src, {uri: kept[uri]}, decided, run.pass_id)
             continue
         doomed.setdefault(decided, []).append(uri)
+    await _retire_doomed(src, doomed, run, turn)
+    return {doc["file_id"] for doc in pending[stop:]}
+
+
+async def _retire_doomed(
+    src: KnowledgeSource, doomed: Mapping[Decided, list[str]], run: Pass, turn: TurnResult
+) -> None:
+    """Retire `retire_absent`'s confirmed addresses a page at a time, each recorded with how
+    it was decided; those retired join `turn.addresses_touched`."""
     for decided, uris in doomed.items():
         for page in itertools.batched(uris, document_removals.MAX_ADDRESSES):
             pass_context.check_stop()
@@ -2652,7 +2694,6 @@ async def retire_absent(
             )
             turn.removed += len(done)
             turn.addresses_touched.update(done)
-    return whole
 
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
@@ -2857,6 +2898,22 @@ async def _org_full(org: str, turn: TurnResult) -> bool:
     return turn.org_room is not None and turn.org_room <= 0
 
 
+def unchanged_copy(
+    prior: Mapping[str, str] | None, revision: str, uri: str, *, refetch: bool = False
+) -> bool:
+    """Whether the stored copy `prior` is the listed item at `revision` and address
+    `uri`, so a turn skips it with no fetch: not when the kind fetches it again all the
+    same (`refetch`), or a narrowed strip rule left it without text the profile now
+    keeps (`mark_refetch`)."""
+    return bool(
+        not refetch
+        and prior
+        and not prior.get("boilerplate_refetch")
+        and prior["source_revision"] == revision
+        and prior["source_uri"] == uri
+    )
+
+
 async def sync_item(
     src: KnowledgeSource,
     f: dict[str, Any],
@@ -2874,8 +2931,8 @@ async def sync_item(
     """Handle one listed item (`f`: its `id` and its revision as `modifiedTime`) at
     address `uri`; False when the turn must stop listing. In order: an item with no
     address of its kind's form (`https://`, or `slack://` for a slack turn) is
-    unconverted; one whose stored copy has this revision and address
-    is skipped; one a required regression suite holds at this revision, and has not
+    unconverted; one whose stored copy has this revision and address is skipped
+    (`unchanged_copy`); one a required regression suite holds at this revision, and has not
     released, is counted and skipped, with no fetch (`hold_for_checks`); one given up
     on this revision is unconverted; a new one past the
     source's bound is held back (`_source_full`), unfetched; one at an
@@ -2904,12 +2961,7 @@ async def sync_item(
         turn.unconverted_for("no_address")
         _forget_held(turn, file_id)  # nothing is written under no address
         return True
-    unchanged = bool(
-        not refetch
-        and prior
-        and prior["source_revision"] == revision
-        and prior["source_uri"] == uri
-    )
+    unchanged = unchanged_copy(prior, revision, uri, refetch=refetch)
     if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged, meta=meta):
         return True  # never fetched, never written, none of the pass bound
     if unchanged:
@@ -3272,8 +3324,11 @@ async def _fetch_and_write(
         return wait(f, turn, failures.failed_reason("fetch_failed", e), type(e).__name__)
     await require_current(src)
     extra: dict[str, Any] = {"extraction_coverage": fetched.coverage} if fetched.coverage else {}
-    # A reconversion of a stored copy that held pictures' bytes.
-    if stored_content_sha256 and sha256_text(fetched.content) == stored_content_sha256:
+    # A reconversion of a stored copy that held pictures' bytes, compared as the write
+    # would store it: without the boilerplate the source's profile strips.
+    if stored_content_sha256 and (
+        sha256_text(await source_profile.strip_text(src, fetched.content)) == stored_content_sha256
+    ):
         # The stored text only shows a definition (in a code sample, say): nothing to
         # write, mine or embed again, and not fetched again at this revision.
         turn.kind_state[_PICTURES_CHECKED][str(f["id"])] = str(f.get("modifiedTime") or "")
@@ -3733,8 +3788,12 @@ async def write_document(
     when another writer took the address, or the source's exclusion list came to name it,
     while the item was fetched: the check before the fetch is seconds old by now. `hidden`:
     the passages an extracted file hid, stored with the text; its description is taken from
-    the text without them. `turn_map`: a meeting or chat item's, stored after its row
-    (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
+    the text without them. `turn_map`: a meeting, chat or page item's, stored after its row
+    (`discussion_writes.write_item`). The text is stored without the boilerplate the
+    source's profile strips, before anything reads it: the passages and turns are carried
+    onto what is left, a given `description` is stripped by the same rules, and the
+    metadata names the rules that stripped it (`source_profile.strip_metadata`).
+    `source_date`: the item's time, stored as the source
     date instead of `modifiedTime`. `description`: stored as given instead of one taken
     from the text (a chat's would hold its first message and author). In a gated turn an
     exclusion rule refuses the write (False, recorded in kept_out by `source_gate.recheck`)
@@ -3753,6 +3812,17 @@ async def write_document(
     no stored vector reused. ExclusionsUnreadable as `_may_write`; RulesUnreadable when
     the rules cannot be read; SuppressionUnreadable as `discussion_writes.turn_suppressor`."""
     namespace, tag = home(src)
+    if (strip := await source_profile.strip_for(src)) is not None:
+        cut = await strip.off_loop(content)
+        content = cut.text
+        hidden = machine_blocks.remap_marks(hidden, cut.removed, content)
+        turn_map = machine_blocks.remap_turns(turn_map, cut.removed)
+        if description is not None:
+            description = (await strip.off_loop(description)).text
+        extra_metadata = {
+            **(extra_metadata or {}),
+            **source_profile.strip_metadata(cut, strip.digest),
+        }
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
     tags = ["source-kind:design_doc", source_tag(src.name)]
@@ -4982,6 +5052,7 @@ __all__ = [
     "give_up",
     "hold_for_checks",
     "index_with_room",
+    "mark_refetch",
     "mirror_state",
     "newest_first",
     "open_listing",
@@ -4997,6 +5068,7 @@ __all__ = [
     "sync_file",
     "sync_item",
     "turn_holds",
+    "unchanged_copy",
     "valid_stamp",
     "vendor_failure",
     "wait",

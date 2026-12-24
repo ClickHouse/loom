@@ -37,7 +37,7 @@ A failed step prints what it expected and what the server answered, and the run 
 - It creates two namespaces, `evaluate-<id>` and `evaluate-<id>-copy`, writes only there, and erases both at the end, also after a failure or Ctrl-C. When the server refuses the erasure, the command prints the line that removes them.
 - It needs no model key. The numbered steps match keys and words exactly, so they do not depend on the embedder. The control does: it passes when the server's own abstain rule finds every score too low.
 - It reads and changes no memory you already have.
-- On a server with sign-in, it needs a token that may create a namespace and write in it.
+- On a server with sign-in, it needs a person's token that may create a namespace and write in it: your sign-in, a **My coding agent** token, or one made with `loom mint-token --user-token`. A Standard token is a bot's: the command reads `evaluate-<id>` with that token before writing the copy, `evaluate-<id>-copy`, and part two's repository namespace, `code-evaluate-<id>`, so each of those writes has a [label](../architecture/labels.md#computing-a-writes-label) that names `evaluate-<id>`. This build stores no labelled write, so under a Standard token step 6 and part two are refused 422 `VALIDATION_FAILED` with reason `label_too_wide` and cause `unstored`, and step 6's failure names the tokens to use.
 
 The sections below send the same calls by hand, in a namespace of their own. They need `curl` and `jq`. On a server with sign-in, add `-H "Authorization: Bearer $LOOM_API_KEY"` to each call and name your organization in place of `dev`. The commands that run in the container do not see your shell's variables: export `LOOM_API_KEY` and pass it with `exec -e LOOM_API_KEY loom loom ...`. Create the namespace first:
 
@@ -137,7 +137,7 @@ curl -s http://localhost:7777/v1/memory.set -H 'Content-Type: application/json' 
 
 ## 6. Export to Markdown and read it back
 
-The export runs in the container, and so do the check and the import:
+The export runs in the container, and so do the check and the import. Run them with a person's token. The calls above and the export read `evaluate-by-hand` with the token, so under a Standard token the copy would carry that namespace's label, and the import is refused 422 `VALIDATION_FAILED` with reason `label_too_wide` and cause `unstored`.
 
 ```bash
 docker compose --project-directory "$HOME/.loom" exec loom loom export --org dev --namespace evaluate-by-hand --out /tmp/evaluate-by-hand

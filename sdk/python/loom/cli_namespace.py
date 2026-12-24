@@ -26,7 +26,8 @@ server answers.
 `set` changes settings of a registered namespace, written as `name=value` tokens. It
 reads the row and sends the stored owner and tags with only the fields that differ, so
 every other setting keeps its value. It is a dry run until `--apply`, which sends a
-person's change (`protected_prefixes`) only once the person at the terminal agrees.
+person's change (`protected_prefixes`, `document_review`, `memory_protection` or
+`classification`) only once the person at the terminal agrees.
 
 `tune` reads the drafts of changes to the namespace's guide, categories and other
 settings, and writes nothing. `--out FILE` keeps them with the values they were read
@@ -313,14 +314,14 @@ keeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken onl
 the inherited value. It is refused for every other setting, where the operation reads
 a null as "keep the stored value". `tag_registry` is not set here: the operation adds or
 replaces an entry and removes none, so it goes through `loom call namespace.register`.
-`protected_prefixes` is a person's change: `--apply` asks the person at the terminal
-before it sends one, and without a terminal sends nothing and exits 2.
-`classification=restricted` is one too, and permanent: after it, a read or write needs a
-token that names the namespace and a direct grant of the caller's own, so grants that
-are not direct, tokens whose namespace claim is `*` and org-readable rules stop reaching
-it. The dry run prints that, with how many people hold a direct grant there
-(`grants.list`); `--apply` prints it again and asks the person to type the namespace's
-name, and any other answer sends nothing.
+`protected_prefixes`, `document_review` and `memory_protection` are a person's changes:
+`--apply` asks the person at the terminal before it sends one, and without a terminal
+sends nothing and exits 2. `classification=restricted` is one too, and permanent: after
+it, a read or write needs a token that names the namespace and a direct grant of the
+caller's own, so grants that are not direct, tokens whose namespace claim is `*` and
+org-readable rules stop reaching it. The dry run prints that, with how many people hold
+a direct grant there (`grants.list`); `--apply` prints it again and asks the person to
+type the namespace's name, and any other answer sends nothing.
 The namespace is the first argument and the org is `--org`: neither is a token.
 
 The attribution opt-out list is changed in two steps:

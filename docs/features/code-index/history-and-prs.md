@@ -1478,6 +1478,21 @@ broader and less precise investigation window.
 5. A report naming no fix and no issue borrows the fix of the issue the duplicate check
    matches, inside `LOOM_CODE_BISECT_DUPCHECK_TIMEOUT_S`.
 
+An issue's `caused_by` links can name the culprit before any scan. A strong link, one a
+trusted asserter wrote (such as a machine block whose author a source's trust policy
+names), makes the pull requests it names the candidates, `named_by: caused_by_edge`, and
+the verdict `graph_named`, with no scan. A lead, a link no trusted asserter wrote or a
+tracker `caused_by` edge, names no culprit: the scan runs, and the pull request the lead
+names carries `named_by: caused_by_lead`, keeps its scan score and ranks below every
+candidate the ranking ties it with. One the scan did not reach is listed last at 0.0
+when it was merged no later than the report and, when the scan has a release range or a
+time window, inside it, and counts as no hit for the verdict. With `rescan: true` the
+scan runs past a strong link too, and the pull request it names carries
+`named_by: caused_by_edge` where the scan ranks it, or last at 0.0, as no hit, when the
+scan does not reach it. A link counts only when the caller reads the item that asserts
+it and the tracker answers its pull request in the link's repository
+([authority in cause ranking](../../architecture/links.md#authority-in-cause-ranking)).
+
 Each candidate carries marks (backport, revert, reverted, re-land, whitespace- or
 rename-only, `touches_symbol` from the diff's hunk headers); `marks: false` returns the
 bare ranked list. Which paths count as source code is the tracker's

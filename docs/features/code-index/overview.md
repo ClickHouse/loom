@@ -196,10 +196,29 @@ holds `.java`, `.kt` or `.kts` files then re-reads those files too ("After upgra
 below). Adding a language:
 [adding language support](../../development/adding-language-support.md).
 
-A read of a Python constant by its bare name, a read of a C or C++ constant, and a read of
-a TypeScript or JavaScript constant inside an operation (`n > MAX`) have no `reads` edge.
-So a memory about code that reads such a constant does not record that the constant
-changed, as it does for a function the code calls ([called code that
+Of the programming languages, only Python and TypeScript / JavaScript have `reads` edges to
+a constant, and not for every read:
+
+- In Python a module's constant has one only where a function reads an attribute through
+  it, in a file that imports it by name: `settings.max_rows` after
+  `from config import settings`. Read by its bare name, through its module (`limits.MAX`),
+  by a method call (`LIMITS.get(key)`) or in the file that defines it, it has none. Neither
+  has a class constant read through its class (`Color.RED`).
+- In TypeScript and JavaScript a constant has one where its name is passed, returned,
+  assigned or put in an object or array, and where it is read through its module
+  (`limits.MAX`). Many other reads of its bare name have none, such as one inside an
+  operation (`n > MAX`) or a template string, by an index (`LIMITS[key]`), in a loop
+  header (`for (const r of RULES)`), as the result of an arrow function (`() => MAX`) or
+  before a method call (`RULES.map(...)`). A read of one key (`LIMITS.max`) has an edge to
+  that key where the key's value is written as a string, a number or a boolean, and none
+  where it is an expression (`60 * 1000`), an object or an array. A constant that no
+  `export` of its file names, such as `const MAX = 10` used in its own file or listed in
+  `module.exports`, has no edge at all, and neither have its keys, unless its value is an
+  object, an array, a call, a `new` or a template string written over several lines.
+
+In C, C++, Go, Rust, Java, Kotlin, Scala, C#, Ruby, PHP, Swift, Lua and shell no read of a
+constant has one. A memory about code whose read of a constant has no edge does not record
+that the constant changed, as it does for a function the code calls ([called code that
 changed](../../architecture/memory-architecture.md#called-code-that-changed)).
 
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
@@ -467,6 +486,18 @@ owed whether or not a cross-repository answer lists the repository under
 `calls_not_extracted`: that cause names only a repository that holds no call, reference or
 import at all, so one that also holds TypeScript, Python, Go or IDL code is not named.
 
+Terraform and HCL definitions are named as Terraform's expressions spell them
+(`var.region`, `local.tags`, `module.vpc`, `aws_s3_bucket.logs`) after their module, the
+file's directory with `.` between its parts: `var.region` of
+`infra/modules/vpc/variables.tf` is `infra.modules.vpc::var.region`. The files at the top
+of the repository are the module `/`, so `var.region` of `main.tf` is `/::var.region` and
+that of `root/variables.tf` is `root::var.region`. A reference binds to the definition in
+its own file, else to the one definition of its name in the repository among those whose
+module name holds a `.`: a reference in another file never binds to a definition at the
+top of the repository or in a directory just under it whose name holds no `.`, such as
+`infra/`. A request names the definition of one file as `main.tf:var.region` or
+`main.tf:/::var.region`.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
@@ -487,7 +518,23 @@ the repository under `calls_not_extracted`, unless the step above ran after ever
 ran that build. In a repository that also holds `.java`, `.kt` or `.kts` files, re-read
 those files with the `--paths-file` step above after `--languages scala`, which re-reads the
 Scala files only: their calls and bases that name Scala definitions bind only then. After a
-build that resolves Scala imports, run `--languages scala` again.
+build that resolves Scala imports, run `--languages scala` again. After upgrading to a
+build that names the top-level Terraform module `/`, re-read the `.tf` and `.hcl` files at
+the top of the repository once per namespace with `loom code backfill --paths-file` and
+`--embed` at the indexed commit, listed as in
+[repairs](../../operations/code-index-operations.md#repairs) with
+`grep -E '^[^/]+\.(tf|hcl)$'`, as soon as every replica runs the build. Once that run has
+finished, re-read the `.tf` and `.hcl` files directly in a `root/` directory the same way,
+listed with `grep -E '^root/[^/]+\.(tf|hcl)$'`. Until the first run, a top-level file keeps
+its `root::` definitions, but a pass that derives its edges again gives them `/::` ids, so
+`code.callers` and `code.callees` of its definitions can answer empty. On an earlier build,
+a top-level file and a file directly in `root/` that hold one definition, such as
+`root::var.region`, share its row, which names the file indexed last. When the new build
+reads the top-level file while that row names it, by a commit or the first run, it
+tombstones the row, and the definition in `root/` has none until the second run:
+`code.symbol` does not find it, and `loom code reconcile --heal` does not re-read the file,
+whose chunks are current. A [vocabulary code ref](../team-vocabulary.md#code-refs) written as
+`main.tf#root::var.region` is written again as `main.tf#/::var.region`.
 
 ## How an agent uses it
 

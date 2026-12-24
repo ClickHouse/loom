@@ -6,6 +6,7 @@ and every missing input is a named cause on `unknown`, never a guess."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -14,10 +15,13 @@ import pytest
 import server.code.app.bisect as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBisectCandidatesInput
+from server.code.app import bisect_causes
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain import bisect as bi
 from server.tracker.domain.errors import TrackerUnavailable
+from tests.fixtures.links.link_world import ORG as LINKS_ORG
+from tests.fixtures.links.link_world import LinkWorld
 
 ORG, NS, QA = "clickhouse", "code-clickhouse", "tracker-clickhouse"
 REPO = "ClickHouse/ClickHouse"
@@ -167,6 +171,13 @@ class _Source:
             if n in getattr(self, "pr_rows", {}):
                 out[n] = self.pr_rows[n]
         return out
+
+    async def items_by_ref(self, org, ns, refs):
+        if self.down:
+            raise TrackerUnavailable("breaker OPEN")
+        rows = [self.issue, *getattr(self, "pr_rows", {}).values()]
+        held = {f"{r.get('repo')}#{r.get('number')}": r for r in rows if r}
+        return {ref: held[ref] for ref in refs if ref in held}
 
     async def edges_from(self, org, ns, refs, rels=None, *, budget_ms=None):
         if self.down:
@@ -539,11 +550,34 @@ async def test_issue_text_supplies_patterns_and_paths_only_stays_file_scoped(wir
     assert out.scope == "file" and out.patterns == []
 
 
-@pytest.mark.asyncio
-async def test_a_caused_by_edge_names_the_culprit_before_any_scan(wired) -> None:
-    _, use = wired
-    issue = {
-        "repo": REPO,
+# ---- causes: an issue's caused_by links and edges ------------------------------------
+
+APP = "acme/app"
+ISSUE_URL = "https://code.example.com/acme/app/issues/100"
+PR_URL = "https://code.example.com/acme/app/pull/{}"
+PR77 = PR_URL.format(77)
+TICKET = "tickets/100.md"
+VERDICT = "block:notes/cause@1"
+
+
+@pytest.fixture
+def links(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
+    """The org's link rows and the documents that assert them, read by the bisect's cause
+    read once every replica reads the link tables."""
+    world = LinkWorld()
+    world.doc(TICKET)
+    world.install(monkeypatch)
+
+    async def every_replica(_migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(bisect_causes, "fleet_at_cached", every_replica)
+    return world
+
+
+def _cause_issue(**over: Any) -> dict[str, Any]:
+    return {
+        "repo": APP,
         "number": 100,
         "is_pr": 0,
         "reproduces_on": ["26.4"],
@@ -553,53 +587,84 @@ async def test_a_caused_by_edge_names_the_culprit_before_any_scan(wired) -> None
         "primary_component": "MergeTree",
         "labels": [],
         "bisect_outcome": "",
+        "url": ISSUE_URL,
+        **over,
     }
+
+
+def _scan_row(n: int, title: str, day: int) -> dict[str, Any]:
+    return {
+        "pr_number": n,
+        "title": title,
+        "author": "x",
+        "matched_paths": [SRC],
+        "matched_symbols": ["loadDataParts"],
+        "merged_at": datetime(2026, 3, day),
+        "minor_version": "26.3",
+        "has_test": 0,
+        "url": PR_URL.format(n),
+    }
+
+
+def _cause_source(issue: dict[str, Any], *, edge: bool = False) -> _Source:
+    """The tracker holding `issue`, PR 77 and a scan that reaches 9 and, newer, 77 with
+    equal scores; with `edge`, a `caused_by` edge from the issue to 77."""
     src = _Source(
         issue=issue,
-        prs=[
-            {
-                "pr_number": 9,
-                "title": "unrelated",
-                "author": "x",
-                "closed_at": None,
-                "minor_version": "26.3",
-                "affected_file_paths": [SRC],
-                "matched_symbols": [],
-            }
-        ],
+        prs=[_scan_row(9, "Speed up part loading", 2), _scan_row(77, "Change part loading", 9)],
     )
-    src.edges = [
-        {
-            "src_kind": "github_issue",
-            "src_ref": f"{REPO}#100",
-            "rel_type": "caused_by",
-            "dst_kind": "github_pr",
-            "dst_ref": f"{REPO}#77",
-            "direction": "out",
-        }
-    ]
+    src.repos = lambda: [APP]  # type: ignore[method-assign]
+    src.edges = (
+        [
+            {
+                "src_kind": "github_issue",
+                "src_ref": f"{APP}#100",
+                "rel_type": "caused_by",
+                "dst_kind": "github_pr",
+                "dst_ref": f"{APP}#77",
+                "direction": "out",
+            }
+        ]
+        if edge
+        else []
+    )
     src.pr_rows = {
         77: {
-            "repo": REPO,
+            "repo": APP,
             "number": 77,
             "is_pr": 1,
+            "is_merged": 1,
+            "closed_at": datetime(2026, 3, 9),
             "title": "Refactor part loading",
             "author": "alice",
             "minor_version": "26.3",
             "has_test": 0,
-            "url": "u",
+            "url": PR77,
         }
     }
-    use(src)
-    out = await h.handle_code_bisect_candidates(
-        CodeBisectCandidatesInput(
-            org=ORG,
-            namespace=NS,
-            symbols=["DB::MergeTreeData::loadDataParts"],
-            issue_number=100,
-        )
+    return src
+
+
+def _bisect(**over: Any) -> CodeBisectCandidatesInput:
+    return CodeBisectCandidatesInput(
+        org=LINKS_ORG,
+        namespace=NS,
+        symbols=["DB::MergeTreeData::loadDataParts"],
+        issue_number=100,
+        **over,
     )
-    # The graph names the PR; the scan is not run; the fact carries the edge
+
+
+@pytest.mark.asyncio
+async def test_a_strong_caused_by_link_names_the_culprit_before_any_scan(wired, links) -> None:
+    _, use = wired
+    issue = _cause_issue()
+    src = use(_cause_source(issue, edge=True))
+    links.link(TICKET, ISSUE_URL, PR77, relation="caused_by", asserter=VERDICT)
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+
+    # The link names the PR; the scan is not run; the fact carries the tracker's edge
     assert out.verdict == "graph_named" and out.causes == ["caused_by_edge"]
     # the graph read carries the bisect budget: a cold first read on a fresh colour
     # must not fall through to `unknown`
@@ -615,18 +680,185 @@ async def test_a_caused_by_edge_names_the_culprit_before_any_scan(wired) -> None
     assert out.issue["caused_by"] == [77]  # the fact carries the edge as a number
     assert out.versions_searched == ["26.3", "26.4", "26.5"]  # the range is still reported
 
-    # a recorded commit still wins the verdict; the graph rides along in the fact
+    # a recorded commit still wins the verdict; the link rides along nowhere
     issue["introduced_commit"] = "abc123"
     use(src)
-    out = await h.handle_code_bisect_candidates(
-        CodeBisectCandidatesInput(
-            org=ORG,
-            namespace=NS,
-            symbols=["DB::MergeTreeData::loadDataParts"],
-            issue_number=100,
-        )
-    )
+    out = await h.handle_code_bisect_candidates(_bisect())
     assert out.verdict == "already_bisected" and out.named_by_graph == []
+    assert out.candidates == []
+
+
+@pytest.mark.asyncio
+async def test_a_caused_by_edge_alone_is_a_lead_ranked_below_the_hit_it_ties(wired, links) -> None:
+    _, use = wired
+    src = use(_cause_source(_cause_issue(), edge=True))
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+
+    # The edge carries no provenance: the scan runs and names no culprit
+    assert out.verdict == "candidates" and out.named_by_graph == [] and src.pr_calls
+    nine, lead = out.candidates[:2]
+    assert (nine["pr_number"], lead["pr_number"]) == (9, 77)
+    assert nine["score"] == lead["score"] and "named_by" not in nine
+    assert lead["named_by"] == "caused_by_lead" and lead["why"][0] == "caused_by_lead"
+    # A lead the scan did not reach is placed last, at 0.0
+    src = _cause_source(_cause_issue(), edge=True)
+    src.prs = src.prs[:1]
+    use(src)
+    out = await h.handle_code_bisect_candidates(_bisect())
+    assert [(c["pr_number"], c["score"]) for c in out.candidates][-1] == (77, 0.0)
+    assert out.candidates[-1]["named_by"] == "caused_by_lead"
+    assert out.verdict == "candidates"
+    # and is no hit: a scan that found nothing still answers so
+    src = _cause_source(_cause_issue(), edge=True)
+    src.prs = []
+    use(src)
+    out = await h.handle_code_bisect_candidates(_bisect())
+    assert out.verdict == "no_candidates" and src.pr_calls
+    assert [(c["pr_number"], c["named_by"]) for c in out.candidates] == [(77, "caused_by_lead")]
+
+
+@pytest.mark.asyncio
+async def test_a_lead_merged_after_the_issue_opened_is_not_brought_back(wired, links) -> None:
+    """The scan drops a PR merged after the report; a lead names it in vain."""
+    _, use = wired
+    src = use(_cause_source(_cause_issue(opened_at=datetime(2026, 3, 5)), edge=True))
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+
+    assert [c["pr_number"] for c in out.candidates] == [9] and out.dropped_after_report == 1
+    # an open PR is no lead's to append either: it has no merge to bound a search
+    src.prs = src.prs[:1]
+    src.pr_rows[77] |= {"is_merged": 0, "closed_at": None}
+    use(src)
+    out = await h.handle_code_bisect_candidates(_bisect())
+    assert [c["pr_number"] for c in out.candidates] == [9]
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_commit_answers_without_reading_the_causes(wired, links) -> None:
+    _, use = wired
+    src = use(_cause_source(_cause_issue(introduced_commit="abc123"), edge=True))
+    reads: list[list[Any]] = []
+
+    def counted(read: Any) -> Any:
+        async def answer(org: str, ns: str, keys: list[Any]) -> dict[Any, Any]:
+            reads.append(list(keys))
+            return await read(org, ns, keys)
+
+        return answer
+
+    src.items_by_number = counted(src.items_by_number)  # type: ignore[method-assign]
+    src.items_by_ref = counted(src.items_by_ref)  # type: ignore[method-assign]
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+
+    assert out.verdict == "already_bisected" and out.candidates == []
+    assert out.named_by_graph == [] and out.fix_candidate is None
+    assert reads == [[100]] and links.pages == []  # the issue's row alone
+    # a re-scan reads them, and the edge's PR is a lead the scan ranks
+    reads.clear()
+    out = await h.handle_code_bisect_candidates(_bisect(rescan=True))
+    assert out.verdict == "candidates" and [f"{APP}#77"] in reads
+    assert [c["pr_number"] for c in out.candidates[:2]] == [9, 77]
+    assert out.candidates[1]["named_by"] == "caused_by_lead"
+
+
+@pytest.mark.asyncio
+async def test_an_outage_of_the_issue_text_leaves_no_cause_read_running(wired, links) -> None:
+    """The issue's row and edges answer, its text does not: the call answers the outage,
+    and no read of the causes starts then or after it."""
+    _, use = wired
+    src = use(_cause_source(_cause_issue(), edge=True))
+    links.link(TICKET, ISSUE_URL, PR77, relation="caused_by", asserter=VERDICT)
+    asked: list[list[str]] = []
+
+    async def no_text(org: str, ns: str, number: int, *, chars: int = 6000) -> str:
+        await asyncio.sleep(0)  # the row and edge reads answer first
+        raise TrackerUnavailable("breaker OPEN")
+
+    async def rows(org: str, ns: str, refs: list[str]) -> dict[str, Any]:
+        asked.append(list(refs))
+        return {}
+
+    src.issue_text = no_text  # type: ignore[method-assign]
+    src.items_by_ref = rows  # type: ignore[method-assign]
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+    await asyncio.sleep(0.05)  # a read left running would land here
+
+    assert out.tracker_unavailable and "tracker_unavailable" in out.causes
+    assert asked == [] and links.pages == []
+
+
+@pytest.mark.asyncio
+async def test_a_rescan_past_a_strong_link_marks_its_culprit_where_the_scan_ranks_it(
+    wired, links
+) -> None:
+    _, use = wired
+    src = use(_cause_source(_cause_issue()))
+    links.link(TICKET, ISSUE_URL, PR77, relation="caused_by", asserter=VERDICT)
+
+    out = await h.handle_code_bisect_candidates(_bisect(rescan=True))
+
+    # The scan ran, so no PR is named before it; the record's culprit shows in its place
+    assert out.verdict == "candidates" and out.named_by_graph == [] and src.pr_calls
+    culprit, nine = out.candidates[:2]
+    assert (culprit["pr_number"], nine["pr_number"]) == (77, 9)
+    assert culprit["named_by"] == "caused_by_edge" and "named_by" not in nine
+    assert culprit["why"][0] == "caused_by_edge" and culprit["score"] == nine["score"] != 3.0
+    # One the scan did not reach is listed last at 0.0, and is no hit
+    src.prs = []
+    use(src)
+    out = await h.handle_code_bisect_candidates(_bisect(rescan=True))
+    assert out.verdict == "no_candidates" and out.named_by_graph == [] and src.pr_calls
+    assert [(c["pr_number"], c["score"], c["named_by"]) for c in out.candidates] == [
+        (77, 0.0, "caused_by_edge")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_only_the_issues_own_caused_by_edges_are_leads(wired, links) -> None:
+    """The edge read takes the item of the issue's number in every repository of the
+    tracker: another repository's item of that number names no lead for this issue."""
+    _, use = wired
+    src = _cause_source(_cause_issue(), edge=True)
+    src.repos = lambda: [APP, "acme/docs"]  # type: ignore[method-assign]
+    src.edges[0]["src_ref"] = "acme/docs#100"
+    use(src)
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+
+    assert out.verdict == "candidates" and [c["pr_number"] for c in out.candidates] == [77, 9]
+    assert all("named_by" not in c for c in out.candidates)
+
+
+@pytest.mark.asyncio
+async def test_a_link_owned_where_the_caller_cannot_read_leaves_the_answer_as_with_none(
+    wired, links
+) -> None:
+    _, use = wired
+
+    async def answer() -> dict[str, Any]:
+        use(_cause_source(_cause_issue()))
+        out = await h.handle_code_bisect_candidates(_bisect())
+        return out.model_dump(mode="json", exclude={"trace_run_id"})
+
+    plain = await answer()
+    links.doc("tickets/hidden.md", ns="restricted")
+    links.link(
+        "tickets/hidden.md",
+        ISSUE_URL,
+        PR77,
+        ns="restricted",
+        relation="caused_by",
+        asserter=VERDICT,
+    )
+    hidden = await answer()
+    assert hidden == plain and plain["verdict"] == "candidates"
+    # The same link read by a reader of its owner names the culprit
+    links.reach.add("restricted")
+    assert (await answer())["verdict"] == "graph_named"
 
 
 def test_a_candidate_says_whether_its_diff_touched_one_of_the_querys_paths() -> None:

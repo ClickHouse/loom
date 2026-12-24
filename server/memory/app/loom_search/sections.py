@@ -77,8 +77,8 @@ SECTION_MIN_WINDOW_S = 0.5
 _CANCEL_WAIT_S = 0.1
 
 
-# A literal, document or link filter of the request (`plan_filters`), which a section either
-# honours or reports itself skipped for (`filter_skip`).
+# A literal, document, facet or link filter of the request (`plan_filters`), which a section
+# either honours or reports itself skipped for (`filter_skip`).
 PlanFilter = Literal[
     "contains",
     "contains_whole",
@@ -88,14 +88,15 @@ PlanFilter = Literal[
     "source_classes",
     "formats",
     "block_types",
+    "facets",
     "linked_to",
     "not_linked",
 ]
 
 
 def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
-    """The literal, document and link filters `input` sets. `contains_whole` without
-    `contains` sets none."""
+    """The literal, document, facet and link filters `input` sets. `contains_whole`
+    without `contains` sets none, and neither does an empty `facets`."""
     on: dict[PlanFilter, bool] = {
         "contains": input.contains is not None,
         "contains_whole": input.contains is not None and input.contains_whole,
@@ -105,6 +106,8 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
         "source_classes": bool(input.source_classes),
         "formats": bool(input.formats),
         "block_types": bool(input.block_types),
+        # Only knowledge items carry facets.
+        "facets": bool(input.facets),
         "linked_to": input.linked_to is not None,
         "not_linked": input.not_linked is not None,
     }
@@ -301,7 +304,9 @@ class SectionResult:
     sources: list[SourceCoverage] = field(default_factory=list)
     # The error the section raised: some are the call's answer rather than a leg's state.
     error: BaseException | None = None
-    # Legs the section ran besides its own, listed after it: one per live source.
+    # Legs the section ran besides its own, listed after it: one per live source, or the
+    # knowledge section's facet counts when they left items out, could not be read or ran
+    # past the section's cut.
     legs: list[LegCoverage] = field(default_factory=list)
     # What those live legs served, for the answer's read receipts.
     live_legs: tuple[LegResult, ...] = ()
@@ -450,15 +455,11 @@ async def finish_section(
 async def _wait_until(
     tasks: Collection[asyncio.Task[SectionResult]], deadline: Deadline
 ) -> set[asyncio.Task[SectionResult]]:
-    """Wait for `tasks` until `deadline`, read again every `cut_deadline.RECHECK_S` since
-    provider waits extend it, then stop the ones still running and return them. A
-    caller's cancellation stops every task and is raised: `wait` leaves its tasks
-    running."""
-    # A step started eagerly may be done already, deadline or not.
-    pending = {task for task in tasks if not task.done()}
+    """Wait for `tasks` until `deadline` (`cut_deadline.wait_before_cut`), then stop the
+    ones still running and return them. A caller's cancellation stops every task and is
+    raised: the wait leaves its tasks running."""
     try:
-        while pending and (left := deadline.left()) > 0:
-            _, pending = await asyncio.wait(pending, timeout=min(left, cut_deadline.RECHECK_S))
+        pending = await cut_deadline.wait_before_cut(tasks, left=deadline.left)
     except BaseException:
         await _stop(tasks)
         raise

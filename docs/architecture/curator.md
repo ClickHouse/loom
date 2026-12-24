@@ -279,7 +279,7 @@ A build one release behind lists the facts of the day rule and sends no `readers
 
 Pinned facts, read as for the `primer`.
 
-1. Whether any memory of the namespace has a `used` label: one row of `loom.memory_usage_totals` with a `used_count` other than 0. A `used` label is what `run.complete` records for the keys in `memories_used`, and `memory.outcome` for `outcome: "used"` ([recalled is not relied on](../features/runs.md#recalled-is-not-relied-on)). Where there is none the section answers `unavailable: "no_usage_labels"` with no items: nobody labels usage in that namespace, so a pin without a label is not known to be unused.
+1. Whether any memory of the namespace has a `used` label: one row of `loom.memory_usage_totals` with a `used_count` other than 0. A `used` label is what `run.complete` records for the keys in `memories_used`, and `memory.outcome` for `outcome: "used"` ([served is not used](../features/runs.md#served-is-not-used)). Where there is none the section answers `unavailable: "no_usage_labels"` with no items: nobody labels usage in that namespace, so a pin without a label is not known to be unused.
 2. The `used` labels of the pinned ids in the last 30 days, from `loom.memory_usage_events`, retractions subtracted.
 
 The list holds the pins with no label in those 30 days, in key order. Then, while the tokens of the pins left are more than `pinned_budget_tokens`, it holds the least used of them first, until the rest fit. It is cut at `limit`. A namespace with no pinned fact answers an empty list and asks nothing about its labels.
@@ -772,7 +772,7 @@ After the walk, a pass in `assist` mode drafts an answer to the questions the wa
 
 **The citation check** (step 7) compares each quote with the passage it names, and then with the cited revision of the document through the function `knowledge.citations.check` runs. The candidate's `evidence` keeps where each quote stands and the hash of the text it stands in, and no quote's text.
 
-**The dry run** (step 9) sends `memory.set` the write a promotion would send ([the fact](#the-fact)) with `dry_run` set, so it writes nothing. A row that already states the answer, a refusal, or an answer the write path reads as `high` ends the question. The dry run embeds the drafted answer: a call made for the org, recorded as the namespace's spend.
+**The dry run** (step 9) sends `memory.set` the write a promotion would send ([the fact](#the-fact)) with `dry_run` set, so it writes nothing. A row that already states the answer, a refusal, or an answer the write path reads as `high` ends the question. While an erasure that may reach the row is unfinished the dry run is refused as the write would be: the question is `erasure`, and the step drafts nothing more in the namespace in that pass. The dry run embeds the drafted answer: a call made for the org, recorded as the namespace's spend.
 
 **The write** (step 10) reads and inserts under the candidate's review claim, the one a review holds, and the insert holds the org's lease that serializes private candidate writes with an erasure. The candidate's id is derived from the gap or the report, so a question has one candidate, and two writers of one question leave one row. Its `proposed_at` is the start of the pass: an erasure of the namespace that was unfinished at any time since then refuses the write, the question is `erasure`, and the step drafts nothing more in the namespace in that pass. The step writes no `redraft_of`.
 

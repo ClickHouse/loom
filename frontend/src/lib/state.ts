@@ -135,9 +135,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   graph: ["seed", "mode", "component", "severity", "issue", "path", "panel"],
   // Repositories carries the open repository and its tab (`?tab=`), the Catch up tab's area
   // and starting point (`?scope=`, `?since=`), the PR whose review brief is open (`?pr=`),
-  // and a session's timeline (`?session=`, the session it is compared with and the hours it
-  // reads).
-  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours"],
+  // and a session's timeline (`?session=`, the session it is compared with, the hours it reads
+  // and the kind of step it shows).
+  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours", "show"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
@@ -163,6 +163,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
+  // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
   "admin:review_queue": [
     "tab",
     "key",
@@ -175,6 +176,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "term",
     "check_state",
     "upstream",
+    "audit_source",
+    "audit_extractor",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
@@ -193,8 +196,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
   // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
-  // once and drops), the list's date range (`from`, `to`) and the filter row of its
-  // passage search (the `passage_` keys).
+  // once and drops), the list's date range (`from`, `to`) and the filter row and facet
+  // filters of its passage search (the `passage_` keys).
   knowledge: [
     "doc",
     "mark",
@@ -219,6 +222,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_folder",
     "passage_source",
     "passage_date",
+    "passage_facets",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],

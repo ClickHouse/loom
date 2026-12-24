@@ -125,6 +125,10 @@ PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
 # (`server.auth.alias_rows.refusal`).
 ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
 
+# The bound on the nodes one link filter of a search reads, which a refusal past it names
+# (`server.knowledge.app.link_filters`).
+LINK_NODES_MAX_SETTING = "knowledge_links_traverse_max_nodes"
+
 # The settings that name a destination a checked sender calls: while
 # `outbound_hosts_implicit` is true the outbound host check lists the host of every URL
 # in them (`server.core.hosts.configured_hosts`). A URL in any other setting (a browser
@@ -169,6 +173,10 @@ VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
 VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
 VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
 VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
+
+# The chunks from which a namespace's documents graph pays off, which a dry run's
+# `below_min_size` warning names (`server.knowledge.domain.vector_method_reference`).
+VECTOR_MIN_CHUNKS_SETTING = "knowledge_vector_index_min_chunks"
 
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
@@ -593,6 +601,7 @@ __all__ = [
     "EndUserIssuer",
     "FULL_SYNC_INTERVAL_SETTING",
     "KEEP_OUT_MAX_SETTING",
+    "LINK_NODES_MAX_SETTING",
     "MAX_DOCUMENTS_SETTING",
     "OUTBOUND_HOSTS_ALLOWLIST_SETTING",
     "OUTBOUND_HOSTS_IMPLICIT_SETTING",
@@ -604,6 +613,7 @@ __all__ = [
     "Transmitter",
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
+    "VECTOR_MIN_CHUNKS_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",

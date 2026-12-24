@@ -71,11 +71,15 @@ class Due:
         return Due(self.seq, {c: n for c, n in self.clusters.items() if c <= cid})
 
 
+def _lease_name(org: str, namespace: str) -> str:
+    """The key of the namespace's `vector_recentre` lease, which a LeaseBusy names as the
+    lease it could not take: one spelling, so every build contends for the same key."""
+    return f"vector_recentre:{org}:{namespace}"
+
+
 def lease(org: str, namespace: str) -> AbstractAsyncContextManager[bool]:
     """Claim the namespace's `recentre` row for one read and one write of it."""
-    return leases.holding(
-        f"vector_recentre:{org}:{namespace}", ttl_s=LEASE_SECONDS, wait_s=WAIT_SECONDS
-    )
+    return leases.holding(_lease_name(org, namespace), ttl_s=LEASE_SECONDS, wait_s=WAIT_SECONDS)
 
 
 async def delete_recorded(
@@ -125,7 +129,7 @@ async def _deleting(
 async def _record(org: str, namespace: str, cids: Collection[int]) -> None:
     async with lease(org, namespace) as mine:
         if not mine:
-            raise leases.LeaseBusy(f"vector_recentre:{org}:{namespace}")
+            raise leases.LeaseBusy(_lease_name(org, namespace))
         held = await due_in(org, namespace)
         seq = held.seq + 1
         await _write(org, namespace, seq, {**held.clusters, **dict.fromkeys(cids, seq)})
@@ -138,7 +142,7 @@ async def settle(org: str, namespace: str, read: Due) -> None:
         return
     async with lease(org, namespace) as mine:
         if not mine:
-            raise leases.LeaseBusy(f"vector_recentre:{org}:{namespace}")
+            raise leases.LeaseBusy(_lease_name(org, namespace))
         held = await due_in(org, namespace)
         left = {c: n for c, n in held.clusters.items() if c not in read.clusters or n > read.seq}
         await _write(org, namespace, held.seq, left)

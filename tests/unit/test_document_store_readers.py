@@ -298,6 +298,7 @@ APPLIES = frozenset(
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
         "knowledge.app.drafts.get_reads",
+        "knowledge.app.facet_dictionaries.served_catalogs",
         "knowledge.app.grep.run_grep",
         "knowledge.app.held_items._admitted_item",
         "knowledge.app.held_items._listable",
@@ -317,6 +318,8 @@ APPLIES = frozenset(
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
+        "knowledge.app.link_audits._read",
+        "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.link_filters._not_linked",
@@ -347,6 +350,8 @@ APPLIES = frozenset(
         "knowledge.app.vector_index_read._left_to_scan",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "memory.app.entity_address_decide.dry_run_mentions",
+        "memory.app.entity_suggestions._examples",
     }
 )
 
@@ -391,6 +396,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # a facet count's check that the committed head of one copy of each admitted access
+    # list still carries that list, read in the list's mirror
+    "knowledge.app.facet_reads._committed": "mirror",
     # a docs check plans a mirror's writes over the heads they would replace, in the
     # repository's code namespace, and answers only the texts sent
     "knowledge.app.document_checks._parsed": "mirror",
@@ -458,20 +466,28 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a source's re-derivation reads its own stored copies to write each one again over
     # the version it read: a withheld copy is derived as the sync derives it
     "knowledge.app.item_derive._Page._keyed": "retirement and sync",
+    # a sync's catch-up strips its source's stored copies again, each written over the
+    # version it read: a withheld copy is stripped as the sync strips it
+    "knowledge.app.boilerplate.restrip": "retirement and sync",
     # a move reads the old address's identity columns, of a retired head too, for the
     # aliases it writes under the new one
     "knowledge.app.item_links_write.record_move": "writer",
     # the heads a links read finds the items it starts from at, or resolves an end or an
     # owner to, those a search's expansion places each hit's item by, those of the
-    # documents a later page of a link-filtered search serves again, and those of the
-    # sample a source profile preview draws, each then checked by `visible`
+    # documents a later page of a link-filtered search serves again, those of the sample
+    # a source profile preview draws, those of a link audit's sampled owners, and those
+    # of the items an entity suggestion's example or an address decision's dry run
+    # names a mention by, each then checked by `visible`
     "knowledge.app.item_links_read.head_rows": (
         "inner",
         "knowledge.app.item_links_read._placed",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
+        "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
+        "memory.app.entity_address_decide.dry_run_mentions",
+        "memory.app.entity_suggestions._examples",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
@@ -650,6 +666,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/chunk_metadata.py": "text",
     "server/knowledge/domain/chunk_terms.py": "text",
     "server/knowledge/domain/docset.py": "text",
+    # `item_key_sql`'s text names the chunk rows it keys; it holds no statement.
+    "server/knowledge/domain/facet_counts.py": "text",
     "server/knowledge/domain/legal_holds.py": "hold",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
@@ -678,6 +696,12 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     # A draft's state reads the live revision of the draft's own document.
     "server/knowledge/store/document_drafts.py": "writer",
+    # A search's facet counts and a facets dataset's presence read the chunks under the
+    # count set's terms, which `facet_reads.count_set` takes from a search's scope; the
+    # mirror groups read them under that scope over the mirrors alone (`_admission`'s
+    # `_filters_where(q, mirrors)`), not the count set. The groups and the admission term
+    # read the mirrors' copies, each judged by its access list.
+    "server/knowledge/store/document_facets.py": "through: knowledge.app.search._where, mirror",
     # A source's re-derivation pages its own copies' keys and counts them, and the alias
     # pass pages every item's key: no text, and a withheld copy is derived as any other.
     "server/knowledge/store/item_derive.py": "retirement and sync, count",
@@ -690,6 +714,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
+    # A facets dataset's statement reads the chunks under the count set's terms, which
+    # `facet_reads.count_set` takes from a search's scope.
+    "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
     "server/knowledge/store/near_duplicates.py": "count, "

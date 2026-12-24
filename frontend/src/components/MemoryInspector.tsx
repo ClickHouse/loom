@@ -102,7 +102,7 @@ import { CopyButton } from "./CopyButton";
 import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
 import { CODE_STATE, codeMark } from "../lib/codeState";
-import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
+import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -1410,7 +1410,7 @@ export function MemoryInspector({
     if (!detail) return;
     const v = detail.value;
     const valueText = typeof v === "string" ? v : v == null ? "" : JSON.stringify(v, null, 2);
-    const lastRecalled = recalledLabel(detail);
+    const lastServed = servedLabel(detail);
     const tags = detail.tags && detail.tags.length ? detail.tags.join(", ") : "—";
     const block = [
       `Key:           ${memoryKey}`,
@@ -1419,7 +1419,7 @@ export function MemoryInspector({
       `Status:        ${statusLabel(detail.status)}`,
       `Created:       ${detail.created_at ? relativeTime(detail.created_at) : "—"}`,
       `Expires:       ${detail.expires_at ? relativeTime(detail.expires_at) : "Never expires"}`,
-      `Last recalled: ${lastRecalled}`,
+      `Last served:   ${lastServed}`,
       `Recall credit: ${creditLabel(detail.recall_count)}`,
       `Tags:          ${tags}`,
       ``,
@@ -1896,6 +1896,7 @@ export function MemoryInspector({
     menuId,
   );
   const scopeText = detail?.found ? scopeBadge(detail) : "";
+  const scopeAbout = detail?.found ? scopeTip(detail) : "";
   const kindState = detail?.found ? detail.kind_state : undefined;
 
   return (
@@ -1963,7 +1964,12 @@ export function MemoryInspector({
                   )}
                 </>
               )}
-              {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
+              {scopeText &&
+                (scopeAbout ? (
+                  <AboutBadge state="neutral" text={scopeText} about={scopeAbout} label="Who can read this memory" />
+                ) : (
+                  <Badge size="sm" state="neutral" text={scopeText} />
+                ))}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -2283,7 +2289,7 @@ export function MemoryInspector({
                         />
                       )}
                     </dd>
-                    <TipRow label="Last recalled" tip={RECALLED_TIP} value={recalledLabel(detail)} />
+                    <TipRow label="Last served" tip={SERVED_TIP} value={servedLabel(detail)} />
                     <TipRow label="Recall credit" tip={CREDIT_TIP} value={creditLabel(detail.recall_count)} />
                     {(() => {
                       // Drop sentinel agents (* wildcard, - no-agent default);
@@ -2294,7 +2300,7 @@ export function MemoryInspector({
                       if (rows.length === 0) return null;
                       return (
                         <>
-                          <dt className="text-text-muted">Recalled by</dt>
+                          <dt className="text-text-muted">Served to</dt>
                           <dd>
                             <div className="flex flex-wrap gap-1">
                               {rows.map((r) => (
@@ -3286,8 +3292,8 @@ function ProvenanceSection({
   );
 }
 
-const RECALLED_TIP =
-  "Times an agent read recalled this memory (a search, a context pack or memory stack, an ask, a " +
+const SERVED_TIP =
+  "Times an agent read served this memory (a search, a context pack or memory stack, an ask, a " +
   "procedure match, a pre-edit file read), across its copies you can read. A read by key and the " +
   "dashboard's own reads are not counted, and a read takes a few seconds to show.";
 const CREDIT_TIP =
@@ -3300,7 +3306,7 @@ const CREDIT_TIP =
  *  than claiming no read. A missing time or the epoch sentinel (ClickHouse toDateTime(0) →
  *  1970-01-01) prints the count alone — the sentinel is truthy, so a plain `? :` would
  *  print "01/01/1970". */
-function recalledLabel(detail: {
+function servedLabel(detail: {
   recall_count?: number;
   last_recalled_at?: string | null;
   served_count?: number | null;
@@ -4031,11 +4037,21 @@ function LifecycleBadge({
 }
 
 /** A badge of the Inspector header with what it means on an info button beside it. */
-function AboutBadge({ state, text, about }: { state: BadgeState; text: string; about: string }) {
+function AboutBadge({
+  state,
+  text,
+  about,
+  label = `About ${text.toLowerCase()}`,
+}: {
+  state: BadgeState;
+  text: string;
+  about: string;
+  label?: string;
+}) {
   return (
     <span className="inline-flex items-center gap-0.5">
       <Badge size="sm" state={state} text={text} />
-      <IconButton icon="info-in-circle" size="sm" label={`About ${text.toLowerCase()}`} tooltip={about} />
+      <IconButton icon="info-in-circle" size="sm" label={label} tooltip={about} />
     </span>
   );
 }

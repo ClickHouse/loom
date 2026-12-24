@@ -290,8 +290,8 @@ async def _policy_before_gate(resolved_policy: str | None, org: str, namespace: 
 
 
 async def _serving_method(org: str, namespace: str) -> Method:
-    """The vector method the namespace's private memory scope serves, or the class's
-    scan when the state cannot be read."""
+    """The vector method the namespace's own rows are served by, or the class's scan
+    when the state cannot be read."""
     state = await methods.method_for(org, namespace, "memory", "private", spec=state_spec("memory"))
     return state.serving
 

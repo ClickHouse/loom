@@ -35,12 +35,13 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
-from typing import Any, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
 from server.core.diagnostics import public_only
 from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
+from server.observability import label_cap
 from server.observability.token_estimate import estimate_value
 from server.settings import rerank_endpoint_map
 from server.settings import settings as _settings
@@ -77,11 +78,13 @@ _memory_drops: Any = None
 _memory_protected: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
+_links_derived_evaluations: Any = None
 _links_written: Any = None
 _links_deferred: Any = None
 _link_read_seconds: Any = None
 _link_read_cuts: Any = None
 _links_unresolved: Any = None
+_link_target_checks: Any = None
 _extractor_matches: Any = None
 _entity_resolutions: Any = None
 _entity_suggestions: Any = None
@@ -102,6 +105,7 @@ _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
+_unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
 _ontology_notes: Any = None
@@ -120,6 +124,7 @@ _source_fields_dropped: Any = None
 _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
+_change_requests_written: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -149,6 +154,7 @@ _tracker_sections: Any = None
 _tracker_section_ms: Any = None
 _tracker_not_provided: Any = None
 _tracker_edges_dropped: Any = None
+_facet_query_ms: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -270,6 +276,7 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
+        _init_link_check_instruments(meter)
         _init_document_instruments(meter)
         _init_entity_instruments(meter)
         _init_ontology_instruments(meter)
@@ -420,8 +427,8 @@ def _init_memory_instruments(meter: Any) -> None:
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
-    global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
-    global _extractor_matches, _memory_protected
+    global _links_deferred, _link_read_seconds, _link_read_cuts
+    global _extractor_matches, _memory_protected, _links_derived_evaluations
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -475,20 +482,28 @@ def _init_memory_instruments(meter: Any) -> None:
     )
 
     # Links refused at write; `reason` is a closed enum (`self_link`, the relation
-    # registry's `relation_unknown`, `relation_retired` and `endpoint_type`, and
-    # `source_unknown`: a mirrored copy no registered source names, not derived).
+    # registry's `relation_unknown`, `relation_retired`, `endpoint_type` and
+    # `derived_relation`, and `source_unknown`: a mirrored copy no registered source
+    # names, not derived).
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
         unit="1",
     )
-    # A links read of `knowledge.get`, by depth, and per read the share of its served
-    # links of each relation whose other end is an entity address that resolves to no
-    # record strongly.
+    # A links read of `knowledge.get`, by depth, and the walk of one derived rule, by its
+    # path's length and its name (capped per process, `label_cap`; '' for a plain read).
     _link_read_seconds = meter.create_histogram(
         name="loom.links.read",
-        description="Seconds one links read took, by depth",
+        description="Seconds one links read or derived rule walk took, by depth and rule",
         unit="s",
+    )
+    # Derived rule walks by outcome, a closed set: `ok`, `cut` (the node or seed bound
+    # stopped it; a hub left out alone counts as `ok`) and `relation_retired` (a relation
+    # of its path is not accepted).
+    _links_derived_evaluations = meter.create_counter(
+        name="loom.links.derived_evaluations",
+        description="Derived rule walks of a links read, by outcome",
+        unit="1",
     )
     # Links reads cut short, once a read by `reason`: limit (a node's `limit`, or past an
     # item's sorted block), hub (a node not walked through), nodes (the node cap), or
@@ -497,11 +512,6 @@ def _init_memory_instruments(meter: Any) -> None:
     _link_read_cuts = meter.create_counter(
         name="loom.links.read_cuts",
         description="Links reads cut short, by reason",
-        unit="1",
-    )
-    _links_unresolved = meter.create_histogram(
-        name="loom.links.unresolved_ratio",
-        description="Served links of one relation whose other end is unresolved, per read",
         unit="1",
     )
 
@@ -613,6 +623,26 @@ def _init_memory_instruments(meter: Any) -> None:
     }
 
 
+def _init_link_check_instruments(meter: Any) -> None:
+    """The link target check worker's instruments."""
+    global _link_target_checks, _links_unresolved
+    # The link target check worker's rows by outcome, a closed set: a first check
+    # `resolved` or `unresolved`, `unresolvable_skipped` (a scheme its source declares,
+    # never looked up), `rechecked` and `retracted`. Set by its pass: per relation (capped,
+    # `label_cap`), the share of the pass's first checks whose target did not resolve.
+    _link_target_checks = meter.create_counter(
+        name="loom.link_target_checks",
+        description="Link target check rows written, by outcome",
+        unit="1",
+    )
+    _links_unresolved = meter.create_gauge(
+        name="loom.links.unresolved_ratio",
+        description="Share of a check pass's first link checks of one relation whose target "
+        "did not resolve",
+        unit="1",
+    )
+
+
 def _init_document_instruments(meter: Any) -> None:
     """The instruments of documents and of the sources that write them, which the knowledge
     plane records."""
@@ -621,11 +651,13 @@ def _init_document_instruments(meter: Any) -> None:
     _init_access_instruments(meter)
     _init_catalog_instruments(meter)
     _init_source_field_instruments(meter)
+    _init_facet_instruments(meter)
     _init_revalidation_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
     _init_document_purge_instruments(meter)
     _init_rolling_instruments(meter)
+    _init_unshare_instruments(meter)
     _init_discussion_instruments(meter)
     _init_stt_instruments(meter)
     _init_knowledge_window_instruments(meter)
@@ -766,13 +798,43 @@ def _init_source_field_instruments(meter: Any) -> None:
     )
 
 
+def _init_facet_instruments(meter: Any) -> None:
+    """The instrument of the facet reads of a search and of a facets dataset."""
+    global _facet_query_ms
+    _facet_query_ms = meter.create_histogram(
+        name="loom.facet.query_ms",
+        description="Wall time of the facet reads of a request, by kind: counts (a search's "
+        "counts statement) or aggregate (a knowledge.query facets dataset's aggregate "
+        "statement and presence read, run together)",
+        unit="ms",
+    )
+
+
+@public_only
+def record_facet_query(kind: str, ms: float) -> None:
+    """The wall time of a request's facet reads of `kind` (`counts` or `aggregate`). The
+    label is bounded: a fixed set of kinds, no namespace, no field name."""
+    if _facet_query_ms is None:
+        return
+    try:
+        _facet_query_ms.record(float(ms), attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def _init_revalidation_instruments(meter: Any) -> None:
-    """The instrument of the revalidation pass at the end of a source's sync turn."""
-    global _revalidation
+    """The instruments of the revalidation pass at the end of a source's sync turn and of
+    the change requests a sync writes, which that pass reads again while they are open."""
+    global _revalidation, _change_requests_written
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
         "skipped, partial, error",
+        unit="1",
+    )
+    _change_requests_written = meter.create_counter(
+        name="loom.knowledge.change_requests_written",
+        description="Change request documents a source's sync wrote",
         unit="1",
     )
 
@@ -807,7 +869,9 @@ def _init_rolling_instruments(meter: Any) -> None:
 
 def _init_entity_instruments(meter: Any) -> None:
     """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
-    tied, unresolved); and suggestion rows the entity pass opened or dropped, by `state`."""
+    tied, unresolved); and entity suggestions by the state they entered: `open` and
+    `dropped` from the suggestion pass, `decided` when a decision on entity addresses
+    settles one, `reopened` when that decision's revoke opens it again."""
     global _entity_resolutions, _entity_suggestions
     _entity_resolutions = meter.create_counter(
         name="loom.entity.resolution",
@@ -816,7 +880,21 @@ def _init_entity_instruments(meter: Any) -> None:
     )
     _entity_suggestions = meter.create_counter(
         name="loom.entity.suggestions",
-        description="Entity suggestions the suggestion pass opened or dropped, by state",
+        description=(
+            "Entity suggestions by the state they entered: opened or dropped by the suggestion "
+            "pass, decided by a decision on entity addresses, reopened by its revoke"
+        ),
+        unit="1",
+    )
+
+
+def _init_unshare_instruments(meter: Any) -> None:
+    """The instrument of the pages a page store source's id pass retired past its unshare
+    bound."""
+    global _unshare_bound_missed
+    _unshare_bound_missed = meter.create_counter(
+        name="loom.knowledge.unshare_bound_missed",
+        description="Pages a page store source's id pass retired past the source's unshare bound",
         unit="1",
     )
 
@@ -2884,16 +2962,36 @@ def record_vocabulary_read(read: str, result: str) -> None:
 
 
 @public_only
-def record_link_read(seconds: float, *, depth: int, cuts: Iterable[str] = ()) -> None:
+def record_link_read(
+    seconds: float, *, depth: int, cuts: Iterable[str] = (), rule: str = ""
+) -> None:
     """Record one links read's time by the depth it was asked to walk, clamped to the
-    hops setting (a small whole number), and each reason it was cut for, from a closed
-    set. Never raises."""
+    hops setting (a small whole number), and by `rule` for a derived rule's walk (a
+    capped label, `label_cap.capped`; '' for a links read), and count each reason it was
+    cut for, from a closed set. Never raises."""
     if _link_read_seconds is None or _link_read_cuts is None:
         return
     try:
-        _link_read_seconds.record(float(seconds), attributes={"depth": str(int(depth))})
+        _link_read_seconds.record(
+            float(seconds), attributes={"depth": str(int(depth)), "rule": str(rule)[:64]}
+        )
         for reason in cuts:
             _link_read_cuts.add(1, attributes={"reason": str(reason)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+DERIVED_OUTCOMES: Final = ("ok", "cut", "relation_retired")
+
+
+@public_only
+def record_derived_evaluation(outcome: str) -> None:
+    """Count one derived rule walk by outcome (`DERIVED_OUTCOMES`; any other is
+    dropped). Never raises."""
+    if _links_derived_evaluations is None or outcome not in DERIVED_OUTCOMES:
+        return
+    try:
+        _links_derived_evaluations.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2925,8 +3023,9 @@ def record_entity_resolution(outcome: str, n: int = 1) -> None:
 
 @public_only
 def record_entity_suggestions(state: str, n: int) -> None:
-    """Count `n` entity suggestions that entered `state` (open, dropped). Never
-    raises."""
+    """Count `n` entity suggestions that entered `state`: `open` or `dropped` by the
+    suggestion pass, `decided` by a decision on entity addresses, `reopened` by its revoke.
+    Never raises."""
     if _entity_suggestions is None or n <= 0:
         return
     try:
@@ -2948,14 +3047,37 @@ def record_links_deferred(n: int) -> None:
 
 
 @public_only
-def record_links_unresolved(relation: str, ratio: float) -> None:
-    """Record the unresolved share of one read's served links of `relation`: a relation
-    every namespace starts with, or `other` for one a namespace registered, so the label
-    stays bounded. Never raises."""
+def record_link_target_checks(counts: Mapping[str, int]) -> None:
+    """Count one pass's link target check rows by outcome, the pass's closed set
+    (`link_checks.LINK_CHECK_OUTCOMES`); an outcome with no rows is not counted. Never
+    raises."""
+    if _link_target_checks is None:
+        return
+    try:
+        for outcome, n in counts.items():
+            if n:
+                _link_target_checks.add(int(n), attributes={"outcome": str(outcome)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def set_links_unresolved_ratio(by_relation: Mapping[str, Sequence[int]]) -> None:
+    """Set, per relation, the share of a pass's first checks whose target did not resolve
+    from its (unresolved, checked) counts; the relations past the label cap share `other`
+    (`label_cap.capped`). A relation the pass checked nothing of keeps its last value.
+    Never raises."""
     if _links_unresolved is None:
         return
     try:
-        _links_unresolved.record(float(ratio), attributes={"relation": str(relation)[:64]})
+        shares: dict[str, list[int]] = {}
+        for relation, (unresolved, checked) in by_relation.items():
+            seen = shares.setdefault(label_cap.capped("relation", str(relation)), [0, 0])
+            seen[0] += int(unresolved)
+            seen[1] += int(checked)
+        for label, (unresolved, checked) in shares.items():
+            if checked:
+                _links_unresolved.set(unresolved / checked, attributes={"relation": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3196,6 +3318,16 @@ def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
         pass
 
 
+@public_only
+def record_change_request_written() -> None:
+    """Add one change request document a source's sync wrote. No attribute. Never raises."""
+    try:
+        if _change_requests_written is not None:
+            _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_document_purge(*, purged: int, left: int) -> None:
     """Count one purge batch's documents by outcome."""
     if _document_purge is None:
@@ -3230,6 +3362,16 @@ def record_rolling(
         ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_unshare_bound_missed(n: int) -> None:
+    """`n` ticks of `loom.knowledge.unshare_bound_missed`. Never raises."""
+    if _unshare_bound_missed is None or n <= 0:
+        return
+    try:
+        _unshare_bound_missed.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

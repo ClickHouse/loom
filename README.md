@@ -119,7 +119,10 @@ correction for a closed past period without changing the current text.
 
 **Fastest solo start — no Docker (Loom Lite, embedded chDB + embedded Keeper):**
 
-Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start:
+Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start.
+`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm
+([Loom Lite](./docs/use-cases/loom-lite.md)). Until both are published, install with
+Docker ([quickstart](./docs/getting-started/quickstart.md#prerequisites)).
 
 ```bash
 # Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
@@ -131,6 +134,10 @@ pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
 ```
 
 Loom Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`. To keep it running across sessions at login on Windows, macOS or Linux (`systemd --user`), run `npx @clickhouse/loom-lite service install` (or `clickhouse-loom-lite service install`).
+Setting `LOOM_ADOPTION_TELEMETRY_ENABLED=false` disables
+[adoption telemetry](./docs/features/observability/telemetry.md#can-i-disable-telemetry);
+[`--ephemeral`](./docs/architecture/loom-lite.md#an-ephemeral-start) sends no report
+unless `LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
 [Loom Lite package guide](./lite/README.md) ·
 [npm launcher guide](./lite/npm/README.md) ·
 [Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
