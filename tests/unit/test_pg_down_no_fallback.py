@@ -407,7 +407,8 @@ EXEMPT: dict[str, str] = {
             "knowledge.schema_checks.set",
             "knowledge.source.import_archive",
             "knowledge.suites.publish",
-            # Its kinds gate reads the test's ClickHouse, which holds no live replica.
+            # Its kinds gate reads the heartbeats, Postgres's under its authority, and an
+            # unread fleet refuses.
             "memory.set_aside",
             "memory.suggest_change",
         ),
