@@ -1810,8 +1810,9 @@ ready and vouched for is ranked from its graph in
 
 1. The graph read takes the nearest rows of the scope's partition, of either leg (a
    memory's value vector and its key vector), `vector_hnsw_rescore_multiplier` per row
-   of the fact statement's page, twice that off the key axis, and folds them into one
-   candidate per memory key at the nearer of its rows' distances.
+   of the fact statement's page and at least two, twice that off the key axis up to
+   `vector_index_candidate_ceiling`, and folds them into one candidate per memory key
+   at the nearer of its rows' distances.
 2. The fact statement ranks those keys' rows of `memory_embeddings FINAL`, the keys in
    its identity `PREWHERE`, with the scan's rank expression and every term of the
    request, and orders them by `distance`: on the key axis the nearer of a key's value
@@ -1823,11 +1824,10 @@ ready and vouched for is ranked from its graph in
    was asked for, is read again by the scan.
 
 The scan serves instead, and coverage names the leg's reason (`coverage.legs[].vector`),
-when the request reads a past record time (`version_resolved`); when its mode ranks by
-more than the vector distance, it widens the statuses or types, or it reads a readable
-shadow (`filtered`); when the graph is not built (`building`), nothing vouches for it
-(`unverified`) or a read of it failed in the last 30 seconds (`failed`); when its
-candidates pass `vector_index_candidate_ceiling` (`page_size`) or the rows they rescore
+when the request's mode ranks by more than the vector distance, it widens the statuses
+or types, or it reads a readable shadow (`filtered`); when the graph is not built
+(`building`), nothing vouches for it (`unverified`) or a read of it failed in the last
+30 seconds (`failed`); when its candidates pass `vector_index_candidate_ceiling` (`page_size`) or the rows they rescore
 pass the bound (`merging`); when the label removals the request does not hold keep less
 than `vector_filter_postfilter_min_share` of the scope's rows (`permission`); and when
 the request's filters, with those removals, keep less than that (`filtered`). One count

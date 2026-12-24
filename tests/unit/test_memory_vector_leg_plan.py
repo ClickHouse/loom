@@ -2,20 +2,23 @@
 (`memory_vector_leg`), through fakes of the state, the graph read and ClickHouse.
 
 A defect these fail on: a scope whose method is not `hnsw` whose statement changes, or
-a scan named otherwise than the statement reads it; a graph read for a past record
-time, a mode that ranks by more than the distance, a widened status or type, a readable
-shadow, an unbuilt, unvouched or failing graph, a page past the candidate ceiling or
-rows past the rescoring bound; filters or label removals that keep a small share of the
-scope read through the graph, removals named as filters, or a share counted again for
-a search that sends the same filters with another query; a read off the key axis that
-asks for no more candidates; a graph's keys ranked from the codes, outside the identity
-`PREWHERE`, by the value distance on the key axis, or sent with a statement that does
-not name them; a short page of a graph that had more to give served as it is; and a
-report that names none of it.
+a scan named otherwise than the statement reads it; a graph read for a mode that ranks
+by more than the distance, a widened status or type, a readable shadow, an unbuilt,
+unvouched or failing graph, a page past the candidate ceiling or rows past the
+rescoring bound; filters or label removals that keep a small share of the scope read
+through the graph, removals named as filters, or a share counted again for a search
+that sends the same filters with another query; a read that asks for fewer than two
+candidates a row, one off the key axis that asks for no more, or one whose doubling
+past the ceiling scans the page instead of being clamped; a graph's keys ranked from
+the codes, outside the identity `PREWHERE`, by the value distance on the key axis, or
+sent with a statement that does not name them; a short page of a graph that had more
+to give served as it is; the search's other legs held back until the plan's reads
+end; and a report that names none of it.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -150,14 +153,33 @@ async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, An
     assert read["seconds"] == vi.SEARCH_READ_SECONDS
 
 
-async def test_off_the_key_axis_the_graph_is_asked_for_twice_the_candidates(
+@pytest.mark.parametrize(
+    ("top_k", "multiplier", "on_axis", "off_axis"),
+    [
+        (10, 8.0, 480, 960),  # a page of ten: a statement of 60 rows
+        (30, 8.0, 960, 1000),  # the pool of a standard search of ten: twice is clamped
+        (10, 1.5, 120, 240),  # two candidates a row of the statement at least
+    ],
+    ids=["page", "pool", "low-multiplier"],
+)
+async def test_the_graph_is_asked_for_two_candidates_a_row_and_twice_off_the_key_axis(
     world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    top_k: int,
+    multiplier: float,
+    on_axis: int,
+    off_axis: int,
 ) -> None:
-    """Off the key axis the statement ranks by the value distance alone, and the key
-    rows among the candidates rank nothing."""
-    plan = await _plan(_q(), key_axis=False)
-    assert plan.leg.method == "hnsw"
-    assert world["reads"][0]["count"] == 2 * vi.candidate_count(fact_limit(_q()))
+    """A key's value row and key row can both be candidates, so a full read names as
+    many keys as the statement has rows. Off the key axis the statement ranks by the
+    value distance alone and the key rows rank nothing: twice the candidates, up to the
+    ceiling, and the graph still serves."""
+    monkeypatch.setattr(settings, "vector_hnsw_rescore_multiplier", multiplier)
+    monkeypatch.setattr(settings, "vector_index_candidate_ceiling", 1000)
+    for key_axis, count in ((True, on_axis), (False, off_axis)):
+        plan = await _plan(_q(top_k=top_k), key_axis=key_axis)
+        assert (plan.leg.method, plan.leg.count) == ("hnsw", count)
+        assert world["reads"][-1]["count"] == count
 
 
 @pytest.mark.parametrize(
@@ -204,7 +226,6 @@ async def test_a_table_with_a_patch_part_is_named_the_exact_scan(world: dict[str
 @pytest.mark.parametrize(
     ("over", "skipped"),
     [
-        ({"as_of_set": ("SELECT 1", {})}, vi.SKIP_VERSION_RESOLVED),
         ({"search_mode": "lexical"}, vi.SKIP_FILTERED),
         ({"search_mode": "bm25_hybrid"}, vi.SKIP_FILTERED),
         ({"search_mode": "graph"}, vi.SKIP_FILTERED),
@@ -264,7 +285,7 @@ async def test_filters_that_keep_a_small_share_are_scanned(
     assert params["user_id"] == "u1"
     # The count binds what its terms name, and nothing a search ranks by.
     assert not {"q", "top_k", "internal_limit"} & params.keys()
-    stop = f"max_execution_time = {leg.SHARE_COUNT_SECONDS}, timeout_overflow_mode = 'break'"
+    stop = f"max_execution_time = {vi.FILTER_COUNT_SECONDS}, timeout_overflow_mode = 'break'"
     assert stop in sql
     # The count is kept: the same filters send none again.
     await _plan(_q(user_id="u1"), ch)
@@ -389,11 +410,14 @@ async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
         sent.append((sql, dict(own)))
         return [{"memory_key": "k"}] * (rows if sql == "graph" else 3)
 
-    async def scan_sql() -> str:
-        return "scan"
+    async def plan() -> leg.MemoryLegPlan:
+        return _plan_of(full, fallback)
+
+    async def keyed_sql() -> str:
+        return "graph"
 
     with vector_index_read.reporting() as report:
-        got = await leg.fact_rows(_plan_of(full, fallback), read, "graph", scan_sql, limit=3)
+        got = await leg.fact_rows(plan, read, "scan", keyed_sql, limit=3)
     assert len(sent) == reads and len(got) == (3 if reads == 2 else rows)
     # The keys go with the keyed statement alone.
     assert sent[0] == ("graph", {"fact_keys": KEYS})
@@ -403,6 +427,53 @@ async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
     assert [v.model_dump(exclude_none=True) for v in report.legs()] == [
         {"namespace": NS, "method": method, **({"skipped": skipped} if skipped else {})}
     ]
+
+
+async def test_a_scanned_scope_reads_the_scan_and_builds_no_keyed_statement() -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def read(sql: str, own: Any) -> list[dict[str, Any]]:
+        sent.append((sql, dict(own)))
+        return []
+
+    async def plan() -> leg.MemoryLegPlan:
+        return leg.MemoryLegPlan(LegPlan(NS, "codes_first", vi.SKIP_BUILDING), "codes_first")
+
+    async def keyed_sql() -> str:
+        raise AssertionError("a scanned scope builds no keyed statement")
+
+    with vector_index_read.reporting() as report:
+        await leg.fact_rows(plan, read, "scan", keyed_sql, limit=3)
+    assert sent == [("scan", {})]
+    assert report.ranked == {NS: "codes_first"} and report.skipped == {NS: vi.SKIP_BUILDING}
+
+
+async def test_the_other_legs_run_beside_the_plans_graph_read(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan runs inside the fact leg's read: the record leg starts while the graph
+    read is still waiting, and the graph's keys are ranked once it answers."""
+    from server.memory.app.retrieval import search as search_module
+
+    started = asyncio.Event()
+    proposed = leg.repo.candidates
+
+    async def records(*_: Any, **__: Any) -> list[Any]:
+        started.set()
+        return []
+
+    async def candidates(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        await asyncio.wait_for(started.wait(), 5)
+        return await proposed(*args, **kw)
+
+    monkeypatch.setattr(search_module, "_search_memory_records", records)
+    monkeypatch.setattr(leg.repo, "candidates", candidates)
+    hit = {"memory_key": "deploy_window", "memory_type": "preference", "content_excerpt": "x"}
+    ch = _CH(rows=[[{**hit, "distance": 0.2, "rank_score": 0.8}]])
+    with vector_index_read.reporting() as report:
+        await vector_search(_q(execution_planes=["fact", "record"]), ch=ch)  # type: ignore[arg-type]
+    assert report.ranked == {NS: "hnsw"}
+    assert [c for c in ch.calls if "fact_keys" in c[1]]
 
 
 async def test_a_search_ranks_the_graphs_keys_and_reports_it(world: dict[str, Any]) -> None:

@@ -275,6 +275,14 @@ SEARCH_HOLD_SECONDS: Final = STATE_CACHE_SECONDS + SEARCH_READ_SECONDS
 # How long a process ranks a namespace by brute force after a read of its index failed.
 # not a setting: it bounds the searches a broken index slows.
 INDEX_SKIP_SECONDS: Final = 30.0
+# How long a filter count of a namespace plans the searches that send the same filters,
+# with the values they name, whatever their query.
+# not a setting: a stale count costs a filtered read its refill or its scan, never a row.
+FILTER_SHARE_SECONDS: Final = 60.0
+# The time a filter count may take, in ClickHouse; past it the count stops where it is
+# (`timeout_overflow_mode = 'break'`) and gives the share of the rows it read.
+# not a setting: a planning budget, which a stopped count only makes rougher.
+FILTER_COUNT_SECONDS: Final = 0.25
 
 # Why a search ranked a namespace other than by its method: a namespace whose method is
 # `hnsw` by its scan, or any namespace by the exact scan. The build is not ready, or is

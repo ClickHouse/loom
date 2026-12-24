@@ -1824,7 +1824,7 @@ release behind scans every namespace and names `brute_force` in `ignored_args`.
 | a filtered read's candidates           | 10 times       | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`                    |
 | spare keys the keyed read takes        | 10             | `CANDIDATE_SPARE_KEYS`                                   |
 | the candidate statement's time limit   | 1 s            | `SEARCH_READ_SECONDS`                                    |
-| the filter count's time limit          | 0.25 s         | `FILTER_MATCH_SECONDS`                                   |
+| the filter count's time limit          | 0.25 s         | `FILTER_COUNT_SECONDS`                                   |
 | how long a failed index is left alone  | 30 s           | `INDEX_SKIP_SECONDS`                                     |
 
 The spare keys are provisional, as the rescoring bound is.
@@ -1920,10 +1920,13 @@ Every version is its own row, so the table needs no `FINAL`.
 value row. A search on the key axis ranks a memory by the nearer of its value and key
 distances; the graph folds a key's two rows into one candidate at that distance, and
 the keyed read orders its candidates by it, so a memory near the query by its key alone
-is among the rows the statement returns. Off the key axis the key rows rank
-nothing, and the read asks the graph for twice the candidates. The key rows are written
-once every live process runs migration 396 (`instances.fleet_at_cached`,
-[rolling upgrades](rolling-upgrades.md)); until then the index holds value rows alone.
+is among the rows the statement returns. A read asks for two candidates per row of
+the statement at least, since a key's two rows can both be among them. Off the key axis
+the key rows rank nothing, and the read asks the graph for twice the candidates, up to
+`LOOM_VECTOR_INDEX_CANDIDATE_CEILING`. The key rows are written once every live process
+runs migration 396 (`instances.fleet_at_cached`, [rolling upgrades](rolling-upgrades.md));
+until then the index holds value rows alone. A walk's fill of a range copies the legs
+its count of that range took, so a gate that opens between the two splits no batch.
 The recall check samples both legs, at least ten rows of each the staging table holds,
 scores each one against the exact scan of its own source column, and passes a graph
 only when each leg reaches the floor; the `build` row keeps each leg's recall under

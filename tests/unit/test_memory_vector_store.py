@@ -187,7 +187,7 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     ch.run(
         "INSERT INTO loom.memory_vectors_staging SELECT * FROM loom.memory_vectors_staging "
         "WHERE memory_key = 'own' SETTINGS materialize_skip_indexes_on_insert = 0"
-    )  # a dead row of the own key beside its head
+    )  # the own key's head, which the staging table now holds twice
     of = repo._stored_params("o", "n", "m", ("private", "a", "u", "s", "own", 2, "value"))
     rows = ch.run(repo.NEAREST_KEYS_STAGING, **of, c=160, k=20)
     assert [(r["memory_key"], int(r["version"])) for r in rows] == [("near", 1), ("far", 1)]
@@ -198,7 +198,8 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     assert [(r["memory_key"], int(r["version"])) for r in exact] == [("near", 1), ("far", 1)]
     stored = ch.run(repo.CANDIDATES_OF_STORED, **of, c=160)
     assert {r["scope_name"] for r in stored} == {"private"}
-    # The sample draws each staged key once, the own key's dead row beside its head too.
+    # The sample draws each staged key once, the own key, which the staging table holds
+    # twice, too.
     sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", n=30)
     keys = [(r["scope_name"], r["memory_key"]) for r in sampled]
     assert sorted(keys) == [

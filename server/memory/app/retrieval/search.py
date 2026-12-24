@@ -153,14 +153,14 @@ def _fact_rows_task(
     fact_sql: str,
     gap: tuple[str, ExternalData] | None = None,
     *,
-    plan: memory_vector_leg.MemoryLegPlan,
-    scan_sql: Callable[[], Awaitable[str]],
+    plan: Callable[[], Awaitable[memory_vector_leg.MemoryLegPlan]],
+    keyed_sql: Callable[[], Awaitable[str]],
 ) -> Awaitable[list[dict[str, Any]]]:
-    """Phase 7 of `vector_search`: the fact leg's read as one awaitable under the scope's
-    `plan` (`memory_vector_leg.fact_rows`, which reads `scan_sql` when a graph's page
-    comes back short), with the gap leg beside it (`gap`, its statement and tables) and
-    the overlay merged into its rows (`gap_leg.overlaid`), and the reinforcement fold
-    riding inside."""
+    """Phase 7 of `vector_search`: the fact leg's read as one awaitable, which plans the
+    scope (`plan`) and reads its scan `fact_sql` or the keys its graph proposed
+    (`keyed_sql`, `memory_vector_leg.fact_rows`), with the gap leg beside it (`gap`, its
+    statement and tables) and the overlay merged into its rows (`gap_leg.overlaid`), and
+    the reinforcement fold riding inside."""
 
     def read(sql: str, own: Mapping[str, Any]) -> Awaitable[list[dict[str, Any]]]:
         return _query_all_retrying_empty_block(ch, sql, {**params, **own} if own else params)
@@ -168,7 +168,7 @@ def _fact_rows_task(
     fact_rows_task = _spanned(
         "ch.query.memory_embeddings.ann",
         memory_vector_leg.fact_rows(
-            plan, read, fact_sql, scan_sql, limit=int(params["internal_limit"])
+            plan, read, fact_sql, keyed_sql, limit=int(params["internal_limit"])
         ),
     )
 
@@ -465,16 +465,18 @@ async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
     _fact_rank_tail(q, params, t)
 
     key_axis = await resolve_key_axis(q, ch=ch)
-    # The scope's method picks the read: its scan, or the keys its graph proposes.
-    plan = await memory_vector_leg.plan_leg(q, where, params, key_axis=key_axis, ch=ch)
-    keyed = plan.fact_keys is not None
-    fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis, keyed=keyed)
+    fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis)
 
-    def scan_sql() -> Awaitable[str]:
-        return _fact_leg_sql(q, ch, where, params, t, key_axis)
+    # The scope's method picks the read, inside the fact leg's task: its scan, or the
+    # keys its graph proposes.
+    def plan() -> Awaitable[memory_vector_leg.MemoryLegPlan]:
+        return memory_vector_leg.plan_leg(q, where, params, key_axis=key_axis, ch=ch)
+
+    def keyed_sql() -> Awaitable[str]:
+        return _fact_leg_sql(q, ch, where, params, t, key_axis, keyed=True)
 
     gap = gap_leg_sql(q, where, t, key_axis)
-    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap, plan=plan, scan_sql=scan_sql)
+    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap, plan=plan, keyed_sql=keyed_sql)
     rows, chunk_hits, lexical_pool, record_hits = await _gather_legs(ch, q, params, rows_task)
 
     hits = _fact_rows_to_hits(rows, q, t.lexical_score_expr)

@@ -99,9 +99,6 @@ log = logging.getLogger(__name__)
 
 # The method word the answer's `vector_methods` names a scan by.
 _LEGACY_METHODS: Final[Mapping[str, str]] = {"exact": vi.BRUTE_FORCE, "codes_first": vi.BRUTE_FORCE}
-# How long a filter count of a namespace plans the searches that send the same filters.
-# not a setting: a stale count costs a filtered read its refill or its scan, never a row.
-_SHARE_SECONDS: Final = 60.0
 
 
 @dataclass
@@ -224,7 +221,7 @@ _skips: TtlCache[tuple[str, str], bool] = TtlCache(
 # The share of a namespace's index rows the request's filters, or the label removals it
 # does not hold, keep, by (org, namespace, model, digest of the terms and their values).
 _shares: TtlCache[tuple[str, str, str, str], float] = TtlCache(
-    _SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
+    vi.FILTER_SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
 )
 
 

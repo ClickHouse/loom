@@ -97,9 +97,11 @@ class _Memories:
         assert all(w["version"] for w in out["written"]), out
 
     async def search(self, query: str, **over: Any) -> dict[str, Any]:
-        """A semantic search with no similarity floor: a whole page of ten."""
+        """A semantic search with no similarity floor and no reranker: a whole page of
+        ten, from the standard pool of three pages, whose fact statement of 120 rows asks
+        a graph for 960 candidates on the key axis, and 1,000 off it, the ceiling."""
         asked = {"search_mode": "semantic", "top_k": 10, "min_similarity": 0.0, **over}
-        asked["coverage"] = "full"
+        asked.update(coverage="full", rerank="none")
         return await self.op("memory.search", query=query, **asked)
 
     async def held(self) -> bool:
@@ -136,6 +138,8 @@ async def test_a_graph_serves_the_scans_page_live_versions_and_no_past_time_read
         for axis in (False, True):
             answer = await ns.search(_text(i), key_axis=axis)
             assert _methods(answer) in (["exact"], ["codes_first"]), answer["coverage"]
+            # The pool the graph's candidates are sized from (`search`).
+            assert answer["retrieval_work"].get("pool_top_k") == 30, answer["retrieval_work"]
             assert _page(answer)[0][0] == _key(i) and len(answer["results"]) == 10
             scanned[(i, axis)] = answer
     at = datetime.now(UTC)

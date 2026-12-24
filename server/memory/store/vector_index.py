@@ -38,6 +38,7 @@ from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_writes import partition_blocks
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import staging
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.budget import switched_off
@@ -459,6 +460,16 @@ def _range_params(
     }
 
 
+# Whether the walk's count of a range that lacked rows took the key leg, by (org,
+# namespace, staged, after, upto). The fill of that range, which follows the count by a
+# state read and a write, copies the same legs. Read again, a key-leg gate that opened
+# between the two would copy a batch of both legs in no set order, and rows of the
+# counted leg it left out would stay out as the cursor moves past them.
+_counted: TtlCache[tuple[str, str, bool, str, str], bool] = TtlCache(
+    FILL_TIME_LIMIT_SECONDS, name="memory.walk_legs", maxsize=1_000
+)
+
+
 async def missing(
     org: str,
     namespace: str,
@@ -472,13 +483,17 @@ async def missing(
 ) -> int:
     """The index rows a range lacks, or rows of the staging table with `staged`: a
     servable head's value row, and its key row once every live process runs the key
-    leg's migration."""
+    leg's migration. The fill of the range takes the legs this count took."""
     client = ch or _default_client()
-    sql = _BUILD_READS[staged].missing if await key_leg() else _VALUE_WALK[staged][0]
+    keys = await key_leg()
+    sql = _BUILD_READS[staged].missing if keys else _VALUE_WALK[staged][0]
     rows = await client.query_all(
         sql, _range_params(org, namespace, model, dim, after, upto), settings=SOURCE_SETTINGS
     )
-    return int(rows[0]["n"] or 0) if rows else 0
+    n = int(rows[0]["n"] or 0) if rows else 0
+    if n:
+        _counted.put((org, namespace, staged, after, upto), keys)
+    return n
 
 
 async def fill(
@@ -496,9 +511,14 @@ async def fill(
     """Copy at most `rows` of those index rows into the index table, or the staging
     table with `staged`, inside ClickHouse: no vector passes through the process, and
     the part is written without its graph. The statement runs at the `background`
-    traffic class's priority, below every read a request makes."""
+    traffic class's priority, below every read a request makes. The legs are those the
+    walk's count of the range took (`missing`), or the gate's when no count of it is
+    kept."""
     client = ch or _default_client()
-    sql = _BUILD_READS[staged].fill if await key_leg() else _VALUE_WALK[staged][1]
+    keys = _counted.pop((org, namespace, staged, after, upto))
+    if keys is None:
+        keys = await key_leg()
+    sql = _BUILD_READS[staged].fill if keys else _VALUE_WALK[staged][1]
     with statement_timeout(FILL_SECONDS):
         await client.execute(
             sql,

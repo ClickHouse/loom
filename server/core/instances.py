@@ -439,7 +439,7 @@ async def fleet_state(ch: Any, migration: int) -> bool | None:
 # How long a process keeps the fleet's answer for one migration: a gate asked on every
 # request reads the heartbeats once per period.
 FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
-_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
+_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsize=64)
 
 
 async def fleet_at_cached(migration: int) -> bool:

@@ -13,18 +13,17 @@ none, and a filter or a label removal the graph cannot see still decides.
 
 The scan serves, and the leg is named with why, when:
 
-- the request reads a past record time (`version_resolved`);
-- its mode ranks by more than the vector distance or adds a predicate of its own, it
-  reads statuses or types the index does not hold, or rows of a namespace beside its
-  own, a readable shadow (`filtered`);
+- the request's mode ranks by more than the vector distance or adds a predicate of its
+  own, it reads statuses or types the index does not hold, or rows of a namespace
+  beside its own, a readable shadow (`filtered`);
 - the graph is not built (`building`), no `ready` row vouches for it (`unverified`), or
   this process saw a read of it fail in the last 30 s (`failed`);
 - the candidates it needs pass `vector_index_candidate_ceiling` (`page_size`), or the
   rows they rescore pass the bound (`merging`);
 - the label removals the request does not hold keep less than
   `vector_filter_postfilter_min_share` of the scope's rows (`permission`), or its
-  filters and those removals together do (`filtered`), by one count that stops at a
-  quarter second and is kept a minute;
+  filters and those removals together do (`filtered`), by one count that stops at
+  `FILTER_COUNT_SECONDS` and is kept `FILTER_SHARE_SECONDS`;
 - the ranked page is shorter than the statement's limit while the graph had more
   candidates to give (`filtered` under filters, `permission` under removals alone,
   else `failed`).
@@ -32,7 +31,8 @@ The scan serves, and the leg is named with why, when:
 A scope whose `hnsw` is the class default, with no `method` row, is ranked by its scan
 with no reason: a build begins only for a namespace whose `method` row says `hnsw`.
 A scan is named as the statement reads it: `codes_first` while the fact statement
-reads the codes first (`patch_parts.fact_codes_first`), else `exact`.
+reads the codes first (`patch_parts.fact_codes_first`), else `exact`. A search at a past
+record time runs its own statement (`past_time_search.vector_leg`) and plans none.
 """
 
 from __future__ import annotations
@@ -97,12 +97,6 @@ _CLOCK: Final = frozenset(
 )
 # A parameter a term names: `{name:Type}`.
 _PLACEHOLDER: Final = re.compile(r"\{(\w+):")
-# How long a filter count of a scope plans the searches that send the same terms.
-# not a setting: a stale count costs a filtered read its fallback, never a row.
-_SHARE_SECONDS: Final = 60.0
-# The time a filter count may take, in ClickHouse; past it the count stops where it is.
-# not a setting: a planning budget, which a stopped count only makes rougher.
-SHARE_COUNT_SECONDS: Final = 0.25
 
 
 @dataclasses.dataclass(frozen=True)
@@ -161,7 +155,7 @@ _skips: TtlCache[tuple[str, str, str], bool] = TtlCache(
 # The shares of a scope's rows a request's label removals and its filters keep, by
 # (org, namespace, scope, model, digest of the terms and the values they name).
 _shares: TtlCache[tuple[str, str, str, str, str], Shares] = TtlCache(
-    _SHARE_SECONDS, name="memory.index_filter_shares", maxsize=10_000
+    vi.FILTER_SHARE_SECONDS, name="memory.index_filter_shares", maxsize=10_000
 )
 
 
@@ -196,8 +190,6 @@ def _widened(q: SearchQuery) -> bool:
 
 def _request_reason(q: SearchQuery) -> str:
     """Why no graph serves this request, whatever its scope's state; '' when one may."""
-    if q.as_of_set is not None:
-        return vi.SKIP_VERSION_RESOLVED
     if q.search_mode not in GRAPH_MODES or _widened(q):
         return vi.SKIP_FILTERED
     # The graph holds the namespace's own rows: a readable shadow's are in no partition.
@@ -217,13 +209,17 @@ def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
 
 def _candidate_count(limit: int, key_axis: bool) -> int | None:
     """The candidates a graph read of a statement of `limit` rows asks for; None past
-    the ceiling. On the key axis the statement orders its candidates by the nearer of a
-    key's two distances, which the graph's fold of a key's rows gives too, so the count
-    names at least half as many keys, still past `limit`. Off it the statement orders by
-    the value distance alone and a key row ranks nothing: the read asks for twice as
-    many."""
-    count = vi.candidate_count(limit) * (1 if key_axis else 2)
-    return None if count > settings.vector_index_candidate_ceiling else count
+    the ceiling. A key's value row and key row can both be among them, so the read asks
+    for two per row of the statement at least, whatever `vector_hnsw_rescore_multiplier`
+    says: a full read names `limit` keys or more. On the key axis the statement orders
+    its candidates by the nearer of a key's two distances, which the graph's fold of a
+    key's rows gives too. Off it the statement orders by the value distance alone and a
+    key row ranks nothing: the read asks for twice as many, up to the ceiling."""
+    count = max(vi.candidate_count(limit), 2 * limit)
+    ceiling = settings.vector_index_candidate_ceiling
+    if count > ceiling:
+        return None
+    return count if key_axis else min(2 * count, ceiling)
 
 
 async def plan_leg(
@@ -323,7 +319,7 @@ async def _kept_shares(
 ) -> Shares | None:
     """The shares of the scope's rows the index holds that the label removals of
     `narrowing`, then all of its terms, keep, with the values of `params` they name, as
-    far as one count got in `SHARE_COUNT_SECONDS`; None when it failed. A count stopped
+    far as one count got in `FILTER_COUNT_SECONDS`; None when it failed. A count stopped
     at its limit gives the shares of the rows it read."""
     terms = narrowing.terms()
     bound = _bound(terms, params)
@@ -351,7 +347,7 @@ async def _kept_shares(
         f"WHERE {' AND '.join(held)} "
         # Stopped at its time, the count is of the rows it read. The text index's direct
         # read stays off, as on the fact statement, for the same FINAL read.
-        f"SETTINGS max_execution_time = {SHARE_COUNT_SECONDS}, "
+        f"SETTINGS max_execution_time = {vi.FILTER_COUNT_SECONDS}, "
         "timeout_overflow_mode = 'break', query_plan_direct_read_from_text_index = 0"
     )
     try:
@@ -371,24 +367,30 @@ async def _kept_shares(
 
 
 async def fact_rows(
-    plan: MemoryLegPlan,
+    plan: Callable[[], Awaitable[MemoryLegPlan]],
     read: Callable[[str, Mapping[str, Any]], Awaitable[list[dict[str, Any]]]],
-    sql: str,
-    scan_sql: Callable[[], Awaitable[str]],
+    scan_sql: str,
+    keyed_sql: Callable[[], Awaitable[str]],
     *,
     limit: int,
 ) -> list[dict[str, Any]]:
-    """The rows of the fact statement `sql` under `plan`, through `read` with the
-    parameters of the plan's keys beside the leg's own, with the plan recorded in the
-    request's report. A graph's page that is shorter than `limit` while the graph had
-    more candidates to give is read again by the scan (`scan_sql`): what the candidates
-    left out may hold a nearer live row."""
-    keys = plan.fact_keys
-    rows = await read(sql, {} if keys is None else candidate_params(keys))
-    if keys is not None and plan.full and len(rows) < limit:
-        plan = plan.fell()
-        rows = await read(await scan_sql(), {})
-    record(plan)
+    """The fact statement's rows under the scope's `plan` (`plan_leg`), planned inside
+    the fact leg's read so the search's other legs run beside the plan's count and graph
+    read, with the plan recorded in the request's report. The scan statement `scan_sql`
+    serves, or the keyed statement (`keyed_sql`) with the parameters of the keys the
+    graph proposed beside the leg's own, through `read`. A graph's page that is shorter
+    than `limit` while the graph had more candidates to give is read again by the scan:
+    what the candidates left out may hold a nearer live row."""
+    planned = await plan()
+    keys = planned.fact_keys
+    if keys is None:
+        rows = await read(scan_sql, {})
+    else:
+        rows = await read(await keyed_sql(), candidate_params(keys))
+        if planned.full and len(rows) < limit:
+            planned = planned.fell()
+            rows = await read(scan_sql, {})
+    record(planned)
     return rows
 
 
