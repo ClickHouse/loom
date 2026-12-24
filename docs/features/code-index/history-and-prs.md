@@ -1480,8 +1480,9 @@ broader and less precise investigation window.
    the vector rank is left out and `degraded` names `fusion_vector_leg_dropped`. When the
    fused top is weak (margin over #2 under 0.1 and not a report-named suspect), a wider window
    (12 releases, or `LOOM_CODE_BISECT_WIDE_DAYS`) joins and one LLM call reranks the top
-   20 (`LOOM_CODE_BISECT_LLM_RERANK_MODEL`; a timeout keeps the fused order), or
-   `rerank: true` asks for it.
+   20 (`LOOM_CODE_BISECT_LLM_RERANK_MODEL`), or `rerank: true` asks for it. A call that
+   fails or times out, or a reply with no ranking, keeps the fused order, and
+   `fusion.rerank.status` is `failed`.
 5. A report naming no fix and no issue borrows the fix of the issue the duplicate check
    matches, inside `LOOM_CODE_BISECT_DUPCHECK_TIMEOUT_S`.
 
