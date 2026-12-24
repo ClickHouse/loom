@@ -219,9 +219,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
           busy={paging.busy}
           onMore={showMore}
         />
-        {read.derived && (
-          <DerivedLinks state={read.derived} nodes={read.graph.nodes} pageNs={place.namespace} onOpen={onOpen} />
-        )}
+        {read.derived && <DerivedLinks state={read.derived} pageNs={place.namespace} onOpen={onOpen} />}
       </>
     );
   return (

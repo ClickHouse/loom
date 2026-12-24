@@ -58,8 +58,7 @@ describe("DerivedLinks", () => {
     const onOpen = vi.fn();
     const { container } = render(
       <DerivedLinks
-        state={{ kind: "read", edges: [FIX, BACKPORT], warnings: [], filtered: false }}
-        nodes={NODES}
+        state={{ kind: "read", edges: [FIX, BACKPORT], nodes: NODES, warnings: [], filtered: false }}
         pageNs="team"
         onOpen={onOpen}
       />,
@@ -90,8 +89,7 @@ describe("DerivedLinks", () => {
     ];
     render(
       <DerivedLinks
-        state={{ kind: "read", edges, warnings: [], filtered: false }}
-        nodes={[entity, gone]}
+        state={{ kind: "read", edges, nodes: [entity, gone], warnings: [], filtered: false }}
         pageNs="team"
         onOpen={vi.fn()}
       />,
@@ -105,7 +103,7 @@ describe("DerivedLinks", () => {
       { rule: "fix_lines", reason: "relation_retired", relation: "backport" },
       { rule: "fix_scope", reason: "a_later_reason", relation: "" },
     ];
-    render(<DerivedLinks state={{ kind: "read", edges: [], warnings, filtered: false }} nodes={NODES} pageNs="team" />);
+    render(<DerivedLinks state={{ kind: "read", edges: [], nodes: NODES, warnings, filtered: false }} pageNs="team" />);
     expect(screen.getByText("fix_lines answers nothing: its relation backport was retired.")).toBeInTheDocument();
     const other = screen.getByText("a_later_reason");
     expect(other.tagName).toBe("CODE");
@@ -115,14 +113,14 @@ describe("DerivedLinks", () => {
 
   it("says when a read found no derived link", () => {
     render(
-      <DerivedLinks state={{ kind: "read", edges: [], warnings: [], filtered: false }} nodes={NODES} pageNs="team" />,
+      <DerivedLinks state={{ kind: "read", edges: [], nodes: NODES, warnings: [], filtered: false }} pageNs="team" />,
     );
     expect(screen.getByText("No derived links.")).toBeInTheDocument();
   });
 
   it("says a read with a relation filter that found none applied only the rules the filter names", () => {
     render(
-      <DerivedLinks state={{ kind: "read", edges: [], warnings: [], filtered: true }} nodes={NODES} pageNs="team" />,
+      <DerivedLinks state={{ kind: "read", edges: [], nodes: NODES, warnings: [], filtered: true }} pageNs="team" />,
     );
     expect(
       screen.getByText(
@@ -133,7 +131,7 @@ describe("DerivedLinks", () => {
   });
 
   it("says a server that did not compute them did not apply them, never that there are none", () => {
-    render(<DerivedLinks state={{ kind: "not_applied" }} nodes={NODES} pageNs="team" />);
+    render(<DerivedLinks state={{ kind: "not_applied" }} pageNs="team" />);
     expect(screen.getByRole("status")).toHaveTextContent(
       "Not applied by this server: derived links. Try again after the upgrade.",
     );
@@ -147,25 +145,42 @@ describe("DerivedLinks", () => {
   it("draws fifty derived links at a time", async () => {
     const many = Array.from({ length: 60 }, (_, i) => derived(`changes/${100 + i}.md`, []));
     render(
-      <DerivedLinks state={{ kind: "read", edges: many, warnings: [], filtered: false }} nodes={NODES} pageNs="team" />,
+      <DerivedLinks state={{ kind: "read", edges: many, nodes: NODES, warnings: [], filtered: false }} pageNs="team" />,
     );
     expect(rows()).toHaveLength(50);
     await userEvent.click(screen.getByRole("button", { name: "Show 10 more" }));
     expect(rows()).toHaveLength(60);
   });
 
-  it("draws a row for each link to one address that two namespaces hold, and gives a page's first row the focus", async () => {
+  it("draws a row for each link to one address that two namespaces hold, naming the address and opening neither, and gives a page's first row the focus", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const first = Array.from({ length: 50 }, (_, i) => derived(`changes/${100 + i}.md`, []));
     // Past the first fifty: the rule reaching the first row's address in a second namespace,
-    // then another item.
+    // then another item. A link names its end by address alone.
     const edges = [...first, derived("changes/100.md", []), derived("changes/200.md", [])];
-    render(<DerivedLinks state={{ kind: "read", edges, warnings: [], filtered: false }} nodes={NODES} pageNs="team" />);
+    const nodes = [
+      ...NODES,
+      node("changes/100.md", "Retry the checkout"),
+      node("changes/100.md", "Retry the payment", { namespace: "ops" }),
+      node("changes/200.md", "Cache the cart"),
+    ];
+    render(
+      <DerivedLinks
+        state={{ kind: "read", edges, nodes, warnings: [], filtered: false }}
+        pageNs="team"
+        onOpen={vi.fn()}
+      />,
+    );
     await userEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
     const items = within(screen.getByRole("region", { name: "Derived" })).getAllByRole("listitem");
     expect(items).toHaveLength(52);
     expect(new Set(items.map((li) => li.getAttribute("data-derived"))).size).toBe(52);
     expect(items[50]).toHaveFocus();
+    for (const li of [items[0], items[50]]) {
+      expect(li).toHaveTextContent(/^fix_lines→changes\/100\.md$/);
+      expect(within(li).queryByRole("button")).toBeNull();
+    }
+    expect(within(items[51]).getByRole("button", { name: "Cache the cart" })).toBeInTheDocument();
     expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
     errors.mockRestore();
   });

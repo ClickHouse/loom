@@ -4,6 +4,7 @@ import depth2 from "../components/docs/linksDepth2.fixture.json";
 import requests from "../components/docs/linksRequests.fixture.json";
 import {
   DEFAULT_CONTROLS,
+  derivedRows,
   derivedState,
   derivedWarningWords,
   depthClampLine,
@@ -91,16 +92,62 @@ describe("derived links", () => {
     { derived_warnings: [] },
   );
 
-  it("keeps the stored links in the graph the hops list, and the derived ones apart in the answer's order", () => {
+  it("keeps the stored links and their nodes in the graph the hops list, and the derived ones apart in the answer's order", () => {
     expect(storedLinks(both).edges.map((e) => e.to)).toEqual(["a.md"]);
-    expect(storedLinks(both).nodes).toEqual(both.nodes);
+    expect(storedLinks(both).nodes).toEqual(both.nodes.slice(0, 2));
     expect(derivedState(both, [], false)).toEqual({
       kind: "read",
       edges: both.edges.slice(1),
+      nodes: both.nodes,
       warnings: [],
       filtered: false,
     });
     expect(derivedState(both, [], true)).toMatchObject({ kind: "read", filtered: true });
+  });
+
+  it("keeps a stored link's own node where a derived link reaches its address in another namespace", () => {
+    // The server lists the derived walk's nodes after the stored ones, apart by namespace.
+    const g = graph(
+      [
+        node("a.md"),
+        node("a.md", { namespace: "ops" }),
+        node("b.md", { namespace: "ops" }),
+        node(DOC, { namespace: "ops" }),
+      ],
+      [edge(DOC, "a.md"), derived("a.md"), derived("b.md"), derived(DOC)],
+      { derived_warnings: [] },
+    );
+    const stored = storedLinks(g);
+    expect(stored.nodes).toEqual(g.nodes.slice(0, 2));
+    expect(hopGroups(stored, "team")[0].rows.map((r) => [r.node.namespace, r.node.address])).toEqual([
+      ["team", "a.md"],
+    ]);
+    // A later page's stored node at an address only a derived link reached is added.
+    const page = graph([node("b.md")], [edge(DOC, "b.md")]);
+    expect(mergePage(stored, page).nodes.map((n) => `${n.namespace}/${n.address}`)).toEqual([
+      `team/${DOC}`,
+      "team/a.md",
+      "team/b.md",
+    ]);
+  });
+
+  it("names a derived link's ends and the items its path passed by the answer's nodes, an address two namespaces hold by itself", () => {
+    const nodes = [
+      node(DOC, { hop: 0 }),
+      node("a.md", { title: "" }),
+      node("b.md", { title: "", namespace: "ops" }),
+      node("c.md", { hop: 2 }),
+      node("c.md", { hop: 2, namespace: "ops" }),
+    ];
+    const edges = [derived("b.md", ["a.md"]), derived("c.md", ["b.md"]), derived("c.md", ["b.md"]), derived("d.md")];
+    const rows = derivedRows(edges, nodes, "team");
+    expect(rows.map((r) => [r.node?.namespace, r.name, r.passed])).toEqual([
+      ["ops", "ops/b.md", ["a.md"]],
+      [undefined, "c.md", ["ops/b.md"]],
+      [undefined, "c.md", ["ops/b.md"]],
+      [undefined, "d.md", []],
+    ]);
+    expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
   });
 
   it("reads an answer that names `links.derived` as ignored, or that has no warnings list, as not applied", () => {

@@ -2373,7 +2373,9 @@ at read are listed apart under **Derived**, never among the hops. **Depth** and
 in the direction the step names: a read with no stored link to list then says there are
 no stored links, while its derived links list below. Each names its rule,
 the linked document, the documents its path passed (**via**) and the rule's facet values
-of the linked document, with no **Lead** badge. A line under them says why a rule
+of the linked document, with no **Lead** badge. A derived link names its documents by
+address alone, so a document at an address that two namespaces hold is named by its
+address and does not open. A line under them says why a rule
 answered fewer links than it could, such as a relation of its path that was retired.
 With a **Relations** filter set, the server applies only the rules the filter names, and
 **Relations** offers stored relations alone, so a filtered read that derives no link says
