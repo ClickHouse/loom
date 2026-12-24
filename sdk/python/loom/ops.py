@@ -8833,8 +8833,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "memory.link": {"reaffirm": "", "successor_key": ""},
-    "memory.pin": {"only_for": "", "stage": "", "audience": "audience"},
-    "memory.set": {"only_for": "", "stage": "", "audience": "audience"},
+    "memory.pin": {"only_for": "", "private": "", "stage": "", "audience": "audience"},
+    "memory.set": {"only_for": "", "private": "", "stage": "", "audience": "audience"},
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
@@ -37149,6 +37149,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     premise_facts: NotRequired[int]
     learning_candidates: NotRequired[int]
     adopted: NotRequired[int]
+    dropped_private: NotRequired[int]
     ignored_args: NotRequired[list[str]]
     segmenter: NotRequired[str]
     cached_tokens_in: NotRequired[int]

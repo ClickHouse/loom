@@ -104,6 +104,7 @@ from server.knowledge.app import (
     source_search,
     vector_ivf_maintenance,
 )
+from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
@@ -553,19 +554,16 @@ async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     ]
 
 
-async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
-    """The read under every write of a tombstone (`documents._refuse_held`), which calls
-    the store's reads itself: the namespace's active holds, sent and then answered as one
-    hold that names a source, and the head tags of the address written. Both statements
-    read at sequential consistency."""
+def _hold_on_a_source(namespace: str, source: str) -> dict[str, Any]:
+    """The row of one active hold of `namespace` in `org-a` that names `source`."""
     at = datetime(2026, 1, 1)
-    hold = {
+    return {
         "org": "org-a",
-        "namespace": "team",
+        "namespace": namespace,
         "hold_no": 1,
         "state": "active",
         "reason": "",
-        "targets": [("source", "api", "")],
+        "targets": [("source", source, "")],
         "placed_by": "",
         "placed_at": at,
         "updated_by": "",
@@ -576,6 +574,14 @@ async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
         "version": 1,
     }
 
+
+async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
+    """The read under every write of a tombstone (`documents._refuse_held`), which calls
+    the store's reads itself: the namespace's active holds, sent and then answered as one
+    hold that names a source, and the head tags of the address written. Both statements
+    read at sequential consistency."""
+    hold = _hold_on_a_source("team", "api")
+
     async def one_hold(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
         await _active_rows(org, namespace, ch=ch)
         return [hold]
@@ -585,6 +591,26 @@ async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
         patch.setattr(legal_holds, "active_rows", one_hold)
         await documents._refuse_held([row])  # type: ignore[list-item]
     assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _held_documents_by_address(client: _SettingsRecorder) -> None:
+    """The read by address a source's pass asks beside a batch it rewrites or purges (the
+    app's `legal_holds.held_documents`): the namespace's active holds, sent and then
+    answered as one hold that names a source, and the head tags of the addresses asked.
+    Both statements read at sequential consistency."""
+    hold = _hold_on_a_source("a", "plans")
+
+    async def one_hold(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
+        await _active_rows(org, namespace, ch=ch)
+        return [hold]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(legal_holds, "active_rows", one_hold)
+        assert await legal_holds_app.held_documents("org-a", "a", ["doc://made-up/one"]) == {}
+    holds, tags = (sql for sql, _ in client.sent)
+    assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
+    assert tags.startswith("SELECT source_uri, arrayFilter(x -> startsWith(x, 'source:')")
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -1111,6 +1137,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
     "tombstone hold check": _tombstone_hold_check,
+    # The read by address beside a batch a source's pass rewrites or purges.
+    "held documents by address": _held_documents_by_address,
     "erasure catalog walk": _catalog_walk,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",

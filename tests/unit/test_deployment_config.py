@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -108,6 +109,18 @@ def test_drift_names_the_embedding_endpoint_only_with_hosts() -> None:
     )
     assert any(line.startswith("LOOM_EMBEDDING_DIM=") and "7" in line for line in hostless)
     assert dc.readiness_check().reason == "; ".join(hostless)
+
+
+@pytest.mark.usefixtures("deployment")
+def test_the_log_names_the_drifted_values(caplog: pytest.LogCaptureFixture) -> None:
+    """The lines a reader without a platform admin's token reads name no host; the
+    operator's log names both values."""
+    url = "https://embed.example/v1"
+    caplog.set_level(logging.ERROR, logger=dc.log.name)
+    asyncio.run(dc.check(_Ch({**dc.snapshot(settings), "embedding_base_url": url})))
+    (line,) = [r.getMessage() for r in caplog.records if r.name == dc.log.name]
+    assert repr(url) in line
+    assert "embed.example" not in "; ".join(dc.drift())
 
 
 @pytest.mark.usefixtures("deployment")

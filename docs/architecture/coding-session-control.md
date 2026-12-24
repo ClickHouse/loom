@@ -272,6 +272,18 @@ line cannot be kept. The middle it leaves out of a longer transcript may hold th
 transcript, up to 64 MiB, and stays open past that. Once later turns push the line out of
 what the hook reads, the span still stops the note.
 
+### What the server leaves out of a session's text
+
+A session that stays on the record may still write or read a
+[private note](security.md#private-notes), and its hooks then send turns, commands and
+reports that repeat it. The hooks send them as they are: a hook does not know the person's
+notes. The server cuts the sentences that restate one before it stores or queues anything in
+another namespace than the person's own (`server/memory/app/private_echo.py`): what a
+capture and an observed step hold, the session brief, the working-memory notes and the run's
+texts. The facts it distils later from the observed steps leave out a note saved since. While
+it cannot read the notes it answers 503 `OVERLOADED` with
+`reason: "private_notes_unread"` and stores no memory of the call.
+
 ### Lineage at session start
 
 `startSession` in `lib/session-lineage.mjs` resolves the record before the start hook

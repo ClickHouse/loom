@@ -640,6 +640,32 @@ async def test_a_range_reads_no_go_callers_file_for_a_callee_in_another_package(
 
 
 @pytest.mark.parametrize("computed", [True, False])
+async def test_a_go_function_calls_its_own_namesake_of_an_id_another_language_shares(
+    world, computed
+):
+    """Fails when the package scope check takes a callee of another language for a Go file
+    of another package: `check` of package `service` in `web/app/` and of
+    `web/app.service.ts` have one qualified name and signature, so one id, whose row names
+    the TypeScript file, whose directory has another scope; its change then marks the link
+    to `run`, which calls the `check` of its own file."""
+    a, b = "web/app/run.go", "web/app.service.ts"
+    mine = "package service\n\nfunc check() { println(1) }\n\nfunc run() { check() }\n"
+    theirs = "export function check() { return 3; }\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "run"), (a, "check"))
+    shared = world.index.holds(await _defined(base, b, "check"))
+    assert shared == (await _defined(base, a, "check")).symbol_id
+    await world.follow(base)
+    await world.link(base, a, "run", computed=computed)
+    await world.follow(world.repo.commit({b: theirs.replace("return 3", "return 4")}))
+    assert world.marks() == []
+    head = world.repo.commit({a: mine.replace("println(1)", "println(2)")})
+    await world.link(base, a, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
 @pytest.mark.parametrize(
     ("mine", "theirs", "package"),
     [("main.go", "root/main.go", "main"), ("a/b/x.go", "a.b/y.go", "b")],

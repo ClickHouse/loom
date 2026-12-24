@@ -17372,21 +17372,40 @@ in ClickHouse as before.
      `tests/integration/test_names_replaced_reads.py` check N's side; the mixed-version gate
      does not check this rule.
 
-743. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+743. **Private notes** (`377_private_notes_gate.sql`, no statement;
+     `private_notes.PRIVATE_NOTES_MIGRATION`). N saves a `memory.set` or `memory.pin` with
+     `private: true` in the person's own namespace, and cuts what a session repeats of a
+     person's notes before it files the session's text in a team. N-1 ignores the field,
+     names it in `ignored_args` and saves the text in the team's namespace, and it files a
+     session's text whole. So N opens private saves only once every live server runs the
+     migration (`machines.fleet_at_cached`): until then such a call answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`) and saves nothing, the MCP listing
+     leaves `private` out and `GET /v1/whoami` says `why: "rollout"`. The cutting does not
+     wait for the fleet: N cuts what repeats a note that exists, whatever servers run. A
+     call that reaches N-1 all the same raises the not-applied error of every SDK, which
+     in Python is `PrivateNotKept` and names where the text is. Rolled back to N-1 with
+     notes stored: they stay in their owners' own namespaces under the reserved tag
+     `private-to:<team>`, and N-1 serves them to whoever reads those, but it saves a new
+     private note in the team's namespace and files what a session repeats of an old one
+     there. `tests/integration/test_private_notes.py` and
+     `tests/integration/test_private_capture.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+744. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `377_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `378_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `157_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 377, or
+     replica, in every deployment sharing the database, has a schema version below 378, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 377 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 378 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the

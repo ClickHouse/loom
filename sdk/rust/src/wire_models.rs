@@ -3407,11 +3407,21 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
     (
         "memory.pin",
-        &[("only_for", ""), ("stage", ""), ("audience", "audience")],
+        &[
+            ("only_for", ""),
+            ("private", ""),
+            ("stage", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "memory.set",
-        &[("only_for", ""), ("stage", ""), ("audience", "audience")],
+        &[
+            ("only_for", ""),
+            ("private", ""),
+            ("stage", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "memory.set_from_messages",
@@ -107526,6 +107536,8 @@ pub struct MemorySetFromMessagesOutput {
     pub learning_candidates: Integer,
     #[serde(default = "default_memory_set_from_messages_output_adopted")]
     pub adopted: Integer,
+    #[serde(default = "default_memory_set_from_messages_output_dropped_private")]
+    pub dropped_private: Integer,
     #[serde(default = "default_memory_set_from_messages_output_ignored_args")]
     pub ignored_args: Vec<String>,
     #[serde(default = "default_memory_set_from_messages_output_segmenter")]
@@ -163668,6 +163680,9 @@ fn default_memory_set_from_messages_output_learning_candidates() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_set_from_messages_output_adopted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_set_from_messages_output_dropped_private() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_set_from_messages_output_ignored_args() -> Vec<String> {

@@ -639,6 +639,11 @@ def _without(schema: dict[str, Any], names: set[str]) -> dict[str, Any]:
     }
 
 
+def without_private(tool: dict[str, Any]) -> dict[str, Any]:
+    """`tool` without `memory.set`'s `private` argument; no other tool has one of the name."""
+    return {**tool, "inputSchema": _without(tool["inputSchema"], {"private"})}
+
+
 def assistant_connection(requested: str | None) -> bool:
     """Whether a connection's ``?toolset=`` (resolved against the deployment's) is the
     assistant toolset, where only its reads are callable."""
