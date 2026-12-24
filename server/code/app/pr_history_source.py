@@ -103,4 +103,4 @@ async def _source(cfg: Any, repo: Any) -> str:
 async def _is_the_remotes(cfg: Any, repo: Any) -> bool:
     """Whether the stored history was read from the repository the remote names, compared as
     GitHub compares names, without case."""
-    return (await _source(cfg, repo)).lower() == cfg.remote_repo.lower()
+    return bool((await _source(cfg, repo)).lower() == cfg.remote_repo.lower())
