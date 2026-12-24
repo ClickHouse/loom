@@ -754,6 +754,7 @@ class ParkedHead:
     # The label columns `label_scope.admits` tests the head by.
     label_set_id: int = 0
     reach_removed: tuple[str, ...] = ()
+    input_namespaces: tuple[str, ...] = ()
 
 
 async def parked_heads(
@@ -776,6 +777,7 @@ async def parked_heads(
     rows = await pg.fetch(
         f"SELECT d.namespace, d.seq, j.memory_id, {fields_sql('c', ('value',))} AS content, "
         f"{key_sql('c')} AS content_key, c.row->'reach_removed' AS reach_removed, "
+        "c.row->'input_namespaces' AS input_namespaces, "
         "(c.row->>'label_set_id')::numeric AS label_set_id FROM loom.memory_deliveries d "
         f"JOIN loom.memory_journal j ON {_POINTED} "
         "JOIN loom.memory_current c ON c.org = j.org AND c.memory_id = j.memory_id "
@@ -792,6 +794,7 @@ async def parked_heads(
             open_row(r["content"], r["content_key"]).get("value", ""),
             int(r["label_set_id"] or 0),
             tuple(r["reach_removed"] or ()),
+            tuple(r["input_namespaces"] or ()),
         )
         for r in rows
     ]
@@ -4349,6 +4352,7 @@ async def live_heads(
             redacted=bool(r["redacted"]),
             reach_removed=tuple(r.get("reach_removed") or ()),
             label_set_id=int(r.get("label_set_id") or 0),
+            input_namespaces=tuple(r.get("input_namespaces") or ()),
         )
         for r in rows
     ]

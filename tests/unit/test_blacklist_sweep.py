@@ -377,6 +377,18 @@ def test_sweep_is_hidden_from_the_mcp_chat_surface() -> None:
     assert "blacklist.sweep" in _MCP_HIDDEN_OPS and "blacklist.add" not in _MCP_HIDDEN_OPS
 
 
+class _Tombstones:
+    """The parked heads a sweep tombstones, each call with whether it was announced."""
+
+    org = "o"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[set[tuple[str, str]], bool]] = []
+
+    async def tombstone(self, ids, *, announced: bool = True) -> None:
+        self.calls.append((ids, announced))
+
+
 async def test_parked_heads_are_read_under_the_namespace_and_its_shadow(monkeypatch) -> None:
     """Fails when, under Postgres, a namespace pattern reads parked heads under the
     namespace alone: a match parked under its derived shadow, which ClickHouse keeps
@@ -394,15 +406,6 @@ async def test_parked_heads_are_read_under_the_namespace_and_its_shadow(monkeypa
             pg_memory.ParkedHead("a~derived", 2, "m-shadow", "the secret again"),
             pg_memory.ParkedHead("a~derived", 3, "m-other", "nothing to see"),
         ]
-
-    class _Tombstones:
-        org = "o"
-
-        def __init__(self) -> None:
-            self.calls: list[tuple[set[tuple[str, str]], bool]] = []
-
-        async def tombstone(self, ids, *, announced: bool = True) -> None:
-            self.calls.append((ids, announced))
 
     monkeypatch.setattr(pg_memory, "parked_heads", parked)
     tombstones = _Tombstones()
@@ -435,15 +438,6 @@ async def test_a_parked_head_is_answered_for_only_when_its_labels_admit_it(monke
             pg_memory.ParkedHead("a", 3, "m-seen", "a secret"),
         ]
 
-    class _Tombstones:
-        org = "o"
-
-        def __init__(self) -> None:
-            self.calls: list[tuple[set[tuple[str, str]], bool]] = []
-
-        async def tombstone(self, ids, *, announced: bool = True) -> None:
-            self.calls.append((ids, announced))
-
     monkeypatch.setattr(pg_memory, "parked_heads", parked)
     tombstones = _Tombstones()
     reader = label_scope.LabelScope(
@@ -460,4 +454,42 @@ async def test_a_parked_head_is_answered_for_only_when_its_labels_admit_it(monke
     assert tombstones.calls == [
         ({("a~derived", "m-read")}, True),
         ({("a", "m-removed")}, False),
+    ]
+
+
+async def test_a_parked_head_in_a_capped_shadow_is_judged_by_its_entries(monkeypatch) -> None:
+    """Fails when a parked head is read without the entries it carries: in a shadow whose
+    label sets the loader could not read whole, a head is judged by the entries the
+    request holds, so one its caller reads would go unannounced and be left out of
+    `swept`, where ClickHouse's leg judges the same row read. One that carries an entry
+    the caller does not hold goes unannounced."""
+    from server.core import label_scope
+    from server.memory.store import pg_memory
+
+    held = "a#1"
+
+    async def parked(org, names, *, after, limit):
+        return [
+            pg_memory.ParkedHead("a~derived", 1, "m-read", "a secret", 7, (), (held,)),
+            pg_memory.ParkedHead("a~derived", 2, "m-unread", "a secret", 8, (), (held, "x#1")),
+        ]
+
+    monkeypatch.setattr(pg_memory, "parked_heads", parked)
+    tombstones = _Tombstones()
+    reader = label_scope.LabelScope(
+        targets=("a",),
+        capped=frozenset({"a~derived"}),
+        admit=label_scope.AdmitContext(allowed=frozenset({held})),
+    )
+    await bs._tombstone_parked(
+        tombstones,  # type: ignore[arg-type]
+        lambda text: "secret" in text,
+        scoped="a",
+        reader=reader,
+        seen=set(),
+        limit=10,
+    )
+    assert tombstones.calls == [
+        ({("a~derived", "m-read")}, True),
+        ({("a~derived", "m-unread")}, False),
     ]

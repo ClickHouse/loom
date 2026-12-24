@@ -11,6 +11,7 @@ key's head, or refuses or scrubs by it, reads it whatever its caller may read.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
@@ -282,6 +283,42 @@ async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
     await memory_reads.live_heads(ORG, [MID], [NS], strong=False)
     ((_sql, args),) = calls
     assert [NS] in args and shadow in args and [5] in args
+
+
+async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the heads of an id are read without the entries a shadow row carries: in
+    a shadow whose label sets the loader could not read whole, a head is judged by the
+    entries the request holds, so a row a search serves would resolve to no namespace and
+    a read by id of it would answer as missing. The store answers the columns the
+    statement names alone. One carrying an entry the request does not hold resolves to
+    none."""
+    shadow = naming.shadow_of(NS)
+    held = f"{NS}#1"
+    head: dict[str, Any] = {
+        "namespace": shadow,
+        "id": MID,
+        "deleted_at": None,
+        "head_status": "active",
+        "redacted": False,
+        "reach_removed": [],
+        "label_set_id": 5,
+        "input_namespaces": [held],
+    }
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        admit = label_scope.AdmitContext(allowed=frozenset({held}))
+        return LabelScope(targets=targets, capped=frozenset({shadow}), admit=admit)
+
+    def named(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{c: v for c, v in head.items() if re.search(rf"\b{c}\b", sql)}]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordingCH().on("argMax(memory_id", named)
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+    head["input_namespaces"] = [held, "other#1"]
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == []
 
 
 async def test_a_pooled_row_is_scoped_by_its_target(

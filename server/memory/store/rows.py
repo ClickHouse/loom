@@ -57,6 +57,7 @@ class IdHead(NamedTuple):
     reach_removed: tuple[str, ...] = ()
     label_set_id: int = 0
     actor: str = ""
+    input_namespaces: tuple[str, ...] = ()
 
 
 def row_field(row: Any, name: str) -> Any:

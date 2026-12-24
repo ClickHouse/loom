@@ -21,19 +21,25 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, naming
-from server.core.errors import AuthInsufficientError, DocumentLockedError, LegalHoldError
+from server.core.errors import (
+    AuthInsufficientError,
+    DocumentLockedError,
+    HoldsUnreadableError,
+    LegalHoldError,
+)
 from server.knowledge.api.models_knowledge import (
     KnowledgeDeleteInput,
     KnowledgeDeleteOutput,
     KnowledgeUpsertInput,
 )
 from server.knowledge.app import document_rules, legal_holds, source_claims, writes
-from server.knowledge.domain.legal_holds import Hold, Target
+from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.pg_documents import HeadMoved
 from server.memory.app import labels as write_labels
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
@@ -255,20 +261,52 @@ async def test_a_failure_removing_a_hidden_document_answers_as_for_a_missing_one
     assert (world.acted, sorted(world.live)) == ([], [SHADOW])
 
 
+async def _unreadable_holds(org: str, namespace: str) -> Any:
+    raise HoldsUnreadable("store unavailable")
+
+
 @pytest.mark.parametrize("served", [False, True], ids=["hidden", "served"])
-async def test_a_failure_removing_the_other_name_fails_the_delete_only_when_served(
-    world: World, monkeypatch: pytest.MonkeyPatch, served: bool
+@pytest.mark.parametrize(
+    ("failure", "refusal"),
+    [
+        ("store", RuntimeError),
+        ("holds unread", HoldsUnreadableError),
+        ("held since", LegalHoldError),
+        ("moved", HeadMoved),
+    ],
+)
+async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_served(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    served: bool,
+    failure: str,
+    refusal: type[Exception],
 ) -> None:
-    """Fails when a backend error removing the other name's document after the served one
-    was deleted is answered wrongly: one the caller is not served must leave the delete's
-    answer as it is, and one it is served must fail the call, since that document would
-    still be served."""
-    world.put(_doc(SHADOW, 1))
+    """Fails when the other name's document that stays after the served one was deleted is
+    answered wrongly: one the caller is not served must leave the delete's answer as it
+    is, and one it is served must fail the call, since that document would still be
+    served. It stays on a backend error, holds that cannot be read, a hold placed since
+    the call's check, or a head that moved since its read."""
+    world.put(_doc(SHADOW, 1, "source:wiki"))
     world.put(_doc(NS, 2))
     _scope(monkeypatch, served=served)
-    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _failing_count)
+    if failure == "store":
+        monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _failing_count)
+    elif failure == "holds unread":
+        monkeypatch.setattr(legal_holds, "held_set", _unreadable_holds)
+    elif failure == "held since":
+        world.held_sources.add("wiki")
+    else:
+        found = writes._delete_found
+
+        async def moved(input: KnowledgeDeleteInput, namespace: str, *args: Any) -> Any:
+            if namespace == SHADOW:
+                raise HeadMoved(URI)
+            return await found(input, namespace, *args)
+
+        monkeypatch.setattr(writes, "_delete_found", moved)
     if served:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(refusal):
             await _delete()
     else:
         assert (await _delete()).deleted

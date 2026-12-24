@@ -866,8 +866,10 @@ tombstoned one included.
   governance records are filed under the target. A document removed unserved goes
   unjudged and unannounced, and one a hold covers stays and is not named. A failure
   removing a document the caller is not served is logged and leaves it, so the answer is
-  unchanged; one removing a served document under the other name fails the call, since
-  that document would be served next. A document
+  unchanged. A served document under the other name that stays fails the call, since it
+  would be served next: a hold placed since the check keeps it (423), as do holds that
+  cannot be read (503), a head that moved since its read (409) and a failure removing it.
+  A document
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the

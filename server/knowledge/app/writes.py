@@ -115,7 +115,11 @@ from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.drafts import drafted_evidence
 from server.knowledge.domain.frontmatter import Refused, merge_decisions
-from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
+from server.knowledge.domain.legal_holds import (
+    HoldsUnreadable,
+    source_names_of,
+    unreadable_message,
+)
 from server.knowledge.domain.sources import (
     SOURCE_METADATA_OWNERS,
     SYNC_WORKER_ACTOR,
@@ -2549,20 +2553,22 @@ async def handle_knowledge_delete(
     A live source's schema card is deleted by its cards writer alone (`LIVE_CARD_LOCKED`).
 
     The address is one document across the namespace and its derived shadow
-    (`source_claims.document_pair`): the delete acts on the one the caller is served,
-    judged by the namespace's rules wherever it is stored, then removes the other name's
-    (`_remove_unserved`) unless it kept the served one (a `conflict`). Another document
-    the caller is served there is judged first, as the delete of it (`_judge_removed`), so
-    a protected one refuses the call. With none served it removes the ones it is not
-    served, a hold on one of those keeping it, and then runs as for a missing document:
-    the namespace's orphan chunks at the address go, unless a hidden document there holds
-    them. A failure removing a document the caller is not served is logged and leaves it
+    (`source_claims.document_pair`): the delete acts on the one the caller is served, judged
+    by the namespace's rules wherever it is stored, then removes the other name's
+    (`_remove_unserved`) unless it kept the served one (a `conflict`). Another document the
+    caller is served there is judged first, as the delete of it (`_judge_removed`), so a
+    protected one refuses the call, and one left once the served one is deleted fails it,
+    since reads would serve it next: a hold placed since the check (423), holds that cannot
+    be read (503), a head that moved (409). With none served it removes the ones it is not
+    served, a hold on one of those keeping it, and then runs as for a missing document: the
+    namespace's orphan chunks at the address go, unless a hidden document there holds them.
+    A failure removing a document the caller is not served is logged and leaves it
     (`_remove_hidden`), so no answer tells it from none. The namespace's legal holds cover
-    the address under both names. They are checked before the claim on the address and
-    the namespace's own head, read through the request's label scope, so a head the
-    caller is not served reads as none and no refusal says more of it than of none; a
-    served document under the shadow, deleted or removed with the one deleted, is checked
-    again under the claim on its own source tags.
+    the address under both names. They are checked before the claim on the address and the
+    namespace's own head, read through the request's label scope, so a head the caller is
+    not served reads as none and no refusal says more of it than of none; a served document
+    under the shadow, deleted or removed with the one deleted, is checked again under the
+    claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -2593,8 +2599,8 @@ async def handle_knowledge_delete(
             if out.outcome != "conflict":
                 # The delete has landed: a failure over a document the caller is not served
                 # stays out of the answer, one over a served document fails the call.
-                await _remove_hidden(org, [d for d in others if d not in removed])
-                await _remove_unserved(org, removed)
+                await _remove_hidden(org, pair.hidden)
+                await _remove_unserved(org, removed, served=True)
             return out
 
 
@@ -2613,37 +2619,62 @@ async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
             )
 
 
-async def _remove_unserved(org: str, docs: Sequence[DocumentRow]) -> int:
+async def _remove_unserved(org: str, docs: Sequence[DocumentRow], *, served: bool = False) -> int:
     """Delete each of `docs`, live documents at one address under a target or its derived
     shadow that a write or delete of the address leaves behind (under the other name than
     the one it acted on, or not served to its caller), under the address's claim, which
     the caller holds: unjudged, and named in no answer, webhook or count, as a delete
     removes a version it does not serve. One a legal hold covers stays, and so does one
     whose holds cannot be read, or that moved since its read: reads resolve the two names
-    by the served one. The target's holds cover a document under either name, by its
-    address or its own source tags. Returns how many were deleted."""
+    by the served one. With `served`, `docs` are documents a delete's caller is served
+    under the other name, which reads would serve next, so one that stays fails the call
+    instead: a hold on it with LegalHoldError (423), unread holds with HoldsUnreadableError
+    (503), a moved head with HeadMoved (409) and any other failure as raised. One erased
+    since its read is gone either way. Returns how many were deleted."""
     # not served: a write's prior rows; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     done = 0
     for doc in docs:
-        target = naming.target_of(doc.namespace)
-        address = KnowledgeDeleteInput(org=org, namespace=target, source_uri=doc.source_uri)
         try:
-            held = await legal_holds.held_set(org, target)
-            if held.covers(source_names_of(doc.tags), doc.source_uri):
-                continue  # the hold wins, and the answer says nothing of it
-            active = await knowledge_repo.count_active_for_doc(org, doc.namespace, doc.source_uri)
-            async with _removal("knowledge.delete", org, doc.namespace, [doc.source_uri]):
-                await _delete_found(address, doc.namespace, doc, active, now)
-        except PublicationPending:
-            pass  # committed: the lanes publish it
-        except (*STORE_REFUSALS, HoldsUnreadable) as e:
+            await _remove_document(org, doc, now)
+        except DocumentErased:
+            continue  # gone with its erasure
+        except STORE_REFUSALS as e:
+            if served:
+                raise
             log.info("knowledge: a document under the other name was left: %s", error_summary(e))
             continue
         done += 1
     if done:
         log.debug("document pair: %d document(s) removed unannounced", done)
     return done
+
+
+async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
+    """One document of `_remove_unserved`, refused as the store refuses a tombstone
+    (`STORE_REFUSALS`), and before anything is written when a hold of its target covers
+    it, by its address or its own source tags, or those holds cannot be read: the
+    target's holds cover a document under either name."""
+    target = naming.target_of(doc.namespace)
+    try:
+        held = await legal_holds.held_set(org, target)
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("delete")) from e
+    if held.covers(source_names_of(doc.tags), doc.source_uri):
+        raise LegalHoldError(
+            "A namespace admin has preserved this document, so it can't be deleted or moved now.",
+            namespace=target,
+            source_uri=doc.source_uri,
+            held=[doc.source_uri],
+            held_count=1,
+        )
+    active = await knowledge_repo.count_active_for_doc(org, doc.namespace, doc.source_uri)
+    address = KnowledgeDeleteInput(org=org, namespace=target, source_uri=doc.source_uri)
+    try:
+        async with _removal("knowledge.delete", org, doc.namespace, [doc.source_uri]):
+            await _delete_found(address, doc.namespace, doc, active, now)
+    except PublicationPending:
+        pass  # committed: the lanes publish it
 
 
 # What the document store raises when it refuses a tombstone before it writes anything: a

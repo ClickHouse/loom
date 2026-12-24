@@ -236,14 +236,17 @@ async def test_parked_heads_page_by_namespace_and_seq(fake: _PG) -> None:
             "content": _sealed(value="v"),
             "content_key": CONTENT_KEY,
             "reach_removed": ["m#0:everyone"],
+            "input_namespaces": ["n#1"],
             "label_set_id": None,
         }
     ]
     heads = await pg_memory.parked_heads("o", ["n", "n~derived"], after=("n", 3), limit=10)
-    # With the label columns the sweep judges the head by (`label_scope.admits`).
-    assert heads == [pg_memory.ParkedHead("n", 7, str(mid), "v", 0, ("m#0:everyone",))]
+    # With the label columns the sweep judges the head by (`label_scope.admits`), the
+    # entries a capped shadow's head is judged by among them.
+    assert heads == [pg_memory.ParkedHead("n", 7, str(mid), "v", 0, ("m#0:everyone",), ("n#1",))]
     sql, args = fake.only()
-    assert "c.row->'reach_removed'" in sql and "c.row->>'label_set_id'" in sql
+    for column in ("reach_removed", "input_namespaces", "label_set_id"):
+        assert f"'{column}'" in sql and f" AS {column}" in sql, column
     assert args == ("o", 10, ["n", "n~derived"], "n", 3)
     assert "d.namespace = ANY($3::text[])" in sql
     assert "(d.namespace, d.seq) > ($4, $5::bigint)" in sql

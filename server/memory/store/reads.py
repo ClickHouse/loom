@@ -584,7 +584,11 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
     them. The answer is bounded by the ids asked and the keys that hold them."""
     own = {"own_actor": own_actor, "table": "loom.memory"}
     names = "" if label.targets is None else " AND " + label_scope.key_sql(label, params, **own)
-    columns = f", {label_scope.NEWEST_LABEL}" if label.reads_labels or own_actor else ""
+    columns = ""
+    if label.reads_labels or own_actor:
+        # A capped shadow's head is judged by its entries too (`label_scope.admits`).
+        entries = "argMax(input_namespaces, version) AS input_namespaces"
+        columns = f", {label_scope.NEWEST_LABEL}, {entries}"
     if own_actor:
         columns += ", argMax(actor, version) AS actor"
     return f"""
@@ -663,6 +667,7 @@ async def live_heads(
             reach_removed=tuple(r.get("reach_removed") or ()),
             label_set_id=int(r.get("label_set_id") or 0),
             actor=str(r.get("actor") or ""),
+            input_namespaces=tuple(r.get("input_namespaces") or ()),
         )
         for r in rows
     ]
