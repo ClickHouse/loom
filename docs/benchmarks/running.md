@@ -1580,10 +1580,12 @@ ClickHouse, its Postgres and its `LOOM_JWT_SECRET`, and its JWT issuer and audie
 revocation staleness and org deletion interval where they are not the defaults. Start each
 hosted server's workers as `bench/documents_scale_ladder_local.py` starts its own: the
 harness refuses a server whose org deletion would wait more than an hour before it erases
-anything, which the code index's 14-hour pass deadline makes it do. It also refuses a
-ClickHouse that publishes no CPU quota (`CGroupMaxCPU`), since a time is fit only over rungs
-on one service size. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`,
-once each), whose fits they test. The rows, fits and verdicts are written to
+anything, which the code index's 14-hour pass deadline makes it do, and ends the deletion
+leg with an error when the org_delete job's record names such a wait (a worker that had not
+run a pass before the loads is not seen until then). It also refuses a ClickHouse that
+publishes no CPU quota (`CGroupMaxCPU`), since a time is fit only over rungs on one service
+size. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`, once each), whose
+fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.
 

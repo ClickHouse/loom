@@ -52,9 +52,10 @@ of the shell over it, and names the server's settings the harness needs where th
 not the defaults: its JWT issuer and audience, its revocation staleness and its org
 deletion interval. Start a hosted server's workers as the local stack starts its own
 (`documents_scale_ladder_local.server_env`): an org deletion waits out the longest pass
-deadline of the workers on, which the code index's workers set at 14 hours, and the
-harness refuses a server whose deletion would wait more than an hour (`check_stop_wait`).
-A hosted service runs under a CPU quota, which ClickHouse publishes (`service_size`).
+deadline of the workers on, which the code index's workers set at 14 hours. The harness
+refuses a server whose deletion would wait more than an hour (`check_stop_wait`), and ends
+the deletion leg when the job's record names such a wait. A hosted service runs under a CPU
+quota, which ClickHouse publishes (`service_size`).
 
 The legs, in order, at each point: `postgres-bytes` at rest, `method-ivf` (whose build
 completes the namespace's coded copy, which the other methods then read), `method-exact`,
@@ -1414,9 +1415,14 @@ def prepare_org(stores: Stores, namespace: str) -> bool:
     return row is not None
 
 
-# Past the stop wait and the two passes its steps take, how long the org_delete job's work
-# on the deletion may take before the leg stops reading it.
+# The longest wait a rung accepts before its org deletion erases anything: the service is
+# paid for all of it.
+STOP_WAIT_LIMIT_S = 3600
+# How long the leg reads a deletion past the job's own bounds on it.
 DELETION_WORK_S = 6 * 3600
+# A pass's span is on Loom's clock and the deletion record's on the store's: a second of
+# slack between them, far less than the job's interval.
+CLOCK_SLACK_MS = 1000
 _RECORD = ("step", "d_s", "final_sums", "stop_ms", "done_ms", "age_s")
 
 
@@ -1464,17 +1470,19 @@ def covered_s(spans: Sequence[tuple[int, int]]) -> float:
 
 
 def deletion_work(stores: Stores, record: dict[str, Any]) -> dict[str, Any] | None:
-    """The time the org_delete job worked on the deletion, from the pass that started its
-    record to the one that completed it: while one of those passes ran (`worker_status`),
-    or a part of a table the job deleted from was being mutated (`part_log`), each moment
-    once. A delete that outlasts a pass's wait keeps running between passes, and counts
-    there too; the time between passes with neither is left out. The harness's org is the
-    only one in its stores, so the parts mutated in that time are its deletion's. With the
-    passes and the seconds outside them. None when the completing pass's status row is
-    never written: `status_store.flush` drops a row it fails to write."""
+    """The seconds the org_delete job worked on the deletion: the union of the spans of its
+    passes from the one that started the record to the one that completed it
+    (`worker_status`) and the MutatePart spans of the tables it deleted from (`part_log`),
+    each moment once. Returns those seconds, the passes and the seconds outside them; None
+    when the completing pass's status row is never written (`status_store.flush` drops a
+    row it fails to write)."""
     from server.workers.status_store import FLUSH_INTERVAL_S
 
-    window = {"stop": record["stop_ms"], "done": record["done_ms"], "db": stores.loom_db}
+    window = {
+        "stop": record["stop_ms"] - CLOCK_SLACK_MS,
+        "done": record["done_ms"] + CLOCK_SLACK_MS,
+        "db": stores.loom_db,
+    }
     passes_sql = (
         "SELECT toUnixTimestamp64Milli(pass_started), toUnixTimestamp64Milli(pass_finished) "
         f"FROM {stores.loom_db}.worker_status FINAL WHERE worker = 'org_delete' "
@@ -1486,11 +1494,12 @@ def deletion_work(stores: Stores, record: dict[str, Any]) -> dict[str, Any] | No
     while True:
         got = stores.ch.query(passes_sql, parameters=window).result_rows
         passes = [(int(a), int(b)) for a, b in got]
-        if any(end >= record["done_ms"] for _, end in passes):
+        if any(end >= record["done_ms"] - CLOCK_SLACK_MS for _, end in passes):
             break
         if time.monotonic() > ends:
             return None
         time.sleep(POLL_S)
+    # The harness's org is the only one in its stores: the parts mutated are its deletion's.
     mutated = stores.ch.query(
         "SELECT toUnixTimestamp64Milli(event_time_microseconds) - duration_ms, "
         "toUnixTimestamp64Milli(event_time_microseconds) "
@@ -1514,7 +1523,8 @@ def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     """The deletion of the org, which holds the point's namespace loaded again: suspended,
     deleted at once, and read until the org_delete job's record of it completes or the job
     gives up on it, within the job's own bounds (`server/erasure/app/org_delete.py`) and
-    `DELETION_WORK_S` more. The row holds `seconds`, the time the job worked on it
+    `DELETION_WORK_S` more, or an error once the record names a stop wait past
+    STOP_WAIT_LIMIT_S. The row holds `seconds`, the time the job worked on it
     (`deletion_work`); `wall_s`, from `org.delete` to the end of the read; `stop_wait_s`,
     the stop wait its record names; and the org's rows left in both stores."""
     from server.erasure.store.org_deletions import DONE, STUCK
@@ -1553,6 +1563,15 @@ def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
             continue
         if record["done_ms"] is not None or record["step"] == STUCK:
             break  # done, cancelled or given up
+        if stale_s + record["d_s"] > STOP_WAIT_LIMIT_S:
+            # the job's own D, past what check_stop_wait could see before the loads
+            error = (
+                f"the org_delete job waits {stale_s + record['d_s']:,.0f} s before it erases "
+                f"anything, past {STOP_WAIT_LIMIT_S:,} s: start the workers as "
+                "documents_scale_ladder_local.server_env does"
+            )
+            wall_s = round(time.monotonic() - t0, 1)
+            return lad.row("org-deletion", point, error=error, wall_s=wall_s)
         started = time.monotonic() - record["age_s"]
         ends = started + stale_s + record["d_s"] + 2 * every_s + DELETION_WORK_S
     wall_s = round(time.monotonic() - t0, 1)
@@ -1731,26 +1750,25 @@ def server_settings(stores: Stores) -> dict[str, Any]:
     return settings
 
 
-# The longest wait a rung accepts before its org deletion erases anything: the service is
-# paid for all of it.
-STOP_WAIT_LIMIT_S = 3600
-
-
 def check_stop_wait(stores: Stores) -> None:
     """Refuse a server whose org deletion would wait more than STOP_WAIT_LIMIT_S before it
     erases anything: its revocation staleness and D, which the org_delete job reads as the
     longest pass deadline of the enabled workers (`stop_bound_s`). The deadlines are those
-    the workers' last passes recorded (`max_pass_seconds` in `/v1/admin/workers.status`): a
-    worker yet to finish a pass is not seen."""
+    the last passes of each worker on every instance recorded within 7 days, as the job
+    reads them: a worker yet to finish a pass is not seen, and the deletion leg ends when
+    the job's record names a longer wait."""
     r = httpx.get(
         f"{stores.base_url}/v1/admin/workers.status", headers=stores.tokens.admin, timeout=60
     )
     r.raise_for_status()
-    deadlines = {
-        name: float(w.get("max_pass_seconds") or 0)
-        for name, w in r.json()["workers"].items()
-        if w.get("enabled")
-    }
+    enabled = {name for name, w in r.json()["workers"].items() if w.get("enabled")}
+    rows = stores.ch.query(
+        "SELECT worker, max(d) FROM (SELECT worker, instance_label, "
+        f"argMax(deadline_s, version) AS d FROM {stores.loom_db}.worker_status "
+        "WHERE pass_started > now() - toIntervalDay(7) GROUP BY worker, instance_label) "
+        "GROUP BY worker"
+    ).result_rows
+    deadlines = {name: float(d) for name, d in rows if name in enabled}
     stale_s = float(server_setting(stores.env, "jwt_revocation_max_stale_seconds"))
     d_s = max(deadlines.values(), default=0.0)
     if stale_s + d_s > STOP_WAIT_LIMIT_S:

@@ -282,6 +282,23 @@ def test_postgres_ingest_is_held_to_clickhouse_only_at_the_same_base() -> None:
     assert got["postgres ingest docs-3000 against clickhouse-only"].verdict == "fail"
 
 
+def test_the_ingest_bar_spans_the_decade_below_the_largest_base() -> None:
+    # 11% slower each decade: within the bar for each, though 10^8 is 0.79 of 10^6
+    rows = [_row("ingest", 10**k, docs_per_s=100 * 0.89 ** (k - 6)) for k in (6, 7, 8)]
+
+    def bar() -> fits.Check:
+        got = _by_name(fits.verdicts("H2", rows, {}, legs=[], hosted=True, points=3))
+        return got["postgres ingest at the largest base"]
+
+    assert bar() == fits.Check(
+        "postgres ingest at the largest base", "pass", "0.89 of the 10,000,000-document base's rate"
+    )
+    rows[1]["docs_per_s"] = 120.0
+    assert bar().verdict == "fail"
+    del rows[1]
+    assert bar().detail == "no ingest row within a decade below the largest base"
+
+
 EARLIER = {"H2": ("L", "H1"), "H3": ("L", "H1", "H2")}
 SERVICES = {
     "smoke": {"replicas": 1, "cpus": 6.0},
@@ -668,6 +685,19 @@ def test_a_deletion_that_never_completes_is_read_for_the_servers_own_bound(
     assert row["status"] == "stuck" and "seconds" not in row
 
 
+def test_a_deletion_whose_record_names_a_wait_past_the_limit_ends_the_leg(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # a code index worker that had not run a pass before the loads: the job's D is its
+    # 14-hour deadline, which the leg reads off the record at the job's first pass
+    def records(now: float) -> dict[str, Any] | None:
+        return {**_record("wait", now - 300), "d_s": 50_400.0} if now >= 300 else None
+
+    row, ended = _deletion(monkeypatch, tmp_path, records)
+    assert "waits 51,000 s" in row["error"] and fits._answered(row) == "fail"
+    assert row["wall_s"] == ended < 400
+
+
 def test_the_deletion_record_and_its_work_read_the_jobs_own_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -688,13 +718,17 @@ def test_the_deletion_record_and_its_work_read_the_jobs_own_rows(
     assert record["final_sums"] == {"2026-01": {}}
     work = ladder.deletion_work(stores, record)
     assert work == {"seconds": 8.0, "passes": 2, "outside_passes_s": 3.0}
-    assert ch.sent[-1][1] == {"stop": 1000, "done": 9000, "db": "loom"}
+    assert ch.sent[-1][1] == {"stop": 0, "done": 10_000, "db": "loom"}
     assert ("SYSTEM FLUSH LOGS part_log", {}) in ch.sent
     # no status row of the pass that completed it: read for two flushes, then None
     ch.answers["worker_status"] = [(1000, 3000)]
     now = _clock(monkeypatch)
     assert ladder.deletion_work(stores, record) is None
     assert 30 <= now[0] < 40
+    # the store's clock a few milliseconds past Loom's: the completing pass is still found
+    ch.answers["worker_status"] = [(1000, 3000), (8000, 9000)]
+    assert ladder.deletion_work(stores, {**record, "done_ms": 9004}) is not None
+    assert ch.sent[-1][1] == {"stop": 0, "done": 10_004, "db": "loom"}
 
 
 def test_spans_are_covered_once() -> None:
@@ -859,32 +893,80 @@ def test_a_hosted_rung_runs_one_server_an_authority_and_no_disk_guard(
     assert ran == {}
 
 
-def test_a_server_whose_org_deletion_would_wait_hours_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    workers = {
-        "org_delete": {"enabled": True, "max_pass_seconds": 900.0},
-        "code_scip_full": {"enabled": True, "max_pass_seconds": 50_400.0},
-        "never_ran": {"enabled": True, "max_pass_seconds": None},
-        "switched_off": {"enabled": False, "max_pass_seconds": 90_000.0},
-    }
+def _workers_status(monkeypatch: pytest.MonkeyPatch, enabled: dict[str, bool]) -> list[Any]:
+    """`/v1/admin/workers.status` answering `enabled`; the requests it took."""
     asked: list[Any] = []
 
     def get(url: str, **kw: Any) -> httpx.Response:
         asked.append((url, kw["headers"]))
+        workers = {name: {"enabled": on} for name, on in enabled.items()}
         return httpx.Response(200, json={"workers": workers}, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(ladder.httpx, "get", get)
-    stores = ladder.Stores(None, "", "http://x", "postgres")
+    return asked
+
+
+def test_a_server_whose_org_deletion_would_wait_hours_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enabled = {
+        "org_delete": True,
+        "code_scip_full": True,
+        "never_ran": True,
+        "switched_off": False,
+    }
+    asked = _workers_status(monkeypatch, enabled)
+    # each worker's longest deadline over its instances' last passes
+    deadlines = [
+        ("org_delete", 900.0),
+        ("code_scip_full", 50_400.0),
+        ("switched_off", 90_000.0),
+    ]
+    stores = ladder.Stores(_CH({"worker_status": deadlines}), "", "http://x", "postgres")
     stores.tokens = Tokens(ops={"a": "1"}, admin={"Authorization": "Bearer p"})
     with pytest.raises(SystemExit, match="code_scip_full") as refused:
         ladder.check_stop_wait(stores)
     assert "51,000 s" in str(refused.value) and "switched_off" not in str(refused.value)
     assert asked == [("http://x/v1/admin/workers.status", {"Authorization": "Bearer p"})]
-    workers["code_scip_full"]["enabled"] = False
+    enabled["code_scip_full"] = False
     ladder.check_stop_wait(stores)  # 600 s of staleness and 900 s of D
     stores.env = {"LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "3000"}
     with pytest.raises(SystemExit, match="org_delete"):
+        ladder.check_stop_wait(stores)
+
+
+@needs_clickhouse
+def test_the_stop_wait_reads_every_instances_last_pass_as_the_job_does(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The server restarted under a new label after its instance_transfer deadline was
+    # lowered: the old label's last pass still sets the job's D. A pass a later one of its
+    # instance replaced, and one older than 7 days, do not.
+    passes = [
+        ("instance_transfer", "old", -3600, 21_600, 1),
+        ("instance_transfer", "new", -60, 900, 2),
+        ("org_delete", "new", -7200, 90_000, 1),
+        ("org_delete", "new", -60, 900, 2),
+        ("usage_fold", "new", -8 * 86400, 90_000, 1),
+    ]
+    rows = ", ".join(
+        f"(generateUUIDv4(), '{w}', '{label}', now64(3) + toIntervalSecond({at}), "
+        f"now64(3) + toIntervalSecond({at + 1}), 'ok', {deadline}, {version})"
+        for w, label, at, deadline, version in passes
+    )
+    run(
+        [
+            ddl("worker_status"),
+            "INSERT INTO loom.worker_status (pass_id, worker, instance_label, pass_started, "
+            f"pass_finished, status, deadline_s, version) VALUES {rows}",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+    on = ("instance_transfer", "org_delete", "usage_fold")
+    _workers_status(monkeypatch, dict.fromkeys(on, True))
+    stores = ladder.Stores(_LocalCH(tmp_path), "", "http://x", "clickhouse")
+    with pytest.raises(SystemExit, match=r"22,200 s .*instance_transfer\)"):
         ladder.check_stop_wait(stores)
 
 

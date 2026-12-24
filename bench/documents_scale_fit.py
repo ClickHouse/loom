@@ -438,17 +438,20 @@ def _ingest(
         key=lambda r: r["point"]["docs"],
     )
     name = f"{authority} ingest at the largest base"
+    # The bar spans one decade: the largest base against the smallest within a decade below
+    # it (H2's 10^8 against its 10^7, not its 10^6).
+    below = [r for r in got[:-1] if 10 * r["point"]["docs"] >= got[-1]["point"]["docs"]]
     if points < 2:
         out.append(Check(name, "recorded", "the rung has one base"))
-    elif len(got) < 2:
-        out.append(Check(name, "fail", "fewer than two ingest rows"))
+    elif not below:
+        out.append(Check(name, "fail", "no ingest row within a decade below the largest base"))
     else:
-        ratio = got[-1]["docs_per_s"] / got[0]["docs_per_s"]
+        ratio = got[-1]["docs_per_s"] / below[0]["docs_per_s"]
         out.append(
             Check(
                 name,
                 "pass" if ratio >= INGEST_RATIO_BAR else "fail",
-                f"{ratio:.2f} of the smallest base's documents a second",
+                f"{ratio:.2f} of the {below[0]['point']['docs']:,}-document base's rate",
             )
         )
     if authority == "postgres":
@@ -490,6 +493,12 @@ EXPONENT_BARS: tuple[tuple[str, str, float | None], ...] = (
 )
 
 
+def _has_point(row: Mapping[str, Any]) -> bool:
+    """Whether a row of an exponent bar's leg holds the point `figures` fits: its seconds,
+    or its head bytes at rest."""
+    return bool(row.get("seconds") or (row.get("at_rest") or {}).get("head_bytes"))
+
+
 def _exponent_bars(
     fits: Sequence[Fit], rows: Sequence[Mapping[str, Any]], authority: str
 ) -> list[Check]:
@@ -499,16 +508,16 @@ def _exponent_bars(
     points alone, or not at all."""
     out = []
     pooled = {f.figure: f for f in fits}
-    own = {f.figure: f for f in figures(dict.fromkeys(POOLS, rows), authority)}
     for figure, leg, bar in EXPONENT_BARS:
         if authority != "postgres" and figure.startswith("postgres"):
             continue
         name = f"{authority} {figure} exponent"
         f = pooled.get(figure)
-        ran = any(r["leg"] == leg and "not_run" not in r for r in rows)
+        of_leg = [r for r in rows if r["leg"] == leg]
+        ran = any("not_run" not in r for r in of_leg)
         if f is None:
             out.append(Check(name, "fail", "no figure"))
-        elif ran and not own[figure].points:
+        elif ran and not any(_has_point(r) for r in of_leg):
             out.append(Check(name, "fail", f"the rung ran {leg} and kept none of its points"))
         elif bar is None:
             out.append(
