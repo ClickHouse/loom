@@ -129,14 +129,27 @@ async def test_an_error_that_is_no_reader_error_raises_at_once() -> None:
     assert sizes == [8]
 
 
-@pytest.mark.parametrize(("deadline", "tries"), [(2.5, 2), (3.0, 2), (3.5, 3)])
-async def test_no_try_starts_at_or_past_the_deadline(deadline: float, tries: int) -> None:
+@pytest.mark.parametrize(
+    ("deadline", "tries", "stuck"),
+    [
+        (1.0, 1, []),
+        (2.5, 2, ["listing page stuck: code=timeout size=4 tries=2"]),
+        (3.0, 2, ["listing page stuck: code=timeout size=4 tries=2"]),
+        (3.5, 3, ["listing page stuck: code=timeout size=2 tries=3"]),
+    ],
+)
+async def test_no_try_starts_at_or_past_the_deadline(
+    caplog: Any, deadline: float, tries: int, stuck: list[str]
+) -> None:
     """Fails when a pause would end at or past the step's deadline and the page is
-    still asked again: that try could not end before it."""
+    still asked again: that try could not end before it. Also when a page the deadline
+    cut at its first try is logged stuck: that is a turn's end, not a stuck page."""
     upstream, time = _Upstream(*["timeout"] * 5), _Time()
-    with pytest.raises(ReaderError, match="^timeout$"):
-        await _step(upstream, time, deadline=deadline)
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.page_step"):
+        with pytest.raises(ReaderError, match="^timeout$"):
+            await _step(upstream, time, deadline=deadline)
     assert len(upstream.sizes) == tries and time.now < deadline
+    assert [record.getMessage() for record in caplog.records] == stuck
 
 
 async def test_a_page_its_position_sizes_is_asked_again_at_that_size() -> None:

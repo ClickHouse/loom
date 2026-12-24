@@ -149,8 +149,8 @@ class Binder(Protocol):
 
     async def verify(self, deadline: float) -> None:
         """Refuse `mapping_changed` unless the upstream serves every call the mapping
-        pins as it pins it, by `deadline`. The reader awaits it inside its first call,
-        under that call's deadline."""
+        pins as it pins it, by `deadline`. The reader awaits it before its first call,
+        ended as a call is."""
         ...
 
     async def call(
@@ -404,7 +404,8 @@ class _PagesSpent(Exception):
 @dataclass(frozen=True, slots=True)
 class _Lister:
     """One level of a listing as the walk calls it: the listing itself (`depth` 0), or
-    one of its levels below it."""
+    one of its levels below it. A `sized` level's call sends its page size, so a
+    failing page of it may be asked again smaller."""
 
     depth: int
     call: Call
@@ -413,13 +414,12 @@ class _Lister:
     id_path: PathSpec
     next_cursor_path: PathSpec | None
     pagination: Pagination | None
-    # Whether the call names the page size, so a short page ends an offset or page
-    # number level.
-    names_page_size: bool
+    sized: bool
 
     @classmethod
     def of(cls, level: Listing | Level, depth: int) -> _Lister:
         call = level.call() if isinstance(level, Listing) else level.call
+        pagination = level.pagination
         return cls(
             depth,
             call,
@@ -427,8 +427,8 @@ class _Lister:
             level.items_path,
             level.id_path,
             level.next_cursor_path,
-            level.pagination,
-            "page_size" in named(call),
+            pagination,
+            pagination is not None and "page_size" in named(call),
         )
 
     @property
@@ -437,12 +437,6 @@ class _Lister:
         if self.pagination is not None:
             return self.pagination.style
         return "cursor" if self.next_cursor_path is not None else None
-
-    @property
-    def sized(self) -> bool:
-        """Whether the level's call sends its page size: a failing page of it may be
-        asked again smaller."""
-        return self.pagination is not None and self.names_page_size
 
 
 def _key(item: str) -> str:
@@ -629,13 +623,12 @@ class MappedReader:
             await self.before_call()
         binder = self._binder
         try:
-            async with _slot(self._spacing, binder, deadline) as ends, asyncio.timeout_at(ends):
-                if not self._verified:
-                    await binder.verify(ends)
-                    self._verified = True
+            async with _slot(self._spacing, binder, deadline) as ends:
+                await self._verify(ends)
                 self.calls += 1
                 try:
-                    return await binder.call(call, values, ends, marker=marker, link=link)
+                    async with asyncio.timeout_at(ends):
+                        return await binder.call(call, values, ends, marker=marker, link=link)
                 except ReaderError as e:
                     if e.code == "tool_not_allowed" or isinstance(e, StepSpent):
                         self.calls -= 1
@@ -646,6 +639,23 @@ class MappedReader:
     def paced_s(self) -> float:
         """`sync_types.Paced`, read from the spacing of the mapping's pacing."""
         return self._spacing.paced_s()
+
+    async def _verify(self, deadline: float) -> None:
+        """Verify the mapping's calls (`Binder.verify`) once a turn, ended by `deadline`
+        and, through a binder that does not end its own requests, the spacing's
+        `timeout_s` after it starts at the latest, as a call is."""
+        if self._verified:
+            return
+        binder, spacing = self._binder, self._spacing
+        ends = deadline
+        if not binder.spaces_requests:
+            ends = min(deadline, spacing.clock() + spacing.timeout_s)
+        try:
+            async with asyncio.timeout_at(ends):
+                await binder.verify(ends)
+        except TimeoutError:
+            raise ReaderError("timeout") from None
+        self._verified = True
 
     def _link(self, link: str) -> str:
         """The link when it is https on an approved origin, else no link."""
@@ -707,6 +717,9 @@ class MappedReader:
             return reply
 
         if lister.sized:
+            # Verified apart from the page: a smaller page does not answer a failure of
+            # the verification, and the level would keep the smaller size for nothing.
+            await self._verify(deadline)
             reply, size = await call_stepping(
                 ask,
                 size=self._sizes.get(depth, declared),

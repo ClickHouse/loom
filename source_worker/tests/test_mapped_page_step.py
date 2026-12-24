@@ -1,7 +1,9 @@
 """A mapped listing whose call sends its page size asks a failing page again smaller:
 at the same offset, cursor or next item, at the smaller size for the rest of the level's
-turn, through the turn's budget, and never for a failure a smaller page does not answer.
-No test sends a request over the network or waits out a pause."""
+turn, through the turn's budget, and never for a failure a smaller page does not answer,
+the verification of the mapping's tools included. A replayed listing the conformance
+harness qualifies asks no page again. No test sends a request over the network or waits
+out a pause."""
 
 from __future__ import annotations
 
@@ -9,14 +11,18 @@ import asyncio
 import copy
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from conformance_fakes import outcome, qualified
+from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import load
 from loom_source_worker.page_step import NO_STEP, PageStep
 from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.readers.mcp_mapped import mcp_reader
+from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync_types import CallsPerStep, Page, ReaderError, SourceReader, ToolResult
 from mapped_fakes import (
     HTTP_MAPPING,
@@ -287,14 +293,18 @@ async def test_a_linked_page_is_asked_again_at_the_size_its_link_names() -> None
 
 class _Levels:
     """A server of spaces, each listing its pages by cursor at the size a call asks.
-    The first call of a space's pages at `fails_at` fails."""
+    The first call of a space's pages at `fails_at` fails, and its tool listing fails
+    with each code of `refusals` in turn before it answers."""
 
     def __init__(self, contents: dict[str, list[str]], fails_at: int) -> None:
         self.contents, self.fails_at = contents, fails_at
         self.calls: list[tuple[str, int]] = []
         self.failed = False
+        self.refusals: list[str] = []
 
     async def list_tools(self) -> list[Any]:
+        if self.refusals:
+            raise ReaderError(self.refusals.pop(0))
         return [tool("spaces"), tool("list"), tool("get")]
 
     async def call_tool(
@@ -310,11 +320,10 @@ class _Levels:
         return ToolResult(value, [json.dumps(value)], False)
 
 
-async def test_a_level_keeps_its_smaller_size_and_the_others_keep_theirs() -> None:
-    """Fails when the size a level's page answered at is not kept for that level's
-    later pages, under every parent, or changes another level's size."""
+def _spaces() -> dict[str, Any]:
+    """A mapping of `_Levels`: spaces 3 a page, and each space's pages 4 a page."""
     sized = {"size": {"$value": "page_size"}, "cursor": {"$value": "cursor"}}
-    raw: dict[str, Any] = {
+    return {
         "version": 2,
         "link_origins": [ORIGIN],
         "limits": {
@@ -350,20 +359,92 @@ async def test_a_level_keeps_its_smaller_size_and_the_others_keep_theirs() -> No
         },
         "removed": {"mode": "listing"},
     }
-    contents = {f"s{n}": [f"s{n}-{m}" for m in range(3)] for n in range(4)}
-    server = _Levels(contents, fails_at=4)
-    waits: list[float] = []
+
+
+def _spaces_reader(server: _Levels, waits: list[float]) -> SourceReader:
+    """A reader of `_spaces()` over `server`, which adds each pause to `waits`."""
 
     async def sleep(seconds: float) -> None:
         waits.append(seconds)
 
-    reader = mcp_reader(
-        load(json.dumps(raw).encode()), server, items=[], scope="space", step=_STEP, sleep=sleep
-    )
-    pages = await _pages(reader)
+    mapping = load(json.dumps(_spaces()).encode())
+    return mcp_reader(mapping, server, items=[], scope="space", step=_STEP, sleep=sleep)
+
+
+async def test_a_level_keeps_its_smaller_size_and_the_others_keep_theirs() -> None:
+    """Fails when the size a level's page answered at is not kept for that level's
+    later pages, under every parent, or changes another level's size."""
+    contents = {f"s{n}": [f"s{n}-{m}" for m in range(3)] for n in range(4)}
+    server = _Levels(contents, fails_at=4)
+    waits: list[float] = []
+    pages = await _pages(_spaces_reader(server, waits))
 
     assert _ids(pages) == [one for listed in contents.values() for one in listed]
     assert {size for name, size in server.calls if name == "spaces"} == {3}
     listed = [size for name, size in server.calls if name == "list"]
     assert listed[:2] == [4, 2] and set(listed[2:]) == {2}
     assert waits == [1]
+
+
+@pytest.mark.parametrize("code", ["timeout", "upstream_unavailable"])
+async def test_a_failed_tool_listing_is_no_page_to_ask_again(code: str) -> None:
+    """Fails when the tool listing that verifies the mapping before the first page fails
+    and the page is asked again smaller: a smaller page does not answer that failure,
+    and the level would keep the smaller size for the rest of the turn."""
+    server = _Levels({"s0": ["s0-0"]}, fails_at=0)
+    server.refusals = [code]
+    waits: list[float] = []
+    with pytest.raises(ReaderError, match=f"^{code}$"):
+        await _pages(_spaces_reader(server, waits))
+    assert server.calls == [] and waits == []
+
+
+def _recording(directory: Path, size: int) -> None:
+    """The pages API listing `_IDS` by offset at `size` a page, recorded as one epoch."""
+    epoch = directory / "e0"
+    epoch.mkdir(parents=True)
+    items = [_item(one) for one in _IDS]
+    for offset in range(0, len(items), size):
+        exchange = {
+            "request": {
+                "method": "GET",
+                "path": "/v1/pages",
+                "query": {"offset": str(offset), "per_page": str(size)},
+            },
+            "response": {
+                "status": 200,
+                "headers": {"content-type": "application/json"},
+                "body": json.dumps({"data": items[offset : offset + size]}),
+            },
+        }
+        (epoch / f"list-{offset}.json").write_text(json.dumps(exchange))
+    manifest = {"version": 1, "transport": "http", "epochs": ["e0"], "expect": {"ids": _IDS}}
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+
+
+async def test_a_replayed_listing_asks_no_failing_page_again(tmp_path: Path) -> None:
+    """Fails when a sized listing qualified over its recording asks a page the harness
+    failed again smaller under the claim's step: the recording holds no smaller page,
+    so the request is a fixture miss and fails the word."""
+    fixtures = tmp_path / "fixtures"
+    _recording(fixtures, size=4)
+    document = {
+        "reader": "http_mapped",
+        "origin": ORIGIN,
+        "mapping": _listing("offset"),
+        "conformance": {
+            "words": ["complete_enumeration"],
+            "fixtures": str(fixtures),
+            "fixtures_sha256": fixtures_digest(fixtures),
+        },
+    }
+    held = parse_profile(json.dumps(document).encode())
+    backend = ServiceBackend([held])
+    try:
+        source = binding("http_mapped", profile_digest=held.digest, page_step=PageStep(1, 6))
+        plan = backend.qualification_plan(source)
+        assert plan is not None
+        result = await qualified(plan)
+    finally:
+        await backend.aclose()
+    assert outcome(result, "complete_enumeration") == ("proven", "")

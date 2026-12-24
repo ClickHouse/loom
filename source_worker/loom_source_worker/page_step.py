@@ -6,8 +6,8 @@ again up to the claim's number of times (`PageStep.retries`), each at half the s
 before and never below the claim's floor (`PageStep.floor`), with a growing pause
 between tries. A page still failing raises the last error as it came, so the turn ends
 the listing there as it does for any failed page. Any other failure, such as a refusal
-or a rate limit, raises at once: a smaller page does not answer it. No try starts so
-late that it would end past the step's deadline.
+or a rate limit, raises at once: a smaller page does not answer it. No try starts at or
+past the step's deadline.
 
 Every try is the caller's own call, so it draws from the turn's upstream budget as any
 call does; a budget that refuses one raises `rate_limited`, which is never stepped.
@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from .sync_types import ReaderError
+from .sync_types import ReaderCode, ReaderError
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +32,9 @@ log = logging.getLogger(__name__)
 PAUSE_MAX_S: Final = 16
 # The failures a smaller page may answer: no answer in time, an upstream error, and an
 # answer larger than a call may hold.
-STEP_CODES: Final = frozenset({"upstream_unavailable", "timeout", "too_large"})
+STEP_CODES: Final[frozenset[ReaderCode]] = frozenset(
+    {"upstream_unavailable", "timeout", "too_large"}
+)
 # The bounds of the claim's two values, as the server's settings bound them.
 _FLOOR_MAX: Final = 100
 _RETRIES_MAX: Final = 10
@@ -100,7 +102,9 @@ async def call_stepping[T](
             if e.code not in STEP_CODES:
                 raise
             if tries >= step.retries or clock() + wait >= deadline:
-                if step.retries:
+                # Only a page asked again is stuck: one asked once had no retry to spend,
+                # or the deadline cut its first try.
+                if tries:
                     log.warning(
                         "listing page stuck: code=%s size=%d tries=%d", e.code, current, tries + 1
                     )
