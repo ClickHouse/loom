@@ -13,7 +13,7 @@ from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.search_types import RowKey, record_row_key
 from server.memory.store import dedup
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, bytes_read, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, bytes_read, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -135,16 +135,6 @@ async def test_a_canonical_whose_head_carries_a_removal_the_request_lacks_is_not
     assert await _served(*versions) == []
 
 
-class _Sent(LocalCH):
-    """A LocalCH that keeps the last read it answered."""
-
-    last: tuple[str, dict[str, Any]] = ("", {})
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        self.last = (sql, params or {})
-        return await super().query_all(sql, params)
-
-
 async def test_the_read_takes_the_value_of_the_canonical_and_not_of_its_neighbours() -> None:
     """The canonical's key sorts between 2,048 others of its namespace, written before it:
     the read tests the sort key before it reads a value, so it reads none of theirs, where
@@ -156,10 +146,11 @@ async def test_the_read_takes_the_value_of_the_canonical_and_not_of_its_neighbou
         "toUUID('00000000-0000-0000-0001-' || leftPad(toString(number), 12, '0')), 1, "
         "'active', repeat('v', 1000), 'semantic' FROM numbers(2048)"
     )
-    ch = _Sent(*_PARTS, others, _version("a", _ID, 1, "canonical"))
+    ch = RecordedCH(*_PARTS, others, _version("a", _ID, 1, "canonical"))
 
     rows = await dedup.canonical_rows_by_ids("o", ["n"], [_ID], scope=WHOLE_NAMESPACE, ch=ch)
 
     assert [r.value for r in rows] == ["canonical"]
+    sql, params, _ = ch.answers[-1]
     # a granule of their values is 128,000 bytes
-    assert bytes_read(ch.setup, *ch.last) < 16_000
+    assert bytes_read(ch.setup, sql, params) < 16_000
