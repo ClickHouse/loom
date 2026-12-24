@@ -40,7 +40,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import contract_admin, contract_view, lifecycle
+from server.knowledge.app import contract_admin, contract_view, lifecycle, mode_advice
 from server.knowledge.domain import catalog_card as card
 from server.knowledge.domain import contract_choice
 from server.knowledge.domain import sources as domain
@@ -161,16 +161,18 @@ def _text_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> None:
-    """Each expected call as the probe sends it (`catalog_probe.call_input`): 422
-    `BAD_CONFIG` with reason `example_call_arguments` and the field for one whose
-    arguments its op does not take or refuses, naming the first problem and no value."""
+    """Each expected call as the probe sends it (`catalog_probe.call_input`) and as its
+    handler checks it before any read (`catalog_probe.check_before_read`): the first one
+    refused answers 422 `BAD_CONFIG` with reason `example_call_arguments` and the
+    example's field, naming the first problem and no value sent."""
     from server.knowledge.app import catalog_probe  # catalog_probe imports this module
 
     for i, example in enumerate(examples):
         if example.expected_call is None:
             continue
         try:
-            catalog_probe.call_input(src, example)
+            _op, payload = catalog_probe.call_input(src, example)
+            catalog_probe.check_before_read(payload)
             continue
         except ValidationError as e:
             problem = e.message
@@ -768,6 +770,9 @@ async def update_card(
         row = await write_changes(live, stored, _changes(ctx, sent))
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
+    if modes := sent.get("modes"):
+        # The advice a mode change settles goes, whether or not the rung moved.
+        await mode_advice.clear(live, {n: c.rung() if c else None for n, c in modes.items()})
     shown = summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
     shown.lifecycle = await lifecycle.card_lifecycle(
         live.namespace, row or stored, reach_of(live.org)

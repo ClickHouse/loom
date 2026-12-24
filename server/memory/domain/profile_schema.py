@@ -9,9 +9,9 @@ one of them, with `enum`, `pattern`, `minLength` / `maxLength` and
 present in a built profile, null when the user's memories do not settle it,
 so the schema takes no `required`.
 
-Pure: `parse` checks a schema at `profile_schema.set`, `conform` checks a
-model's answer against it before the profile is written, `project` reshapes
-a stored profile to the schema as it now is.
+Pure: `parse` checks a schema at `profile_schema.set`, `parse_stored` reads the
+stored one, `conform` checks a model's answer against it before the profile is
+written, `project` reshapes a stored profile to the schema as it now is.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.core.errors import ValidationError
+from server.core.ttl_cache import memo
 from server.memory.domain import record_constraints
 from server.memory.domain.record_values import FIELD_RE, coerce_record_value
 
@@ -181,7 +182,7 @@ def parse(schema: Any) -> list[ProfileProperty]:
         raise _bad(f"at most {MAX_PROPERTIES} properties, got {len(props)}")
     out: list[ProfileProperty] = []
     for name, spec in props.items():
-        if not FIELD_RE.match(name):
+        if not FIELD_RE.fullmatch(name):
             raise _bad(f"property name {name!r} must match {FIELD_RE.pattern}")
         if not isinstance(spec, dict):
             raise _bad(f"property {name!r} must be an object")
@@ -236,6 +237,20 @@ def parse(schema: Any) -> list[ProfileProperty]:
             f" {MAX_ANSWER_TOKENS}: lower maxLength or maxItems"
         )
     return out
+
+
+@memo(maxsize=256)
+def _parsed(schema_json: str) -> tuple[ProfileProperty, ...]:
+    return tuple(parse(json.loads(schema_json)))
+
+
+def parse_stored(schema_json: str) -> list[ProfileProperty]:
+    """`parse` of a namespace's stored schema, run once for each stored text: a
+    `profile.structured` read and a worker pass each read the schema, and `parse` compiles
+    every pattern it declares and keeps none. An entry is the text an admin set and its
+    properties, which nothing can change. A text that no longer parses raises at each
+    call: ValueError for one that is not JSON, else as `parse`."""
+    return list(_parsed(schema_json))
 
 
 def _scalar(prop: ProfileProperty, value: Any) -> Any:

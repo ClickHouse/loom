@@ -1,5 +1,5 @@
 """The checks' results: merged by code in item order, the state they put a registration in,
-and their stored and answered form."""
+their stored and answered form, and the login result that says no new login ran."""
 
 from __future__ import annotations
 
@@ -35,16 +35,48 @@ def test_registration_state(results: list[CheckResult], spec_ready: bool, state:
     assert checks.registration_state(results, spec_ready=spec_ready) == state
 
 
+def test_only_the_unjudged_login_result_marks_a_run_unjudged() -> None:
+    """A run says it judged no login with a result of its own, never by leaving the login
+    out: a checklist with no login item judges what it holds."""
+    unjudged = result("login", False, detail=checks.LOGIN_UNJUDGED)
+    assert checks.judged([*_OK[:2], unjudged]) == (_OK[:2], True)
+    assert checks.judged(_OK[:2]) == (_OK[:2], False)
+    refused = [*_OK[:2], result("login", False, detail=checks.LOGIN_REFUSED)]
+    assert checks.judged(refused) == (refused, False)
+
+
+@pytest.mark.parametrize(
+    ("address", "off_loopback"),
+    [
+        ("127.0.0.1", False),
+        ("::1", False),
+        ("::ffff:127.0.0.1", False),
+        ("203.0.113.10", True),
+        ("2001:db8::1", True),
+        ("::ffff:203.0.113.10", True),
+    ],
+)
+def test_a_plain_connection_is_judged_by_the_ipv4_address_an_ipv6_one_carries(
+    address: str, off_loopback: bool
+) -> None:
+    """An IPv4 address carried in an IPv6 one is judged as the IPv4 address. Python
+    releases answer `is_loopback` differently for the carrier of a loopback one, so on a
+    release that answers False the case fails for a rule that reads the carrier."""
+    assert checks.plain_off_loopback(False, address) is off_loopback
+    assert checks.plain_off_loopback(True, address) is False
+
+
 def test_stored_items_read_back_as_results() -> None:
     results = [*_OK, result("golden", True, operation="by_day", subject="db.events")]
-    assert checks.results_of(json.dumps(checks.items_of(results, login="reader"))) == results
-    assert checks.results_of("") == []
+    stored = json.dumps(checks.items_of(results, login="reader"))
+    assert checks.results_of(stored, engine="clickhouse") == results
+    assert checks.results_of("", engine="clickhouse") == []
 
 
 def test_a_stored_result_takes_its_codes_item_number() -> None:
     # A golden check stored as item 11 merges after the profile item, which is 11 now.
     stored = [{"code": "golden", "ok": True, "item": 11}, {"code": "x", "ok": True, "item": 3}]
-    [golden, unknown] = checks.results_of(json.dumps(stored))
+    [golden, unknown] = checks.results_of(json.dumps(stored), engine="clickhouse")
     assert golden.item == CHECK_ITEMS["golden"].number == 12
     assert unknown.item == 3
     merged = checks.merge([golden], [checks.profile_result("live_work", True)])

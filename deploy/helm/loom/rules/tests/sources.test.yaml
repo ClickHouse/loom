@@ -27,7 +27,7 @@ tests:
               method_class: default
             exp_annotations:
               summary: The notion upstream's default budget is exhausted
-              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Library → Sources shows which source is paused or throttled; the runbook lists the paused and throttled budgets by org and credential."
+              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Health → Sources filtered to Paused lists the paused sources of the namespaces you administer, with their end times, and Library → Sources shows a namespace's; the runbook lists the paused and throttled budgets by org and credential."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomupstreamthrottled
   - name: the upstream answers three rate limits in every 15 minutes
     interval: 1m
@@ -48,7 +48,7 @@ tests:
               method_class: conversations.history
             exp_annotations:
               summary: The slack upstream's conversations.history budget is exhausted
-              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Library → Sources shows which source is paused or throttled; the runbook lists the paused and throttled budgets by org and credential."
+              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Health → Sources filtered to Paused lists the paused sources of the namespaces you administer, with their end times, and Library → Sources shows a namespace's; the runbook lists the paused and throttled budgets by org and credential."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomupstreamthrottled
   - name: draws granted at once or after a wait fire nothing
     interval: 1m
@@ -138,4 +138,65 @@ tests:
     alert_rule_test:
       - eval_time: 20m
         alertname: LoomSourceRequalifyFailed
+        exp_alerts: []
+  - name: two sources of a kind pass their bound
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="gdrive"}
+        values: 0x10 2x20
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="notion"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomSourceSyncBehind
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: LoomSourceSyncBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: gdrive
+            exp_annotations:
+              summary: 2 gdrive source(s) have not synced within their freshness bound
+              description: "Their last successful turn is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error and admin action; knowledge.source.list shows the same within one namespace."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
+  - name: sources within their bound, or paused, fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="slack"}
+        values: 0x60
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: LoomSourceSyncBehind
+        exp_alerts: []
+  - name: two processes reporting a kind raise one alert
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="gdrive"}
+        values: 1x20
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-2:12",kind="gdrive"}
+        values: 3x20
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomSourceSyncBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: gdrive
+            exp_annotations:
+              summary: 3 gdrive source(s) have not synced within their freshness bound
+              description: "Their last successful turn is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error and admin action; knowledge.source.list shows the same within one namespace."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
+  - name: the old lease holder stops exporting, the new holder reads every source in time
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="gdrive"}
+        values: 1x10 stale
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-2:12",kind="gdrive"}
+        values: _x11 0x20
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomSourceSyncBehind
         exp_alerts: []

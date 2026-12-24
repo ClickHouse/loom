@@ -5,6 +5,7 @@ import type { CatalogCard, CatalogItem } from "../api/catalog";
 import { CardClocks, Word } from "../components/CardClocks";
 import { CardFindings } from "../components/CardFindings";
 import { ColumnValue } from "../components/ColumnValue";
+import { ModeAdvicePanel } from "../components/ModeAdvicePanel";
 import { Chip, MetaList, MetaRow, Panel, SectionHeading, TipTarget } from "../components/ui";
 import {
   cardHeadline,
@@ -22,6 +23,7 @@ import {
 import { fmtDuration } from "../lib/duration";
 import { fmtInt } from "../lib/format";
 import { rateWords } from "../lib/knowledgeSources";
+import { cardRolling } from "../lib/modeAdvice";
 import { ARCHIVED, ARCHIVED_ON_LABEL, archivedText } from "../lib/sourceArchive";
 
 export const DESCRIPTION_WITHHELD = "Description withheld: it fails the card lint (see findings).";
@@ -31,6 +33,7 @@ const STATE_TONE: Readonly<Record<string, BadgeState>> = {
   current: "success",
   behind: "warning",
   not_syncing: "danger",
+  failed: "danger",
 };
 
 function ItemRow({ item }: { item: CatalogItem }) {
@@ -67,21 +70,27 @@ function ItemRow({ item }: { item: CatalogItem }) {
 /**
  * One catalogue card as the server answered it: its headline (name, kind and type, mode,
  * tier, state, authority grade), its description and tags, its clocks, capability words,
- * archive and items, the summary lines that name it, its probe and how often its examples
- * find it first. The spend, rate and lint lines show only when the answer carries them,
- * which is a namespace admin's; the card computes none of them. `onEdit` (an admin's
- * source card) opens its Edit card dialog.
+ * archive and items, the summary lines that name it, its probe, how often its examples
+ * find it first and its mode advice. The spend, rate and lint lines, and the advice's
+ * figures, show only when the answer carries them, which is a namespace admin's; the card
+ * computes none of them. A move the server marks `applicable` has Apply, and `onApplied`
+ * runs once one is taken, with the focus on the card's name. `onEdit` (an admin's source
+ * card) opens its Edit card dialog.
  */
 export function CatalogueCard({
   card,
   summary,
+  org,
   level = 3,
+  onApplied,
   onEdit,
 }: {
   card: CatalogCard;
   /** The read's summary lines; the card shows those that name it. */
   summary: readonly string[];
+  org: string;
   level?: 3 | 4;
+  onApplied: () => void;
   onEdit?: () => void;
 }) {
   const id = useId();
@@ -102,7 +111,7 @@ export function CatalogueCard({
   return (
     <Panel as="section" aria-labelledby={id} className="space-y-2 text-sm">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <SectionHeading label={card.name} level={level} id={id} />
+        <SectionHeading label={card.name} level={level} id={id} focusable />
         <Badge text={head.state} state={STATE_TONE[card.state] ?? "neutral"} size="sm" />
       </div>
       <p className="flex flex-wrap gap-x-1 text-xs text-text-muted">
@@ -204,6 +213,16 @@ export function CatalogueCard({
             {hitAt1}
           </TipTarget>
         </p>
+      )}
+      {card.mode_advice && (
+        <ModeAdvicePanel
+          advice={card.mode_advice}
+          rolling={cardRolling(card)}
+          scope={{ org, namespace: card.namespace }}
+          name={card.name}
+          focusAfterId={id}
+          onApplied={onApplied}
+        />
       )}
       {card.tags_pending && <p className="text-text-muted">{TAGS_PENDING}</p>}
       {(card.cost_30d || rate || findings.length > 0) && (

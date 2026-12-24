@@ -8,15 +8,20 @@ as through the per-system tools it calls today. Its arms:
   over at most five main tools, a parallel-call instruction and a programmatic reduce path;
 * `b`: the cohort's recorded Loom listing plus the per-system write and lookup tools it
   keeps, with the same techniques;
-* `aa`: `b` again on a sample of the items, to measure the noise band.
+* `aa`: `b` again on a sample of the items, to measure the noise band;
+* `b_rank`, `b_table`, `b_evidence`, `b_snippet`, `b_fanout`, `b_decision_fields`: `b`
+  with one lever of the read surface off (`agent_arms.ABLATIONS`): lexical ranking only,
+  table replies, the minimal answer fields, whole records instead of snippets, no
+  server-side fan-out, and decision hits without their people fields.
 
 `plan` pins the run before any spend: the items, their strata and the frozen hold-out,
 the arms and trials, the margin (it has no default), the judge, the budget against the
-high estimate, and per cohort the hash of every input the run reads. `check` composes the
-plan again from its own arguments and refuses one that was edited, or that this checkout
-and these inputs no longer match, before any model call; with `--base-url` it also
-compares each cohort's recorded listing with the one its client fetches. A plan is
-refused whole: every refusal line prints, and the exit code is 2.
+high estimate, the goal cohorts the report gives verdicts whatever their spend, and per
+cohort the hash of every input the run reads. `check` composes the plan again from its
+own arguments and refuses one that was edited, or that this checkout and these inputs no
+longer match, before any model call; with `--base-url` it also compares each cohort's
+recorded listing with the one its client fetches. A plan is refused whole: every refusal
+line prints, and the exit code is 2.
 
 `run` replays the plan against a bench server. It refuses before any model request
 unless the plan passes `check` against the server's listings, the server's ledger
@@ -26,7 +31,9 @@ recordings (a request they lack fails, and its trial is a broken run), sends arm
 Loom calls over MCP under the trial's prompt id, and then proves each arm's treatment
 from its request heads, its calls and the server's ledger before any of its numbers
 print. Only the proved arms' answers are judged; the run folder's files are the shapes
-of `bench/goal_records.py`.
+of `bench/goal_records.py`. An ablation arm's proof also reads each call's ledger row for
+its lever (`bench/ablation_proofs.py`), and `prove` proves a finished run again from its
+folder.
 
 Items, cohort files, listings and recordings are private inputs kept outside the
 repository; `fixtures/read_surface/` holds synthetic ones. A refusal names inputs by
@@ -47,7 +54,7 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -58,7 +65,9 @@ from typing import Any, Final, Literal
 import httpx
 
 from bench._gate import GATE_REPEATS, judged_set_size
+from bench.ablation_proofs import prove_lever
 from bench.agent_arms import (
+    ABLATIONS,
     EMPTY_INPUT_SCHEMA,
     Listing,
     McpDispatcher,
@@ -73,6 +82,7 @@ from bench.agent_arms import (
     canonical_json,
     claude_code,
     definition_sha256,
+    fanout_off_listing,
     listing_diff,
     load_recordings,
 )
@@ -94,12 +104,17 @@ from bench.goal_records import (
     RUN_FILES,
     CallTrace,
     CohortPlan,
+    Failure,
     LedgerRow,
     Plan,
     Proof,
     Row,
     TrialRecord,
+    ledger_count,
     load_plan,
+    load_proofs,
+    read_jsonl,
+    row_lacks,
     write_jsonl,
     write_proofs,
 )
@@ -139,10 +154,12 @@ STRATA: Final = (
 # any other); the cohort file records it, and nothing else in the code names one.
 REDUCE_TOOL_TYPE: Final = re.compile(r"code_execution_[0-9]{8}")
 JUDGE_HARNESS: Final = "longmemeval"  # the existing judge the label step grades with
-ARMS: Final = ("a0", "a5", "b", "aa")
+ARMS: Final = ("a0", "a5", "b", "aa", *ABLATIONS)
 DEFAULT_ARMS: Final = ("a0", "a5", "b")
-LOOM_ARMS: Final = frozenset({"b", "aa"})  # the arms that read through Loom's listing
-PROMPT_ARMS: Final = ("a0", "a5", "b")  # one system prompt each; aa sends b's
+# The arms that read through Loom's listing.
+LOOM_ARMS: Final = frozenset({"b", "aa", *ABLATIONS})
+PROMPT_ARMS: Final = ("a0", "a5", "b")  # one system prompt each; aa and the ablations send b's
+FANOUT_ARM: Final = "b_fanout"  # the arm whose listing differs from B's
 UNITS: Final = ("turn", "run", "question", "ask")
 LISTINGS: Final = ("context", "core+context", "coding+context")
 TOOL_KINDS: Final = ("read", "write", "lookup")
@@ -152,7 +169,7 @@ A5_MAIN_TOOLS_MAX: Final = 5
 DEFAULT_HOLD_OUT: Final = 0.3
 AA_SHARE: Final = 0.2  # the A/A sample: B again on this share of the items
 ITEM_ID_MAX: Final = 64  # so `<run>:<item>:<arm>:<trial>` stays a declared id
-PLAN_VERSION: Final = 2
+PLAN_VERSION: Final = 4
 # Planning bounds per request, not measurements: an agent request's prompt, a judge call's
 # prompt, and the calibration probes the label step judges (known-correct and as many
 # known-wrong).
@@ -160,7 +177,7 @@ PROMPT_TOKENS_HIGH: Final = 40_000
 JUDGE_TOKENS_HIGH: Final = 4_000
 JUDGE_OUTPUT_TOKENS: Final = 10
 CALIBRATION_PROBES: Final = 100
-# One text for every arm: the tool-surface description is the only prompt difference.
+# The text every arm's system prompt opens with; `arm_system` adds the arm's own parts.
 SYSTEM_PROMPT: Final = (
     "You answer a colleague's question from the systems your tools reach. Find the "
     "evidence with the tools before you answer, and read the sources the answer rests on. "
@@ -229,6 +246,9 @@ class Cohort:
     residual: tuple[str, ...]  # the per-system write and lookup tools B keeps
     corpus_namespace: str
     surface_text: str  # the per-system tool-surface description of a0 and a5
+    # arm (one of PROMPT_ARMS) -> a text that arm's system prompt ends with; aa and the
+    # ablation arms read b's
+    arm_text: Mapping[str, str]
     tool_search: Technique | None  # Technique(main tool names), or omitted; None: not recorded
     instruction: Technique | None  # Technique(parallel-call instruction text), or omitted
     reduce: Technique | None  # Technique(reduce tool type), or omitted
@@ -373,6 +393,7 @@ def _cohort(name: str, spec: Any, base: Path) -> Cohort:
         residual=residual,
         corpus_namespace=_field(spec, "corpus_namespace", str, where),
         surface_text=_field(spec, "surface_text", str, where),
+        arm_text=_arm_text(_field(spec, "arm_text", dict, where, {}), where),
         tool_search=_technique(a5, "tool_search", "main_tools", where, _main_tools),
         instruction=_technique(
             a5, "instruction", "path", where, lambda v, at: _read_text(base / _path(v, at), at)
@@ -391,6 +412,16 @@ def _check_residual(residual: Sequence[Any], tools: Sequence[SystemTool], where:
             raise PlanInputError(
                 f"{where}: residual tool {name} is a read tool; B keeps only write and lookup tools"
             )
+
+
+def _arm_text(texts: Mapping[str, Any], where: str) -> dict[str, str]:
+    """The texts single arms add to their system prompt, keyed by an arm that has its own
+    prompt (`PROMPT_ARMS`)."""
+    for arm, text in texts.items():
+        _one_of(arm, PROMPT_ARMS, "arm_text arm", where)
+        if not isinstance(text, str) or not text.strip():
+            raise PlanInputError(f"{where}: arm_text {arm} is not a text")
+    return dict(texts)
 
 
 def _technique(
@@ -527,11 +558,14 @@ def a5_entry(c: Cohort) -> dict[str, Any]:
 
 def arm_system(c: Cohort, arm: str) -> str:
     """The system prompt an arm sends: the shared prompt, the tool-surface text (the per-
-    system description for a0 and a5, the listing's instructions for b and aa), and for
-    every arm but a0 the parallel-call instruction where the cohort records it."""
-    surface = c.recorded.instructions if arm in LOOM_ARMS else c.surface_text
+    system description for a0 and a5, the listing's instructions for b, aa and the
+    ablation arms), for every arm but a0 the parallel-call instruction where the cohort
+    records it, and the cohort's `arm_text` for the arm, b's for aa and the ablation arms."""
+    loom = arm in LOOM_ARMS
+    surface = c.recorded.instructions if loom else c.surface_text
     instruction = None if arm == "a0" else c.technique("instruction")
-    return "\n\n".join(part for part in (SYSTEM_PROMPT, surface, instruction) if part)
+    own = c.arm_text.get("b" if loom else arm)
+    return "\n\n".join(part for part in (SYSTEM_PROMPT, surface, instruction, own) if part)
 
 
 def cohort_entry(c: Cohort) -> dict[str, Any]:
@@ -547,6 +581,7 @@ def cohort_entry(c: Cohort) -> dict[str, Any]:
         upfront = {t["name"] for t in tools if not t.get("defer_loading")}
     else:
         upfront = set(b_tools)
+    arm_texts = {arm: sha256_text(text) for arm, text in c.arm_text.items()}
     return {
         "unit": c.unit,
         "listing": c.listing,
@@ -573,11 +608,24 @@ def cohort_entry(c: Cohort) -> dict[str, Any]:
         "b_offered": [n for n in b_tools if n in upfront],
         "b_deferred": [n for n in b_tools if n not in upfront],
         "surface_sha256": sha256_text(c.surface_text),
+        # Left out when the cohort gives no arm_text: a plan written without one still checks.
+        **({"arm_text_sha256": arm_texts} if arm_texts else {}),
         "recordings_sha256": _file_sha256(c.recordings),
         "corpus_namespace": c.corpus_namespace,
         "a5": a5_entry(c),
         "arm_system_sha256": {arm: sha256_text(arm_system(c, arm)) for arm in PROMPT_ARMS},
+        "fanout_off": fanout_entry(c),
     }
+
+
+def fanout_entry(c: Cohort) -> dict[str, str]:
+    """The fan-out arm's listing and tools, hashed as B's are, or why the recorded listing
+    cannot drop its server-side fan-out."""
+    try:
+        setup = arm_setup(c, FANOUT_ARM)
+    except ValueError as e:
+        return {"refused": str(e)}
+    return {"listing_sha256": setup.listing_sha256, "tools_sha256": setup.tools_sha256}
 
 
 def _file_sha256(path: Path) -> str:
@@ -589,7 +637,8 @@ def checkout_values(items: Sequence[Item], cohorts: Mapping[str, Cohort]) -> dic
     """What this checkout and these input files compute for every hashed plan entry:
     the system prompt, the loop limits, the items, and per cohort its planned items, the
     recorded, cutover and per-system listings, the residual set, B's tools, each arm's
-    system prompt, the surface text, the recordings file and the A5 record."""
+    system prompt, the surface text and each arm's own text, the recordings file and the
+    A5 record."""
     limits = LoopLimits()
     units = Counter(it.cohort for it in items)
     return {
@@ -685,6 +734,7 @@ def _compose(
         "arms": arms,
         "trials": args.trials,
         "arm_tags": {},
+        "goal_cohorts": sorted(set(args.goal_cohorts or ())),
         "gate": {
             "margin_pp": args.margin_pp,
             "judge_j": args.judge_j,
@@ -729,11 +779,22 @@ def plan_lines(plan: Mapping[str, Any], cutover: Mapping[str, Any]) -> list[str]
     if not ids:
         lines.append("plan: no item of the planned strata names a cohort of the cohort file")
     cohorts: Mapping[str, Any] = plan.get("cohorts") or {}
+    lines += [
+        f"plan: goal cohort {name} is not a cohort of the cohort file"
+        for name in plan.get("goal_cohorts") or ()
+        if name not in cohorts
+    ]
     for name, entry in cohorts.items():
         if name in cutover:
             lines += cutover_lines(name, entry, cutover[name])
     for name, entry in cohorts.items():
         lines += a5_lines(name, entry.get("a5") or {}, entry.get("per_system_tools") or {})
+    if FANOUT_ARM in (plan.get("arms") or ()):
+        lines += [
+            f"plan: cohort {name}: {FANOUT_ARM} cannot run: {refused}"
+            for name, entry in cohorts.items()
+            if (refused := (entry.get("fanout_off") or {}).get("refused"))
+        ]
     if floor := _judged_set(gate.get("judge_j"), gate.get("margin_pp"))[1]:
         lines.append(floor)
     return lines
@@ -839,6 +900,7 @@ READ_SURFACE_FLAGS: Final[dict[str, Callable[[Mapping[str, Any]], Any]]] = {
 _PLAN_ONLY_FLAGS: Final[dict[str, Callable[[Mapping[str, Any]], Any]]] = {
     "--judge-j": lambda p: (p.get("gate") or {}).get("judge_j"),
     "--time-sd": lambda p: (p.get("gate") or {}).get("time_sd_log_ratio"),
+    "--goal-cohorts": lambda p: p.get("goal_cohorts"),
 }
 # Per-tool maps a cohort entry carries beside the hash they detail: compared through
 # that hash, and read for the moved tools a refusal names.
@@ -1067,12 +1129,17 @@ def arm_setup(c: Cohort, arm: str) -> ArmSetup:
     client's techniques where the cohort records them: behind tool search only the main
     tools are offered and the rest load on search, the parallel-call instruction joins
     the system prompt, and with a reduce path the tools may be called from the model's
-    code. `b` and `aa` offer the recorded Loom listing plus the residual tools, with the
-    same techniques: behind tool search only the tools the server loads upfront."""
+    code. `b`, `aa` and the ablation arms offer the recorded Loom listing plus the
+    residual tools, with the same techniques: behind tool search only the tools the
+    server loads upfront. `b_fanout` offers the listing without server-side fan-out
+    (`fanout_off_listing`), which raises ValueError when the listing has none."""
     searched = arm != "a0" and c.technique("tool_search") is not None
     reduce = "" if arm == "a0" else c.technique("reduce") or ""
     if arm in LOOM_ARMS:
-        listing = anthropic_tools(c.recorded.descriptors, c.tool_prefix)
+        descriptors = c.recorded.descriptors
+        if arm == FANOUT_ARM:
+            descriptors = tuple(fanout_off_listing(descriptors))
+        listing = anthropic_tools(descriptors, c.tool_prefix)
         by_name = {t.name: t for t in c.per_system}
         tools = [*listing, *({**by_name[n].tool, "defer_loading": True} for n in c.residual)]
         listing_sha256 = definition_sha256(_unprefixed(listing, c.tool_prefix))
@@ -1157,6 +1224,8 @@ class RoutedDispatcher:
 LEDGER_POLL_S: Final = 5.0
 LEDGER_SETTLE_S: Final = 120.0
 LEDGER_LOOKBACK_S: Final = 60  # the ledger read starts this long before the run did
+# A live query row's count of the statements or requests its calls sent upstream.
+UPSTREAM_CALLS: Final = "out_upstream_calls"
 FAILURES_KEPT: Final = 20
 FAILURES_PRINTED: Final = 5
 # The label judge's prompt for an answer drawn from several sources, and the explanation
@@ -1308,7 +1377,12 @@ async def run_trial(run: _Run, item: Item, arm: str, trial: int) -> Trial:
             "benchmark_case_id": item.id,
             "benchmark_variant": arm,
         }
-        loom = McpDispatcher(run.sessions[c.name], namespace=c.corpus_namespace, meta=meta)
+        loom = McpDispatcher(
+            run.sessions[c.name],
+            namespace=c.corpus_namespace,
+            meta=meta,
+            ablation=ABLATIONS.get(arm),
+        )
         dispatcher = RoutedDispatcher(
             loom, dispatcher, listing=listing, residual=c.residual, prefix=c.tool_prefix
         )
@@ -1341,7 +1415,9 @@ async def run_trial(run: _Run, item: Item, arm: str, trial: int) -> Trial:
         broken=broken_reason(result),
         heads=tuple(result.heads),
         calls=tuple(
-            call_trace(prompt_id, call, loom_call and call.tool in listing) for call in result.calls
+            trace
+            for call in result.calls
+            for trace in call_traces(prompt_id, call, loom_call and call.tool in listing)
         ),
         tool_search_calls=result.tool_search_calls,
         requests=tuple(result.requests),
@@ -1353,11 +1429,13 @@ async def run_trial(run: _Run, item: Item, arm: str, trial: int) -> Trial:
     return Trial(item, record, result, setup)
 
 
-def call_trace(prompt_id: str, call: ToolCall, loom: bool) -> CallTrace:
-    """One call as the run records it; `loom` marks a call routed to Loom, which reached
-    the server unless it was a refused write or failed in transport."""
+def call_traces(prompt_id: str, call: ToolCall, loom: bool) -> list[CallTrace]:
+    """One call as the run records it, then the page reads the runner made for it
+    (`caller` "runner"), which ended within its latency. `loom` marks a call routed to
+    Loom, which reached the server unless it was a refused write, a call the fan-out
+    guard answered, or failed in transport."""
     trace = call.trace
-    return CallTrace(
+    first = CallTrace(
         prompt_id=prompt_id,
         tool_call_id=call.call_id,
         tool=call.tool,
@@ -1369,23 +1447,60 @@ def call_trace(prompt_id: str, call: ToolCall, loom: bool) -> CallTrace:
         is_error=call.is_error,
         forwarded=loom
         and not trace.get("write_refused")
+        and not trace.get("guard_refused")
         and trace.get("error_code") != "transport",
         system=str(trace.get("system") or ""),
         kind=str(trace.get("kind") or ""),
         recording_miss=bool(trace.get("recording_miss")),
         ignored_args=tuple(trace.get("ignored_args") or ()),
         loaded=tuple(trace.get("loaded") or ()),
+        guard_refused=bool(trace.get("guard_refused")),
+        switch_overrode=tuple(trace.get("switch_overrode") or ()),
+        forced_field_refused=bool(trace.get("forced_field_refused")),
+        expanded=tuple(trace.get("expanded") or ()),
+        truncated=call.truncated,
+        fields_removed=int(trace.get("fields_removed") or 0),
     )
+    started = call.ended_ms - call.latency_ms
+    return [first] + [
+        CallTrace(
+            prompt_id=prompt_id,
+            tool_call_id=page["tool_call_id"],
+            tool=page["tool"],
+            op=page["op"],
+            caller="runner",
+            turn=call.turn,
+            ended_ms=started + page["end_ms"],
+            latency_ms=page["latency_ms"],
+            is_error=page["is_error"],
+            forwarded=page.get("error_code") != "transport",
+            ignored_args=tuple(page.get("ignored_args") or ()),
+            forced_field_refused=bool(page.get("forced_field_refused")),
+        )
+        for page in trace.get("sub_calls") or ()
+    ]
+
+
+# The broken-run reason of a call whose whole records the loop cut to the result cap.
+EXPANSION_CUT: Final = "expansion cut by the result cap"
 
 
 def broken_reason(result: LoopResult) -> str:
     """Why a trial is a broken run ("" for none): a request the recordings lack, a Loom
-    call that never reached the server, or a loop that ended without an answer."""
+    call or page read that never reached the server, a whole record the runner could not
+    read, whole records the loop cut to its result cap before the model read them, or a
+    loop that ended without an answer."""
     miss = next((c.tool for c in result.calls if c.trace.get("recording_miss")), "")
     if miss:
         return f"recording_miss: {miss}"
-    if any(c.trace.get("error_code") == "transport" for c in result.calls):
+    traces = [c.trace for c in result.calls]
+    traces += [page for t in traces for page in t.get("sub_calls") or ()]
+    if any(t.get("error_code") == "transport" for t in traces):
         return "loom_unreachable"
+    if expansion := next((t["expansion_broken"] for t in traces if t.get("expansion_broken")), ""):
+        return str(expansion)
+    if any(c.truncated and c.trace.get("expanded") for c in result.calls):
+        return EXPANSION_CUT
     return result.error
 
 
@@ -1426,10 +1541,6 @@ async def run_trials(
 # ---------------------------------------------------------------- the proofs
 
 
-# A failure found in one trial: the call it names (None for the trial as a whole) and why.
-_Failure = tuple[str | None, str]
-
-
 def prove_arm(
     cohort: CohortPlan,
     arm: str,
@@ -1440,9 +1551,11 @@ def prove_arm(
 ) -> Proof:
     """Whether every trial of one (cohort, arm) ran with the arm's planned treatment, read
     from its request heads, its calls and its ledger rows (`rows`, by prompt id), never
-    from a reply. A broken trial is left out of the checks and named in `broken`; with a
-    reduce path, some trial's code must have called a tool. `capped`: the ledger read hit
-    its cap, so a row may be missing from every check."""
+    from a reply. A broken trial is named in `broken` and left out of the checks, but for
+    one only the label judge failed on, which ran as planned and is checked; with a
+    reduce path, some trial's code must have called a tool. An ablation arm's lever is
+    proved too (`prove_lever`). `capped`: the ledger read hit its cap, so a row may be
+    missing from every check."""
     loom = arm in LOOM_ARMS
     failures = ["no trial ran"] if not trials else []
     if capped:
@@ -1451,9 +1564,12 @@ def prove_arm(
         ("residual_write", "residual_lookup", "writes_refused", "tool_search_calls"), 0
     )
     broken: dict[str, str] = {}
+    judged_out: dict[str, str] = {}
     checked_calls = 0
     for t in trials:
-        if t.broken:
+        if t.broken == JUDGE_FAILURE:
+            judged_out[t.case_id] = JUDGE_FAILURE
+        elif t.broken:
             broken.setdefault(t.case_id, t.broken)
             continue
         apart["tool_search_calls"] += t.tool_search_calls
@@ -1480,6 +1596,10 @@ def prove_arm(
     programmatic = sum(any(c.caller not in ("direct", "runner") for c in t.calls) for t in trials)
     if arm != "a0" and cohort.a5.reduce_tool_type is not None and trials and not programmatic:
         failures.append("reduce path recorded but no programmatic call ran")
+    lever = None
+    if arm in ABLATIONS:
+        lever = prove_lever(arm, cohort=cohort, trials=trials, ledger=rows)
+        failures += lever.failures
     return Proof(
         cohort=cohort.cohort,
         arm=arm,
@@ -1489,18 +1609,22 @@ def prove_arm(
         failures=tuple(failures[:FAILURES_KEPT]),
         failures_total=len(failures),
         counted_apart=apart,
-        broken=broken,
+        # A reason found before the judge ran stands over its failure.
+        broken={**judged_out, **broken},
         programmatic_trials=programmatic,
+        interpretable=lever is None or lever.interpretable,
+        guard_refused_share=None if lever is None else lever.guard_refused_share,
+        notes=() if lever is None else lever.notes,
         listing_sha256=next((t.listing_sha256 for t in trials if t.listing_sha256), ""),
     )
 
 
-def _treatment_failures(t: TrialRecord, cohort: CohortPlan, arm: str) -> list[_Failure]:
+def _treatment_failures(t: TrialRecord, cohort: CohortPlan, arm: str) -> list[Failure]:
     """Every arm: each request sends the arm's planned system prompt (the instruction
     included where the cohort records it) and every planned first tool, and a tool beyond
     those is offered or called only after a tool search loaded it."""
     first = planned_first(cohort, arm)
-    found: list[_Failure] = []
+    found: list[Failure] = []
     if any(h.system_sha256 != cohort.systems["b" if arm in LOOM_ARMS else arm] for h in t.heads):
         found.append((None, "a request's system prompt is not the arm's planned one"))
     if t.heads and set(t.heads[0].offered) != first:
@@ -1517,41 +1641,48 @@ def _treatment_failures(t: TrialRecord, cohort: CohortPlan, arm: str) -> list[_F
     found += [
         (c.tool_call_id, f"{c.tool} called before a tool search loaded it")
         for c in t.calls
-        if c.tool in deferred and not any(s.turn < c.turn and c.tool in s.loaded for s in t.calls)
+        if c.caller != "runner"
+        and c.tool in deferred
+        and not any(s.turn < c.turn and c.tool in s.loaded for s in t.calls)
     ]
     return found
 
 
-def _b_failures(t: TrialRecord, cohort: CohortPlan, apart: dict[str, int]) -> list[_Failure]:
+def _b_failures(t: TrialRecord, cohort: CohortPlan, apart: dict[str, int]) -> list[Failure]:
     """Arm B calls no per-system read tool, and the tool definitions the runner built for
     it hash to the plan's: a check that the arm's setup and the plan agree, beside the
     request heads that show which of them each request offered. Its residual write and
-    lookup calls, and the writes Loom's dispatcher refused, are counted apart in `apart`."""
-    found: list[_Failure] = []
-    if t.tools_sha256 != cohort.b_tools_sha256:
-        built, planned = t.tools_sha256[:12], cohort.b_tools_sha256[:12]
-        found.append((None, f"its tool definitions hash {built}, not the plan's {planned}"))
+    lookup calls, and the writes Loom's dispatcher refused, are counted apart in `apart`.
+    The fan-out arm's tools are its own listing's (`CohortPlan.fanout_tools_sha256`)."""
+    found: list[Failure] = []
+    planned = cohort.fanout_tools_sha256 if t.arm == FANOUT_ARM else cohort.b_tools_sha256
+    if t.tools_sha256 != planned:
+        built = t.tools_sha256[:12]
+        found.append((None, f"its tool definitions hash {built}, not the plan's {planned[:12]}"))
     for c in t.calls:
         spec = cohort.per_system.get(c.tool)
         if spec is not None and spec["kind"] == "read":
             found.append((c.tool_call_id, f"the per-system read tool {c.tool} called in {t.arm}"))
         elif spec is not None:
             apart[f"residual_{spec['kind']}"] += 1
-        elif c.op and not c.forwarded:
-            # In a trial that is not broken, only a refused write stays off the server.
+        elif c.op and not c.forwarded and not c.guard_refused:
+            # In a trial that is not broken, a call stays off the server only as a refused
+            # write or as a call the fan-out guard answered, which the guard's share counts.
             apart["writes_refused"] += 1
     return found
 
 
 def _ledger_failures(
     sent: Collection[str], rows: Sequence[LedgerRow], corpus_namespace: str
-) -> list[_Failure]:
+) -> list[Failure]:
     """Each Loom call that reached the server (`sent`, by tool-call id) owns exactly one
-    ledger row, in the corpus namespace, and each row has its call."""
+    ledger row, in the corpus namespace, and each row has its call. A successful live
+    query's row records what it sent upstream (`UPSTREAM_CALLS`), which the trial's
+    upstream calls count."""
     by_call: dict[str, list[LedgerRow]] = {}
     for r in rows:
         by_call.setdefault(r.tool_call_id, []).append(r)
-    found: list[_Failure] = []
+    found: list[Failure] = []
     for call_id in sorted(sent):
         matched = by_call.get(call_id, [])
         if not matched:
@@ -1566,6 +1697,12 @@ def _ledger_failures(
                     f"namespace {corpus_namespace}",
                 )
             )
+        elif (
+            matched[0].operation == "live.query"
+            and matched[0].success
+            and UPSTREAM_CALLS not in matched[0].args
+        ):
+            found.append((call_id, row_lacks(UPSTREAM_CALLS)))
     found += [
         (call_id, "a Loom call the transcript does not hold")
         for call_id in sorted(by_call.keys() - set(sent))
@@ -1593,13 +1730,17 @@ def proof_lines(proof: Proof, trials: Sequence[TrialRecord]) -> list[str]:
     tokens = sum(r.total_input + r.output for t in trials for r in t.requests)
     cost = sum(t.model_cost_usd for t in trials)
     apart = proof.counted_apart
-    return [
+    lines = [
         f"proof {where}: passed ({n} trials, broken {len(proof.broken)})",
         f"  {where}: {calls} tool calls, {apart['tool_search_calls']} tool searches, "
         f"residual writes {apart['residual_write']}, lookups {apart['residual_lookup']}, "
         f"writes refused {apart['writes_refused']}; {tokens / n:,.0f} tokens and "
         f"${cost / n:,.4f} per trial; broken {sum(bool(t.broken) for t in trials)}/{n}",
     ]
+    if (share := proof.guard_refused_share) is not None:
+        readable = "" if proof.interpretable else "; not interpretable"
+        lines.append(f"  {where}: the guard refused {share:.1%} of trials{readable}")
+    return lines + [f"  {where}: {note}" for note in proof.notes]
 
 
 # ---------------------------------------------------------------- labels and rows
@@ -1888,17 +2029,24 @@ def build_row(
     label: str,
 ) -> Row:
     """One trial's figures: tokens and cost as the provider measured them, tool calls and
-    turns, time to first evidence and on the critical path, the calls a per-system tool
-    answered, the Loom cost from its ledger rows, the label and whether the gold evidence
-    was in reach and addressed."""
+    turns, time to first evidence and on the critical path, the upstream calls (those a
+    per-system tool answered and those each live query sent upstream, its ledger row's
+    `out_upstream_calls`), the Loom cost from its ledger rows, the label and whether the
+    gold evidence was in reach and addressed."""
     r, item = trial.record, trial.item
     requests = r.requests
     calls, turns, critical_ms = tool_figures(r.calls)
+    model_calls = [c for c in r.calls if c.caller != "runner"]
     evidence_ms, evidence_basis = first_evidence(
-        r.calls, [c.text for c in trial.result.calls], item.gold
+        model_calls, [c.text for c in trial.result.calls], item.gold
     )
     reach, selection_error = in_reach(trial, cohort)
     offered = [len(h.offered) for h in r.heads]
+    live_calls = sum(
+        ledger_count(row.args.get(UPSTREAM_CALLS)) or 0
+        for row in ledger
+        if row.operation == "live.query"
+    )
     return Row(
         arm=r.arm,
         cohort=r.cohort,
@@ -1924,14 +2072,14 @@ def build_row(
         first_evidence_basis=evidence_basis,
         answer_ms=r.answer_ms,
         tool_time_critical_ms=critical_ms,
-        upstream_calls=sum(bool(c.system) and not c.recording_miss for c in r.calls),
+        upstream_calls=sum(bool(c.system) and not c.recording_miss for c in r.calls) + live_calls,
         model_cost_usd=r.model_cost_usd,
         model_cost_basis="measured",
         loom_cost_usd=sum(row.upstream_cost_usd for row in ledger),
         label=label,
         gold_in_reach=reach,
         selection_error=selection_error,
-        guard_refused=False,
+        guard_refused=any(c.guard_refused for c in r.calls),
         listing_sha256=r.listing_sha256,
     )
 
@@ -2097,10 +2245,9 @@ async def _paid(p: _Paid, transport: httpx.AsyncBaseTransport | None) -> int:
         except ExceptionGroup as group:
             return _refused([_model_refusal(group)])
         ledger, capped = await _ledger(p, trials)
-        by_prompt: dict[str, list[LedgerRow]] = {}
-        for row in ledger:
-            by_prompt.setdefault(row.prompt_id, []).append(row)
-        proofs = _proofs(p, trials, by_prompt, capped)
+        by_prompt = _by_prompt(ledger)
+        scheduled = dict.fromkeys((item.cohort, arm) for item, arm, _ in p.units)
+        proofs = prove_all(p.plan, scheduled, [t.record for t in trials], by_prompt, capped)
         judge = _Judge(
             judging,
             p.plan.judge_model,
@@ -2194,7 +2341,7 @@ async def _ledger(p: _Paid, trials: Sequence[Trial]) -> tuple[list[LedgerRow], b
     """The run's ledger rows once every forwarded call's row landed or the wait ended,
     written to the run folder, and whether the read hit its cap."""
     expected = sum(c.forwarded for t in trials for c in t.record.calls)
-    cap = len(trials) * p.limits.tool_calls + 1
+    cap = ledger_cap([t.record for t in trials], p.plan.tool_calls)
     since = p.started - timedelta(seconds=LEDGER_LOOKBACK_S)
     rows = await await_ledger(
         lambda: ledger_rows(p.ch, org=p.org, since=since, run_id=p.run_id, cap=cap),
@@ -2206,21 +2353,36 @@ async def _ledger(p: _Paid, trials: Sequence[Trial]) -> tuple[list[LedgerRow], b
     return rows, len(rows) >= cap
 
 
-def _proofs(
-    p: _Paid,
-    trials: Sequence[Trial],
+def ledger_cap(trials: Sequence[TrialRecord], tool_calls: int) -> int:
+    """The most ledger rows the trials' calls can own, plus one: the model's calls
+    within the loop's bound on calls (`tool_calls`) and the runner's page reads."""
+    pages = sum(c.caller == "runner" for t in trials for c in t.calls)
+    return len(trials) * tool_calls + pages + 1
+
+
+def _by_prompt(ledger: Sequence[LedgerRow]) -> dict[str, list[LedgerRow]]:
+    by_prompt: dict[str, list[LedgerRow]] = {}
+    for row in ledger:
+        by_prompt.setdefault(row.prompt_id, []).append(row)
+    return by_prompt
+
+
+def prove_all(
+    plan: Plan,
+    pairs: Iterable[tuple[str, str]],
+    trials: Sequence[TrialRecord],
     by_prompt: Mapping[str, Sequence[LedgerRow]],
     capped: bool,
 ) -> dict[tuple[str, str], Proof]:
-    """One proof per scheduled (cohort, arm), each printed, with a proved arm's figures,
+    """One proof per (cohort, arm) of `pairs`, each printed, with a proved arm's figures,
     before any label or score."""
     by_arm: dict[tuple[str, str], list[TrialRecord]] = {}
     for t in trials:
-        by_arm.setdefault((t.record.cohort, t.record.arm), []).append(t.record)
+        by_arm.setdefault((t.cohort, t.arm), []).append(t)
     proofs = {}
-    for name, arm in dict.fromkeys((item.cohort, arm) for item, arm, _ in p.units):
+    for name, arm in pairs:
         records = by_arm.get((name, arm), [])
-        proof = prove_arm(p.plan.cohort(name), arm, records, by_prompt, capped=capped)
+        proof = prove_arm(plan.cohort(name), arm, records, by_prompt, capped=capped)
         print("\n".join(proof_lines(proof, records)))
         proofs[name, arm] = proof
     return proofs
@@ -2296,6 +2458,32 @@ def run_run(args: argparse.Namespace) -> int:
     return asyncio.run(run_replay(args))
 
 
+def run_prove(args: argparse.Namespace) -> int:
+    """The proofs of a finished run again, from its folder alone: its plan, trials and
+    ledger rows, for each (cohort, arm) its proofs.json or its trials name, with the
+    ledger read's cap from the loop limits the plan records. Writes
+    proofs.json and spends nothing; the labels and rows stay the run's. Exit codes: 0
+    every proof passed, 1 one failed, 2 the folder cannot be read or names a cohort its
+    plan lacks."""
+    folder: Path = args.folder
+    path = folder / RUN_FILES["proofs"]
+    try:
+        plan = load_plan(folder / RUN_FILES["plan"])
+        trials = read_jsonl(folder / RUN_FILES["trials"], TrialRecord)
+        ledger = read_jsonl(folder / RUN_FILES["ledger"], LedgerRow)
+        stored = load_proofs(path) if path.exists() else {}
+    except ValueError as e:
+        return _refused([f"prove: {folder}: {e}"])
+    pairs = dict.fromkeys([*stored, *((t.cohort, t.arm) for t in trials)])
+    planned = {c.cohort for c in plan.cohorts}
+    if unknown := sorted({name for name, _ in pairs} - planned):
+        return _refused([f"prove: {folder}: plan.json has no cohort {name}" for name in unknown])
+    capped = len(ledger) >= ledger_cap(trials, plan.tool_calls)
+    proofs = prove_all(plan, pairs, trials, _by_prompt(ledger), capped)
+    write_proofs(path, proofs.values())
+    return 0 if all(proof.proved for proof in proofs.values()) else 1
+
+
 # ---------------------------------------------------------------- command line
 
 
@@ -2310,6 +2498,14 @@ def _names(allowed: Sequence[str]) -> Callable[[str], list[str]]:
         return names
 
     return parse
+
+
+def _cohort_names(text: str) -> list[str]:
+    """Comma-separated cohort names; `plan` refuses one the cohort file lacks."""
+    names = [n.strip() for n in text.split(",") if n.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("name at least one cohort")
+    return names
 
 
 def _number(low: float, high: float, *, low_open: bool, high_open: bool) -> Callable[[str], float]:
@@ -2385,6 +2581,12 @@ def parser() -> argparse.ArgumentParser:
         type=_positive,
         help="the log-ratio sd of time to answer the baseline decomposition measured",
     )
+    plan.add_argument(
+        "--goal-cohorts",
+        type=_cohort_names,
+        default=[],
+        help="cohorts the report gives cost and time verdicts whatever their share of spend",
+    )
     plan.add_argument("--out", type=Path, required=True)
     plan.set_defaults(run=run_plan)
     chk = sub.add_parser(
@@ -2420,6 +2622,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--concurrency", type=_positive_int, default=4, help="trials at once")
     run.add_argument("--out", type=Path, required=True, help="the run folder")
     run.set_defaults(run=run_run)
+    prove = sub.add_parser(
+        "prove", help="prove a finished run's arms again from its folder (no server, no spend)"
+    )
+    prove.add_argument("--run", dest="folder", type=Path, required=True, help="the run folder")
+    prove.set_defaults(run=run_prove)
     return ap
 
 

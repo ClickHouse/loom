@@ -14,15 +14,18 @@ command says so on standard error.
 Without `--kind` the command prints each kind `namespace.worklist` read for you that has
 something waiting, in the server's fixed order, on three lines: its name, how many things
 of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,
-on how many changed upstream keys or, for `conflict`, in how many open conflicts, and the
-role and the operation that settle it; why its rows wait; and the command to run next.
+on how many changed upstream keys, for `names_replaced`, on how many replaced decisions
+or, for `conflict`, in how many open conflicts, and the role and the operation that settle
+it; why its rows wait; and the command to run next.
 That is the command that reads one row of the kind (for `duplicate`, the listing that
 holds the ids its settling operation takes; for `link_suggestion`, the listing that holds
-the hash an accept takes), or the command that settles one: for `channel_pending_notice`
+the hash an accept takes; for `misleading_memory`, the listing that gives each memory's
+reports), or the command that settles one: for `channel_pending_notice`
 the server CLI's `loom knowledge source update`, which prints the channel's notice and the
 command that confirms it, with the dashboard place to use without it and how to settle a
-channel without reading it, and for any other kind `loom call <operation>` on its settling
-operation, to which `--help` adds the operation's fields. When no new suggestions are
+channel without reading it, the same for `channel_proposed`, whose channel a person adds
+the app to after confirming it, and for any other kind `loom call <operation>` on its
+settling operation, to which `--help` adds the operation's fields. When no new suggestions are
 being made, a fourth line under `link_suggestion` says why: they are off, or their cost
 limit is reached. Nothing is listed. One line counts the kinds with nothing waiting,
 `nothing waiting in the other N kinds`, or, when nothing waits at all,
@@ -64,6 +67,12 @@ it set aside and a `restore:` line is the `call memory.set_aside` that brings it
 Each is printed as the kind's command is. `--upstream KEY` lists the memories resting on
 that one key.
 
+`--kind names_replaced` lists the memories that name something a replaced or set-aside
+decision was about: each prints its reference, its key with its writer in brackets, and
+what it names, when the decision was replaced and the key that reads it. Those of one
+decision stand together. Correcting the memory's text settles it; so does `memory.verify`,
+for a memory a person says still holds.
+
 `--window-days` sets the UTC days, today included, the served reads and the runs are
 counted over (1 to 90; default: the operation's).
 
@@ -100,6 +109,7 @@ from typing import Any
 
 from loom import cli_output
 from loom.cli_curator import _line, _plural, _session, _session_options
+from loom.cli_fields import token
 from loom.cli_namespace import REQUESTS_PAGE, pending_requests, request_rows
 from loom.cli_output import notes
 from loom.cli_proposals import _age
@@ -107,6 +117,7 @@ from loom.errors import LoomError
 
 OP = "namespace.worklist"
 UPSTREAM = "upstream_changed"
+NAMES_REPLACED = "names_replaced"
 # An upstream that left, or whose claim ended, may no longer hold what rests on it.
 _REMOVABLE = ("retired", "expired")
 # The change a memory set aside for its premise reads when that premise holds again.
@@ -143,6 +154,17 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         " `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide`"
         " takes as approved_sha256 to accept it",
     ),
+    # A decision takes the change's fingerprint and the memory's version, which no worklist
+    # row carries: the list holds them, at most 100 memories in the worklist's order.
+    "change_request": (
+        "call memory.change_requests limit:=100 --namespace {ns}",
+        "it lists each memory with its current text, what is asked and the fingerprint"
+        " `memory.change_request_decide` takes",
+    ),
+    "misleading_memory": (
+        "memory prune --group misleading --namespace {ns}",
+        "it lists each memory with how often agents reported and used it; `--apply` expires them",
+    ),
     # Among the seeder's newest candidates, which the kind lists.
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace {ns}",
@@ -155,6 +177,18 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "ontology show REF --namespace {ns}",
         "; it prints what changed and the `loom ontology confirm` command with the commit to"
         " pass as --seen; `loom ontology stale` with the same --namespace lists them all",
+    ),
+    # The settling op's read: a version's counts, interval and the labels it still needs.
+    # A person labels its samples in the dashboard, which shows each one's text.
+    "extractor_audit_due": (
+        "call knowledge.links.audit action=status source=SOURCE extractor=ID version=V"
+        " --namespace {ns}",
+        "SOURCE/ID@V: a row's first cell, listed with `--kind extractor_audit_due`; label its"
+        " samples on Review queue → Link audits in the dashboard",
+    ),
+    NAMES_REPLACED: (
+        "call memory.get_by_id memory_id=REF",
+        "; its names_replaced says what was replaced",
     ),
 }
 
@@ -173,7 +207,17 @@ SETTLE_COMMANDS: Mapping[str, tuple[str, str]] = {
         " server package or image); without it, confirm in the dashboard: Document sources"
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
-        " exclude pattern",
+        " exclude pattern; a channel waiting for the mining notice also leaves it when"
+        " the source's mining is turned off",
+    ),
+    "channel_proposed": (
+        "knowledge source update --namespace {ns} --name SOURCE --confirm-channel REF",
+        "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
+        " channel and the command that confirms it; after confirming, add the app to the"
+        " channel: Loom never joins. It is the server CLI's command (the server package or"
+        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
+        " propose item",
     ),
 }
 
@@ -282,15 +326,17 @@ def _kind_lines(
     kind: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
 ) -> list[str]:
     """One kind: its name, its total and, under `upstream_changed`, on how many changed
-    upstream keys or, under `conflict`, in how many open conflicts, who settles it with
+    upstream keys, under `names_replaced`, on how many replaced decisions or, under
+    `conflict`, in how many open conflicts, who settles it with
     which operation, why its rows wait, then the command that reads one of them or, with
     none, settles one (its own command, else `loom call` on its settling op), and why no
     new suggestions are made when the kind says so."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
-    if kind.get("groups_total") is not None:
-        total += f" on {floor}{_upstreams(kind['groups_total'])}"
+    if (groups := kind.get("groups_total")) is not None:
+        on = _plural(groups, "decision") if name == NAMES_REPLACED else _upstreams(groups)
+        total += f" on {floor}{on}"
     if (opened := kind.get("open_conflicts")) is not None:
         total += f" in {_line(opened)} conflict{'' if opened == 1 else 's'}"
     lines = [
@@ -413,7 +459,12 @@ def _reference(entry: Mapping[str, Any]) -> str:
 
 def _entry_line(entry: Mapping[str, Any]) -> str:
     """One waiting thing that is not a memory row: its reference, its label when that
-    says more, its state, what it names, for how long it has waited and its steward."""
+    says more, its state, what it names, for how long it has waited and its steward. A
+    memory that names something of a replaced decision prints its key, its writer and that
+    mark, which says the rest."""
+    if isinstance(named := entry.get("replaced"), Mapping):
+        memory = f"{_line(entry.get('target_key') or '-')} [{_writer(entry)}]"
+        return f"  {_reference(entry)}  {memory}  {_line(named.get('text') or '-')}"
     target = f"{_line(entry.get('target_kind') or '-')} {_line(entry.get('target_key') or '-')}"
     if entry.get("agent") not in (None, "", "-"):
         target += f" (agent {_line(entry['agent'])})"
@@ -476,16 +527,8 @@ def _call_command(
 ) -> str:
     """A `call <op>` in `namespace` that sends `fields`, printed as the kind's command is;
     a field that is None is left out. The fields follow the session flags, out of the reach
-    of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so is a text that
-    starts with `@`, which `loom call` would read as a file to send, and one that holds a
-    control character, which a terminal line shows escaped (`_line`)."""
-    words = [
-        f"{name}:={json.dumps(value)}"
-        if value is True or str(value).startswith("@") or not str(value).isprintable()
-        else f"{name}={value}"
-        for name, value in fields.items()
-        if value is not None
-    ]
+    of `{ns}`, so a key is sent as it is, each as `cli_fields.token` writes it."""
+    words = [token(name, value) for name, value in fields.items() if value is not None]
     return _command_line(program, namespace, session, ["call", op, "--namespace", "{ns}"], words)
 
 

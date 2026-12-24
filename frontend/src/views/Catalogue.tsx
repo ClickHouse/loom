@@ -25,25 +25,30 @@ type Read =
 /**
  * The Library's Catalogue tab: each source's card as the server answers this caller, in
  * the server's order, then the repositories' document sets and the pushed sets. It reads
- * when it is shown (each switch to the tab mounts it again), on Refresh and when an Edit
- * card dialog it opened closes. A namespace admin's read asks for the lint findings; what
- * the cards show beyond a reader's is only what the server sent, so a reader's tab is the
- * API's answer to them. A server that does not serve the catalogue calls `onAbsent`.
+ * when it is shown (each switch to the tab mounts it again), on Refresh, when an Edit card
+ * dialog it opened closes and when a move of a card's mode advice is applied. A namespace
+ * admin's read asks for the lint findings; what the cards show beyond a reader's is only
+ * what the server sent, so a reader's tab is the API's answer to them. An applied move also
+ * calls `onApplied`, and a server that does not serve the catalogue `onAbsent`.
  */
 export function Catalogue({
   org,
   namespace,
   admin,
+  onApplied,
   onAbsent,
 }: {
   org: string;
   namespace: string;
   admin: boolean;
+  /** A move of a card's mode advice was applied: the source's mode changed. */
+  onApplied: () => void;
   onAbsent: () => void;
 }) {
   const [read, setRead] = useState<Read>({ kind: "loading" });
   const [busy, setBusy] = useState(true);
-  // Bumped by Refresh, Retry and a closed Edit card dialog: the tab reads again.
+  // Bumped by Refresh, Retry, a closed Edit card dialog and an applied move: the tab reads
+  // again.
   const [nonce, setNonce] = useState(0);
   const [editing, setEditing] = useState<string | null>(null);
   useAbortableEffect(
@@ -79,7 +84,12 @@ export function Catalogue({
           <CatalogueCard
             card={card}
             summary={summary}
+            org={org}
             level={level}
+            onApplied={() => {
+              again();
+              onApplied();
+            }}
             onEdit={admin && card.type === "source" ? () => setEditing(card.name) : undefined}
           />
         </li>

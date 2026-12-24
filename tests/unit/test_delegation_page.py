@@ -10,6 +10,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
@@ -17,15 +18,34 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import authz, claims, consent, fail_closed, login, machines, oauth, scim, tenancy
+from server.auth import (
+    authz,
+    claims,
+    consent,
+    fail_closed,
+    login,
+    machines,
+    oauth,
+    oidc,
+    scim,
+    tenancy,
+)
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
-from server.core.errors import BackendTimeoutError, GrantBusyError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    GrantBusyError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+    WrongCellError,
+)
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 from tests.unit.test_consent import (  # noqa: F401 — the fixtures
+    CHALLENGE,
     RETURN,
     Store,
     _bot,
@@ -156,7 +176,7 @@ def test_with_an_identity_provider_the_link_starts_a_delegation_sign_in_in_its_o
     )
 
 
-def test_the_page_names_the_bot_what_it_reads_and_the_expiry(
+def test_the_page_names_the_bot_what_it_reads_whom_for_and_the_expiry(
     site: dict[str, Any], store: Store
 ) -> None:
     page = _sign_in(_client(), _link())
@@ -167,6 +187,9 @@ def test_the_page_names_the_bot_what_it_reads_and_the_expiry(
     # It lists a writer role, so it asks to act, not to read.
     assert "Let <b>helpdesk</b> act as you?" in text and "asks to act as you" in text
     assert "Until: " in text and "Audiences" not in text and "nor more than" not in text
+    # A link that names no audience binds nothing: the one line says what the bot reads.
+    assert "Reads what you can read, within the bot's own access" in text
+    assert "It reads for you only what you can read yourself." not in text
     assert "helpdesk.example.com" in text
     assert store.rows == []
 
@@ -322,6 +345,75 @@ def test_deny_records_nothing_and_sends_access_denied_with_the_bots_state(
     query = parse_qs(urlsplit(r.headers["location"]).query)
     assert query == {"error": ["access_denied"], "state": ["s-1"]}
     assert store.rows == [] and site["outcomes"] == ["denied"]
+
+
+def _bound_link(*audiences: str) -> str:
+    state, _ = consent.link(
+        "acme",
+        "helpdesk",
+        hint="ada@example.com",
+        return_url=RETURN,
+        client_state="s-1",
+        code_challenge=CHALLENGE,
+        now=datetime.now(UTC),
+        audiences=audiences,
+    )
+    return state
+
+
+@pytest.fixture
+def groups(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The display names of the org's live groups, by id, as the page reads them."""
+    from server.auth import sharing
+
+    names = {"eng": "Engineering"}
+
+    async def group_names(org: str, group_ids: list[str]) -> dict[str, str]:
+        assert org == "acme"
+        return {g: names[g] for g in group_ids if g in names}
+
+    monkeypatch.setattr(sharing, "group_names", group_names)
+    return names
+
+
+def test_a_link_bound_to_a_group_names_it_by_its_display_name_and_both_bounds(
+    site: dict[str, Any], groups: dict[str, str]
+) -> None:
+    text = _sign_in(_client(), _bound_link("group:eng")).text
+    assert "Reads for you only what group Engineering may also read" in text
+    assert "It reads for you only what you can read yourself." in text
+    assert "group:eng" not in text and "within the bot's own access" not in text
+
+
+def test_several_audiences_are_named_in_words_and_a_deleted_group_by_none_of_its_names(
+    site: dict[str, Any], groups: dict[str, str]
+) -> None:
+    text = _sign_in(_client(), _bound_link("everyone", "group:gone", "public")).text
+    assert (
+        "Reads for you only what everyone in the org, a group no longer in the org or anyone "
+        "outside the org may also read"
+    ) in text
+    assert "gone" not in text.replace("no longer", "")
+
+
+def test_groups_that_cannot_be_read_show_the_unrecorded_page_and_save_no_ticket(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import sharing
+
+    monkeypatch.setattr(sharing, "group_names", AsyncMock(side_effect=RuntimeError("CH away")))
+    page = _sign_in(_client(), _bound_link("group:eng"))
+    assert page.status_code == 503 and "req-1" in page.text and 'name="ticket"' not in page.text
+
+
+def test_approve_records_the_audiences_the_signed_link_names(
+    site: dict[str, Any], store: Store, groups: dict[str, str]
+) -> None:
+    client = _client()
+    ticket = _ticket(_sign_in(client, _bound_link("everyone", "group:eng")))
+    assert _decide(client, ticket, "approve").status_code == 303
+    (row,) = store.rows
+    assert row["audiences"] == ["everyone", "group:eng"]
 
 
 def test_a_denied_link_is_refused_an_approval(site: dict[str, Any], store: Store) -> None:
@@ -533,6 +625,86 @@ def test_before_every_replica_serves_the_page_it_waits(
     assert _client().get(consent.PAGE_PATH, params={"state": _link()}).status_code == 503
 
 
+@pytest.mark.parametrize(
+    ("refusal", "status", "heading"),
+    [
+        (WrongCellError("acme", cell="eu-1"), 409, "This link is not served here"),
+        (OrgSuspendedError("acme", "suspended"), 403, "This organization is suspended"),
+        (OrgNotFoundError("acme"), 404, "This organization is not on this server"),
+        (BackendUnavailableError("unread", operation="tenancy"), 503, "Not available right now"),
+    ],
+)
+async def test_a_link_of_an_org_the_cell_check_refuses_signs_in_and_records_nothing(
+    site: dict[str, Any],
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Exception,
+    status: int,
+    heading: str,
+) -> None:
+    """Fails when a page, or the identity provider's callback, reads an account or records
+    a consent for a link whose org this cell does not hold active (held elsewhere,
+    suspended, with no registry row, or unread), when its check could place the org (it
+    names no principal), or when the page names the cell that holds the org."""
+    client = _client()
+    state = _link()
+    ticket = _ticket(_sign_in(client, state))  # shown while the org was held
+    asked: list[tuple[str, Any]] = []
+
+    async def refused(org: str, auth: Any) -> None:
+        asked.append((org, auth))
+        raise refusal
+
+    monkeypatch.setattr(tenancy, "ensure_held", refused)
+    monkeypatch.setattr(login, "resolve_user_credentials", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(oauth, "_account_for", AsyncMock(side_effect=AssertionError))
+    pages = [
+        (page.status_code, page.text)
+        for page in (
+            client.get(consent.PAGE_PATH, params={"state": state}),
+            _sign_in(client, state),
+            _decide(client, ticket, "approve"),
+        )
+    ]
+    # The identity provider's callback, before the account is read, and a sign-in that
+    # resumes after an account link or a first sign-in, once it is. The refused callback
+    # revokes the IdP token it holds: the approval keeps none.
+    revoked = AsyncMock(return_value=True)
+    monkeypatch.setattr(oidc, "revoke", revoked)
+    pending = {"kind": "delegation", "link": state, "org": "acme"}
+    email = "ada@example.com"
+    for page in (
+        await oauth.finish_sign_in(pending, email, {"email": email}, "idp-refresh"),
+        await oauth._signed_in_as(pending, ("ada", "acme", ["ada"], ["writer"]), "", email),
+    ):
+        pages.append((page.status_code, page.body.decode()))
+    for code, text in pages:
+        assert code == status and heading in text and "eu-1" not in text
+        assert 'name="password"' not in text and 'name="ticket"' not in text
+    assert asked == [("acme", None)] * 5
+    assert [c.args for c in revoked.await_args_list] == [("idp-refresh",)]
+    assert store.rows == []
+
+
+async def test_an_identity_provider_sign_in_of_a_link_that_opens_reads_the_account(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the callback's link check refuses a link that opens in an org this cell
+    holds, or keeps the account from being read: the sign-in reads it and ends on the
+    authorization page."""
+    identity = ("ada", "acme", ["ada"], ["writer"])
+    account_for = AsyncMock(return_value=identity)
+    monkeypatch.setattr(oauth, "_account_for", account_for)
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    pending = {"kind": "delegation", "link": _link(), "org": "acme"}
+    email = "ada@example.com"
+    page = await oauth.finish_sign_in(pending, email, {"email": email}, "")
+    body = page.body.decode()
+    assert page.status_code == 200 and f"Signed in as <b>{email}</b>" in body
+    assert 'name="ticket"' in body and "<td>support</td><td>writer</td>" in body
+    assert account_for.await_count == 1 and store.rows == []
+
+
 async def test_a_ticket_of_another_kind_is_refused_and_left_as_it_was(
     site: dict[str, Any],
 ) -> None:
@@ -590,7 +762,10 @@ async def test_the_longest_link_fits_a_sign_in_at_the_identity_provider(
 async def _renewal(store: Store, **over: Any) -> tuple[consent.Consent, str]:
     seen = consent.Seen()
     roles = [("support", "viewer"), ("secret", "viewer")]
-    await consent.record("acme", "helpdesk", "ada", roles=roles, days=3, seen=seen)
+    audiences = over.get("audiences", ())
+    await consent.record(
+        "acme", "helpdesk", "ada", roles=roles, days=3, seen=seen, audiences=audiences
+    )
     assert seen.consent is not None
     url = consent.renewal_link(
         "acme", "helpdesk", "ada", seen.consent.consent_id, now=over.get("now") or consent._now()
@@ -621,6 +796,7 @@ async def test_a_renewal_shows_the_consent_and_approve_extends_it_with_no_code(
     assert "Keep letting <b>helpdesk</b> read as you?" in page.text
     # A namespace the person's view hides is not named.
     assert "<td>support</td><td>viewer</td>" in page.text and "secret" not in page.text
+    assert "Reads what you can read, within the bot's own access" in page.text
     assert "Until: " in page.text and "Loom sends your answer" not in page.text
     assert len(store.rows) == 1
     r = _decide(client, _ticket(page), "approve")
@@ -628,6 +804,62 @@ async def test_a_renewal_shows_the_consent_and_approve_extends_it_with_no_code(
     assert [row["consent_id"] for row in store.rows] == [c.consent_id] * 2
     assert store.rows[-1]["expires_at"] > store.rows[0]["expires_at"]
     assert site["outcomes"] == ["renewed"]
+
+
+async def test_a_renewal_whose_view_a_failed_read_cut_is_not_shown_now(
+    site: dict[str, Any], store: Store, issuer: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a view a failed sharing read cut is shown as whole: the table would leave
+    out a collection the person still reads, and an approval would renew more than the
+    page named. The page answers as for a view that cannot be told, and records nothing."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed, org_view
+
+    async def cut(auth: Any, org: str, **_: Any) -> org_view.OrgWideView:
+        fail_closed.note_unreadable()  # `sharing.readable` failed: the own collection alone
+        return org_view.OrgWideView(hidden=frozenset(), readable=frozenset())
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(org_view, "org_wide_view", cut)
+    _, state = await _renewal(store)
+    page = _sign_in(_client(), state)
+    assert page.status_code == 503 and "Not available right now" in page.text
+    assert 'name="ticket"' not in page.text and len(store.rows) == 1
+
+
+async def test_a_failure_noted_before_the_renewal_view_does_not_cut_it(
+    site: dict[str, Any], store: Store, issuer: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failure another check noted earlier in the request is taken as the
+    view's own: the page would answer 503 to a view that was read whole."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed
+
+    renewing = consent.renewing
+
+    async def noted_first(*args: Any, **kwargs: Any) -> consent.Consent:
+        fail_closed.note_unreadable()  # another check's read, earlier in the request
+        return await renewing(*args, **kwargs)
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(consent, "renewing", noted_first)
+    _, state = await _renewal(store)
+    page = _sign_in(_client(), state)
+    assert page.status_code == 200 and 'name="ticket"' in page.text
+    assert "<td>support</td><td>viewer</td>" in page.text
+
+
+async def test_a_renewal_of_a_bound_consent_names_its_audience_and_keeps_it(
+    site: dict[str, Any], store: Store, issuer: None, groups: dict[str, str]
+) -> None:
+    _, state = await _renewal(store, audiences=["group:eng"])
+    client = _client()
+    page = _sign_in(client, state)
+    assert "Reads for you only what group Engineering may also read" in page.text
+    assert _decide(client, _ticket(page), "approve").status_code == 200
+    assert [row["audiences"] for row in store.rows] == [["group:eng"]] * 2
 
 
 async def test_deny_of_a_renewal_changes_nothing(

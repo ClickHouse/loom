@@ -1156,6 +1156,54 @@ describe("SourcesList", () => {
     ).toBeInTheDocument();
   });
 
+  // Fails when a native row in a remedy status shows the raw code or the upstream's words in
+  // place of what to do, or a failed row loses its error.
+  it("shows a remedy status's tip as the row's line, and a failed row its error", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const base = LISTED.sources[0]!;
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    const offError = "the upstream API is turned off (accessnotconfigured)";
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...base,
+          name: "off-docs",
+          sync: {
+            ...base.sync,
+            status: "upstream_disabled",
+            error: offError,
+            disabled: { reason: "accessnotconfigured", action, at: "2026-01-01T00:20:00Z" },
+          },
+        },
+        {
+          ...base,
+          name: "held-docs",
+          sync: { ...base.sync, status: "dependency_hold", error: "dependency_hold" },
+        },
+        {
+          ...base,
+          name: "budget-docs",
+          sync: { ...base.sync, status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" },
+        },
+        { ...base, name: "failed-docs", sync: { ...base.sync, status: "failed", error: "http_500" } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const off = (await screen.findByRole("button", { name: "off-docs" })).closest("li")!;
+    expect(within(off).getByText("Upstream API turned off")).toBeInTheDocument();
+    expect(within(off).getByText(action)).toBeInTheDocument();
+    expect(off).not.toHaveTextContent(offError);
+    const held = screen.getByRole("button", { name: "held-docs" }).closest("li")!;
+    expect(held).toHaveTextContent("Nothing is charged to the items; the next try is at the next pass.");
+    expect(held).not.toHaveTextContent("dependency_hold");
+    const budget = screen.getByRole("button", { name: "budget-docs" }).closest("li")!;
+    expect(budget).toHaveTextContent("Loom could not check the upstream's rate limit");
+    expect(budget).not.toHaveTextContent("upstream_budget_unavailable");
+    const failed = screen.getByRole("button", { name: "failed-docs" }).closest("li")!;
+    expect(within(failed).getByText("http_500")).toBeInTheDocument();
+  });
+
   it("shows a namespace admin an assigned source's access counts, and nothing when none is answered", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
@@ -1237,6 +1285,23 @@ describe("SourcesList", () => {
       "1 source not verified for more than a day.",
     );
     expect(copyCountsLine({ expired_sources_week: 3, silent_sources: 0 })).toBe("Copies expired this week: 3 sources.");
+  });
+
+  it("a source no longer listed shows its purge after a revocation", async () => {
+    const revocation = {
+      state: "pending" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [ASSIGNED],
+      revoked_sources: [{ name: "drive-notes", revocation }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(
+      await screen.findByText("drive-notes: Purging after revocation, due Apr 1, 2026, 10:00 UTC"),
+    ).toBeInTheDocument();
   });
 
   it("the line is absent at zero and from an older server", async () => {
@@ -3619,6 +3684,7 @@ describe("a source's retention", () => {
     ["slack", "No retention: kept while Slack has them"],
     ["notion", "No retention: kept while Notion has them"],
     ["linear", "No retention: kept while Linear has them"],
+    ["github", "No retention: kept while GitHub has them"],
   ])("labels a %s source with no retention", async (kind, label) => {
     sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0 }));
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);

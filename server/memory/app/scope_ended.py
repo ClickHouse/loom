@@ -31,6 +31,7 @@ from typing import Any
 
 from server.code.app import memory_links
 from server.code.domain.index.repos import derived_once
+from server.core.ascii_case import ascii_lower
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.naming import ANONYMOUS_IDS
 from server.core.ttl_cache import MISS, TtlCache
@@ -154,7 +155,7 @@ async def _merges(
 
 def _branch(branch_tag: str) -> str:
     """The branch a `branch:` tag names, as the PR history matches it: lowercased."""
-    return fact_scope.ascii_lower(branch_tag.removeprefix(fact_scope.BRANCH_PREFIX))
+    return ascii_lower(branch_tag.removeprefix(fact_scope.BRANCH_PREFIX))
 
 
 async def _lineage_runs(
@@ -170,7 +171,7 @@ async def _lineage_runs(
     for lineage, sessions in sessions_by_lineage.items():
         held = members[lineage] = set()
         for session in {lineage, *sessions}.difference(ANONYMOUS_IDS):
-            sid = fact_scope.ascii_lower(session)
+            sid = ascii_lower(session)
             held.add(sid)
             stored.setdefault(sid, set()).add(session)
     runs = await _session_runs(org, ns, scope, stored)
@@ -197,9 +198,9 @@ def _goal(runs: Sequence[tuple[str, SessionRuns]], session: str, lineage: str) -
     is on the record and its user is in the caller's read scope; "" otherwise. `runs` is
     keyed by lowercased session, and a `lineage:` tag keeps the case it was written in."""
     held = dict(runs)
-    if fact_scope.ascii_lower(session) not in held:
+    if ascii_lower(session) not in held:
         session = lineage
-    run = held.get(fact_scope.ascii_lower(session))
+    run = held.get(ascii_lower(session))
     if run is None or run.off_record:
         return ""
     return run.goal if row_in_read_scope(request_scope(), run.run_user, session) else ""
@@ -247,8 +248,11 @@ async def mark_ended(
                 if merged and created_at and created_at <= merged:
                     item.fact_scope_ended = True
                     if isinstance(item, _MemorySearchHit):
-                        item.fact_scope_label = served_label.scope_label(
+                        merged_label = served_label.scope_label(
                             "branch", here=False, branch=item.fact_branch, ended=True
+                        )
+                        item.fact_scope_label = served_label.note_label(
+                            merged_label, private=item.private
                         )
                         labelled = True
     except Exception as e:  # noqa: BLE001 — an unread end leaves the rows labelled as not ended
@@ -261,13 +265,14 @@ def _mark_session(item: Any, *, ended: bool, goal: str) -> bool:
     item.fact_scope_ended = ended
     if not (isinstance(item, _MemorySearchHit) and (ended or goal)):
         return False
-    item.fact_scope_label = served_label.scope_label(
+    label = served_label.scope_label(
         "session",
         here=False,
         ended=ended,
         written=served_label.written_day(parse_iso_dt(item.created_at)),
         goal=goal,
     )
+    item.fact_scope_label = served_label.note_label(label, private=item.private)
     return True
 
 
@@ -348,5 +353,5 @@ async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded
 
 def _branch_pair(tags: Sequence[str]) -> tuple[str, str]:
     """(repo tag, branch tag) of a branch row."""
-    _, repo, branch = fact_scope.scope_key(tags, "")
+    _, repo, branch, *_ = fact_scope.scope_key(tags, "")
     return fact_scope.REPO_PREFIX + repo, fact_scope.BRANCH_PREFIX + branch

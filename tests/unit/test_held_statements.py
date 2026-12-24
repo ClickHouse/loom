@@ -295,7 +295,7 @@ def test_an_unpublished_head_in_a_held_repositorys_document_set_is_held(
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))
         head = {"namespace": NS, "tags": [f"repo:{rid}"], "blob_path": "", "artifact_sha256": ""}
-        head["mine"] = True
+        head |= {"mine": True, "theirs": False}
         return [{**head, "source_uri": uri}, {**head, "source_uri": "docs://links-it"}]
 
     async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
@@ -315,7 +315,9 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
 ) -> None:
     """For a user the read answers each held head not published yet, of any writer: which
     of them are the user's is a column of the answer, computed by the statement, and no
-    condition on its rows. The user's heads are the scope's; the rest are apart."""
+    condition on its rows. So is the column that says which are another writer's that
+    names nobody of the user's. The user's heads are the scope's; the rest are apart,
+    another writer's at an address with no row of the user's among them."""
     from server.core import pg
     from server.knowledge.domain.legal_holds import HeldSet
 
@@ -326,8 +328,15 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
         sent.append((sql, args))
         head = {"namespace": NS, "tags": [], "artifact_sha256": ""}
         return [
-            {**head, "source_uri": own, "blob_path": "a" * 64, "mine": True},
-            {**head, "source_uri": theirs, "blob_path": "b" * 64, "mine": False},
+            {**head, "source_uri": own, "blob_path": "a" * 64, "mine": True, "theirs": False},
+            {
+                **head,
+                "source_uri": theirs,
+                "blob_path": "b" * 64,
+                "mine": False,
+                "theirs": True,
+                "users_delivery": False,
+            },
         ]
 
     async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
@@ -336,26 +345,29 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(steps_held, "held_sets", held_sets)
-    found = asyncio.run(steps_held._unpublished(ORG, [NS], ["Ana"], owners={}))
+    ch = _Recording(lambda _sql, _params: [])  # no row of the user's at any address
+    found = asyncio.run(steps_held._unpublished(ORG, [NS], ["Ana"], owners={}, ch=ch))  # type: ignore[arg-type]
     assert found == ([(NS, own, "", "a" * 64, "")], [(NS, theirs, "", "b" * 64, "")])
     [(sql, args)] = sent
     select, where = sql.split(" FROM loom.knowledge_heads h WHERE ")
     assert select.endswith(" AS mine") and "$6" in select and "$6" not in where
+    assert select.count(" AS theirs, ") == 1 and "theirs" not in where
     assert args[5] == ["ana"]
 
 
 def _under_postgres(
     monkeypatch: pytest.MonkeyPatch, uploaded: list[tuple[str, str]]
 ) -> list[tuple[Any, ...]]:
-    """The Postgres authority with no mirror in its registry, where the user's upload
-    records name `uploaded`: the calls of that read, as (org, user id, namespaces)."""
+    """The Postgres authority with no mirror in its registry and no delivery not yet
+    settled, where the user's upload records name `uploaded`: the calls of that read, as
+    (org, user id, namespaces)."""
     from server.core import pg
     from server.erasure.store import steps_pg
 
     asked: list[tuple[Any, ...]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        assert "loom.knowledge_mirrors" in sql
+        assert "loom.knowledge_mirrors" in sql or "FROM loom.knowledge_deliveries" in sql
         return []
 
     async def uploaded_by(org: str, user_id: str, *, namespaces: Any = None) -> list[Any]:
@@ -439,21 +451,26 @@ def test_held_addresses_names_the_held_originals_a_user_uploaded_and_none_for_a_
     documents name, those of a head not published yet among them, whoever wrote it, the
     ones an upload record of the user's in the held namespaces names: the list the held
     scope of a document step holds. Here the records name each kind: the original of a
-    stored version, the original and the artifact of the user's unpublished head, and the
-    original of another writer's. A record of an original no held document names is not
-    among them, and is erasable. Another writer's unpublished head is none of the user's
-    held documents. A namespace scope's count does not use the originals: it reads
-    neither them nor an upload record."""
+    stored version, the original and the artifact of the user's unpublished head, the
+    original of another writer's, and the original a version ClickHouse stores at the
+    address of the user's unpublished head names. A record of an original no held
+    document names is not among them, and is erasable. Another writer's unpublished head
+    at an address with no row of the user's is a held document of the user's scope here,
+    since it names an original of the user's upload records. A namespace scope's count
+    does not use the originals: it reads neither them nor an upload record."""
     held, fresh, theirs = "doc://held.md", "doc://fresh.md", "doc://theirs.md"
     published, original, artifact, shared = "c" * 64, "a" * 64, "b" * 64, "d" * 64
-    originals = steps_held._originals_sql(held=True, stored=True)
+    older = "f" * 64
+    originals = steps_held.originals_sql(held=True, stored=True)
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if sql.startswith("SELECT DISTINCT namespace FROM loom.legal_holds"):
             return [{"namespace": NS}]
         if sql == originals:
             return [{"namespace": NS, "sha": published}]
-        if sql.startswith("SELECT namespace, source_uri"):  # the held documents
+        if sql.startswith(_STORED_AT):  # the versions stored at the unpublished heads' addresses
+            return [{"namespace": NS, "source_uri": fresh, "sha": older}]
+        if sql.startswith(_HELD_DOCUMENTS):
             return [{"namespace": NS, "source_uri": held, "k": 1, "stag": ""}]
         if "cityHash64(p.1, p.2)" in sql:
             return [{"k": 2}]
@@ -469,7 +486,7 @@ def test_held_addresses_names_the_held_originals_a_user_uploaded_and_none_for_a_
             return steps_held.Unpublished(mine, others)
         return steps_held.Unpublished([*mine, *others], [])
 
-    named = [(NS, original), (NS, artifact), (NS, published), (NS, shared)]
+    named = [(NS, original), (NS, artifact), (NS, published), (NS, shared), (NS, older)]
     unheld = (NS, "e" * 64)
     asked = _under_postgres(monkeypatch, [*named, unheld])
     monkeypatch.setattr(steps_held, "_unpublished", unpublished)
@@ -486,7 +503,7 @@ def test_held_addresses_names_the_held_originals_a_user_uploaded_and_none_for_a_
     )
     assert scope.held_uploads == tuple(named)
     assert scope.erasable_blobs == (unheld,)
-    assert [(ns, uri) for ns, uri, _ in scope.docs] == [(NS, held), (NS, fresh)]
+    assert [(ns, uri) for ns, uri, _ in scope.docs] == [(NS, held), (NS, fresh), (NS, theirs)]
 
     ch = _Recording(answer)
     asked.clear()
@@ -557,7 +574,7 @@ def test_a_users_census_hands_the_held_originals_to_the_postgres_count(
     held namespaces, the held documents and, of the originals the held documents name,
     those the user's upload records name."""
     from server.core import authority_copy, pg
-    from server.erasure.store import census
+    from server.erasure.store import census, memory_names
 
     document, original = (NS, "doc://held.md"), (NS, "a" * 64)
     asked: list[tuple[Any, ...]] = []
@@ -574,7 +591,11 @@ def test_a_users_census_hands_the_held_originals_to_the_postgres_count(
     async def nothing(*_: Any, **__: Any) -> dict[str, int]:
         return {}
 
+    async def none_named(*_: Any, **__: Any) -> memory_names.Named:
+        return memory_names.Named()
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
     monkeypatch.setattr(steps_held, "held_addresses", held_addresses)
     monkeypatch.setattr(census, "pg_residue", pg_residue)
     monkeypatch.setattr(census, "table_residue", nothing)
@@ -599,6 +620,13 @@ _HELD_NAMESPACES = "SELECT DISTINCT namespace FROM loom.legal_holds"
 # `loom.documents FINAL` itself, so a case tells them apart by these.
 _OF_HEADS = "AS sha FROM loom.documents FINAL WHERE"
 _OF_STORED = "AS sha FROM loom.documents WHERE"
+# The read of the originals the versions stored at bound addresses name, and the two
+# reads of the held documents ClickHouse lists: a census's and a step's.
+_STORED_AT = "SELECT namespace, source_uri, sha FROM ("
+_HELD_DOCUMENTS = (
+    "SELECT namespace, source_uri FROM (",
+    "SELECT namespace, source_uri, cityHash64(",
+)
 
 
 def _reads_kept_originals(sql: str) -> bool:
@@ -627,15 +655,17 @@ def test_a_users_erasable_originals_are_their_own_that_no_held_version_names(
     own = ((NS, "a" * 64), (NS, "b" * 64))
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "FROM loom.blob_uploads" in sql:
+        if " UNION ALL " in sql and "FROM loom.blob_uploads" in sql:
             return [{"namespace": ns, "sha": sha} for ns, sha in own]
         return _one_held_namespace(sql, params)
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     ch = _Recording(answer)
     held = _user_scope(ch)
-    read = [(sql, params) for sql, params in ch.statements if "FROM loom.blob_uploads" in sql]
-    assert len(read) == 1, "no statement of the held scope reads the user's upload records"
+    # The read of the user's records alone, for the held documents that name them, has
+    # no union.
+    read = [(sql, params) for sql, params in ch.statements if " UNION ALL " in sql]
+    assert len(read) == 1, "no statement of the held scope reads the user's own originals"
     [(sql, params)] = read
     uploads, written = sql.split(" UNION ALL ", 1)
     mine = "WHERE org = {org:String} AND user_id = {uid:String} AND namespace IN {held_ns:Array(String)}"
@@ -643,7 +673,7 @@ def test_a_users_erasable_originals_are_their_own_that_no_held_version_names(
     assert written.startswith(
         f"SELECT namespace, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents {mine}"
     )
-    kept = steps_held._originals_sql(held=True, stored=True)
+    kept = steps_held.originals_sql(held=True, stored=True)
     assert sql.endswith(f") WHERE sha != '' AND (namespace, sha) NOT IN ({kept})")
     assert params["uid"] == "ana" and params["held_ns"] == [NS]
     assert held.erasable_blobs == own
@@ -681,8 +711,10 @@ def test_a_held_scope_reads_the_unpublished_held_heads_before_the_stored_version
             ORG, scope_type, scope, holders=([NS], {}), ch=_Recording(stored), **user
         )  # type: ignore[arg-type]
     )
-    # The held documents, their chunk versions, the kept originals and the erasable ones.
-    assert order == ["unpublished", *["stored"] * 4]
+    # The held documents, their chunk versions, the kept originals and the erasable
+    # ones, and for a user the user's upload records: with none, the held documents
+    # that name their originals are not read.
+    assert order == ["unpublished", *["stored"] * (5 if user else 4)]
 
 
 @pytest.mark.legal_holds
@@ -706,7 +738,7 @@ def test_a_users_held_originals_are_those_of_every_stored_version(
         return {sql for sql, _ in ch.statements if _reads_kept_originals(sql)}
 
     user: dict[str, Any] = {"spellings": ["ana"]}
-    text = steps_held._originals_sql(held=True, stored=True)
+    text = steps_held.originals_sql(held=True, stored=True)
     assert _OF_STORED in text and _OF_HEADS not in text
     of_step = kept(
         lambda ch: steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", ch=ch, **user)  # type: ignore[arg-type]
@@ -715,7 +747,7 @@ def test_a_users_held_originals_are_those_of_every_stored_version(
     assert of_step == {text} and of_census == {text}
 
     of_namespace = kept(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
-    assert of_namespace == {steps_held._originals_sql(held=True)}
+    assert of_namespace == {steps_held.originals_sql(held=True)}
     [text] = of_namespace
     assert _OF_HEADS in text and _OF_STORED not in text
 
@@ -751,7 +783,7 @@ def test_a_page_of_a_catalog_walk_reads_the_originals_the_held_heads_name_among_
 
     assert kept == {stored, fresh, theirs}
     [(sql, params)] = ch.statements
-    of_heads = steps_held._originals_sql(held=True)
+    of_heads = steps_held.originals_sql(held=True)
     assert sql == of_heads + " AND sha IN {shas:Array(String)}" and _OF_HEADS in sql
     assert params == {"org": ORG, "held_ns": [NS], "held_mirrors": [], "shas": sorted(shas)}
     [read] = given
@@ -768,9 +800,9 @@ def test_a_users_census_leaves_out_only_the_originals_a_held_version_names() -> 
     assert "toString(sha256)) NOT IN (" not in of_user and "{uid:String}" not in of_user
     assert of_user == (
         "(namespace IN {held_ns:Array(String)} AND (namespace, toString(sha256)) IN "
-        f"({steps_held._originals_sql(held=True, stored=True)}))"
+        f"({steps_held.originals_sql(held=True, stored=True)}))"
     )
-    kept, erasable = steps_held._originals_sql(held=True), steps_held._originals_sql(held=False)
+    kept, erasable = steps_held.originals_sql(held=True), steps_held.originals_sql(held=False)
     assert steps_held.held_rows_sql("blob") == (
         "(namespace IN {held_ns:Array(String)} AND ((namespace, toString(sha256)) IN "
         f"({kept}) OR (namespace, toString(sha256)) NOT IN ({erasable})))"
@@ -820,7 +852,7 @@ def test_a_users_census_leaves_out_the_upload_record_of_an_original_an_unpublish
     [(uploads, bound)] = [c for c in counts if " FROM loom.blob_uploads WHERE " in c[0]]
     kept = steps_held.held_rows_sql("blob", user=True, unpublished=_UNPUBLISHED)
     assert uploads.endswith(f" AND NOT ({kept})")
-    stored = steps_held._originals_sql(held=True, stored=True)
+    stored = steps_held.originals_sql(held=True, stored=True)
     assert kept == (
         "(namespace IN {held_ns:Array(String)} AND ((namespace, toString(sha256)) IN "
         f"({stored}) OR {_UNPUBLISHED}))"
@@ -890,7 +922,8 @@ def test_under_postgres_a_users_erasable_originals_include_their_postgres_record
     asked: list[tuple[Any, ...]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        assert "loom.knowledge_mirrors" in sql
+        # No mirror in the registry, and no delivery not yet settled at the head's address.
+        assert "loom.knowledge_mirrors" in sql or "FROM loom.knowledge_deliveries" in sql
         return []
 
     async def uploaded_by(org: str, user_id: str, *, namespaces: Any = None) -> list[Any]:
@@ -1120,7 +1153,9 @@ def test_a_replays_bound_reaches_the_read_of_the_heads_a_delivery_still_owes(
     a user. The bound is the last argument, in UTC, compared in the column that says
     which heads are the scope's and in no condition on the rows, so a head left out is
     answered with the other writers' and its original stays kept. With no bound the
-    read sends the same statement less that condition."""
+    read sends the same statement less that condition. The column that says which heads
+    another writer wrote that name nobody of the user's holds no bound: it reads the
+    same with one and without, and is `false` for a namespace's scope."""
     from datetime import UTC, datetime
 
     from server.core import pg
@@ -1177,17 +1212,689 @@ def test_a_replays_bound_reaches_the_read_of_the_heads_a_delivery_still_owes(
     assert bounded.replace(condition, "") == plain
     select, where = bounded.split(" FROM loom.knowledge_heads h WHERE ")
     assert select.endswith(f"{condition} AS mine")
+
+    def theirs(statement: str) -> str:
+        return statement.split(" AS artifact_sha256, ")[1].split(" AS theirs, ")[0]
+
+    # The bound is in `mine` alone: the other column reads the same with it and without.
+    assert theirs(bounded) == theirs(plain) and bound_at not in theirs(bounded)
     for time in ("committed_at", "ingested_at", "protected_at", "hidden_visible_at", bound_at):
         assert time not in where
     if spellings:
         # One name test per person column, each with the time that name was set, all
         # under the one negation of the writer test; a first commit is not read.
         assert condition.count("NOT ") == 1 and "first_committed_at" not in bounded
+        assert theirs(plain).startswith(f"NOT COALESCE({wrote} OR ")
+        assert theirs(plain).endswith(", false)")
         others = condition.split(f" OR (NOT {wrote} AND (")[1]
         for key, set_at in PERSON_COLUMNS.items():
             assert others.count(f"row->>'{key}'") == 1
             assert others.count(f"(row->>'{set_at}')::timestamp < {at}") == 1
     else:
         assert "user_id" not in bounded and "$7" not in bounded
+        assert theirs(plain) == "false"
     assert bounded_args == (*plain_args, datetime(2026, 3, 1, 12, 0, 1, tzinfo=UTC))
     assert len(bounded_args) == int(bound_at[1:])
+
+
+_AMONG = "IN {pairs:Array(Tuple(String, String))}"
+
+
+def test_the_address_read_among_given_addresses_binds_them_in_each_tables_own_read() -> None:
+    """The read of a scope's addresses among bound ones holds the condition on the
+    addresses once in the read of each table of `ADDRESS_TABLES`, on `owner_uri` for a
+    table keyed by its owner and on `source_uri` for every other, so each table is read
+    by its own key. Without it the read holds no such condition, and is the same text
+    less those conditions, for a user's rows and a namespace's, with a keyset or none."""
+    import re
+
+    from server.erasure.store.mutations import DOC_FILTER_KINDS
+
+    among = steps_held.scope_addresses_sql(user=True, among=True)
+    union = among.removeprefix("SELECT namespace, source_uri FROM (").removesuffix(")")
+    branches = union.split(" UNION DISTINCT ")
+    owned = 0
+    for table, branch in zip(steps_held.ADDRESS_TABLES, branches, strict=True):
+        by_owner = DOC_FILTER_KINDS.get(table) == "owner_doc"
+        owned += by_owner
+        assert f" FROM {table} WHERE " in branch
+        uri = "owner_uri" if by_owner else "source_uri"
+        assert branch.count(_AMONG) == 1 and branch.endswith(f" AND (namespace, {uri}) {_AMONG}")
+    assert 0 < owned < len(branches)
+    condition = re.compile(r" AND \(namespace, (?:owner|source)_uri\) " + re.escape(_AMONG))
+    for user in (True, False):
+        for after in (True, False):
+            plain = steps_held.scope_addresses_sql(user=user, after=after)
+            assert "{pairs:" not in plain
+            bound = steps_held.scope_addresses_sql(user=user, after=after, among=True)
+            assert condition.sub("", bound) == plain
+
+
+def _other_writers_heads(
+    monkeypatch: pytest.MonkeyPatch, *uris: str, theirs: bool = True
+) -> list[tuple[Any, ...]]:
+    """The Postgres authority with no mirror and no upload record, where the source
+    `plans` of `legal` is held and the heads a delivery still owes are another writer's
+    at `uris`, tagged with that source, that name nobody of the user's (`theirs`): each
+    head as `_unpublished` answers it."""
+    from server.erasure.store import steps_pg
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    async def owed(org: str, namespaces: Any, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        assert (org, list(namespaces)) == (ORG, [NS])
+        head = {"namespace": NS, "tags": ["source:plans"], "artifact_sha256": ""}
+        answered = {"mine": not theirs, "theirs": theirs, "users_delivery": False}
+        return [{**head, "source_uri": u, "blob_path": _sha(u), **answered} for u in uris]
+
+    async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
+        return {NS: HeldSet({"plans": (1,)}, {})}
+
+    _under_postgres(monkeypatch, [])
+    monkeypatch.setattr(steps_pg, "held_unpublished_heads", owed)
+    monkeypatch.setattr(steps_held, "held_sets", held_sets)
+    return [(NS, u, "plans", _sha(u), "") for u in uris]
+
+
+def _rows_of_the_user_at(*uris: str) -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:
+    """A ClickHouse with one held namespace that stores a row of the user's at `uris`
+    alone, and lists no held document."""
+    among = steps_held.scope_addresses_sql(user=True, among=True)
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql == among:
+            return [{"namespace": NS, "source_uri": u} for _, u in params["pairs"] if u in uris]
+        return _one_held_namespace(sql, params)
+
+    return answer
+
+
+@pytest.mark.legal_holds
+def test_another_writers_unpublished_held_head_is_a_users_where_a_row_of_theirs_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of two held heads not yet published that another writer wrote and that name
+    nobody of the user's, the one at whose address ClickHouse stores a row of the user's
+    is a held document of the user's scope, and the other stays apart. One statement
+    asks ClickHouse which: the read of the user's addresses in the held namespaces among
+    exactly those two, bound as that read binds a user's spellings and the held
+    namespaces. A namespace's read, a read whose heads are all the scope's and one under
+    the ClickHouse authority send no such statement."""
+    from server.core import pg
+
+    stored, bare = "doc://stored.md", "doc://bare.md"
+    with_row, without = _other_writers_heads(monkeypatch, stored, bare)
+    among = steps_held.scope_addresses_sql(user=True, among=True)
+
+    def read(spellings: list[str]) -> tuple[steps_held.Unpublished, _Recording]:
+        ch = _Recording(_rows_of_the_user_at(stored))
+        found = asyncio.run(steps_held._unpublished(ORG, [NS], spellings, owners={}, ch=ch))  # type: ignore[arg-type]
+        return found, ch
+
+    found, ch = read(["Ana"])
+    assert found == ([with_row], [without])
+    [(sql, params)] = ch.statements
+    assert sql == among
+    assert params["pairs"] == sorted([(NS, stored), (NS, bare)])
+    bound = steps_held._params(ORG, "user_id", [NS], ["Ana"], {})
+    assert {name: params[name] for name in bound} == bound
+    assert (params["org"], params["held_ns"], params["uids"]) == (ORG, [NS], ["ana"])
+
+    # A read with no spellings, a namespace's, asks ClickHouse nothing.
+    found, ch = read([])
+    assert found == ([], [with_row, without]) and ch.statements == []
+    _other_writers_heads(monkeypatch, stored, bare, theirs=False)
+    found, ch = read(["Ana"])
+    assert found == ([with_row, without], []) and ch.statements == []
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    found, ch = read(["Ana"])
+    assert found == ([], []) and ch.statements == []
+
+
+@pytest.mark.legal_holds
+def test_a_user_whose_only_held_document_is_another_writers_unpublished_head_has_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse lists no held document of the user's, and the one held head not yet
+    published is another writer's that names nobody of the user's. The erasure of the
+    user would skip a held document where ClickHouse stores a row of the user's at that
+    head's address, and none where it stores no such row."""
+    owed = "doc://owed.md"
+    _other_writers_heads(monkeypatch, owed)
+
+    def skips(*stored: str) -> bool:
+        ch = _Recording(_rows_of_the_user_at(*stored))
+        return asyncio.run(
+            steps_held.scope_has_held_documents(
+                ORG,
+                "user_id",
+                "ana",
+                user_id="ana",
+                spellings=["ana"],
+                ch=ch,  # type: ignore[arg-type]
+            )
+        )
+
+    assert skips(owed) is True
+    assert skips() is False
+
+
+@pytest.mark.legal_holds
+def test_the_versions_stored_at_an_unpublished_held_heads_address_are_read_after_the_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step's held scope, a census's held addresses and the list a count of a user's
+    upload records binds each read, after the held heads not yet published, the
+    originals the versions ClickHouse stores at those heads' addresses name, bound to
+    exactly those addresses: every stored version for a user, with one text for the
+    three, and the head ClickHouse stores for a namespace's held scope. The originals
+    that read answers are kept: one the user's upload record names is among the held
+    uploads and not among the erasable originals, the count's list holds it, and for a
+    namespace one an erasable head also names is not among the erasable originals."""
+    owed, original, stored = "doc://owed.md", "a" * 64, "b" * 64
+    order: list[str] = []
+    of_erasable_heads = steps_held.originals_sql(held=False)
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        order.append("unpublished")
+        return steps_held.Unpublished([], [(NS, owed, "plans", original, "")])
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql.startswith(_STORED_AT):
+            order.append("stored at")
+            return [
+                {"namespace": ns, "source_uri": uri, "sha": stored} for ns, uri in params["pairs"]
+            ]
+        if sql == of_erasable_heads:
+            return [{"namespace": NS, "sha": stored}]  # an erasable head names the bytes too
+        return _one_held_namespace(sql, params)
+
+    _under_postgres(monkeypatch, [(NS, stored)])
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+
+    def stored_at(run: Callable[[_Recording], Any]) -> tuple[str, Any]:
+        order.clear()
+        ch = _Recording(answer)
+        out = asyncio.run(run(ch))
+        assert order == ["unpublished", "stored at"]
+        [(sql, params)] = [s for s in ch.statements if s[0].startswith(_STORED_AT)]
+        assert (params["org"], params["pairs"]) == (ORG, [(NS, owed)])
+        return sql, out
+
+    user: dict[str, Any] = {"spellings": ["ana"]}
+    of_step, held = stored_at(
+        lambda ch: steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", ch=ch, **user)  # type: ignore[arg-type]
+    )
+    assert held.held_uploads == ((NS, stored),) and held.erasable_blobs == ()
+    of_census, (_, _, counted) = stored_at(
+        lambda ch: steps_held.held_addresses(ORG, "user_id", "ana", ch=ch, **user)  # type: ignore[arg-type]
+    )
+    assert counted == [(NS, stored)]
+    bound: dict[str, Any] = {}
+    of_count, term = stored_at(
+        lambda ch: steps_held.bind_held(bound, ORG, "user_id", "ana", uploads=True, ch=ch)  # type: ignore[arg-type]
+    )
+    assert term == _UNPUBLISHED and bound["held_unpublished"] == [(NS, original), (NS, stored)]
+    assert of_step == of_census == of_count
+    assert _OF_STORED in of_step and _OF_HEADS not in of_step
+
+    of_namespace, held = stored_at(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
+    assert _OF_HEADS in of_namespace and _OF_STORED not in of_namespace
+    assert held.erasable_blobs == () and held.keeps_object(NS, stored)
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize("unread", ["the user's rows", "the stored versions"])
+def test_an_unread_address_of_an_unpublished_held_head_fails_the_held_scope(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """A held scope whose read of the user's rows at the addresses of another writer's
+    held heads not yet published fails, or whose read of the versions stored at such
+    addresses fails, is one of holds that cannot be read: no step runs on a scope that
+    lacks what either would have kept."""
+    owed = "doc://owed.md"
+    _other_writers_heads(monkeypatch, owed)
+    failing = steps_held.scope_addresses_sql(user=True, among=True)
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql == failing if unread == "the user's rows" else sql.startswith(_STORED_AT):
+            raise ConnectionError("connection reset")
+        return _rows_of_the_user_at(owed)(sql, params)
+
+    with pytest.raises(steps_held.HoldsUnreadable):
+        _user_scope(_Recording(answer))
+
+
+@pytest.mark.legal_holds
+def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_is_not_settled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of the held heads not yet published says, for a user, at which of them a
+    delivery not yet settled is the user's, one the user wrote or that names the user in
+    a person column: a column the statement computes from the deliveries at the head's
+    address under the user's spellings, in no condition on the rows, the same with a
+    replay's bound and without, and `false` with no user. Another writer's head that
+    names nobody of the user's is a held document of the user's scope where that column
+    is true, and ClickHouse is asked only about the other such heads."""
+    from datetime import datetime
+
+    from server.core import pg
+    from server.erasure.domain.scopes import PERSON_COLUMNS
+    from server.erasure.store import steps_pg
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    with_delivery, bare = "doc://delivery.md", "doc://bare.md"
+    sent: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        head = {"namespace": NS, "tags": ["source:plans"], "blob_path": "", "artifact_sha256": ""}
+        head |= {"mine": False, "theirs": True}
+        return [
+            {**head, "source_uri": with_delivery, "users_delivery": True},
+            {**head, "source_uri": bare, "users_delivery": False},
+        ]
+
+    async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
+        return {NS: HeldSet({"plans": (1,)}, {})}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "held_sets", held_sets)
+    ch = _Recording(lambda _sql, _params: [])  # ClickHouse stores no row of the user's
+    found = asyncio.run(steps_held._unpublished(ORG, [NS], ["Ana"], owners={}, ch=ch))  # type: ignore[arg-type]
+    assert found == ([(NS, with_delivery, "plans", "", "")], [(NS, bare, "plans", "", "")])
+    [(sql, params)] = ch.statements
+    assert sql == steps_held.scope_addresses_sql(user=True, among=True)
+    assert params["pairs"] == [(NS, bare)]
+
+    def column(statement: str) -> str:
+        select, where = statement.split(" FROM loom.knowledge_heads h WHERE ")
+        assert " AS users_delivery" not in where
+        return select.split(" AS theirs, ")[1].split(" AS users_delivery, ")[0]
+
+    of_user = column(sent[0])
+    # The writer of the delivery, or a name in one of its person columns: what the
+    # Postgres steps delete by and rewrite by.
+    names = [steps_pg._pg_names_user(key, "$6", "u.row") for key in PERSON_COLUMNS]
+    assert of_user == (
+        "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
+        "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
+        f"AND (lower(u.user_id) = ANY($6::text[]) OR {' OR '.join(names)}))"
+    )
+    for key in PERSON_COLUMNS:
+        assert of_user.count(f"u.row->>'{key}'") == 1
+    assert of_user.count(" = ANY($6::text[])") == 1 + len(PERSON_COLUMNS)
+    read = steps_pg.held_unpublished_heads
+    asyncio.run(
+        read(ORG, [NS], ["source:plans"], [], [], spellings=["ana"], before=datetime(2026, 3, 1))
+    )
+    asyncio.run(read(ORG, [NS], ["source:plans"], [], []))
+    assert [column(statement) for statement in sent[1:]] == [of_user, "false"]
+
+
+@pytest.mark.legal_holds
+def test_the_originals_of_deliveries_not_settled_at_an_unpublished_held_heads_address_are_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's held scope, a census's held addresses and the list a count of a user's
+    upload records binds each keep the originals and artifacts that the deliveries not
+    yet settled at the addresses of the held heads not yet published name, any writer's:
+    versions Postgres holds that ClickHouse does not store yet. One Postgres statement
+    reads them by exactly those addresses, after the read of the heads and before the
+    read of the versions ClickHouse stores there, so a delivery published in between is
+    read at the second. One the user's upload record names is among the held uploads and
+    not among the erasable originals. A namespace's held scope sends the same read and
+    keeps what it answers, also where an erasable head names the same bytes, and a read
+    that fails is one of holds that cannot be read."""
+    from server.core import pg
+    from server.knowledge.domain.owed_originals import OWED_SHAS
+
+    owed, original, delivered = "doc://owed.md", "a" * 64, "c" * 64
+    order: list[str] = []
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    state = {"unread": False}
+    of_erasable_heads = steps_held.originals_sql(held=False)
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        order.append("unpublished")
+        return steps_held.Unpublished([(NS, owed, "plans", original, "")], [])
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "FROM loom.knowledge_deliveries" not in sql:
+            return []  # the mirror registry
+        if state["unread"]:
+            raise ConnectionError("connection reset")
+        order.append("deliveries")
+        sent.append((sql, args))
+        return [{"namespace": NS, "source_uri": owed, "sha": delivered}]
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql.startswith(_STORED_AT):
+            order.append("stored at")
+        if sql == of_erasable_heads:
+            return [{"namespace": NS, "sha": delivered}]  # an erasable head names it too
+        return _one_held_namespace(sql, params)
+
+    _under_postgres(monkeypatch, [(NS, delivered)])
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+
+    def read(run: Callable[[_Recording], Any]) -> Any:
+        order.clear()
+        sent.clear()
+        return asyncio.run(run(_Recording(answer)))
+
+    user: dict[str, Any] = {"spellings": ["ana"]}
+    held = read(
+        lambda ch: steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", ch=ch, **user)  # type: ignore[arg-type]
+    )
+    assert held.held_uploads == ((NS, delivered),) and held.erasable_blobs == ()
+    assert order == ["unpublished", "deliveries", "stored at"]
+    [(sql, args)] = sent
+    assert sql == (
+        "SELECT DISTINCT namespace, source_uri, sha "
+        f"FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
+        "WHERE org = $1 AND NOT settled AND (namespace, source_uri) IN "
+        "(SELECT * FROM unnest($2::text[], $3::text[]))"
+    )
+    assert args == (ORG, [NS], [owed])
+    _, _, counted = read(
+        lambda ch: steps_held.held_addresses(ORG, "user_id", "ana", ch=ch, **user)  # type: ignore[arg-type]
+    )
+    assert counted == [(NS, delivered)] and order == ["unpublished", "deliveries", "stored at"]
+    bound: dict[str, Any] = {}
+    read(lambda ch: steps_held.bind_held(bound, ORG, "user_id", "ana", uploads=True, ch=ch))  # type: ignore[arg-type]
+    assert bound["held_unpublished"] == [(NS, original), (NS, delivered)]
+    assert order == ["unpublished", "deliveries", "stored at"]
+
+    held = read(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
+    assert order == ["unpublished", "deliveries", "stored at"]
+    assert [args for _, args in sent] == [(ORG, [NS], [owed])]
+    assert held.erasable_blobs == () and held.keeps_object(NS, delivered)
+
+    state["unread"] = True
+    with pytest.raises(steps_held.HoldsUnreadable):
+        _user_scope(_Recording(answer))
+
+
+# The read of a user's upload records of the held namespaces, and the parameter the
+# read of the held documents that name their originals binds.
+_RECORDS_OF_USER = (
+    "SELECT DISTINCT namespace, toString(sha256) AS sha FROM loom.blob_uploads "
+    "WHERE org = {org:String} AND user_id = {uid:String} AND namespace IN {held_ns:Array(String)}"
+)
+_RECORDED = "{recorded:Array(Tuple(String, String))}"
+_VERSIONS_AT = "SELECT DISTINCT version_id FROM loom.chunk_terms WHERE org = {org:String} AND term"
+
+
+@pytest.mark.legal_holds
+def test_a_users_held_scope_reads_the_held_documents_that_name_their_recorded_originals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's held scope reads the user's upload records of the held namespaces by the
+    user and those namespaces alone, with no bound list, cuts them to the originals the
+    held documents name, and reads the held documents with a stored version that names
+    one of those: each is a held document of the scope whoever wrote it, with its key
+    and the chunk versions stored at its address. The select that compares the hashes
+    of the stored versions is bound by the held documents, so the table's key cuts it
+    to their addresses. The record of an original no held version names stays erasable.
+    With no record of a kept original the second read is not sent, and a namespace's
+    scope sends neither. Either read failing is one of holds that cannot be read."""
+    from server.core import pg
+
+    kept, free, theirs = "a" * 64, "b" * 64, "doc://theirs.md"
+    state: dict[str, Any] = {"records": [kept, free], "unread": ""}
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if state["unread"] and state["unread"] in sql:
+            raise ConnectionError("connection reset")
+        if sql == _RECORDS_OF_USER:
+            return [{"namespace": NS, "sha": sha} for sha in state["records"]]
+        if " UNION ALL " in sql:  # the user's own originals no held version names
+            return [{"namespace": NS, "sha": free}]
+        if _reads_kept_originals(sql):
+            return [{"namespace": NS, "sha": kept}]
+        if _RECORDED in sql:
+            return [{"namespace": NS, "source_uri": theirs, "stag": "source:plans"}]
+        if sql.startswith(_VERSIONS_AT):
+            return [{"version_id": 99}]
+        if "cityHash64(p.1, p.2)" in sql:
+            return [{"k": 7}]
+        return _one_held_namespace(sql, params)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _Recording(answer)
+    held = _user_scope(ch)
+    [(_, params)] = [s for s in ch.statements if s[0] == _RECORDS_OF_USER]
+    assert (params["org"], params["uid"], params["held_ns"]) == (ORG, "ana", [NS])
+    [(sql, params)] = [s for s in ch.statements if _RECORDED in s[0]]
+    assert params["recorded"] == [(NS, kept)], "the records are cut to the kept originals"
+    scoped = "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+    assert sql == (
+        "SELECT namespace, source_uri, "
+        "arrayFirst(x -> startsWith(x, 'source:'), argMax(tags, version)) AS stag "
+        f"FROM loom.documents {scoped}"
+        "AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents "
+        f"{scoped}AND (namespace, source_uri) IN ({steps_held.HELD_DOCUMENTS_SQL}) "
+        f"AND ((namespace, blob_path) IN {_RECORDED} "
+        f"OR (namespace, artifact_sha256) IN {_RECORDED})) "
+        "GROUP BY namespace, source_uri"
+    )
+    [(_, params)] = [s for s in ch.statements if s[0].startswith(_VERSIONS_AT)]
+    assert params["pairs"] == [(NS, theirs)]
+    assert held.docs == ((NS, theirs, "plans"),)
+    assert (held.doc_keys, held.version_ids) == ((7,), (99,))
+    assert held.erasable_blobs == ((NS, free),)
+
+    for records in ([free], []):
+        state["records"] = records
+        ch = _Recording(answer)
+        held = _user_scope(ch)
+        assert [sql for sql, _ in ch.statements].count(_RECORDS_OF_USER) == 1
+        assert not any(_RECORDED in sql for sql, _ in ch.statements)
+        assert held.docs == ()
+
+    ch = _Recording(answer)
+    asyncio.run(steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
+    sent = [sql for sql, _ in ch.statements]
+    assert _RECORDS_OF_USER not in sent and not any(_RECORDED in sql for sql in sent)
+
+    state["records"] = [kept, free]
+    for unread in (_RECORDS_OF_USER, _RECORDED):
+        state["unread"] = unread
+        ch = _Recording(answer)
+        with pytest.raises(steps_held.HoldsUnreadable):
+            _user_scope(ch)
+        assert unread in ch.statements[-1][0], "the scope stops at the read that failed"
+
+
+@pytest.mark.legal_holds
+def test_under_postgres_a_users_held_scope_names_the_held_documents_of_their_postgres_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a user's upload records are Postgres rows: the read
+    of the held documents binds those of them the held documents name. Another writer's
+    held head not yet published is a held document of the scope where it names one of
+    them, or where a version stored at its address does, and stays apart where neither
+    does. Under a replay's bound no such head is one: the documents ClickHouse lists
+    are."""
+    from datetime import datetime
+
+    kept, at_head, behind = "a" * 64, "b" * 64, "c" * 64
+    listed, owed, under, bare = (f"doc://{name}.md" for name in ("listed", "owed", "under", "bare"))
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        others = [(NS, owed, "plans", at_head, ""), (NS, under, "plans", "", "")]
+        return steps_held.Unpublished([], [*others, (NS, bare, "plans", "d" * 64, "")])
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if _reads_kept_originals(sql):
+            return [{"namespace": NS, "sha": kept}]
+        if sql.startswith(_STORED_AT):  # the versions stored at the heads' addresses
+            return [{"namespace": NS, "source_uri": under, "sha": behind}]
+        if _RECORDED in sql:
+            return [{"namespace": NS, "source_uri": listed, "stag": ""}]
+        if "cityHash64(p.1, p.2)" in sql:
+            return [{"k": i} for i, _ in enumerate(params["pairs"], 1)]
+        return _one_held_namespace(sql, params)
+
+    _under_postgres(monkeypatch, [(NS, kept), (NS, at_head), (NS, behind)])
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    ch = _Recording(answer)
+    held = _user_scope(ch)
+    [(_, params)] = [s for s in ch.statements if _RECORDED in s[0]]
+    assert params["recorded"] == [(NS, kept), (NS, at_head), (NS, behind)]
+    assert held.docs == ((NS, listed, ""), (NS, owed, "plans"), (NS, under, "plans"))
+    assert held.doc_keys == (1, 2, 3)
+
+    bounded = asyncio.run(
+        steps_held.held_scope(
+            ORG,
+            "user_id",
+            "ana",
+            user_id="ana",
+            spellings=["ana"],
+            before=datetime(2026, 3, 1),
+            ch=_Recording(answer),  # type: ignore[arg-type]
+        )
+    )
+    assert bounded.docs == ((NS, listed, ""),)
+
+
+_SHARED = "WHERE sha IN {shas:Array(String)}"
+
+
+def test_a_users_release_keeps_out_only_what_a_held_document_or_the_users_own_names() -> None:
+    """A user's release runner asks which of the originals its documents name a stored
+    version of a document under an active hold names, or a stored version the user
+    wrote, with the hold parameters of the namespace bound: those stay out of its
+    filter, and bytes another writer's unheld document names do not. A namespace's
+    runner asks which any other head names."""
+    docs = [f"doc://{i:05d}.md" for i in range(20)]
+    inner = "arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents"
+    scoped = "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)}) "
+
+    def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _page_world(sql.replace(_OF_STORED, _OF_HEADS), params)
+
+    ch = _Recording(stored)
+    asyncio.run(steps_held.release_keys(ORG, NS, docs, user_id="ana", ch=ch))  # type: ignore[arg-type]
+    [(sql, params)] = [s for s in ch.statements if _SHARED in s[0]]
+    assert sql == (
+        "SELECT DISTINCT namespace, source_uri, sha FROM (SELECT namespace, source_uri, "
+        f"user_id, {inner} {scoped}{_SHARED} AND (user_id = {{uid:String}} "
+        f"OR (namespace, source_uri) IN ({steps_held.HELD_DOCUMENTS_SQL}))"
+    )
+    bound = steps_held.held_params(ORG, [NS], owners={})
+    assert {name: params[name] for name in bound} == bound and params["uid"] == "ana"
+
+    ch = _Recording(_page_world)
+    asyncio.run(steps_held.release_keys(ORG, NS, docs, ch=ch))  # type: ignore[arg-type]
+    [(sql, params)] = [s for s in ch.statements if _SHARED in s[0]]
+    assert sql == (
+        "SELECT DISTINCT namespace, source_uri, sha FROM (SELECT namespace, source_uri, "
+        f"{inner} FINAL {scoped}{_SHARED}"
+    )
+    assert set(params) == {"org", "held_ns", "shas"}
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+@pytest.mark.parametrize("user", [{"user_id": "ana"}, {}], ids=["user", "namespace"])
+def test_a_release_leaves_out_a_document_with_a_delivery_not_yet_settled_at_its_address(
+    monkeypatch: pytest.MonkeyPatch, user: dict[str, Any]
+) -> None:
+    """A release runner reads, before any stored version, the deliveries not yet settled
+    at the addresses of its documents that name an original or an artifact: one Postgres
+    statement bound to exactly those addresses. A document with one is left out of the
+    filter, with the original only it names in ClickHouse, so its row waits for the pass
+    after the delivery lands. A read that fails is one of holds that cannot be read."""
+    from server.core import pg
+
+    owed = "doc://00010.md"  # by ClickHouse's rows the only document that names its original
+    docs = [f"doc://{i:05d}.md" for i in range(20)]
+    order: list[str] = []
+    sent: list[tuple[Any, ...]] = []
+    state = {"unread": False}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "FROM loom.knowledge_deliveries" not in sql:
+            return []  # the mirror registry
+        if state["unread"]:
+            raise ConnectionError("connection reset")
+        order.append("deliveries")
+        sent.append(args)
+        return [{"namespace": NS, "source_uri": owed, "sha": "c" * 64}]
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        return steps_held.Unpublished([], [])
+
+    def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append("stored")
+        return _page_world(sql.replace(_OF_STORED, _OF_HEADS), params)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+
+    def release() -> steps_held.ReleaseKeys:
+        return asyncio.run(steps_held.release_keys(ORG, NS, docs, ch=_Recording(stored), **user))  # type: ignore[arg-type]
+
+    keys = release()
+    assert order[0] == "deliveries" and order.count("deliveries") == 1
+    assert sent == [(ORG, [NS] * len(docs), docs)]
+    released = [uri for _, uri in keys.filter.docs]
+    assert owed not in released and len(released) == len(docs) - 1
+    # Of the two originals the documents name, another stored document names the first,
+    # and the second is the document's that is left out.
+    assert keys.originals == {} and keys.filter.blobs == ()
+
+    state["unread"] = True
+    with pytest.raises(steps_held.HoldsUnreadable):
+        release()
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_release_keeps_what_the_address_of_a_held_head_not_yet_published_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's release runner keeps out of its filter the originals that the versions
+    ClickHouse stores at the address of a held head not yet published name, and those
+    the deliveries not yet settled there name, read by that address after the heads
+    (`_stored_at`): ClickHouse lists no hold on a document held only through such a
+    head. A namespace's runner reads neither."""
+    from server.core import pg
+
+    owed = "doc://owed.md"
+    stored_there, owed_there = f"{10:064d}", f"{20:064d}"  # doc://00010.md's, doc://00020.md's
+    docs = [f"doc://{i:05d}.md" for i in range(30)]
+    asked: list[Any] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "FROM loom.knowledge_deliveries" not in sql or args[2] != [owed]:
+            return []  # the mirror registry, and no delivery at the runner's documents
+        asked.append("deliveries")
+        return [{"namespace": NS, "source_uri": owed, "sha": owed_there}]
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        return steps_held.Unpublished([], [(NS, owed, "plans", "", "")])
+
+    def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql.startswith(_STORED_AT) and params["pairs"] == [(NS, owed)]:
+            asked.append("stored at")
+            return [{"namespace": NS, "source_uri": owed, "sha": stored_there}]
+        return _page_world(sql.replace(_OF_STORED, _OF_HEADS), params)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    keys = asyncio.run(
+        steps_held.release_keys(ORG, NS, docs, user_id="ana", ch=_Recording(stored))  # type: ignore[arg-type]
+    )
+    assert asked == ["deliveries", "stored at"]
+    assert len(keys.filter.docs) == len(docs)
+    assert keys.originals == {} and keys.filter.blobs == ()
+
+    asked.clear()
+    keys = asyncio.run(steps_held.release_keys(ORG, NS, docs, ch=_Recording(stored)))  # type: ignore[arg-type]
+    assert asked == []
+    assert set(keys.originals) == {(NS, stored_there), (NS, owed_there)}

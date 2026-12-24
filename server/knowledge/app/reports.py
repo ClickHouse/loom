@@ -29,7 +29,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from server.auth import machines
-from server.core import ch, pg
+from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -61,6 +61,7 @@ from server.knowledge.app import record_writes, report_refs
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import pg_reports
 from server.knowledge.store import reports as reports_store
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -214,14 +215,25 @@ async def _target_now(
 
 
 def _changed(row: dict[str, Any], now: _Target | None) -> bool:
+    """Whether a report's target is no longer what was reported: gone, or holding
+    another revision or hash. A memory row whose hash the report holds has changed when
+    it holds another hash, or when it was stored again since the report and its status
+    is outside `SERVED_STATUSES`. A copy of a served row with the text it had (an entity
+    pass, a touch, a pin) moves its version alone: readers are served the reported
+    text. A row superseded, rejected or marked a duplicate keeps its text and its hash,
+    and readers are not served it. A row that was not served when it was reported has
+    not changed while it is at the version the report holds."""
     if not row["target_kind"]:
         return False
     if now is None:
         return True
+    held = row["target_sha256"]
+    if row["target_kind"] == "memory" and held:
+        served = now.row is not None and now.row.status in SERVED_STATUSES
+        stored_again = int(row["target_version"]) != now.version
+        return bool(held != now.sha256) or (stored_again and not served)
     # A legacy document is at revision 0 with no hash until its first numbered revision.
-    return int(row["target_version"]) != now.version or bool(
-        row["target_sha256"] and row["target_sha256"] != now.sha256
-    )
+    return int(row["target_version"]) != now.version or bool(held and held != now.sha256)
 
 
 async def _known_documents(
@@ -527,6 +539,7 @@ def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
         "written_by": "",
         "created_at": now,
         "updated_at": now,
+        **label_scope.head_defaults(),
     }
 
 
@@ -818,7 +831,7 @@ async def report_for_reader(org: str, namespace: str, report_id: str) -> ReportR
         if not await record_writes.maintainer(org, namespace):
             raise
         person = None
-    row = await reports_store.latest(org, namespace, report_id)
+    row = await report_refs.served_report(org, namespace, report_id)
     if row is None:
         return None
     mine = person is not None and _is_reporter(row, person)

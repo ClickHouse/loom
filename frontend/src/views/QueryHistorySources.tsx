@@ -10,6 +10,7 @@ import {
   removeQueryHistory,
   type QueryHistorySources as Sources,
 } from "../api/queryHistory";
+import { CredentialRows } from "../components/CredentialRows";
 import { IconButton } from "../components/IconButton";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -188,6 +189,16 @@ function SourceList({ org, namespace, focusDisclosure }: Scope & { focusDisclosu
                 </li>
               ))}
             </ul>
+          )}
+          {data.sources.length > 0 && (
+            <CredentialRows
+              org={org}
+              holders={data.sources.map((source) => ({
+                kind: "query_history_registration" as const,
+                namespace,
+                name: source.name,
+              }))}
+            />
           )}
           {!form && (
             <Button ref={connectButton} type="secondary" htmlType="button" onClick={() => setForm(true)}>

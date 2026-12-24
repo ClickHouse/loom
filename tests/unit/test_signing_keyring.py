@@ -134,9 +134,9 @@ def test_a_lagging_read_never_brings_a_retired_key_back() -> None:
     assert keyring.signing_key().kid == "k2"
 
 
-def test_a_key_sealed_under_another_root_is_skipped() -> None:
+def test_a_key_sealed_under_another_root_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     row = _row("k1", at=_now() - timedelta(minutes=1))
-    settings.jwt_secret = "x" * 40
+    monkeypatch.setattr(settings, "sealing_secret", "x" * 40)
     _load([row])
     assert keyring.signing_key().kid == "default"
 
@@ -196,9 +196,11 @@ def test_nothing_is_signed_or_verified_before_the_keyring_loads() -> None:
     assert verify_token(token).subject == "s"
 
 
-def test_a_key_that_does_not_unseal_is_warned_about_once(caplog: pytest.LogCaptureFixture) -> None:
+def test_a_key_that_does_not_unseal_is_warned_about_once(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     row = _row("k1", at=_now())
-    settings.jwt_secret = "x" * 40
+    monkeypatch.setattr(settings, "sealing_secret", "x" * 40)
     _load([row])
     _load([row])
     assert sum("does not unseal" in r.message for r in caplog.records) == 1
@@ -303,11 +305,15 @@ def test_activation_is_judged_on_the_clickhouse_clock() -> None:
     assert keyring.signing_key().kid == "k1"
 
 
-def test_status_names_the_signer_and_the_kids_that_do_not_unseal() -> None:
+def test_status_names_the_signer_and_the_kids_that_do_not_unseal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rows = [_root_row(settings.jwt_secret), _row("k1", at=_now()), _row("k2", at=_now())]
     _load(rows)
     assert keyring.status()["signing_kid"] == "k2" and keyring.status()["root_row"] == "match"
-    settings.jwt_secret = "x" * 40
+    # Another signing root, and another sealing root, than the deployment's.
+    monkeypatch.setattr(settings, "jwt_secret", "x" * 40)
+    monkeypatch.setattr(settings, "sealing_secret", "y" * 40)
     _load(rows)
     assert keyring.status() == {
         "loaded": True,
@@ -378,7 +384,8 @@ def test_the_doctor_line_reads_the_keyring_with_this_hosts_root(
         doctor.PASS,
         "signs as k1; 2 row(s)",
     )
-    settings.jwt_secret = "x" * 40
+    monkeypatch.setattr(settings, "jwt_secret", "x" * 40)
+    monkeypatch.setattr(settings, "sealing_secret", "y" * 40)
     name, grade, detail = doctor._doctor_keyring_check(settings)
     assert grade == doctor.WARN
     assert "not the root" in detail and "k1 do not unseal" in detail
@@ -469,6 +476,78 @@ def test_a_pem_root_signs_rs256_as_default(
     _load([{**_row("default", at=_now()), "sealed_key": "", "retired": True}])
     with pytest.raises(keyring.NoSigningKey):
         keyring.signing_key()
+    with pytest.raises(TokenError):
+        verify_token(token)
+
+
+def test_with_the_key_manager_down_an_rs256_key_verifies_and_an_hs256_one_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process that read the keyring before the key manager unwrapped the sealing root the
+    keys are sealed under: an RS256 kid verifies from its public half, an HS256 kid's token
+    answers 503 to be retried (never a 401), and the read after the unwrap opens both."""
+    from server.auth.jwt import AuthUnavailable
+    from server.core import secrets_at_rest
+
+    pem, public = _rsa()
+    at = _now() - timedelta(minutes=5)
+    monkeypatch.setattr(settings, "sealing_secret", "q" * 40)
+    rows = [
+        _row("hs", at=at),
+        {
+            "kid": "rs",
+            "algorithm": "RS256",
+            "sealed_key": seal("signing_key", pem),
+            "public_pem": public,
+            "activate_at": at,
+            "retired": False,
+        },
+    ]
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
+    monkeypatch.setattr(settings, "sealing_kms_command", '["false"]')
+    claims = {"sub": "s", "iss": settings.jwt_issuer, "aud": settings.jwt_audience, "iat": 1}
+    rs_token = pyjwt.encode(claims, pem, algorithm="RS256", headers={"kid": "rs"})
+    hs_token = pyjwt.encode(claims, "s" * 40, algorithm="HS256", headers={"kid": "hs"})
+    try:
+        _load(rows)
+        assert keyring.status()["unsealable"] == ["hs", "rs"]
+        assert verify_token(rs_token).subject == "s"
+        assert keyring.public_keys() == {"rs": public}
+        with pytest.raises(AuthUnavailable) as waited:
+            verify_token(hs_token)
+        assert waited.value.retry_after_s == 30
+        secrets_at_rest.set_sealing_root("q" * 40)
+        _load(rows)
+        assert keyring.status()["unsealable"] == []
+        assert verify_token(hs_token).subject == "s"
+        assert keyring.signing_key().kid == "rs"
+    finally:
+        secrets_at_rest._reset_for_tests()
+
+
+def test_an_rs256_key_no_root_opens_neither_verifies_nor_is_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a key that waits for the key manager verifies from its public half: one sealed
+    under a root this process does not hold is refused and left out of the JWKS."""
+    pem, public = _rsa()
+    at = _now() - timedelta(minutes=5)
+    monkeypatch.setattr(settings, "sealing_secret", "o" * 40)
+    row = {
+        "kid": "rs",
+        "algorithm": "RS256",
+        "sealed_key": seal("signing_key", pem),
+        "public_pem": public,
+        "activate_at": at,
+        "retired": False,
+    }
+    monkeypatch.setattr(settings, "sealing_secret", "r" * 40)
+    claims = {"sub": "s", "iss": settings.jwt_issuer, "aud": settings.jwt_audience, "iat": 1}
+    token = pyjwt.encode(claims, pem, algorithm="RS256", headers={"kid": "rs"})
+    _load([row])
+    assert keyring.status()["unsealable"] == ["rs"]
+    assert keyring.public_keys() == {}
     with pytest.raises(TokenError):
         verify_token(token)
 
@@ -638,10 +717,10 @@ def test_a_retired_key_stays_retired_in_any_pem_layout_of_the_gateway_map(
         verify_token(token)
 
 
-def test_the_previous_root_never_verifies_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """LOOM_JWT_SECRET_PREVIOUS only opens sealed values: a root replaced because
+def test_the_previous_sealing_root_never_verifies_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LOOM_SEALING_SECRET_PREVIOUS only opens sealed values: a root replaced because
     it leaked must not keep minting accepted tokens."""
-    monkeypatch.setattr(settings, "jwt_secret_previous", "p" * 40)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "p" * 40)
     assert keyring.verification_keys("default", "HS256") == [str(settings.jwt_secret)]
 
 
@@ -653,10 +732,10 @@ def test_a_key_resealed_under_a_new_root_keeps_verifying_here(
     rather than its tokens getting 401 until the process is replaced."""
     _load([_row("k1", secret="k" * 40, at=_now())])
     assert keyring.verification_keys("k1", "HS256") == ["k" * 40]
-    real = settings.jwt_secret
-    monkeypatch.setattr(settings, "jwt_secret", "n" * 40)
+    real = settings.sealing_secret
+    monkeypatch.setattr(settings, "sealing_secret", "n" * 40)
     resealed = _row("k1", secret="k" * 40, at=_now())  # sealed under the new root
-    monkeypatch.setattr(settings, "jwt_secret", real)
+    monkeypatch.setattr(settings, "sealing_secret", real)
     _load([resealed])
     assert keyring.verification_keys("k1", "HS256") == ["k" * 40]
     assert "k1" not in keyring.status()["unsealable"]

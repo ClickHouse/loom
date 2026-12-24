@@ -1,5 +1,6 @@
-"""The read of the consolidation run ledger (`loom.consolidation_runs`) that follows a
-memory a run merged to the summary the run wrote.
+"""The reads of the consolidation run ledger (`loom.consolidation_runs`): a namespace's
+runs, newest first, and the one that follows a memory a run merged to the summary the run
+wrote.
 
 A run that wrote a summary names the rows it tombstoned in `source_memory_ids`, the
 summary in `output_memory_id`, and holds in `ran_at` the time on those tombstones. A
@@ -11,10 +12,68 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
+
+# A run's agent and user are those of the call that recorded it (`memory.consolidate` or
+# `memory.consolidate_apply`); '' for either reads every one.
+_RUNS_SQL = """
+        SELECT
+            toString(run_id)             AS run_id,
+            memory_type,
+            arrayMap(x -> toString(x), source_memory_ids) AS source_memory_ids,
+            source_memory_keys,
+            cluster_size,
+            cluster_cohesion,
+            toString(coalesce(
+                output_memory_id,
+                toUUID('00000000-0000-0000-0000-000000000000')
+            )) AS output_memory_id,
+            output_memory_key,
+            llm_provider,
+            llm_model,
+            tokens_in,
+            tokens_out,
+            duration_ms,
+            CAST(status AS String)       AS status,
+            failure_reason,
+            toString(ran_at)             AS ran_at
+        FROM loom.consolidation_runs
+        WHERE org = {org:String}
+          AND namespace = {ns:String}
+          AND (empty({agent:String}) OR agent = {agent:String})
+          AND (empty({uid:String}) OR user_id = {uid:String})
+        ORDER BY ran_at DESC
+        LIMIT {lim:UInt32}
+        """
+
+
+async def runs(
+    org: str,
+    namespace: str,
+    *,
+    agent: str | None,
+    user_id: str | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's runs, newest first, at most `limit`: those a consolidation made
+    under `agent` and for `user_id`, every agent's for an `agent` of None and every user's
+    for a `user_id` of None."""
+    return await (ch or _default_client()).query_all(
+        _RUNS_SQL,
+        params={
+            "org": org,
+            "ns": namespace,
+            "agent": agent or "",
+            "uid": user_id or "",
+            "lim": int(limit),
+        },
+    )
+
 
 # Point ranges of the ledger's key (org, namespace, ran_at), in the monthly partitions
 # the times name. One row a (namespace, id): the lowest run id, so the row chosen does

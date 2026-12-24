@@ -190,7 +190,7 @@ async def turn(
             sync.start_waits(result, detail)
         source = dataclasses.replace(source, mirror=mirror)
         result.mirror = mirror
-        await sync.rolling_turn(source, detail, run, result)
+        await sync.rolling_turn(source, detail, result)
         async with private_sync.mirror_costs(
             source.org, mirror, sync.WORKER, source_id=source.source_id
         ):
@@ -255,10 +255,13 @@ async def _publish(
     owed = await documents.publications_owed(source.org, source.mirror, suffix)
     with sequential_reads():
         copies = await store.every_copy(source.org, *home(source))
+    await sync.mark_refetch(source, copies)
     stored = sync.index_with_room(result, copies)
     people = {person.id: person for person in expansion.people}
+    # Newest first, as every kind's turn writes: a turn cut at its bound leaves the oldest.
     listed = {
-        mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file for file in files
+        mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file
+        for file in sync.newest_first(files, key=lambda f: f.metadata)
     }
     # Narrow every old ACL before fresh content or a complete-listing proof can land,
     # against the list the storage authority holds, a commit not yet published included.
@@ -270,11 +273,8 @@ async def _publish(
     for uri, file in listed.items():
         prior = stored.get(file.id)
         revision = str(file.metadata.get("modifiedTime") or "")
-        if (
-            prior is not None
-            and prior["source_revision"] == revision
-            and prior["source_uri"] == uri
-            and not sync.rederive_due(result, prior, uri, revision)
+        if sync.unchanged_copy(prior, revision, uri) and not sync.rederive_due(
+            result, prior, uri, revision
         ):
             # Unchanged, and not due to be derived again: `sync_item` would skip it, so it
             # needs no checkout or Drive grant.

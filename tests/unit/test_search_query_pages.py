@@ -52,11 +52,20 @@ def _parked(found: Any):
     return read
 
 
-@pytest.mark.parametrize("found", [None, ("page/x", 10, {"v": 9, "hits": []})])
+@pytest.mark.parametrize(
+    "found",
+    [
+        None,
+        ("page/x", 10, {"v": 9, "hits": []}),
+        ("page/x", 10, {"v": search_pages.PAGE_VERSION, "op": "decision.precedents", "hits": []}),
+    ],
+    ids=["none", "unknown_version", "another_ops"],
+)
 async def test_an_expired_page_runs_no_section(
     monkeypatch: pytest.MonkeyPatch, legs: list[tuple[str, Any]], found: Any
 ) -> None:
-    """No page, or one of a version no reader of this build serves."""
+    """No page, one of a version no reader of this build serves, or a memory page another
+    op's cut parked, whose hits are that op's items."""
     monkeypatch.setattr(parked, "read_page", _parked(found))
     out = await handler.handle_search(
         SearchInput(org="acme", namespace="team", query="policy", page=HANDLE)

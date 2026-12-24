@@ -3,7 +3,7 @@
 The Python SDK (`clickhouse-loom`, source in `sdk/python/loom/`) is an async client over the
 [HTTP API](./http-api.md). It binds an identity once and calls any operation by its dotted
 name. It sends an `Idempotency-Key` with every op call, except a call of a read-only op
-(the server ignores the key where it keeps no replay of the op), paces on the rate-limit
+(the server ignores the key where it keeps no replay of the call), paces on the rate-limit
 headers, retries transient failures and stamps a `consumer` tag. Errors are typed and carry
 the server's `code`, the HTTP `status` and the `request_id`. The op table is generated from
 the server's registry, so every served op has a name and a typed shape.
@@ -55,7 +55,11 @@ no `profile`. A credential the server refuses, or answers that it verifies no on
 names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
 `~/.loom/token` says to replace or delete it, or names the `loom login` that a call
-then sends instead. While the default profile holds a session for another server, no
+then sends instead. Its keyword-only `on_behalf_of=` and `audience=` go as
+`X-Loom-On-Behalf-Of` and `X-Loom-Audience`, as a call sends them: a value no header can
+carry raises the transport's `input` error before anything is sent, and the server's
+refusal of either header raises its typed error (`AuthInsufficient`, `ValidationError`),
+not `AuthInvalid`. While the default profile holds a session for another server, no
 message of the SDK or of its `loom` commands names a `loom login` of that profile, which
 would end the session: it names the `loom whoami --profile` that asks that session and
 the `loom login` that signs in beside it under another profile. `loom.login()` refuses
@@ -129,7 +133,9 @@ caller's namespaces the search did not read (address one by name to search it), 
 `next_page` holds the handle a search sent with `paging=True` asked for: send it back as
 `page=` for the next slice. Under
 `namespace_scope="taken_up"` the hits of the taken-up namespaces are in the result's
-`taken_up_results`, apart from the list, each with its `namespace` and `author`. With the
+`taken_up_results`, apart from the list, each with its `namespace` and `author`. The
+caller's own [private notes](../architecture/security.md#private-notes) about the namespace
+are in `private_results` in the same way. With the
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
 with a real LLM provider configured.
 
@@ -145,21 +151,23 @@ then refuses a key the op never sends, and reading `got["value"]` works as befor
 Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=None,
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
       retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
-      declare_session_protection=False, auth=None)
+      declare_session_protection=False, auth=None, audience=None, membership_cache_s=600)
 ```
 
-| Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `org`, `namespace`, `agent` | The identity stamped on every call; see [Identity defaults](#identity-defaults) for what may be left empty. `user_id`, `session_id` and `run_id` are per call (the wire's `"-"` when omitted).                                                                                                                                                                                                                                                                                                                                                                                             |
-| `timeout_s`                 | Per-attempt timeout. Unset, it is 60 s, and an op the server declares a longer client timeout for (`OpSpec.client_timeout_s` in `loom.ops`) waits that long for its answer: 300 s for `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and `erasure.export`. A set `timeout_s` applies to every op, these included, except in a method that sets its own (`agent.tasks.pull`, `agent.tasks.stream`, `agent.tasks.updates`, `agent.mentor`, `agent.guide`); a per-call `timeout_s` changes one call alone. |
-| `profile`                   | The `loom login` session to use, on the server it signed in to; not combined with `api_key` or another `base_url` ([Credentials](#credentials)).                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `auth`                      | A login object, `MachineLogin` (`loom.machine`) or `StoredLogin` (`loom.credentials`), that is the credential: it sends and renews its own token, and no `api_key`, `LOOM_API_KEY`, bot, session or token file is read. Its server must be the `base_url` (else `LOOM_BASE_URL`, else localhost); a login for another server, or `auth` with `api_key` or `profile`, raises `ValueError` before any request.                                                                                                                                                                               |
-| `consumer`                  | The product this process speaks for; stamped on every body that does not name its own and stored on the ledgers. `""` stamps nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `pacing`                    | Read `X-RateLimit-*`, sleep a refill tick when the budget is at the floor, and wait out a 429 after `Retry-After` (each sleep capped at 5 s) for up to `ratelimit_max_wait_s` (15 s by default) per call. `False` raises `RateLimited` at once.                                                                                                                                                                                                                                                                                                                                            |
-| `retry`                     | A `RetryPolicy` (or a dict of its fields); see [Retries](#retries-and-logging).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `coalesce_sets`             | From the third `memory.set` inside one 200 ms window, gather sets with the same identity into one `memory.bulk_set`. A coalesced result carries `coalesced: true` and no `memory_id` / `content_sha256`; a set with `if_match_sha256` or an expiry policy is never coalesced. `memory.flush_sets()` sends a batch now; `close()` flushes.                                                                                                                                                                                                                                                  |
-| `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, and every call made once the run is open is labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                                                                                                                                                                                                                                          |
-| `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `namespace`, `agent` | The identity stamped on every call; see [Identity defaults](#identity-defaults) for what may be left empty. `user_id`, `session_id` and `run_id` are per call (the wire's `"-"` when omitted).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `timeout_s`                 | Per-attempt timeout. Unset, it is 60 s, and an op the server declares a longer client timeout for (`OpSpec.client_timeout_s` in `loom.ops`) waits that long for its answer: 300 s for `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and `erasure.export`. A set `timeout_s` applies to every op, these included, except in a method that sets its own (`agent.tasks.pull`, `agent.tasks.stream`, `agent.tasks.updates`, `agent.mentor`, `agent.guide`); a per-call `timeout_s` changes one call alone.                                                                                                                                                                                                    |
+| `profile`                   | The `loom login` session to use, on the server it signed in to; not combined with `api_key` or another `base_url` ([Credentials](#credentials)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `auth`                      | A login object, `MachineLogin` (`loom.machine`) or `StoredLogin` (`loom.credentials`), that is the credential: it sends and renews its own token, and no `api_key`, `LOOM_API_KEY`, bot, session or token file is read. Its server must be the `base_url` (else `LOOM_BASE_URL`, else localhost); a login for another server, or `auth` with `api_key` or `profile`, raises `ValueError` before any request.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `consumer`                  | The product this process speaks for; stamped on every body that does not name its own and stored on the ledgers. `""` stamps nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `audience`                  | Who will read every answer: `group:<id>`, `everyone`, `public` or `user:<person>`, sent as `X-Loom-Audience` on every op call, the download and the assistant's chat (`LOOM_AUDIENCE` when `None`; `""` sends none). A content read then serves only what both the caller and the audience may read, and an answer that does not echo the audience raises `NotAppliedError`: it was served for the caller alone ([reading for an audience](../guides/audience-scoped-retrieval.md#clients-that-carry-the-audience)). An op that answers no content ignores it, and the routes outside the op registry that answer no content (accounts, admin routes, the evidence pack, uploads) refuse it, while `/v1/health` answers a request that carries it as an anonymous one, so none is sent there. |
+| `membership_cache_s`        | How long `agent.audience.check_members` keeps an answer for the same group and set of members, 0 to 600 seconds; a refused or failed check is never kept ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `pacing`                    | Read `X-RateLimit-*`, sleep a refill tick when the budget is at the floor, and wait out a 429 after `Retry-After` (each sleep capped at 5 s) for up to `ratelimit_max_wait_s` (15 s by default) per call. `False` raises `RateLimited` at once.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `retry`                     | A `RetryPolicy` (or a dict of its fields); see [Retries](#retries-and-logging).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `coalesce_sets`             | From the third `memory.set` inside one 200 ms window, gather sets with the same identity into one `memory.bulk_set`. A coalesced result carries `coalesced: true` and no `memory_id` / `content_sha256`; a set with `if_match_sha256` or an expiry policy is never coalesced. `memory.flush_sets()` sends a batch now; `close()` flushes.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, and every call made once the run is open is labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ### Session protection
 
@@ -265,7 +273,7 @@ process.
   `memory`, `working_memory`, `knowledge`, `conversations`, `profile`,
   `context`, `facts`, `learnings`, `conflicts`, `blacklist`, `grants`,
   `erasure`, `cost`, `audit`, `namespaces`, `procedure`, `run`, `tasks`,
-  `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`.
+  `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`, `live`.
   Methods map to ops with Python argument names. `memory.search` and `knowledge.search`
   also accept `**extra`, so a field newer than the SDK still rides the body.
   `knowledge.search` returns the hits; `knowledge.search_page` returns a `SearchPage`
@@ -286,14 +294,16 @@ process.
   call; a read whose `agent` defaults to every agent's rows, such as
   `memory.search`, gets `"*"` unless `agent_id=` names one), sends the
   `idempotency_key=` you pass, else a fresh `Idempotency-Key` unless the op is read-only
-  (the server ignores a key where it keeps no replay of the op), and returns the response
+  (the server ignores a key where it keeps no replay of the call), and returns the response
   dict. This is the path for an op or a field the group clients do not cover. An op name
   is two or more parts joined by a dot, each an ASCII
   letter followed by ASCII letters, digits and underscores. Any other value raises
   `ValueError` and nothing is sent; the message repeats the value only when it is 1 to 64
   characters of printable ASCII. A route of the server that is no op goes through
   `bot.transport.request(method, path)`, where `path` is the whole path, such as
-  `/v1/example/route`, and the body goes as given in `json=`. A path that does not start
+  `/v1/example/route`, and the body goes as given in `json=`. `headers=` adds request
+  headers, such as `X-Loom-On-Behalf-Of`, none of which replaces a header the SDK sets,
+  and `request_id=` is the id sent as `X-Request-Id`. A path that does not start
   with one `/` raises `ValueError` and nothing is sent, from the transport's `request`,
   `stream`, `post` and `post_with_meta` alike.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with
@@ -321,6 +331,32 @@ process.
   is retryable; `Agent.call` and `Transport.post` raise it too. `knowledge.get` takes
   `known_as_of=` or `revision=` and then returns the whole answer, never `None`
   ([reading a document at a past time](../features/knowledge.md#reading-a-document-at-a-past-time)).
+  `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` take `fresh=True`, sent
+  only when set (by `get_pages` with its first page alone): each document served also
+  answers `fresh` (its state at its source now, never stored) or `fresh_unavailable`, and
+  an answer from a server that did not apply it raises `NotAppliedError`
+  ([reading a document from its source now](../features/knowledge.md#reading-a-document-from-its-source-now)).
+- **Live operations.** `agent.live.query(calls=[...])` runs the approved operations of the
+  live sources the Agent's token reads, in parallel, each call an operation's address with
+  its `params`; `handle=` with `offset=`, `limit=` or `reduce=` reads a stored result
+  instead. `format=` writes the rows of each call that sets none, and `deadline_ms=`,
+  `handle_ttl_s=`, `max_age_s=` and `reply_chars=` are sent only when given. Exactly one
+  of `calls` and `handle` is sent, else `ValueError` and nothing is sent. The request
+  carries the Agent's identity as `agent.call` sends it, so the request ledger files the
+  call under the Agent. The answer is the server's as it came: a refused call answers its `status`, `reason` and `rewrite`,
+  and the rows and receipt digest are the ones `loom_query`, `POST /v1/live.query` and
+  `loom live query` answer
+  ([live queries](../features/live-queries.md#every-surface-answers-alike)).
+
+  ```python
+  answer = await bot.live.query(
+      calls=[{"op": "team/events/count_by_service",
+              "params": {"service": "api", "since": "now-1d"}}],
+  )
+  [call] = answer["calls"]
+  print(call["status"], call.get("rows"))
+  ```
+
 - **Writing over the revision you read.** `knowledge.add`, `knowledge.upsert` and
   `knowledge.delete` take `expected_revision=`, sent only when given; a
   `knowledge.bulk_add` entry carries it as a key. A write stores only over that live
@@ -332,6 +368,12 @@ process.
   `source_link=`, `source_modified_at=` and `source_class=`; `knowledge.list` takes
   `tags_none=`; `audit.list` takes `fields=`; `deployment.health(include=[...])` adds the
   blocks named.
+- **Read receipts.** `audit.reads(...)` is an async iterator over `audit.reads`: it yields
+  each receipt and follows each page's `next.arguments` until a page answers no `next`;
+  `audit.reads_page(..., cursor=None)` returns one page. Unlike `audit.list`, it sends no
+  namespace unless one is given, so it reads every namespace the caller administers, and with
+  no `since` the server reads the last 24 hours
+  ([read receipts](../features/observability/audit.md#read-receipts)).
 - **Pages built from other documents.** `knowledge.add` and `knowledge.upsert` take
   `derived_from=`, sent only when given (`[]` ends every link); a `knowledge.bulk_add`
   entry carries it as a key, and an answer without `sources_linked` raises
@@ -351,6 +393,34 @@ process.
   draft comes in an answer with `found: False`
   ([reading drafts](../features/living-documents.md#reading-drafts)). An answer that
   shows one of the three was not applied raises `NotAppliedError`.
+- **Links.** `knowledge.get` takes `links={...}` (`relations`, `direction`, `authority`,
+  `depth`, `limit`, `as_of`, `cursor`): the answer's `graph` holds the items a walk of
+  `depth` hops reaches from the document and the links between them, as they stood at
+  `as_of` when given. A node with more links than the walk goes through is listed with
+  `hub: True` and a `cut` whose `next` walks on from it, and a graph cut at the node cap
+  or the reply budget names the `next` that serves the rest.
+  `knowledge.get_many(items, links={...})` walks one graph from every item
+  ([reading an item's links](../features/knowledge.md#reading-an-items-links)). An answer
+  that names `links` in `ignored_args` raises `NotAppliedError`.
+  `knowledge.search_page(..., expand={"links": {...}})` sends `expand` through
+  `**extra`, and its `raw` holds each hit's `linked` and `linked_cut`;
+  `agent.client.search.query(body)` returns them in its dict
+  ([expanding hits with links](../features/knowledge.md#expanding-hits-with-links)).
+  The hits `knowledge.search` returns carry neither.
+
+### Answering for an audience
+
+A bot that answers a conversation names who will read each reply
+([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
+
+| Name                                                 | Does                                                                                                                                                                                                                                                                       |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent.with_audience(audience)`                      | A `with` or `async with` block whose op calls, downloads and assistant chats of this Agent carry `X-Loom-Audience`, over the `audience` option, unless a call names the header itself; an answer must echo it. Concurrent tasks keep their own blocks; the innermost wins. |
+| `await agent.audience.check_members(group, persons)` | `identity.members_in` with the bot's own token for 1 to 1,000 persons: True when every person is in the group. Kept `membership_cache_s` for the exact set; raises the server's refusal (`AuthInsufficient` for a group the bot is not registered for).                    |
+| `loom.choose_audience(...)`                          | The audience from `group`, `members_ok` (True, False, or None for a failed check), `open_principal` and `conversation_public`; None to answer the asker alone.                                                                                                             |
+| `agent.coverage.asker_note(reply)`                   | `loom.WITHHELD_FOR_AUDIENCE` when the reply left out something the asker can read because of its audience, else None (also `loom.asker_note`).                                                                                                                             |
+
+`SyncAgent` has the same names; its `check_members` blocks.
 
 ### Typed shapes
 
@@ -374,7 +444,7 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., history_budget_chars=..., effort=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
 asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
 the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
@@ -398,11 +468,22 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `()` and None from an older server), and `completion`, how it ran: an
 `AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
-`tool_calls`, `run_id`, `model`, `request_id`, `outcome` and `turn_key_checked`
-([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None from an older
-server). `answer_chars` asks for about that many characters, a hint the model is told,
-sent in the body's `loom` object; `ignored_args` names the options the server did not
-read. `turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
+`tool_calls`, `run_id`, `model`, `request_id`, `outcome`, `effort_applied` (whether a
+model turn was sent with a reasoning effort, False from a server that does not send it)
+and `turn_key_checked` ([how an answer ran](../architecture/assistant.md#how-an-answer-ran);
+None from an older server), and `history_used`, what the server did with `history` to
+fit its budget: an `AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over
+the messages that hold text ([caller history](../architecture/assistant.md#caller-history);
+None from an older server). Each `history` item is a mapping with `role` and `content`,
+and may carry a display `name` (at most 64 characters) and a `speaker` (`asker`,
+`person`, `bot` or `assistant`), labels the model reads as data, never identity. The
+server fits `history` into a budget counted in UTF-8 bytes; `history_budget_chars`
+lowers it, in bytes. `answer_chars` asks for about that many characters, a hint the
+model is told, and `effort` for how hard the model reasons (`"low"`, `"medium"` or
+`"high"`, where the provider takes an effort; `""`, the default, takes the deployment's
+[reasoning effort](../architecture/assistant.md#reasoning-effort)). All three are sent in
+the body's `loom` object, and `ignored_args` names the options the server did not read.
+`turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
 repeat with the same key while that answer runs, or after it completed, raises
 `AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
 `.run_id`, so a client that may send a question twice uses the first answer
@@ -462,6 +543,44 @@ What an agent framework holds between turns:
   the configured namespace and user scope, resolves the key across writing agents
   and sessions, and preserves ambiguity and hash-precondition refusals. The default six tools
   do not include `loom_update`.
+- `bot.tools(toolset="context")` returns a `ToolsetTools`: the tools the server's MCP
+  listing carries on `toolset` (`context`, or a `+` union such as `core+context`), each
+  call run as an MCP `tools/call`. The session, run and audience rules are in
+  [a server toolset as the model's tools](../features/integrations/frameworks.md#a-server-toolset-as-the-models-tools).
+  - Options: `user_id`, `session_id`, `run_id`, `raise_errors` (default `False`),
+    `reply_chars` (the connection's reply budget, 1 to 1,000,000) and `client` (sent as
+    `X-Loom-Client`, default `"loom-sdk"`). `only`, `code_namespace` and
+    `max_result_chars` beside `toolset` raise, as do `raise_errors`, `reply_chars` and
+    `client` without it.
+  - `await tools.load()` (or `async with`) opens the session and reads the listing once,
+    and raises `NotAppliedError` on a server that does not name the toolset it serves.
+    A `load()` that fails ends the session it opened. `close()` ends the session,
+    logging a failure rather than raising it.
+  - `definitions(fmt)` gives the listed names, descriptions and input schemas as the
+    server sent them. `listing_sha256()` is the SHA-256 of `canonical_json` over each
+    tool's name, description and input schema, equal to the server's hash of the listing.
+    `instructions` is the text `initialize` answered with, the tools' guide and the
+    caller's profile, for the model's system prompt.
+  - `await execute(name, arguments, prompt_id=..., tool_call_id=...)` returns the text an
+    MCP client of the same connection reads, waiting as long as an HTTP call of the
+    tool's op does (130 s for `loom_query` while `timeout_s` is unset). A refusal returns
+    its text, or with `raise_errors=True` raises its typed error. An answer without a
+    field the call sent raises `NotAppliedError` in both modes.
+  - The Agent's name is the connection's MCP client name, which the server takes as its
+    agent; a name that is not lower-case letters, digits and hyphens, or that the server
+    aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (on an op
+    the SDK knows, not a search, code or tracker op) and the scope's `user_id` and
+    `session_id` go into a call's arguments that leave them out.
+  - `run_id`, or else the enclosing `run_scope`'s or the Agent's automatic run, goes as
+    `X-Loom-Run-Id`, and into a write that names no run, as over HTTP.
+  - The audience of the innermost `with_audience` block around a call, else the Agent's
+    `audience`, goes into the `audience` argument of each call of an op that answers
+    content, since MCP refuses the header. With an audience, a call that runs no op the
+    SDK knows, such as `loom_activate` or a newer op by its own tool or through `loom_op`,
+    and `instructions` raise `LoomError`.
+  - The `tools=` argument of `loom_tools` (OpenAI Agents SDK, AG2) and `loom_toolset`
+    (Pydantic AI) takes a loaded helper in place of the verbs, and raises beside
+    `user_id`, `session_id`, `run_id`, `only` or `max_result_chars`.
 - `await bot.code.pointer_block(prompt, namespace="code-repo")` returns the code
   pointer block to put above a coding agent's task prompt, or `""`, built by the
   coding-agent plugins' rule: the same query, and the same gate and text for the same
@@ -518,9 +637,12 @@ What an agent framework holds between turns:
   block.
   `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
   list for a run closed by hand: one entry for each key, 0 for unknown
-  ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
-  header value (a character outside printable ASCII) is not sent as the header, and a
-  call whose body carries no `run_id` goes out unlabelled. Once the scope's
+  ([the version a report names](../features/runs.md#the-version-a-report-names)).
+  `memories_misled=[...]` names the keys that sent the agent the wrong way, and
+  `memories_likely_used=[...]` those your client judges were used
+  ([served is not used](../features/runs.md#served-is-not-used)).
+  A run id that is not a header value (a character outside printable ASCII) is not sent as
+  the header, and a call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used
   keys among them and the cited ones earn credit. `await bot.run.retract_credit(run_id)`
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
@@ -584,16 +706,36 @@ system prompt of an agent with no plugin; `part="reference"` lists every plane.
 A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*`) gets a
 token that reads as one person from `agent.delegation`, a `DelegationClient`:
 
-- `await agent.delegation.token_for(person, *, client_state="", refused="")` answers a
-  `DelegatedToken` (`access_token`, `expires_at` in Unix seconds, `consent_expires_at`, and
-  `renewal_link` within the renewal notice). It hands out the cached token while it has
-  30 s left, and exchanges the person's refresh grant with a fresh proof of the bot's key
-  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
-  one whose consent was revoked or ended, it raises `DelegationRequired` (an
-  `AuthInvalid`) whose `consent_link` the bot shows that person alone. `client_state` rides
+- `await agent.delegation.token_for(person, *, audience=None, client_state="", refused="")`
+  answers a `DelegatedToken` (`access_token`, `expires_at` in Unix seconds,
+  `consent_expires_at`, `renewal_link` within the renewal notice, and `aud_principal`, the
+  audience the token is bound to). It hands out the cached token for the person and
+  `audience` while it has 30 s left, and exchanges the person's refresh grant with a fresh
+  proof of the bot's key otherwise, or when `refused` is the token a call just answered 401
+  for. With no grant, or one whose consent was revoked or ended, and no `audience` asked,
+  it exchanges a person assertion for a `person` that is an address, which an org admin's
+  group consent answers for a member of the group. Otherwise, or when no group consent
+  covers the person, it raises `DelegationRequired` (an `AuthInvalid`) whose
+  `consent_link` the bot shows that person alone. The link asks again for the audiences of
+  the person's own consent: after a refused grant, with `audience` asked or a `person`
+  that is no address, those the lapsed consent bound, if any; after a refused person
+  assertion, those their live consent binds, if any. Otherwise it asks for `audience`, if
+  one was asked. When those audiences make the link longer than a sign-in carries, the
+  server sends none: after a refused grant the link then asks for `audience` alone, or
+  `consent_link` is empty when none was asked; after a refused person assertion
+  `consent_link` is empty. `audience` binds the token to one of the audiences the consent
+  names, needed when it names several; a group consent binds none. `client_state` rides
   through the approval to the return URL.
-- `await agent.delegation.redeem(code, person=person)` turns the `code` the approval sent
-  the return URL into the person's grant.
+- `await agent.delegation.consent_link(person, *, audiences=(), client_state="")` answers a
+  consent link for `person`; `audiences` (`group:<id>`, `everyone`, `public`) binds every
+  token of the consent to one of them
+  ([a consent bound to audiences](../guides/tokens-and-grants.md#a-consent-bound-to-audiences)).
+- `await agent.delegation.redeem(code, person=person, audience=None)` turns the `code` the
+  approval sent the return URL into the person's grant.
+
+A server a release behind signs no audience and binds no token: `consent_link` with
+`audiences`, and `token_for` or `redeem` whose token is not bound to the `audience` asked,
+raise `NotAppliedError` and cache no token.
 
 The return URL is `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect URIs;
 `token_for` raises `ValueError` without one, and `AuthInvalid` for an agent with no bot key.
@@ -825,16 +967,20 @@ whose body has neither, or one the SDK raised itself:
   header of `extra_headers=`, of `headers=` or of a `before_post` hook whose name the
   HTTP library keeps for itself, in any letter case: `Connection`, `Content-Length`,
   `Expect`, `Host`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Transfer-Encoding` or
-  `Upgrade`. The refusal is a `LoomError`, not retryable, whose `.category` is `input`:
-  that is the field to read, and its `.code` is the base class's. It names the argument
-  to fix, or the `before_post` hook, and holds no header name a caller wrote and no
-  header value. A name or a value given as `bytes` is read by the same rule. The
-  `thread_id` of `conversations.create` and the `msg_id` of `conversations.append` are
-  any text UTF-8 can encode and are sent in the body as given. The id is also the call's
-  idempotency key when a header can carry it; any other id is sent under the key
-  `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat of the call
-  sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a lone
-  surrogate), is refused the same way, naming `thread_id` or `msg_id`;
+  `Upgrade`. So is a header of a stream's `headers=` named `Authorization`, in any letter
+  case, since the transport sends the credential, and one named like a header the
+  transport sets (`User-Agent`, `X-Loom-SDK`, `X-Loom-Runtime`, `Accept`, `X-Request-Id`,
+  the client's defaults and `X-Loom-Session-Protection`), in any letter case, is left out,
+  so none replaces or doubles one. The refusal is a `LoomError`, not retryable, whose
+  `.category` is `input`: that is the field to read, and its `.code` is the base class's.
+  It names the argument to fix, or the `before_post` hook, and holds no header name a
+  caller wrote and no header value. A name or a value given as `bytes` is read by the same
+  rule. The `thread_id` of `conversations.create` and the `msg_id` of
+  `conversations.append` are any text UTF-8 can encode and are sent in the body as given.
+  The id is also the call's idempotency key when a header can carry it; any other id is
+  sent under the key `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat
+  of the call sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a
+  lone surrogate), is refused the same way, naming `thread_id` or `msg_id`;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;
@@ -877,6 +1023,7 @@ whose body has neither, or one the SDK raised itself:
 | `LoomError`            | `INVALID_RESPONSE`                                            | a 2xx body that is not a JSON object                                                                                                         |
 | `NotAppliedError`      | `NOT_APPLIED`                                                 | a 2xx answer that shows a field the call sent was not applied; `.fields` (`.field` the first), `.stored`; retryable only when nothing stored |
 | `OlderReplicaError`    | `GUARD_NOT_APPLIED`                                           | subclass of `NotAppliedError`; a write sent `expected_revision` and was stored without the check: read the document back                     |
+| `PrivateNotKept`       | `PRIVATE_NOT_KEPT`                                            | subclass of `NotAppliedError`; an older server stored a `private=True` save for every reader of the namespace; the message says where        |
 
 A model call the inference gateway refused for its identity raises `AuthInsufficient`
 with code `MODEL_CALL_REFUSED` (403, never retried). One it asked to wait raises
@@ -885,14 +1032,21 @@ wait is in `.detail["retry_after_s"]` and the `Retry-After` header, which the tr
 retries of an idempotent op honour.
 
 Only `PRECONDITION_FAILED` carries `.current_sha256`. The other 409s that land in
-`PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`)
-are not fixed by resending; match on `.code`.
+`PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`,
+`LLM_DISABLED`) are not fixed by resending; match on `.code`.
+
+A write that a pinned key (`PreconditionFailed`, code `PINNED_CONFLICT`) or a protected
+memory (`Locked`, `.reason == "memory_protected"`) refuses has `.next`, the
+`memory.suggest_change` call (`op` and `arguments`) that
+[asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change),
+or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejected_on` is
+`''` when the refusal carries neither.
 
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
 `AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
-`PastTimeNotAnswered`, `NotAppliedError` and `OlderReplicaError`, with the two codes
-`NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
+`PastTimeNotAnswered`, `NotAppliedError`, `OlderReplicaError` and `PrivateNotKept`, with
+the two codes `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
 `SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
 code means and what to do about it is in the [errors reference](./errors.md).
 

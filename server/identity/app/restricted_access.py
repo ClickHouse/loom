@@ -27,9 +27,9 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
-from server.core.background import register_deferred_task
+from server.core.background import bounded_gather, register_deferred_task
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -37,6 +37,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 EVENT_TYPE = "namespace.restricted_access"
+# not a setting: the viewer checks `named_namespaces` runs side by side; the ClickHouse
+# pool bounds the total
+_CHECKS_AT_ONCE: Final = 8
 
 
 def digest_text(text: str) -> str:
@@ -99,7 +102,11 @@ async def note_restricted_access(
     round trip, up to `ch_batched_insert_wait_max_ms` of batching, and the part
     write. `restricted_audit_inline=false` writes it beside the request instead
     (same row, same hash, drained at shutdown) and accepts losing it to a
-    SIGKILL."""
+    SIGKILL.
+
+    The row of a call about a private note is filed with the call's other rows
+    (`request_work.filed_in`), since the team reads its own audit log, and names the
+    restricted namespace in its subject."""
     if auth is None or not org or not namespace:
         return False
     try:
@@ -109,14 +116,17 @@ async def note_restricted_access(
         if not is_restricted_cached(str(org), str(namespace)):
             return False
         from server.auth.context import process_caller
+        from server.core import request_work
         from server.memory.domain.trust import actor_for
         from server.observability import audit
 
+        filed = request_work.filed_in()
+        row_org, row_namespace = filed or (str(org), str(namespace))
         roles, counted = auth.roles, auth.wielded_roles
         write = audit.emit(
             EVENT_TYPE,
-            org=str(org),
-            namespace=str(namespace),
+            org=row_org,
+            namespace=row_namespace,
             actor=actor_for(auth.subject or "-", is_service_account=process_caller(auth)),
             subject={
                 "op": op,
@@ -133,6 +143,7 @@ async def note_restricted_access(
                 ),
                 # a mint: the token subject the namespace was granted to
                 **({"granted_to": granted_to} if granted_to else {}),
+                **({"restricted": str(namespace)} if row_namespace != str(namespace) else {}),
             },
         )
         if settings.restricted_audit_inline:
@@ -169,9 +180,9 @@ async def named_namespaces(
 ) -> frozenset[str]:
     """The namespaces among `namespaces` that an answer may name to the current
     principal: those it reads as a viewer (`reads_named_namespace`), each distinct one
-    asked once. A check that fails or cannot be verified leaves its namespace out and
-    marks the request, and a failure logs the error's class, so it withholds a name and
-    never fails the answer."""
+    asked once, `_CHECKS_AT_ONCE` at a time. A check that fails or cannot be verified
+    leaves its namespace out and marks the request, and a failure logs the error's class,
+    so it withholds a name and never fails the answer."""
     from server.auth.fail_closed import note_answered_unverified
     from server.core.errors import LoomServerError
 
@@ -189,7 +200,7 @@ async def named_namespaces(
             return False
 
     asked = sorted({ns for ns in namespaces if ns})
-    verdicts = await asyncio.gather(*(named(ns) for ns in asked))
+    verdicts = await bounded_gather(_CHECKS_AT_ONCE, (named(ns) for ns in asked))
     return frozenset(ns for ns, ok in zip(asked, verdicts, strict=True) if ok)
 
 

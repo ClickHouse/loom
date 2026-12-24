@@ -26,6 +26,7 @@ from server.core.content_tag import CONTENT
 from server.core.evidence import Authority
 from server.core.input_bounds import ClosedModel
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
+from server.core.read_envelope import SourceState
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 
 DESCRIPTION_MAX = 500  # not a setting: the card wire contract
@@ -726,6 +727,16 @@ class Viewer:
         return self.namespace_admin or self.platform_admin
 
 
+def private_item(*, mirrored: bool, private_source: bool, held: bool) -> bool:
+    """Whether some reader of a source's namespace is kept from an item (`visible_item`'s
+    `item_private`): every item of a mirrored source, whose copies each admit their own
+    list, and on a source of private channels each channel whose copies it does not keep
+    (`held` false: a followed channel waiting for its notice, left out by the follow limit
+    before it was read, read by an older source, or stopped), which it does not read for
+    the namespace's readers."""
+    return mirrored or (private_source and not held)
+
+
 def visible_item(
     item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer, *, pending: bool = False
 ) -> Visibility:
@@ -801,6 +812,9 @@ CardType = Literal["source", "repository_set", "registration"]
 # addressed under its type, so a source and a live source of one name each keep an address
 # of their own. A repository set's card has none: no reader serves it at an address.
 _ADDRESS_TYPES: dict[str, CardType] = {"": "source", "registration": "registration"}
+# A card's state: its source's, as a read's coverage names it, or `failed` for a live
+# registration one of whose operations failed its scheduled probe three times in a row.
+CardState = Literal[SourceState, "failed"]
 # A sentence ends at '.', '!' or '?' before white space, or at a line break.
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
 

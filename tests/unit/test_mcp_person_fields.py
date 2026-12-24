@@ -39,6 +39,26 @@ def test_a_channel_confirmation_is_refused_over_mcp_and_names_where_a_person_con
     )
 
 
+def test_a_reads_as_mapping_is_refused_over_mcp_and_names_the_command_to_run() -> None:
+    """Fails when an agent's mapping of bot labels is not refused before the handler, the
+    refusal names another field first, or its text does not name the command a namespace
+    admin runs on their own sign-in."""
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    given = op.input_model(
+        org=ORG, namespace=NS, name="drive", reads_as={"desk": ["group:eng@example.com"]}
+    )
+
+    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+
+    assert refused is not None
+    shown = refused["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"][0]) == ("OP_NOT_ON_MCP", "reads_as")
+    assert "loom call knowledge.source.update" in shown["instead"]
+    # A mapping that adds a target is stored only with its dry run's hash.
+    assert "dry_run:=true" in shown["instead"] and "preview_sha256=" in shown["instead"]
+    assert shown["instead"] == mcp_op._PERSON_FIELD_INSTEAD["reads_as"]
+
+
 @pytest.mark.parametrize("field", sorted(mcp_op._PERSON_FIELD_INSTEAD))
 def test_every_source_command_a_refusal_names_takes_the_namespace_and_the_source(
     field: str,

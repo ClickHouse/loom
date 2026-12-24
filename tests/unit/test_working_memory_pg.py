@@ -4,6 +4,7 @@ Postgres (server/memory/store/pg_working_memory.py)."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -12,8 +13,9 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import lease_writes, pg, pg_code_repos
+from server.core import label_scope, lease_writes, pg, pg_code_repos
 from server.core.errors import ValidationError
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
@@ -83,7 +85,7 @@ class Store:
         self.fetched = args
         return [
             {"block_key": k[6], **{c: v[c] for c in ("content", "char_limit", "version")}}
-            | {"updated_at": v["updated_at"]}
+            | {"updated_at": v["updated_at"], "namespace": k[1]}
             for k, v in sorted(self.rows.items())
         ]
 
@@ -95,7 +97,7 @@ class _Conn:
 
     def head(self, key: tuple[Any, ...]) -> dict[str, Any] | None:
         row = self.rows.get(tuple(key[:7]))
-        return None if row is None else {"block_key": key[6], **row}
+        return None if row is None else {"block_key": key[6], "namespace": key[1], **row}
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.store._run(sql)
@@ -119,8 +121,13 @@ class _Conn:
             }
             self.rows.setdefault(key, placeholder)
         elif sql == pg_working_memory._UPDATE:
-            content, char_limit, version = args[7:]
-            self.rows[key].update(content=content, char_limit=char_limit, version=version)
+            # Each column the statement sets, as Postgres sets it; every other column keeps
+            # its stored value.
+            for column, value in re.findall(r"(\w+) = ([^,]+)", sql.split(" WHERE ")[0]):
+                if value.startswith("$"):
+                    self.rows[key][column] = args[int(value[1:]) - 1]
+                else:
+                    self.rows[key][column] = AT if value == "now()" else value
         elif sql == pg_working_memory._DELETE:
             del self.rows[key]
         return ""
@@ -185,6 +192,26 @@ async def test_set_append_and_replace_are_one_transaction_with_no_lease(store: S
     await wm.handle_working_memory_replace(_input(WorkingMemoryReplaceInput, old="one", new="1"))
     assert _shapes(store) == write
     assert store.rows[KEY]["content"] == "1\ntwo"
+
+
+async def test_an_append_and_a_replace_keep_the_label_a_stored_block_carries(
+    store: Store,
+) -> None:
+    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="one"))
+    # A later build labels the block; this build's writes set none of its label columns.
+    label = {
+        "input_namespaces": ["r#7"],
+        "label_set_id": 9,
+        "reach_removed": ["r#7:public"],
+        "derived_from_run": "run-1",
+    }
+    assert set(label) == set(label_scope.HEAD_COLUMNS)
+    store.rows[KEY].update(label)
+    await wm.handle_working_memory_append(_input(WorkingMemoryAppendInput, addition="two"))
+    await wm.handle_working_memory_replace(_input(WorkingMemoryReplaceInput, old="one", new="1"))
+    assert store.rows[KEY]["content"] == "1\ntwo"
+    assert {c: store.rows[KEY][c] for c in label} == label
+    assert not any(c in pg_working_memory._UPDATE for c in label)
 
 
 async def test_a_delete_removes_the_row_and_keeps_no_text(store: Store) -> None:
@@ -277,6 +304,24 @@ async def test_get_and_render_read_postgres(store: Store) -> None:
     (sql,) = store.statements
     assert "ORDER BY block_key" in sql and "block_key = ANY($7::text[])" in sql
     assert store.fetched == (*IDENTITY.values(), ["notes"], 20)
+
+
+async def test_a_get_answers_a_block_the_label_scope_hides_as_missing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a get serves a block carrying a removal entry the reader does not hold,
+    or answers a block that carries none as missing."""
+    entry = "finance#0:default_label"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": (entry,)})
+
+    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="hello"))
+    monkeypatch.setattr(label_scope, "_loader", load)
+    got = await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))
+    assert got.found and got.content == "hello"
+    store.rows[KEY]["reach_removed"] = [entry]
+    assert not (await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))).found
 
 
 async def test_a_key_postgres_cannot_store_is_never_read(store: Store) -> None:

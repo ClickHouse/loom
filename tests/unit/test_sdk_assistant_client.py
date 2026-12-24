@@ -18,6 +18,8 @@ from loom import (
     AssistantAnswer,
     AssistantCitation,
     AssistantCompletion,
+    AssistantHistoryUsed,
+    AssistantNotChecked,
     AssistantProgress,
     AssistantStep,
     AssistantText,
@@ -417,8 +419,9 @@ def test_an_answer_from_a_server_that_sends_no_steps_has_none() -> None:
     )[-1]
     assert isinstance(answer, AssistantAnswer)
     assert (answer.steps, answer.steps_cut) == ((), False)
-    # Nor what it searched or its coverage.
+    # Nor what it searched or its coverage, nor any wrap-up.
     assert (answer.searched, answer.coverage) == ((), None)
+    assert (answer.wrapped_up, answer.not_checked) == (False, ())
 
 
 COVERAGE = {
@@ -446,6 +449,30 @@ def test_what_the_answer_searched_and_its_coverage_ride_the_answer() -> None:
     assert answer.searched == ("team-wiki", "all sources")
     assert answer.coverage == COVERAGE
     hash(answer)  # the coverage mapping leaves the answer hashable
+
+
+def test_an_answer_that_wrapped_up_names_what_it_did_not_check() -> None:
+    stream = _sse(
+        _chunk("Deploys freeze on Fridays."),
+        {
+            "object": "loom.citations",
+            "id": "chatcmpl-1",
+            "citations": [],
+            "support": "unsupported",
+            "wrapped_up": True,
+            "not_checked": [
+                {"op": "memory.search", "label": "Searching memories"},
+                {"op": "knowledge.search"},
+                "Searching documents",
+            ],
+        },
+    )
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=stream)))[-1]
+    assert isinstance(answer, AssistantAnswer)
+    # An entry without a label is skipped.
+    assert answer.wrapped_up is True
+    assert answer.not_checked == (AssistantNotChecked("memory.search", "Searching memories"),)
+    hash(answer)
 
 
 def test_a_coverage_of_the_wrong_shape_reads_as_none() -> None:
@@ -593,6 +620,7 @@ COMPLETION = {
     "run_id": "chatcmpl-1",
     "model": "m",
     "request_id": "req-1",
+    "effort_applied": True,
     "outcome": "ok",
 }
 DONE = {
@@ -626,6 +654,7 @@ def test_the_completion_rides_the_answer_and_its_event_yields_nothing() -> None:
         model="m",
         request_id="req-1",
         outcome="ok",
+        effort_applied=True,
     )
     assert answer.ignored_args == ("loom.colour",)
     assert (answer.prompt_tokens, answer.completion_tokens) == (9, 4)
@@ -663,7 +692,7 @@ def test_an_unknown_cost_reads_as_none_never_0(cost: dict[str, Any]) -> None:
     assert (completion.cost_usd, completion.cost_status) == (None, "unknown")
 
 
-def test_answer_chars_is_sent_in_the_loom_object() -> None:
+def test_answer_chars_and_effort_are_sent_in_the_loom_object() -> None:
     sent: list[httpx.Request] = []
 
     def handler(r: httpx.Request) -> httpx.Response:
@@ -671,9 +700,11 @@ def test_answer_chars_is_sent_in_the_loom_object() -> None:
         return httpx.Response(200, content=ANSWER)
 
     _collect(_agent(handler), answer_chars=600)
+    _collect(_agent(handler), answer_chars=600, effort="high")
     _collect(_agent(handler))
-    asked, plain = (json.loads(r.content) for r in sent)
+    asked, both, plain = (json.loads(r.content) for r in sent)
     assert asked["loom"] == {"answer_chars": 600}
+    assert both["loom"] == {"answer_chars": 600, "effort": "high"}
     assert "loom" not in plain
 
 
@@ -903,3 +934,36 @@ def test_progress_yields_each_step_event_and_the_retry_in_stream_order() -> None
     assert len(events) == 5
     answer = events[-1]
     assert isinstance(answer, AssistantAnswer) and answer.text == "Deploys freeze on Fridays."
+
+
+def test_history_labels_and_the_history_budget_are_sent_and_history_used_is_read() -> None:
+    sent: list[httpx.Request] = []
+    used = {"read": 3, "left_out": 2, "cut": 1}
+    stream = _sse(_chunk("Seven."), {"object": "loom.citations", "history_used": used})
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=stream)
+
+    history = [
+        {"role": "user", "content": "hi", "name": "Ada", "speaker": "person"},
+        {"role": "assistant", "content": "Hello.", "speaker": "assistant"},
+    ]
+    answer = _collect(_agent(handler), history=history, history_budget_chars=5_000)[-1]
+    assert isinstance(answer, AssistantAnswer)
+    assert answer.history_used == AssistantHistoryUsed(read=3, left_out=2, cut=1)
+    (r,) = sent
+    body = json.loads(r.content)
+    assert body["messages"][:2] == history
+    assert body["loom"] == {"history_budget_chars": 5_000}
+    # A server that predates fitting sends no counts.
+    older = _collect(_agent(lambda r: httpx.Response(200, content=ANSWER)))[-1]
+    assert isinstance(older, AssistantAnswer) and older.history_used is None
+
+
+def test_an_older_servers_completion_reads_no_effort_applied() -> None:
+    reading = _Reading()
+    older = {k: v for k, v in COMPLETION.items() if k != "effort_applied"}
+    _read({**DONE, "completion": older}, reading)
+    completion = reading.answer().completion
+    assert completion is not None and completion.effort_applied is False

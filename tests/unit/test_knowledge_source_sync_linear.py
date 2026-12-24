@@ -164,7 +164,10 @@ def test_a_turn_writes_every_project_s_documents_across_pages(
     assert [r["variables"].get("after") for r in listings] == [None, "2", None]
     # The key goes as it is, never as a bearer token.
     assert set(tracker.headers) == {KEY}
-    inp, actor = world.upserts[0]
+    # Newest first: the oldest document is written last.
+    written = [inp.metadata["ingested_from"] for inp, _ in world.upserts]
+    assert written == [_doc_id(n) for n in (4, 3, 2, 1)]
+    inp, actor = world.upserts[-1]
     assert actor == SYNC_WORKER_ACTOR and inp.source_class == "imported"
     assert inp.source_uri == "https://tracker.example.com/acme/document/design-1-1"
     assert inp.title == "Design 1" and inp.description == "We keep the hash join."
@@ -210,6 +213,31 @@ def test_an_unchanged_document_is_not_fetched_and_a_changed_one_is(
     result = _sync()
     assert result.changed == 1
     assert tracker.fetches(_doc_id(1)) == 0 and tracker.fetches(_doc_id(2)) == 1
+
+
+def test_a_document_marked_for_a_fetch_is_fetched_and_written_again_at_its_revision(
+    world: _World, tracker: _Tracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a changed strip rule left without text is marked as the turn reads every
+    copy (`source_sync.mark_refetch`): it is fetched and written again though the tracker
+    shows the same revision, and an unmarked one is not."""
+    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
+    tracker.projects[OTHER] = [_node(2, "2026-01-02T00:00:00.000Z")]
+    _sync()
+    tracker.requests.clear()
+    written = len(world.upserts)
+
+    async def marked(src: Any, copies: list[dict[str, str]]) -> None:
+        for c in copies:
+            if c["file_id"] == _doc_id(1):
+                c["boilerplate_refetch"] = "1"
+
+    monkeypatch.setattr(source_sync, "mark_refetch", marked)
+    _sync()
+    assert tracker.fetches(_doc_id(1)) == 1 and tracker.fetches(_doc_id(2)) == 0
+    assert [inp.source_uri for inp, _ in world.upserts[written:]] == [
+        "https://tracker.example.com/acme/document/design-1-1"
+    ]
 
 
 def test_a_renamed_document_moves_to_its_new_address(world: _World, tracker: _Tracker) -> None:
@@ -289,9 +317,10 @@ def test_a_rate_limit_in_any_shape_ends_the_turn(
 
 def test_a_rate_limit_on_a_fetch_stops_the_turn(world: _World, tracker: _Tracker) -> None:
     tracker.projects[PROJECT] = [_node(n, f"2026-01-0{n}T00:00:00.000Z") for n in (1, 2)]
-    tracker.answers[_doc_id(1)] = _graphql_error(400, "RATELIMITED")
+    # The newer document is fetched first.
+    tracker.answers[_doc_id(2)] = _graphql_error(400, "RATELIMITED")
     result = _sync()
-    assert result.changed == 0 and tracker.fetches(_doc_id(2)) == 0
+    assert result.changed == 0 and tracker.fetches(_doc_id(1)) == 0
     assert _detail(world)["status"] == "rate_limited"
     assert world.states["decks"]["state_value"] == ""
 
@@ -341,7 +370,7 @@ def test_a_page_without_page_info_is_no_list(world: _World, tracker: _Tracker) -
     page = {"data": {"project": {"id": PROJECT, "documents": {"nodes": []}}}}
     tracker.answers["ProjectDocuments"] = httpx.Response(200, json=page)
     _sync()
-    assert _detail(world)["error"] == f"project {PROJECT}: no_page_info"
+    assert _detail(world)["error"] == f"project {PROJECT}: invalid_connection"
 
 
 def test_one_document_s_failure_waits_for_that_document_alone(
@@ -395,7 +424,7 @@ def test_a_document_another_writer_holds_is_not_fetched(world: _World, tracker: 
 def test_the_document_bound_cuts_the_turn(
     world: _World, tracker: _Tracker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     tracker.projects[PROJECT] = [_node(n, f"2026-01-0{n}T00:00:00.000Z") for n in (1, 2, 3)]
     first = _sync()
     assert first.changed == 2 and first.cut
@@ -522,7 +551,8 @@ def test_a_refused_fetch_is_given_up_at_once_and_an_internal_error_waits(
     detail = _detail(world)
     assert detail["unconverted_reasons"] == {"graphql_forbidden": 2}
     assert detail["status"] == "failed"
-    assert detail["error"] == f"document {_doc_id(2)}: graphql_internal_error"
+    # Newest first: the turn's first plain failure is the newer internal error.
+    assert detail["error"] == f"document {_doc_id(3)}: graphql_internal_error"
     tracker.requests.clear()
     _sync()
     assert tracker.fetches(_doc_id(1)) == 0 and tracker.fetches(_doc_id(4)) == 0

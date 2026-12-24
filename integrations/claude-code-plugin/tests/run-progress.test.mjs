@@ -10,7 +10,6 @@ import path from "node:path";
 
 import {
   DOING_MAX,
-  SIGNAL_EVENTS,
   THROTTLE_MS,
   checkoutFacts,
   claimSend,
@@ -30,6 +29,7 @@ import {
 import { OFF_PROGRESS_KEYS, offAllows } from "../lib/off-record-gate.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { beginBody, markedBegin } from "../lib/run-hook.mjs";
+import { pluginVersion } from "../lib/server-version.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const FIXTURES = new URL("./fixtures/", import.meta.url);
@@ -341,13 +341,15 @@ test("the bodies the wire fixture records are the ones the plugin builds", () =>
   assert.deepEqual(repo, { id: WIRE.repo.repo_id, slug: "acme/api", canonical: WIRE.repo.canonical });
   const beginScope = { ...scope, agent: "claude-code", project: "api", tags: ["project:api"], repo };
   const payload = { session_id: sid, cwd: "/work/api" };
-  const begin = r["run.begin"];
+  // The version is this checkout's, which each release changes.
+  const versioned = (body) => ({ ...body, metadata: { ...body.metadata, plugin_version: pluginVersion() } });
+  const begin = versioned(r["run.begin"]);
   const facts = { branch: begin.branch, head_sha: begin.head_sha, base_commit: begin.base_commit };
   assert.deepEqual({ ...beginBody(beginScope, payload, begin.goal), ...facts }, begin);
   const offView = { off: true, everOff: true, spans: [[1, null]] };
   assert.deepEqual(
     markedBegin({ ...beginBody(beginScope, payload, begin.goal), ...facts }, offView),
-    r["run.begin.off"],
+    versioned(r["run.begin.off"]),
   );
   assert.ok(offAllows("run.begin", r["run.begin.off"]));
 });

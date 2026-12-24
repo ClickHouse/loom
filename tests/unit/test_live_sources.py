@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -50,20 +51,29 @@ from server.live.api.models_sources import (
 )
 from server.live.app import broker, cards, checklist, engines, registrations
 from server.live.app import sources as handlers
-from server.live.domain import checks
-from server.live.domain.model import LegFailure, Limits, SourceRow
+from server.live.domain import checks, hop_grant
+from server.live.domain.model import (
+    EngineAnswer,
+    Leg,
+    LegContext,
+    LegFailure,
+    Limits,
+    SourceRow,
+    Spec,
+)
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
 from server.settings import settings
+from tests.fixtures.live.clickhouse import ScriptedClient, ch_operation, compact
 from tests.fixtures.live.engine import Hang, ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, reach
 from tests.fixtures.live.remote import FakeTarget
 from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
-PURPOSE = remote_clickhouse.CREDENTIAL_PURPOSE
+PURPOSE = sources.CREDENTIAL_PURPOSE
 PUBLIC = "203.0.113.10"
 
 
@@ -268,9 +278,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     async def erasure_since(org: str, ns: str, started: int, people: set[str]) -> bool:
         return s.erasing
 
-    async def vet(org: str, host: str) -> tuple[str, str]:
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
         s.vetted.append((org, host))
-        return "", s.addresses.get(host, PUBLIC)
+        return "", (s.addresses.get(host, PUBLIC),)
 
     @asynccontextmanager
     async def connection(
@@ -390,6 +400,16 @@ async def test_first_add_needs_credential(store: Store) -> None:
     assert e.message == "credential: required on a first add"
     assert e.extra["reason"] == handlers.CREDENTIAL_REQUIRED
     assert store.rows == [] and store.connects == []
+
+
+async def test_add_without_a_sealing_root_is_refused_and_stores_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a deployment with no sealing root answers a credential with a 500."""
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    e = await _refusal(handlers.handle_add(_first()))
+    assert (e.status_code, e.to_detail()["code"]) == (422, "NO_ROOT_SECRET")
+    assert store.rows == []
 
 
 async def test_first_add_stores_every_field(store: Store) -> None:
@@ -554,13 +574,161 @@ async def test_plain_http_only_to_loopback(store: Store) -> None:
     store.addresses["db.example.com"] = "127.0.0.1"
     out = await handlers.handle_add(_first(secure=False))
     assert out.secure is False and store.connects[-1]["address"] == "127.0.0.1"
+    # Fails when the passing sentence claims TLS for the plain connection it passed.
+    tls = (out.checks or [])[1]
+    assert (tls.code, tls.ok) == ("tls", True) and "loopback" in tls.sentence
+
+
+async def test_a_pin_refuses_a_plain_connection_to_an_address_off_loopback(store: Store) -> None:
+    store.addresses |= {"db.example.com": "127.0.0.1", "db2.example.com": PUBLIC}
+    plain = SourceRow.of(store.seed(secure=False, replica_hosts=["db2.example.com"]))
+    pinned = await registrations.pin(plain)
+    assert (pinned.address, pinned.refusal) == ("127.0.0.1", "")
+    # Each host is pinned by itself: a replica host off loopback is refused, with no address.
+    refused = await registrations.pin(plain, "db2.example.com")
+    assert (refused.address, refused.addresses) == ("", ())
+    assert refused.refusal == registrations.PLAIN_REFUSED and not refused.admits(PUBLIC)
+    for engine in engines.ENGINES:
+        failed = refused.failed_item(engine)
+        assert (failed.code, failed.ok, failed.item, failed.detail) == ("tls", False, 2, "")
+    # The same registration over TLS is pinned to the address.
+    secure = SourceRow.of(store.seed(replica_hosts=["db2.example.com"]))
+    assert (secure.source_id, secure.generation) == (plain.source_id, plain.generation)
+    assert (await registrations.pin(secure, "db2.example.com")).address == PUBLIC
+
+
+async def test_a_pin_judges_every_address_a_plain_host_resolves_to(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection moves to any address of the host when the answer rotates, so one
+    address off loopback refuses the plain connection, as item 2 of the checklist does."""
+
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return "", ("127.0.0.1", PUBLIC)
+
+    monkeypatch.setattr(registrations, "vet", vet)
+    refused = await registrations.pin(SourceRow.of(store.seed(secure=False)))
+    assert (refused.address, refused.addresses, refused.fails) == ("", (), "tls")
+    assert refused.refusal == registrations.PLAIN_REFUSED
+    over_tls = await registrations.pin(SourceRow.of(store.seed()))
+    assert (over_tls.address, over_tls.refusal) == ("127.0.0.1", "")
+    # The checklist judges the same addresses: the add fails item 2 and connects nowhere.
+    e = await _refusal(handlers.handle_add(_first(secure=False)))
+    assert [c["ok"] for c in e.extra["checks"]] == [True, False]
+    assert store.connects == []
+
+
+async def test_a_plain_source_connects_only_while_its_host_resolves_to_loopback(
+    store: Store, monkeypatch: pytest.MonkeyPatch, draw_scope: Any
+) -> None:
+    """A source added with `secure: false` on a name that resolves to loopback runs its
+    calls there. Once the name resolves to another vetted address, a call, the golden
+    check and a re-check each refuse, and none connects."""
+    op = replace(ch_operation(), kind="get")  # read by key: a call sends one statement
+
+    async def client(target: Any, *, address: str, **_: Any) -> ScriptedClient:
+        store.connects.append({**target, "address": address})
+        return ScriptedClient(compact(list(op.columns)))
+
+    monkeypatch.setattr(remote_clickhouse, "client", client)
+    monkeypatch.setattr(engines.clickhouse, "_CLIENTS", engines.clickhouse._Clients())
+    store.addresses["db.example.com"] = "127.0.0.1"
+    await handlers.handle_add(_first(secure=False))
+    row = registrations.engine_row(SourceRow.of(store.rows[-1]))
+    read = Leg(
+        id="c0",
+        registration=row.registration(),
+        kind="op",
+        runner=engines.clickhouse.run_operation,
+        operation=op,
+        params={"service": "api"},
+        named=True,
+    )
+
+    async def call() -> EngineAnswer:
+        now = time.monotonic()
+        ctx = LegContext(
+            org="acme",
+            request_id="req-1",
+            index=0,
+            deadline=now + 30,
+            request_deadline=now + 31,
+            principal="p-alice",
+            traceparent="",
+            nonce="0a1b2c3d",
+        )
+        with broker.result_lease():
+            return await engines.clickhouse.run_operation(read, ctx)
+
+    assert (await call()).state == "searched"
+    # The add's login, then the call's client.
+    assert [c["address"] for c in store.connects] == ["127.0.0.1", "127.0.0.1"]
+    store.addresses["db.example.com"] = PUBLIC
+    registrations._PINS.clear()  # as after the 5 s a pin is kept
+    with pytest.raises(LegFailure) as refused:
+        await call()
+    assert (refused.value.state, refused.value.reason, refused.value.breaker) == (
+        "unavailable",
+        "registration_refused",
+        False,
+    )
+    spec = Spec(digest="d1", namespace="team", source_name="events", operations={op.id: op})
+    golden = await checklist.check_spec(
+        row, spec, deadline=time.monotonic() + 5, principal="p-alice"
+    )
+    assert (golden.code, golden.ok, golden.item) == ("tls", False, 2)
+    rechecked = await handlers.recheck("acme", "team", "events", notify=False)
+    assert rechecked is not None and rechecked["check_state"] == "refused"
+    assert [c["code"] for c in json.loads(rechecked["check_items"]) if not c["ok"]] == ["tls"]
+    assert [c["address"] for c in store.connects] == ["127.0.0.1", "127.0.0.1"]
+
+
+def _spec() -> Spec:
+    op = ch_operation()
+    return Spec(digest="d1", namespace="team", source_name="events", operations={op.id: op})
+
+
+async def test_a_replica_host_off_loopback_fails_item_2_of_a_plain_source(store: Store) -> None:
+    """A plain source's replica hosts stay on loopback as its own host does: while one
+    resolves to another vetted address, the golden check and a re-check each fail item 2,
+    and neither connects."""
+    store.addresses |= {"db.example.com": "127.0.0.1", "db2.example.com": PUBLIC}
+    row = SourceRow.of(store.seed(secure=False, replica_hosts=["db2.example.com"]))
+    golden = await checklist.check_spec(
+        row, _spec(), deadline=time.monotonic() + 5, principal="p-alice"
+    )
+    assert (golden.code, golden.ok, golden.item, golden.detail) == ("tls", False, 2, "")
+    rechecked = await handlers.recheck("acme", "team", "events", notify=False)
+    assert rechecked is not None and rechecked["check_state"] == "refused"
+    assert [c["code"] for c in json.loads(rechecked["check_items"]) if not c["ok"]] == ["tls"]
+    assert store.connects == []
+
+
+async def test_the_golden_check_fails_a_refused_replica_host_before_the_tls_item(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The golden check keeps the checklist's order, item 1 on every host before item 2: a
+    plain source whose own host resolves off loopback and whose replica host is refused
+    fails the host item, in the replica host's words, and connects nowhere."""
+
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return ("", (PUBLIC,)) if host == "db.example.com" else (f"{host} is refused", ())
+
+    monkeypatch.setattr(registrations, "vet", vet)
+    row = SourceRow.of(store.seed(secure=False, replica_hosts=["db2.example.com"]))
+    golden = await checklist.check_spec(
+        row, _spec(), deadline=time.monotonic() + 5, principal="p-alice"
+    )
+    assert (golden.code, golden.ok, golden.item) == ("host", False, 1)
+    assert golden.detail == "db2.example.com is refused"
+    assert store.connects == []
 
 
 async def test_a_refused_host_names_no_address(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def vet(org: str, host: str) -> tuple[str, str]:
-        return f"{host} resolves to a private or local address; loom reaches only public hosts", ""
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return f"{host} resolves to a private or local address; loom reaches only public hosts", ()
 
     monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_add(_first()))
@@ -1191,6 +1359,25 @@ async def test_a_card_a_released_hold_kept_goes_with_the_next_remove(
     assert stored == {"live-card:other:db.t"}
     last = await handlers.handle_remove(_remove(apply=True))
     assert last.summary == "No live source named events in team; nothing was removed."
+    # The audit row of the remove that retired the card tells it from the one that found
+    # nothing, and a dry run from an applied remove.
+    found_nothing = {
+        "org": "acme",
+        "namespace": "team",
+        "name": "events",
+        "removed": False,
+        "dry_run": False,
+        "operations": 0,
+        "cards_retired": 0,
+        "cards_kept": 0,
+    }
+    for answer, row in (
+        (last, found_nothing),
+        (again, found_nothing | {"cards_retired": 1}),
+        (dry, found_nothing | {"cards_retired": 1, "dry_run": True}),
+    ):
+        asked = _remove(apply=not answer.dry_run)
+        assert handlers.remove_audit_subject(asked, answer.model_dump(mode="json")) == row
 
 
 async def test_add_and_rotate_schedule_a_cards_run(store: Store) -> None:
@@ -1495,15 +1682,17 @@ async def test_registration_hosts_vet_through_one_function(store: Store) -> None
     row = SourceRow.of(store.rows[-1])
     pinned = await registrations.pin(row)
     assert (pinned.host, pinned.address, pinned.refusal) == ("db.example.com", PUBLIC, "")
+    assert pinned.addresses == (PUBLIC,)
     await registrations.pin(row)
     assert store.vetted[-1] == ("acme", "db.example.com") and len(store.vetted) == 3
+    vetting = re.compile(r"\bvet_host\w*\(")
     callers = [
         p.relative_to(ROOT).as_posix()
         for p in (ROOT / "server" / "live").rglob("*.py")
-        if "vet_host(" in p.read_text()
+        if vetting.search(p.read_text())
     ]
     assert callers == ["server/live/app/registrations.py"]
-    assert (ROOT / "server/live/app/registrations.py").read_text().count("vet_host(") == 1
+    assert len(vetting.findall((ROOT / "server/live/app/registrations.py").read_text())) == 1
 
 
 async def test_hosts_are_vetted_at_once(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1511,13 +1700,13 @@ async def test_hosts_are_vetted_at_once(store: Store, monkeypatch: pytest.Monkey
     started: list[str] = []
     every = asyncio.Event()
 
-    async def vet(org: str, host: str) -> tuple[str, str]:
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
         # Each lookup waits for every other to start: one at a time, the first never ends.
         started.append(host)
         if len(started) == len(hosts):
             every.set()
         await asyncio.wait_for(every.wait(), 1)
-        return ("" if host == hosts[0] else f"{host} is refused"), PUBLIC
+        return ("", (PUBLIC,)) if host == hosts[0] else (f"{host} is refused", ())
 
     monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_add(_first(replica_hosts=hosts[1:])))
@@ -1577,21 +1766,36 @@ async def test_no_password_anywhere(store: Store, caplog: pytest.LogCaptureFixtu
 async def test_reseal_registry_reseals_under_the_claim(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A credential under another root is resealed under the registration's claim; once it
+    is under the current seal root, a reseal takes no claim and writes nothing."""
     store.seed(credential_enc=seal(PURPOSE, "kept"))
     store.seed(source_name="gone", deleted=1, credential_enc="")
 
     async def sealed_keys(*, ch: Any = None) -> list[dict[str, Any]]:
-        return [{"org": "acme", "namespace": "team", "source_name": "events"}]
+        head = [r for r in store.rows if r["source_name"] == "events"][-1]
+        key = {"org": "acme", "namespace": "team", "source_name": "events"}
+        return [key | {"credential_enc": head["credential_enc"]}]
+
+    claims: list[tuple[str, str]] = []
+    writing = registrations.writing
+
+    def claimed(org: str, namespace: str, **kw: Any) -> Any:
+        claims.append((org, namespace))
+        return writing(org, namespace, **kw)
 
     monkeypatch.setattr(sources, "sealed_keys", sealed_keys)
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret-of-enough-length-000")
+    monkeypatch.setattr(registrations, "writing", claimed)
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret-of-enough-length-000")
     assert await handlers.reseal_registry(dry_run=True, ch=None) == (1, [])
     assert len(store.rows) == 2
     assert await handlers.reseal_registry(dry_run=False, ch=None) == (1, [])
     new = store.rows[-1]
     assert unseal(PURPOSE, new["credential_enc"]) == "kept"
     assert (new["actor"], new["updated_at"], new["generation"]) == ("explicit", _T, 3)
+    claims.clear()
+    assert await handlers.reseal_registry(dry_run=False, ch=None) == (0, [])
+    assert claims == [] and len(store.rows) == 3
 
 
 def test_check_items_round_trip_through_the_row_model() -> None:
@@ -1629,5 +1833,184 @@ def test_the_checklist_target_is_where_and_as_whom() -> None:
         cluster_reads=False,
         limits=Limits(),
     )
-    assert checklist.target(a) == ("clickhouse", "h", 1, True, "l", ("a", "b"))
+    assert checklist.target(a) == ("clickhouse", "service", True, "h", 1, "l", ("a", "b"))
     assert checklist.target(replace(a, objects=("db.x",), database="other")) == checklist.target(a)
+    assert checklist.target(replace(a, credential_mode="obo")) != checklist.target(a)
+    # The upstream is where an `obo` source's grants go: TLS and the mode leave it.
+    assert checklist.upstream(a) == ("h", 1, "l", ("a", "b"))
+    assert checklist.upstream(replace(a, secure=False, credential_mode="obo")) == (
+        "h",
+        1,
+        "l",
+        ("a", "b"),
+    )
+
+
+def _obo_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ClickHouse adapter taking `obo` too, its `needs_secret` still always true: the
+    handlers, not the adapter, keep a caller's secret out of an `obo` source."""
+    monkeypatch.setitem(
+        engines.ENGINES, "clickhouse", _adapter(modes=frozenset({"service", "obo"}))
+    )
+
+
+async def test_an_obo_source_holds_the_key_its_grants_are_signed_with(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    out = await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    added = store.rows[-1]
+    public = json.loads(added["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    private = hop_grant.private_key(unseal(PURPOSE, added["credential_enc"]))
+    assert hop_grant.public_pem(private.public_key()) == public
+    assert (out.hop_grant_public_key, out.hop_grant_issuer) == (public, hop_grant.issuer())
+    # A re-add keeps the key the upstream pinned.
+    again = await handlers.handle_add(_add(limits={"max_series": 7}))
+    assert store.rows[-1]["credential_enc"] == added["credential_enc"]
+    assert again.hop_grant_public_key == public
+    # The kept public half is read from the key, never from the stored options.
+    store.rows[-1]["engine_json"] = "{}"
+    again = await handlers.handle_add(_add(limits={"max_series": 8}))
+    assert store.rows[-1]["credential_enc"] == added["credential_enc"]
+    assert again.hop_grant_public_key == public
+    # An add after a remove makes a new key.
+    await handlers.handle_remove(_remove(apply=True))
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    assert json.loads(store.rows[-1]["engine_json"])[handlers.PUBLIC_KEY_FIELD] != public
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "new_key"),
+    [
+        ("host", "db2.example.com", True),
+        ("port", 9440, True),
+        ("login", "other", True),
+        ("replica_hosts", ["db2.example.com"], True),
+        # The same upstream verifies the grants with or without TLS.
+        ("secure", False, False),
+    ],
+)
+async def test_an_obo_source_gets_a_new_key_only_on_another_upstream(
+    store: Store, monkeypatch: pytest.MonkeyPatch, field: str, value: Any, new_key: bool
+) -> None:
+    _obo_engine(monkeypatch)
+    # A loopback upstream, which takes plain HTTP too.
+    store.addresses["db.example.com"] = "127.0.0.1"
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    before = store.rows[-1]
+    # No credential is sent, and none is asked for: the key stays with the old upstream,
+    # so a grant the new one is sent never verifies there.
+    out = await handlers.handle_add(_add(**{field: value}))
+    moved = store.rows[-1]
+    assert moved[field] == value != before[field]
+    public = json.loads(moved["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert (public != json.loads(before["engine_json"])[handlers.PUBLIC_KEY_FIELD]) is new_key
+    assert (moved["credential_enc"] != before["credential_enc"]) is new_key
+    private = hop_grant.private_key(unseal(PURPOSE, moved["credential_enc"]))
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+    assert moved["source_id"] == before["source_id"]
+
+
+async def test_an_obo_key_never_reaches_a_login_and_no_secret_replaces_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    # A sent credential is refused, never dropped: an `obo` source holds only its key.
+    e = await _refusal(handlers.handle_add(_first(credential_mode="obo")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_CREDENTIAL
+    assert store.rows == [] and store.connects == []
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    sealed = store.rows[-1]["credential_enc"]
+    hop_grant.private_key(unseal(PURPOSE, sealed))
+    e = await _refusal(handlers.handle_add(_add(credential="s3cret")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_CREDENTIAL
+    await handlers.recheck("acme", "team", "events", notify=False)
+    # The add and the check log in with no secret: the key is never a password.
+    assert [c["password"] for c in store.connects] == ["", ""]
+    e = await _refusal(handlers.handle_rotate(_rotate(credential="admin-secret")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_ROTATE
+    assert store.rows[-1]["credential_enc"] == sealed
+    # A move to `service` takes a secret of its own, never the stored key.
+    e = await _refusal(handlers.handle_add(_add(credential_mode="service")))
+    assert e.extra["reason"] == handlers.CREDENTIAL_REQUIRED
+    await handlers.handle_add(_add(credential_mode="service", credential="fresh"))
+    assert unseal(PURPOSE, store.rows[-1]["credential_enc"]) == "fresh"
+    assert store.connects[-1]["password"] == "fresh"
+
+
+async def test_an_obo_key_that_no_longer_opens_fails_its_check_and_no_re_add_replaces_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    # A key sealed under a root secret this server no longer holds.
+    store.seed(
+        **{k: v for k, v in store.rows[-1].items() if k != "version"}
+        | {"credential_enc": "sealed-under-a-retired-secret"}
+    )
+    unopened = store.rows[-1]
+    connects = len(store.connects)
+    row = await handlers.recheck("acme", "team", "events", notify=False)
+    assert row is not None and row["check_state"] == "refused"
+    [login] = json.loads(row["check_items"])
+    assert (login["code"], login["ok"]) == ("login", False)
+    assert login["sentence"].startswith(checks.CREDENTIAL_UNOPENED)
+    assert len(store.connects) == connects
+    # A re-add to the same upstream is refused before it connects and stores nothing: a
+    # replica that lacks the key's root would replace a key the others still open.
+    rows = len(store.rows)
+    e = await _refusal(handlers.handle_add(_add(limits={"max_series": 7})))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_KEY_UNOPENED
+    assert (len(store.rows), len(store.connects)) == (rows, connects)
+    assert store.rows[-1]["credential_enc"] == unopened["credential_enc"]
+    # A remove and an add make the new key.
+    await handlers.handle_remove(_remove(apply=True))
+    out = await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    added = store.rows[-1]
+    private = hop_grant.private_key(unseal(PURPOSE, added["credential_enc"]))
+    public = json.loads(added["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+
+
+async def test_a_service_source_moved_into_obo_gets_a_new_key_never_its_password(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    store.seed()
+    password = store.rows[-1]["credential_enc"]
+    out = await handlers.handle_add(_add(credential_mode="obo"))
+    moved = store.rows[-1]
+    assert moved["credential_mode"] == "obo" and moved["credential_enc"] != password
+    private = hop_grant.private_key(unseal(PURPOSE, moved["credential_enc"]))
+    public = json.loads(moved["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+    # The move's checklist logs in with no secret: the stored password is never sent.
+    assert [c["password"] for c in store.connects] == [""]
+
+
+async def test_only_a_namespace_admin_sees_the_obo_key(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    [admin] = (
+        await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))
+    ).sources
+    assert admin.hop_grant_public_key and admin.hop_grant_issuer == hop_grant.issuer()
+
+    async def viewer(org: str, ns: str, role: Any = None) -> bool | None:
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", viewer)
+    [row] = (await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))).sources
+    assert (row.hop_grant_public_key, row.hop_grant_issuer) == (None, None)
+    # The key is the server's: no add takes it, so an Edit never sends it back.
+    assert handlers.PUBLIC_KEY_FIELD not in LiveSourceAddInput.model_fields
+
+
+async def test_a_service_source_shows_no_obo_key(store: Store) -> None:
+    store.seed()
+    [admin] = (
+        await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))
+    ).sources
+    assert (admin.hop_grant_public_key, admin.hop_grant_issuer) == (None, None)

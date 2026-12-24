@@ -46,7 +46,12 @@ STEP_BYTES = MIB
 
 # The routes whose answer streams for as long as the caller holds it.
 STREAM_PATHS = frozenset(
-    {"/v1/task/watch", "/v1/assistant/chat/completions", "/v1/knowledge.download"}
+    {
+        "/v1/task/watch",
+        "/v1/assistant/chat/completions",
+        "/v1/knowledge.download",
+        "/v1/compliance/pack",
+    }
 )
 UPLOAD_PATH = "/v1/knowledge.upload"
 
@@ -411,6 +416,15 @@ def reserve_json(body: bytes) -> None:
     running = current()
     if running is not None:
         running.reserve(json_reservation(body))
+
+
+def reserve_inner_json(body: bytes) -> None:
+    """Reserve the parsed size of JSON that a parsed body carries inside a string (a
+    cursor's base64, in which the body's reservation counted no value), before it is
+    parsed, beside the body's own: the parsed body stays held while it is."""
+    running = current()
+    if running is not None:
+        running.reserve(running.reserved + json_reservation(body))
 
 
 def parse_json(body: bytes) -> Any:

@@ -14,23 +14,30 @@ from typing import Any
 import pytest
 
 from server.code.app import repo_scope
+from server.code.app.index import repo_registry
 from server.code.app.index.gitrepo import remote_port
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
     PUBLIC_HOST,
+    REFERENCE_CHARS_MAX,
     AmbiguousHost,
     CredentialInUrl,
     RemoteSpec,
+    entry_tag,
     forgejo_api_repo,
     host_owner_name,
     identity_parts,
+    is_path_repo,
     parse_remote,
+    path_repo_name,
     reference_tag,
     remote_host,
     remote_parts,
     repo_key,
     repo_tag,
     require_local_file_url,
+    server_path,
+    written_as_path,
     written_ref,
 )
 from tests.unit import code_registry_fake
@@ -937,6 +944,255 @@ def test_an_entry_over_a_path_named_on_an_alias_of_a_host_has_the_id_of_that_hos
     assert tags[0] == tags[1] == repo_tag(f"{PUBLIC_HOST}/acme/api") != ""
 
 
+# A path on the server as `code.repo.add` takes it, and the path Loom then reads: as
+# written, with the spaces around it cut and a repeated `/` at its start dropped; a
+# `file` URL with an empty authority, its path percent-decoded. The rest is folded by
+# the admission (`local_paths.admit`), which follows no link.
+_SERVER_PATHS = [
+    ("/srv/a", "/srv/a"),
+    (" /srv/a/ ", "/srv/a/"),
+    ("//srv/a", "/srv/a"),  # two at the start are a spelling the platform keeps
+    ("///srv//a", "/srv//a"),
+    ("file:////srv/a", "/srv/a"),
+    ("file:///srv/a", "/srv/a"),
+    ("FILE:///srv/a", "/srv/a"),
+    ("file:///srv/a%20b", "/srv/a b"),
+    ("file:///srv/a@[x]/b", "/srv/a@[x]/b"),
+    ("/srv/..a/.b/c..", "/srv/..a/.b/c.."),  # a dot in a name is no dot segment
+    ("/srv/a/.git", "/srv/a/.git"),
+]
+_NOT_A_SERVER_PATH = (
+    "a path on the server is written as an absolute path, or as file:/// followed by one"
+)
+_NOT_A_FILE_URL = (
+    "a file URL names a path on the server as file:///<absolute path>: no host (localhost "
+    "included), no query, no fragment, and escapes that decode as UTF-8"
+)
+_NO_CONTROL_CHARACTER = "a path on the server holds no control character"
+_NO_DOT_SEGMENT = "a path on the server holds no `.` or `..` segment"
+# What is written as a path on the machine and names none on the server.
+_WRITTEN_AS_NO_SERVER_PATH = [
+    ("file://localhost/srv/a", _NOT_A_FILE_URL),  # every authority, this one included
+    ("file://git.example/srv/a", _NOT_A_FILE_URL),
+    ("file://%2Fsrv/a", _NOT_A_FILE_URL),  # an authority that decodes to a path
+    ("file://[x/a]/b", _NOT_A_FILE_URL),
+    ("file://user@/srv/a", _NOT_A_FILE_URL),
+    ("file:///srv/a?ref=main", _NOT_A_FILE_URL),
+    ("file:///srv/a#main", _NOT_A_FILE_URL),
+    ("file:///srv/%ff", _NOT_A_FILE_URL),  # a byte that is not UTF-8
+    ("file://", _NOT_A_FILE_URL),
+    # A path is compared with the listed directories as text, and on the disk a `..` is
+    # applied after the links before it: with one, the text and the place could differ.
+    ("/srv/a/../b", _NO_DOT_SEGMENT),
+    ("/srv/a/./b", _NO_DOT_SEGMENT),
+    ("/srv/a/..", _NO_DOT_SEGMENT),
+    ("/srv/a/.", _NO_DOT_SEGMENT),
+    ("/../etc", _NO_DOT_SEGMENT),
+    ("file:///srv/a/../b", _NO_DOT_SEGMENT),
+    ("file:///srv/a/./b", _NO_DOT_SEGMENT),
+    ("file:///srv/a/..", _NO_DOT_SEGMENT),
+    ("file:///%2e%2e/etc", _NO_DOT_SEGMENT),
+    ("file:///srv/a/%2E/b", _NO_DOT_SEGMENT),
+    ("~/src/a", _NOT_A_SERVER_PATH),
+    ("./a", _NOT_A_SERVER_PATH),
+    ("../a", _NOT_A_SERVER_PATH),
+    ("C:/src/a", _NOT_A_SERVER_PATH),
+    ("C:\\src\\a", _NOT_A_SERVER_PATH),
+    ("ext::/srv/a", _NOT_A_SERVER_PATH),
+    ("git@/srv/a", _NOT_A_SERVER_PATH),
+    ("\u200b/srv/a", _NOT_A_SERVER_PATH),
+]
+# What names no path on the server, and the sentence that says so.
+_NO_SERVER_PATH = [
+    *_WRITTEN_AS_NO_SERVER_PATH,
+    ("", _NOT_A_SERVER_PATH),
+    ("/srv/a\nb", _NO_CONTROL_CHARACTER),
+    ("/srv/a\x7fb", _NO_CONTROL_CHARACTER),
+    ("file:///srv/%00", _NO_CONTROL_CHARACTER),
+    ("file:///srv/a%0Ab", _NO_CONTROL_CHARACTER),
+    ("file:///srv/a%C2%85b", _NO_CONTROL_CHARACTER),
+    ("/" + "a" * REFERENCE_CHARS_MAX, f"at most {REFERENCE_CHARS_MAX} characters"),
+]
+
+
+@pytest.mark.parametrize(("value", "path"), _SERVER_PATHS)
+def test_a_path_on_the_server_is_an_absolute_path_or_a_file_url_with_no_authority(
+    value: str, path: str
+) -> None:
+    """Fails when a spelling `code.repo.add` takes names another path than the one
+    written, when a `file` URL's path is not percent-decoded once, or when a path
+    keeps a repeated `/` at its start, which no listed directory starts with: the path
+    is what Loom walks, stores, mounts and gives git, so it is read here and nowhere
+    else."""
+    assert written_as_path(value)
+    assert server_path(value) == path
+
+
+@pytest.mark.parametrize(("value", "why"), _NO_SERVER_PATH)
+def test_what_names_no_path_on_the_server_is_refused_with_its_sentence(
+    value: str, why: str
+) -> None:
+    """Fails when a `file` URL with an authority (`localhost` included), a query, a
+    fragment or an escape that is not UTF-8, a path with a `.` or `..` segment, written
+    or percent-encoded, a relative path, a path with a drive letter or after a
+    remote-helper prefix, a path with a control character or a value over the reference
+    length names a path on the server, or is refused with another sentence."""
+    with pytest.raises(ValueError, match=re.escape(why)):
+        server_path(value)
+
+
+@pytest.mark.parametrize(
+    "value", [value for value, _ in (*_SERVER_PATHS, *_WRITTEN_AS_NO_SERVER_PATH)]
+)
+def test_a_value_written_as_a_path_names_no_remote(value: str) -> None:
+    """Fails when a value written as a path on the machine is also one `parse_remote`
+    takes: the one user's path and everybody's remote would then be the same text, and
+    which rule reads it would depend on who asks."""
+    assert written_as_path(value)
+    assert not repo_registry.valid_repo(value)
+
+
+def test_a_relative_name_of_two_parts_is_a_remote_and_no_path() -> None:
+    """Fails when `owner/name` is read as a path on the machine: it names a repository
+    on the public host, for the one user of a single-user server too."""
+    assert not written_as_path("acme/widgets")
+    assert repo_registry.valid_repo("acme/widgets")
+
+
+# A stored path and the name of the entry added by it.
+_PATH_NAMES = [
+    ("/work/team/src/a", "local/c2a379371d/a"),
+    ("/work/team/src/b", "local/ff2c152f67/b"),
+    ("/srv/a", "local/b068a6cef8/a"),
+    ("/srv/My Repo.git", "local/410b07617a/my-repo"),
+    # No ASCII letter or digit in the last segment: the hash stands in for the slug.
+    ("/srv/日本語", "local/add20f0f55/add20f0f55"),
+    ("/srv/repo/.git", "local/4b45de8d05/4b45de8d05"),
+]
+
+
+@pytest.mark.parametrize(("path", "name"), _PATH_NAMES)
+def test_a_path_names_its_entry_by_a_hash_of_the_path_and_a_slug(path: str, name: str) -> None:
+    """Fails when the name of an entry added by path changes for a path (a registered
+    entry is found by it), is not lower case, is one `parse_remote` takes, or gives no
+    id or no code namespace: a last segment with no ASCII letter or digit, and a path
+    that ends in `/.git`, take the hash as their slug."""
+    assert path_repo_name(path) == name == name.lower()
+    assert is_path_repo(name)
+    assert not repo_registry.valid_repo(name)
+    assert re.fullmatch(r"repo:[0-9a-f]{10}", entry_tag(path, name))
+    assert repo_registry.namespace_for(name, "main").startswith("code-")
+    assert repo_registry.namespace_for(name, "main") != "code-"
+
+
+def test_paths_under_the_same_folders_are_two_repositories() -> None:
+    """Fails when two paths that share their folders, or their last segment, have one
+    name or one id: each path is a repository of its own."""
+    names = [path_repo_name(p) for p in ("/work/team/src/a", "/work/team/src/b", "/srv/a")]
+    assert len(set(names)) == 3
+    ids = [entry_tag(p, n) for p, n in zip(("/x", "/x", "/x"), names, strict=True)]
+    assert len(set(ids)) == 3
+
+
+def test_the_id_of_an_entry_added_by_path_depends_on_its_name_alone() -> None:
+    """Fails when the id of an entry added by path changes with the remote it stores:
+    the name holds the hash of the path, so the id of a registered entry stays when the
+    path is written another way."""
+    name = path_repo_name("/work/team/src/a")
+    assert entry_tag("/work/team/src/a", name) == entry_tag("/elsewhere", name) == "repo:3182bfdd65"
+
+
+def test_an_operator_entry_over_a_path_keeps_the_id_of_its_name() -> None:
+    """Fails when the id of an entry the operator configured over a path, which is named
+    as the operator wrote it, depends on the path: two such entries of one name have one
+    id, the id of the name."""
+    over_a = entry_tag("/work/team/src/a", "acme/widgets")
+    assert over_a == entry_tag("/work/team/src/b", "acme/widgets") == "repo:f60ecdb16e"
+    assert not is_path_repo("acme/widgets")
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "acme/widgets",
+        "local/widgets",
+        "local/c2a379371/a",  # nine hex
+        "local/C2A379371D/a",
+        "local/c2a379371d/A",
+        "local/c2a379371d/",
+        "local/c2a379371d/a/b",
+        "local/c2a379371d/a\n",
+        " local/c2a379371d/a",
+        "git.example/local/c2a379371d/a",
+    ],
+)
+def test_no_other_name_is_one_of_an_entry_added_by_path(repo: str) -> None:
+    """Fails when a name `path_repo_name` does not give is read as the name of an entry
+    added by path: the rule that stops a clone or fetch of such an entry would then
+    stop an entry the operator configured or one added by its remote."""
+    assert not is_path_repo(repo)
+
+
+_READS_AS_PATH_ENTRY = (
+    "repository remote must not read as local/<10 hex>/<name>, the name of a repository "
+    "added by path"
+)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://local/c2a379371d/a",
+        "https://local/c2a379371d/a.git",
+        "git@local:c2a379371d/a",
+        "ssh://git@local/c2a379371d/a.git",
+        "https://LOCAL/c2a379371d/A",  # the key folds the letter case
+        "https://local/C2A379371D/a",  # of the hex digits too
+        "https://local/c2a379371d/%61",  # and a percent-escape
+        "https://local:8443/c2a379371d/a",  # the name and the id drop the port
+        "https://local./c2a379371d/a",  # the key drops the dot after the host
+        "https://local/c2a379371d/a/deeper",  # the id is hashed over three parts
+        "https://github.com/local/c2a379371d/a",  # a name on the public host has no host
+        # the name keeps a `.git` that the key drops: it is compared as written too
+        "https://github.com/local/c2a379371d/.git.git",
+    ],
+)
+def test_no_remote_reads_as_an_entry_added_by_path(remote: str) -> None:
+    """Fails when `parse_remote` takes a remote whose name, key or id is the one of the
+    entry added by the path `/work/team/src/a`, or whose name as written has the form
+    of one: that entry and one over the remote would share a name, a mirror (named
+    from the key) or an id, and the name would no longer tell a repository added by
+    path from one added by its remote."""
+    path_name = path_repo_name("/work/team/src/a")
+    assert path_name == "local/c2a379371d/a" and is_path_repo(path_name)
+    with pytest.raises(ValueError) as refused:
+        parse_remote(remote)
+    assert str(refused.value) == _READS_AS_PATH_ENTRY
+    assert not isinstance(refused.value, CredentialInUrl)
+    assert not repo_registry.valid_repo(remote)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://local/c2a379371/a",  # nine hex
+        "https://local/c2a379371dd/a",  # eleven
+        "https://local/c2a379371g/a",  # no hex
+        "https://locals/c2a379371d/a",
+        "https://local.example/c2a379371d/a",
+        "https://git.example/local/c2a379371d/a",
+        "https://local/widgets",
+    ],
+)
+def test_a_remote_that_only_looks_like_one_is_taken(remote: str) -> None:
+    """Fails when the refusal of a remote that reads as an entry added by path reaches
+    a remote that does not: another count of hex digits, another host, a name with a
+    host before `local`."""
+    spec = parse_remote(remote)
+    assert not is_path_repo(spec.repo)
+    assert not is_path_repo(repo_key(spec.repo, spec.url))
+
+
 @pytest.mark.parametrize(
     ("ref", "shown"),
     [
@@ -1233,7 +1489,7 @@ def test_an_entry_is_named_through_the_one_function_of_its_remote_and_its_name()
     reference a request, a document, a command, a checkout or a benchmark seed names is
     reduced by `identity_parts` and hashed by `reference_tag`. The count is every call
     site: a new one is a new reader of an entry's id, and is added here."""
-    assert _entry_loads(SERVER.parent) == (15, [])
+    assert _entry_loads(SERVER.parent) == (16, [])
 
 
 # A module of a source tree and the lines of it the walk names; none for a module that
@@ -1374,15 +1630,16 @@ def test_the_walk_names_each_other_way_to_reach_the_registry_reduction(tmp_path:
 
 # The two client packages: the commands of the Python SDK and of the server package.
 CLIENTS = ("sdk/python/loom", "server/cli")
-# Each function of CLIENTS that asks git for the URL of a remote, with the function of
-# the one reduction its value goes through there, before a part of it is compared, sent
-# or printed: sdk/python/loom/_checkout.py holds the SDK's, and
-# server/code/domain/index/remote.py the server package's.
+# Each function of CLIENTS that asks git for the URL of a remote, with the function its
+# value goes through there, before a part of it is compared, sent or printed: the
+# reading of a checkout's remote, which names no repository for one whose text before
+# its host holds a `/` or a square bracket. sdk/python/loom/_checkout.py holds the
+# SDK's, and server/code/domain/index/remote.py the server package's.
 REMOTE_READERS = {
-    ("sdk/python/loom/_checkout.py", "origin_repo"): "without_user_info",
-    ("sdk/python/loom/_checkout.py", "push_remote"): "canonical_remote",
-    ("server/cli/native_memory.py", "checkout_remote"): "without_user_info",
-    ("server/cli/doctor_client.py", "_checkout_slug"): "identity_parts",
+    ("sdk/python/loom/_checkout.py", "origin_repo"): "checkout_reference",
+    ("sdk/python/loom/_checkout.py", "push_remote"): "checkout_reference",
+    ("server/cli/native_memory.py", "checkout_remote"): "checkout_reference",
+    ("server/cli/doctor_client.py", "_checkout_slug"): "checkout_reference",
 }
 # The functions of CLIENTS that cut a `.git` suffix, which a pattern that takes an owner
 # or a name out of a remote does: the SDK's reduction, and the comparison of the source

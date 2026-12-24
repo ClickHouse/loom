@@ -1,4 +1,6 @@
 import { useRef, type ReactNode } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -10,6 +12,7 @@ import type { CodeRepoSummary } from "../api/code";
 import { Chip } from "../components/ui/Chip";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { described, fieldError } from "../components/ui/fieldError";
+import { Summary } from "../components/ui/Summary";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
@@ -22,14 +25,23 @@ import {
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
   fileTypesProblem,
+  GITHUB_INSTALLATION_HELP,
   isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
+  LINEAR_CREDENTIAL_OPTIONS,
+  LINEAR_DATA_SETS,
+  LINEAR_SCOPE_OPTIONS,
+  linearApp,
+  linearTeams,
   MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   NO_FILE_TYPE,
+  NOTION_WORKSPACE_WORDS,
+  notionExclusions,
+  notionWorkspace,
   parseFileTypes,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
@@ -39,6 +51,7 @@ import {
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
+  toggleLinearInclude,
   WAITING_HEADING,
   type PlaceNoun,
   type SourceForm,
@@ -47,10 +60,11 @@ import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
-import { FollowPatterns } from "./FollowPatterns";
+import { FollowPatterns, PROPOSE_LABELS, PROPOSE_PATTERNS_HELP } from "./FollowPatterns";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
+import { ErrorNote } from "./TaskDialogFrame";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
@@ -122,8 +136,216 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
   );
 }
 
+/** A tracker source's teams (unless it reads the whole workspace) and the data sets each
+ *  reads; customer requests only on a restricted namespace (`restricted`). */
+function LinearTeamFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
+  return (
+    <>
+      {form.linearScope === "teams" && (
+        <TextAreaField
+          id="ksrc-teams"
+          label="Teams (keys such as ENG, or team ids, one per line)"
+          rows={3}
+          className="font-mono"
+          value={form.teams}
+          onChange={(v) => set("teams", v)}
+        />
+      )}
+      <fieldset>
+        <legend className="mb-1.5 block text-xs font-medium text-text-muted">Data sets to read</legend>
+        <div className="flex flex-wrap gap-4">
+          {LINEAR_DATA_SETS.filter((o) => restricted || o.value !== "customer_requests").map((o) => (
+            <Checkbox
+              key={o.value}
+              label={o.label}
+              checked={form.linearInclude.includes(o.value)}
+              onCheckedChange={() => set("linearInclude", toggleLinearInclude(form.linearInclude, o.value))}
+            />
+          ))}
+        </div>
+        <p className="mt-1 text-xs text-text-muted">
+          A private team's issues are left out.
+          {restricted ? "" : " Customer requests are offered on a restricted namespace only."}
+        </p>
+      </fieldset>
+    </>
+  );
+}
+
+/** A page store workspace source's exclusion lists, with the count of exclusions it would
+ *  hold (`held`: those it holds already and keeps), on the add form and in Edit items. */
+export function NotionExclusionFields({
+  idPrefix,
+  dataSources,
+  creators,
+  onDataSources,
+  onCreators,
+  held = 0,
+}: {
+  idPrefix: string;
+  dataSources: string;
+  creators: string;
+  onDataSources: (value: string) => void;
+  onCreators: (value: string) => void;
+  held?: number;
+}) {
+  const count = held + notionExclusions(dataSources, creators).length;
+  return (
+    <>
+      <TextAreaField
+        id={`${idPrefix}-excluded-data-sources`}
+        label={NOTION_WORKSPACE_WORDS.dataSources}
+        rows={2}
+        className="font-mono"
+        value={dataSources}
+        onChange={onDataSources}
+        aria-describedby={`${idPrefix}-excluded-data-sources-note`}
+      />
+      <p id={`${idPrefix}-excluded-data-sources-note`} className="text-xs text-text-muted">
+        {NOTION_WORKSPACE_WORDS.dataSourcesNote}
+      </p>
+      <TextAreaField
+        id={`${idPrefix}-excluded-creators`}
+        label={NOTION_WORKSPACE_WORDS.creators}
+        rows={2}
+        className="font-mono"
+        value={creators}
+        onChange={onCreators}
+        aria-describedby={`${idPrefix}-excluded-creators-note`}
+      />
+      <p id={`${idPrefix}-excluded-creators-note`} className="text-xs text-text-muted">
+        {NOTION_WORKSPACE_WORDS.creatorsNote}
+      </p>
+      <p className="text-xs text-text-muted" aria-live="polite">
+        {NOTION_WORKSPACE_WORDS.count(count)}
+      </p>
+    </>
+  );
+}
+
+/** A database's id given as an excluded data source: what to do instead, and a button that
+ *  puts its data sources in its place. */
+export function DatabaseRefusal({
+  refusal,
+  onReplace,
+}: {
+  refusal: { database: string; dataSources: string[] };
+  onReplace: () => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <ErrorNote>{NOTION_WORKSPACE_WORDS.database}</ErrorNote>
+      {refusal.dataSources.length > 0 && (
+        <Button type="secondary" htmlType="button" onClick={onReplace}>
+          {NOTION_WORKSPACE_WORDS.replace(refusal.dataSources.length)}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+const READ_KEY_FILE = "Read the key from a file";
+
+/** A github source's App: its id, the installation's id and its private key, pasted into
+ *  a password field or read from a file, which the add sends as one JSON credential. */
+function GithubCredentialFields({ form, set }: { form: SourceForm; set: SetField }) {
+  const keyFile = useRef<HTMLInputElement>(null);
+  const readKey = async (picked: File | undefined) => {
+    if (picked) set("credential", await picked.text());
+  };
+  return (
+    <>
+      <TextField
+        label="App ID (or client ID)"
+        autoComplete="off"
+        value={form.githubAppId}
+        onChange={(v) => set("githubAppId", v)}
+      />
+      <TextField
+        label="Installation ID"
+        autoComplete="off"
+        value={form.githubInstallationId}
+        onChange={(v) => set("githubInstallationId", v)}
+      />
+      <PasswordField
+        label="App private key (PEM; stored encrypted, never shown again)"
+        value={form.credential}
+        autoComplete="new-password"
+        onChange={(v) => set("credential", v)}
+      />
+      <div>
+        <Button type="secondary" htmlType="button" iconLeft="upload" onClick={() => keyFile.current?.click()}>
+          {READ_KEY_FILE}
+        </Button>
+        <input
+          ref={keyFile}
+          type="file"
+          accept=".pem"
+          className="sr-only"
+          aria-label={READ_KEY_FILE}
+          tabIndex={-1}
+          onChange={(e) => void readKey(e.target.files?.[0])}
+        />
+      </div>
+      <p className="text-xs text-text-muted">{GITHUB_INSTALLATION_HELP}</p>
+    </>
+  );
+}
+
+/** A github source's repositories, and the ignore lists each of them takes in a collapsed
+ *  Filters part. */
+function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
+  return (
+    <>
+      <TextAreaField
+        id="ksrc-repositories"
+        label="Repositories (owner/name or repository links, one per line)"
+        rows={3}
+        className="font-mono"
+        value={form.repositories}
+        onChange={(v) => set("repositories", v)}
+      />
+      <details className="rounded-lg border border-border">
+        <Summary className="px-3 py-2.5 text-sm">Filters</Summary>
+        <fieldset className="space-y-3 px-3 pb-3">
+          <legend className="text-sm">Leave out, in every repository (comma-separated)</legend>
+          <TextField
+            label="Issues with these labels"
+            autoComplete="off"
+            value={form.ignoreLabels}
+            onChange={(v) => set("ignoreLabels", v)}
+          />
+          <TextField
+            label="Issues opened by these logins"
+            autoComplete="off"
+            value={form.ignoreIssueAuthors}
+            onChange={(v) => set("ignoreIssueAuthors", v)}
+          />
+          <TextField
+            label="Comments by these logins"
+            autoComplete="off"
+            value={form.ignoreCommentAuthors}
+            onChange={(v) => set("ignoreCommentAuthors", v)}
+          />
+        </fieldset>
+      </details>
+    </>
+  );
+}
+
 /** The chosen kind's ids and filters, as the server's config for that kind takes them. */
-function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
+function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
+  if (linearTeams(form)) return <LinearTeamFields form={form} set={set} restricted={restricted} />;
+  if (notionWorkspace(form))
+    return (
+      <NotionExclusionFields
+        idPrefix="ksrc"
+        dataSources={form.excludedDataSources}
+        creators={form.excludedCreators}
+        onDataSources={(v) => set("excludedDataSources", v)}
+        onCreators={(v) => set("excludedCreators", v)}
+      />
+    );
   switch (form.kind) {
     case "gdrive":
       return (
@@ -197,6 +419,8 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
       );
     case "slack":
       return <SlackFields form={form} set={set} />;
+    case "github":
+      return <GithubFields form={form} set={set} />;
   }
 }
 
@@ -204,6 +428,64 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
 export const FOLLOW_CHANNELS_LABEL =
   "Follow channels: read every public channel the app is in, each after its notice is confirmed";
 export const FOLLOW_NOTHING_READ = `Nothing is read until you confirm each channel's notice under ${WAITING_HEADING}.`;
+/** The Propose channels by name switch's label and what the form says under it. */
+export const PROPOSE_CHANNELS_LABEL = "Propose channels by name";
+export const PROPOSE_NOTHING_READ =
+  "Propose public channels whose names match; nothing is joined or read until you confirm each one and add the app.";
+
+/** A slack form's Propose channels by name switch and its patterns, on the add form and
+ *  in Edit items. */
+export function ProposeSwitch({
+  idPrefix,
+  on,
+  include,
+  exclude,
+  onSwitch,
+  onInclude,
+  onExclude,
+}: {
+  idPrefix: string;
+  on: boolean;
+  include: string;
+  exclude: string;
+  onSwitch: (on: boolean) => void;
+  onInclude: (text: string) => void;
+  onExclude: (text: string) => void;
+}) {
+  return (
+    <>
+      <div>
+        <Switch
+          label={PROPOSE_CHANNELS_LABEL}
+          checked={on}
+          onCheckedChange={(v) => onSwitch(v === true)}
+          aria-describedby={`${idPrefix}-propose-note`}
+        />
+        <p id={`${idPrefix}-propose-note`} className="mt-1 text-xs text-text-muted">
+          {PROPOSE_NOTHING_READ}
+        </p>
+      </div>
+      {on && (
+        <FollowPatterns
+          idPrefix={`${idPrefix}-propose`}
+          include={include}
+          exclude={exclude}
+          onInclude={onInclude}
+          onExclude={onExclude}
+          labels={PROPOSE_LABELS}
+          help={PROPOSE_PATTERNS_HELP}
+        />
+      )}
+    </>
+  );
+}
+
+/** What the channel cap is counted beside: the follow item, the propose item, or both. */
+function besideItems(form: SourceForm): string {
+  if (form.follow && form.propose) return " beside the follow and propose items";
+  if (form.follow) return " beside the follow item";
+  return form.propose ? " beside the propose item" : "";
+}
 
 /** A slack source's channels, its follow patterns, its window of earlier threads, and a
  *  contact the notice carries, which stays in the form. */
@@ -230,10 +512,19 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           onExclude={(v) => set("followExclude", v)}
         />
       )}
+      <ProposeSwitch
+        idPrefix="ksrc"
+        on={form.propose}
+        include={form.proposeInclude}
+        exclude={form.proposeExclude}
+        onSwitch={(on) => set("propose", on)}
+        onInclude={(v) => set("proposeInclude", v)}
+        onExclude={(v) => set("proposeExclude", v)}
+      />
       <div>
         <TextAreaField
           id="ksrc-channels"
-          label={form.follow ? "Channels (optional)" : "Channels"}
+          label={form.follow || form.propose ? "Channels (optional)" : "Channels"}
           rows={3}
           className="font-mono"
           value={form.channels}
@@ -241,8 +532,8 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           aria-describedby="ksrc-channels-help"
         />
         <p id="ksrc-channels-help" className="mt-1 text-xs text-text-muted">
-          Links or ids, one per line; up to {slackChannelCap(form.follow)}
-          {form.follow && " beside the follow item"}. Link a channel, not a message.
+          Links or ids, one per line; up to {slackChannelCap(form.follow, form.propose)}
+          {besideItems(form)}. Link a channel, not a message.
         </p>
       </div>
       <div>
@@ -371,6 +662,7 @@ export function SourceRegistrationFields({
   destination,
   repos,
   slackPrivate,
+  restricted = false,
 }: {
   form: SourceForm;
   set: SetField;
@@ -386,6 +678,8 @@ export function SourceRegistrationFields({
   repos: readonly CodeRepoSummary[];
   /** A shared slack source's Private channels section, under its channels. */
   slackPrivate?: ReactNode;
+  /** The namespace is restricted: a tracker source may read customer requests. */
+  restricted?: boolean;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
@@ -469,18 +763,51 @@ export function SourceRegistrationFields({
         )}
         {!worker && (
           <>
-            {connected && form.kind !== "recording" && form.kind !== "slack" ? (
+            {connected && form.kind !== "recording" && form.kind !== "slack" && form.kind !== "github" ? (
               <>
                 <SourceAccountField kind={form.kind} account={account} />
                 {destination?.hint && <p className="text-xs text-text-muted">{destination.hint}</p>}
               </>
             ) : (
-              <PasswordField
-                label={credentialLabel(form.kind)}
-                value={form.credential}
-                autoComplete="new-password"
-                onChange={(v) => set("credential", v)}
-              />
+              <>
+                {form.kind === "linear" && (
+                  <ChoiceGroup
+                    label="Credential"
+                    value={form.linearCredential}
+                    onChange={(value) => set("linearCredential", value)}
+                    options={LINEAR_CREDENTIAL_OPTIONS}
+                  />
+                )}
+                {form.kind === "github" ? (
+                  <GithubCredentialFields form={form} set={set} />
+                ) : linearApp(form) ? (
+                  <>
+                    <TextField
+                      label="Client ID"
+                      autoComplete="off"
+                      value={form.clientId}
+                      onChange={(v) => set("clientId", v)}
+                    />
+                    <PasswordField
+                      label="Client secret (stored encrypted, never shown again)"
+                      value={form.clientSecret}
+                      autoComplete="new-password"
+                      onChange={(v) => set("clientSecret", v)}
+                    />
+                    <p className="text-xs text-text-muted">
+                      An app installed with the read scope. Loom mints its token, accepts only a read-only one and never
+                      stores it.
+                    </p>
+                  </>
+                ) : (
+                  <PasswordField
+                    label={credentialLabel(form.kind)}
+                    value={form.credential}
+                    autoComplete="new-password"
+                    onChange={(v) => set("credential", v)}
+                  />
+                )}
+              </>
             )}
             {/* A shared credential has one rule, whatever is added; a connected account's rule
                 follows the provider and the account, so only Check's answer states it. A worker
@@ -490,7 +817,28 @@ export function SourceRegistrationFields({
                 ? "Who can read the copies depends on the provider and on this account. Check states it."
                 : accessRuleWords({ reader_policy: "collection_wide" }, noun).policy}
             </p>
-            {!sharedOnlyKind(form.kind) && (
+            {form.kind === "linear" && form.credentialMode === "shared" && (
+              <ChoiceGroup
+                label="Read"
+                value={form.linearScope}
+                onChange={(value) => set("linearScope", value)}
+                options={LINEAR_SCOPE_OPTIONS}
+              />
+            )}
+            {form.kind === "notion" && form.credentialMode === "shared" && (
+              <div>
+                <Switch
+                  label={NOTION_WORKSPACE_WORDS.label}
+                  checked={form.notionWorkspace}
+                  onCheckedChange={(on) => set("notionWorkspace", on === true)}
+                  aria-describedby="ksrc-notion-workspace-help"
+                />
+                <p id="ksrc-notion-workspace-help" className="mt-1 text-xs text-text-muted">
+                  {NOTION_WORKSPACE_WORDS.help}
+                </p>
+              </div>
+            )}
+            {!sharedOnlyKind(form.kind) && !linearTeams(form) && !notionWorkspace(form) && (
               <ChoiceGroup
                 label="Select content"
                 value={form.inputMode}
@@ -501,7 +849,10 @@ export function SourceRegistrationFields({
                 ]}
               />
             )}
-            {form.inputMode === "links" && !sharedOnlyKind(form.kind) ? (
+            {form.inputMode === "links" &&
+            !sharedOnlyKind(form.kind) &&
+            !linearTeams(form) &&
+            !notionWorkspace(form) ? (
               <>
                 <TextAreaField
                   id="ksrc-links"
@@ -521,7 +872,7 @@ export function SourceRegistrationFields({
                 {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
               </>
             ) : (
-              <SourceFields form={form} set={set} />
+              <SourceFields form={form} set={set} restricted={restricted} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no switch.
@@ -549,7 +900,12 @@ export function SourceRegistrationFields({
         )}
         {/* A connected account's source takes no kind options. */}
         {form.credentialMode === "shared" && (
-          <SourceAuthorTags value={form.authorTags} onChange={(v) => set("authorTags", v)} id="ksrc-author-tags" />
+          <SourceAuthorTags
+            value={form.authorTags}
+            onChange={(v) => set("authorTags", v)}
+            id="ksrc-author-tags"
+            kind={form.kind}
+          />
         )}
         {form.credentialMode === "shared" && form.kind === "gdrive" && (
           <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />

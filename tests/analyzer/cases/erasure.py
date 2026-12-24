@@ -1,9 +1,11 @@
 """The erasure saga (server/erasure/store/): every step's
 count + mutation under the user and namespace scopes, as a single namespace and a
-namespace list, and under the session scope, lightweight vs part-rewrite; the census (the
-Substrate registry), the exports, the request ledger reads; under a legal hold, the reads
-of what it keeps, the document steps and counts under each filter mode, and the hold-wait
-rows."""
+namespace list, and under the session scope, lightweight vs part-rewrite; the vector copy
+step's re-centre reads, its centroid generation reads and deletes, a user's delete of the
+trained document centroids, and its delete of the rows a namespace and model at a time;
+the census (the Substrate registry), the exports, the request ledger reads; under a legal
+hold, the reads of what it keeps, the document steps and counts under each filter mode,
+and the hold-wait rows."""
 
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from tests.analyzer.cases._common import ORG, rows_by_substring
-from tests.analyzer.corpus import Case, RecordingCH
+from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
 STEP_MODULES = (
     "server.erasure.store.steps_memory",
@@ -24,6 +26,7 @@ STEP_MODULES = (
     "server.erasure.store.steps_ledgers",
     "server.erasure.store.steps_index_vectors",
     "server.erasure.store.steps_discussion_turns",
+    "server.erasure.store.steps_labels",
 )
 # A partition drop is one statement, inside a saga or not.
 ONE_FORM_MODULES = ("server.erasure.store.steps_index_vectors",)
@@ -43,10 +46,45 @@ _ROWS = rows_by_substring(
         # No pre-copy exists: the marker read answers its one aggregate row, empty, so
         # the drive carries on to the reads after the census.
         "FROM loom.authority_copy": [{"m": []}],
+        # The receipt stream has a start and one hour of receipts in scope, and the check
+        # after the marker insert finds none unmarked, so a receipt step's delete renders.
+        # Before "count()", which the hours and the check also hold.
+        "AS applied_at FROM loom._migrations": [{"applied_at": datetime(2026, 1, 1)}],
+        "SELECT toStartOfHour(ts) AS h": [{"h": datetime(2026, 1, 1), "n": 1}],
+        "count() AS unmarked": [{"unmarked": 0}],
+        # One memory another writer holds that the user wrote a version of and settled a
+        # conflict over before the census, so the writer's and the resolver's counts and
+        # rewrites render, bounded and not.
+        "AS mid, min(version) AS first": [
+            {
+                "ns": "n",
+                "mid": _ID,
+                "first": 1,
+                "by_first": 0,
+                "by_head": 0,
+                "wrote": 1,
+                "wrote_at": datetime(2025, 6, 1),
+                "resolved": 1,
+                "resolved_at": datetime(2025, 6, 1),
+            }
+        ],
         # The index table's step finds one partition, so its drop renders. Before
         # "count()", which its read also holds.
         "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],
+        # A centroid generation has a width, so the read of its rows renders.
+        "AS dim FROM loom.vector_centroids": [{"dim": 4}],
         "is_done = 0": [],
+        # One released hold in the scope, so the scrub's delete of its older versions renders.
+        "AND state = 'released' AND toStartOfSecond(placed_at)": [
+            {
+                "namespace": "n",
+                "hold_no": 1,
+                "placed_at": datetime(2026, 1, 1),
+                "released_at": datetime(2026, 1, 1),
+                "erased_at": None,
+                "version": 1,
+            }
+        ],
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
         ],
@@ -118,6 +156,14 @@ _ROWS = rows_by_substring(
 )
 
 
+# The keyword arguments a step takes beside its scope, as the saga passes them: the legal
+# holds scrub is bounded by the second the erasure was recorded.
+_STEP_KEYWORDS: dict[str, Any] = {"placed_before": datetime(2026, 1, 1)}
+# Steps that run no ClickHouse statement and take no client: the compiler-tier parts are in
+# the document bucket. Any other step without `ch` fails its case.
+_BUCKET_ONLY_STEPS = {"delete_scip_parts_by_namespace"}
+
+
 def _steps(module: str, suffix: str) -> list[Any]:
     mod = importlib.import_module(module)
     return [
@@ -127,6 +173,7 @@ def _steps(module: str, suffix: str) -> list[Any]:
         and name.endswith(suffix)
         and name.split("_")[0]
         in ("tombstone", "delete", "supersede", "scrub", "retire", "drop", "prune")
+        and name not in _BUCKET_ONLY_STEPS
     ]
 
 
@@ -136,18 +183,26 @@ async def _run_steps(
     from server.erasure.store import mutations as erasure_mutations
 
     saga = "erasure-corpus" if c["saga"] else ""
+    defect: BaseException | None = None
     with erasure_mutations.saga_scope(saga):
         for fn in _steps(module, suffix):
             params = inspect.signature(fn).parameters
             # A user step keyed by the user id and the user's spellings (the code traces)
             # takes both, and one scoped to the namespaces it claimed (the label scrub)
-            # takes them.
+            # takes them after its scope. A step whose scope is the namespaces (the label
+            # settings) takes the scope there.
             spelled = (["alice"],) if {"user_id", "spellings"} <= params.keys() else ()
-            claimed = (["n", "n2"],) if "namespaces" in params else ()
+            claimed = (["n", "n2"],) if "namespaces" in list(params)[1 + len(scope) :] else ()
+            keywords = {k: v for k, v in _STEP_KEYWORDS.items() if k in params}
             try:
-                await fn(ORG, *scope, *spelled, *claimed, ch=ch)
-            except Exception:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
-                continue
+                await fn(ORG, *scope, *spelled, *claimed, ch=ch, **keywords)
+            except Exception as exc:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
+                # A drive defect (a moved symbol or signature) fails the case once the
+                # other steps have rendered.
+                if is_drive_defect(exc):
+                    defect = defect or exc
+    if defect is not None:
+        raise defect
 
 
 async def _by_namespace(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -173,6 +228,94 @@ async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import steps_ledgers
 
     await steps_ledgers.delete_conversations_by_user(ORG, "alice", ch=ch)
+
+
+def _ivf_filter(mode: str) -> Any:
+    """The legal-hold filter a copy step runs under: none, or one that skips a held
+    document, leaves out a held namespace or keeps to a page's documents."""
+    from server.erasure.domain.held_scope import DocFilter
+
+    return {
+        "none": None,
+        "exclude": DocFilter(mode="exclude", doc_keys=((1,),), namespaces=("n",)),
+        "outside": DocFilter(mode="outside", namespaces=("n",)),
+        "include": DocFilter(mode="include", doc_keys=((2,),), docs=(("n", "doc://b"),)),
+    }[mode]
+
+
+async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The vector copy step of a user's or a namespace's erasure, and its re-verify
+    (`before`, the rows written before the census): the (namespace, model) pairs that
+    hold an erased row; for a user's erasure, the delete of the document centroids the
+    copy back-fill trained and the namespaces where the user wrote a document; a
+    namespace's clusters that hold an erased row and the mean of each cluster's rows
+    left; the centroid generation reads and the delete of every other generation; for a
+    user's erasure, in a namespace whose clusters a purge recorded and that holds no
+    erased row, the mean of each recorded cluster's live rows and the delete of the
+    generation that re-centre replaced; then the delete of the rows a namespace and
+    model at a time. A namespace's step with no legal-hold filter deletes its rows whole
+    (`delete_chunk_ivf_by_namespace`)."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_memory as memory
+    from server.knowledge.app.vector_ivf_maintenance import NONE_ERASED
+    from server.knowledge.store import vector_centroids, vector_copy
+
+    user = c["scope"] == "user_id"
+    before = datetime(2026, 1, 1) if c["before"] else None
+    if not user and c["filter"] == "none" and before is None:
+        return
+    scope = (
+        memory.chunk_ivf_of_user("alice", before=before)
+        if user
+        else memory.chunk_ivf_of_namespaces(["n", "n2"], before=before)
+    )
+    with (
+        erasure_mutations.saga_scope("erasure-corpus"),
+        erasure_mutations.doc_filter_scope(_ivf_filter(c["filter"])),
+    ):
+        erased = memory.erasable(scope)
+        where, params = erased.where, dict(erased.params)
+        await vector_copy.erased_namespaces(ORG, where=where, params=params, ch=ch)
+        if user and before is None:
+            # A user's erasure first deletes the document centroids the copy back-fill
+            # trained, under no legal hold's filter (`saga_steps._forget_centroids`), then
+            # reads the namespaces where the user wrote a document
+            # (`saga_steps._clustered_of`); a re-verify does neither.
+            with erasure_mutations.doc_filter_scope(None):
+                await memory.delete_document_centroids(ORG, ["n", "n2"], ch=ch)
+            await memory.with_documents_of(ORG, "alice", ["n", "n2"], ch=ch)
+        # The generation statements take no erasure condition: one form each. The stub
+        # answers a width, so the generation's rows (a `raw_bytes` read) are read.
+        await vector_centroids.read_generation(
+            ORG, "n", "documents", "", model="m", generation=1, ch=ch
+        )
+        await vector_copy.touched_clusters(ORG, "n", model="m", where=where, params=params, ch=ch)
+        await vector_copy.survivor_means(
+            ORG, "n", model="m", cids=[1, 2], where=where, params=params, rows={1: 1}, ch=ch
+        )
+        await vector_centroids.latest_generation(ORG, "n", "documents", "", ch=ch)
+        await vector_centroids.generation_span(ORG, "n", "documents", "", ch=ch)
+        await vector_centroids.delete_other_generations(
+            ORG, "n", "documents", "", generation=2, ch=ch
+        )
+        if user and before is None:
+            # In a namespace whose clusters a purge recorded and that holds no erased row,
+            # a user's erasure moves each recorded cluster to the mean of its live rows and
+            # deletes only the generation that re-centre replaced
+            # (`vector_ivf_maintenance._recentre_recorded`). A namespace's erasure reads
+            # the record only of the namespaces it erases, and a re-verify reads none.
+            await vector_copy.survivor_means(
+                ORG,
+                "n",
+                model="m",
+                cids=[1, 2],
+                where=NONE_ERASED.where,
+                params=dict(NONE_ERASED.params),
+                rows={1: 1},
+                ch=ch,
+            )
+            await vector_centroids.delete_generation(ORG, "n", "documents", "", generation=1, ch=ch)
+        await memory.delete_chunk_ivf(ORG, "n", "m", scope, ch=ch)
 
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -228,6 +371,7 @@ async def _session_census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.core import replicas
     from server.erasure.store import census as erasure_census
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
@@ -280,10 +424,11 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
         # The namespaces whose retraction claims the user's label scrub takes.
         await steps_ledgers.usage_label_namespaces(ORG, ["alice"], ch=ch)
-        # The attestations an older build's erasure left, and their bounded rewrite.
-        await steps_memory.count_verifier(ORG, ["alice"], before=cut, ch=ch)
+        # The checks, locks and writes an older build's erasure left, and their bounded
+        # rewrite.
+        await steps_memory.count_principals(ORG, ["alice"], before=cut, ch=ch)
         with erasure_mutations.saga_scope("erasure-corpus"):
-            await steps_memory.scrub_verifier_by_user(ORG, ["alice"], before=cut, ch=ch)
+            await steps_memory.scrub_principals_by_user(ORG, ["alice"], before=cut, ch=ch)
     await erasure_ledger.list_failed_requests(org=ORG, ch=ch)
     await erasure_ledger.list_failed_requests(ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)
@@ -307,7 +452,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The compaction pass: which servers it reads, its listing, a table's masked parts and
     # mutations, its mask, the newest finished one, on one server and on every server of a
     # cluster, and the receipts it reads by page and stamps.
-    await reclaim.cluster(ch)
+    await replicas.cluster(ch)
     for cluster in ("", "default"):
         await reclaim.masked_tables(ch, cluster)
         await reclaim.is_masked(ch, "loom.memory", cluster)
@@ -396,9 +541,7 @@ async def _consent_capture(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     for kind, value in (("namespace", "n"), ("user_id", "alice")):
         for table, projection in refusals._sources():
-            await refusals._capture_source(
-                ch, table, projection, ORG, kind, value, tag="erasure.memory_refusals"
-            )
+            await refusals._capture_source(ch, table, projection, ORG, kind, value)
 
 
 _FREE_DOC = {"namespace": "n", "source_uri": "doc://b"}
@@ -419,6 +562,10 @@ def _held_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if head.startswith("SELECT DISTINCT namespace, sha FROM"):
         # the held originals, then (bound with `uid`) the erasable originals
         return [{"namespace": "n", "sha": ("b" if "uid" in params else "a") * 64}]
+    if head.startswith("SELECT DISTINCT namespace, toString(sha256) AS sha FROM loom.blob_uploads"):
+        # the user's upload record of the held document's original, so the read of the
+        # held documents that name it renders
+        return [{"namespace": "n", "sha": "a" * 64}]
     if "LIMIT {page:UInt32}" in head and "UNION DISTINCT" in head:
         return [_FREE_DOC]
     if head.startswith("SELECT cityHash64(p.1, p.2)"):
@@ -547,7 +694,9 @@ async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A scope with a held namespace: its held namespaces, whether it skips a held
-    document, the held scope's four reads, the census's held addresses, a page of
+    document, the held scope's four reads and for a user those of the user's upload
+    records and of the held documents that name their originals, the census's held
+    addresses, for a user their rows at given addresses, a page of
     erasable documents, a release runner's keys, and for a namespace the originals the
     held heads name among a catalog page's hashes; then the document steps under the
     `mode` filter (one run excluding the held documents, the run outside the held
@@ -572,6 +721,11 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, scope_type, scope, user_id=uid, spellings=spellings, holders=holders, ch=ch
     )
     await steps_held.held_addresses(ORG, scope_type, scope, spellings=spellings, ch=ch)
+    if user:
+        # The user's rows at the address of another writer's held head not yet published.
+        await steps_held._users_rows_at(
+            ORG, holders[0], spellings, [("n", "doc://b")], owners=holders[1], ch=ch
+        )
     pages = [
         p
         async for p in steps_held.erasable_pages(
@@ -747,6 +901,17 @@ def cases() -> list[Case]:
             "server.erasure.store.steps_ledgers",
             _conversations_by_user,
             {"storage_authority": ("postgres",)},
+            rows=_ROWS,
+        ),
+        Case(
+            "erasure.chunk_ivf_recentre",
+            "server.erasure.store.steps_memory",
+            _chunk_ivf_recentre,
+            {
+                "scope": ("namespace", "user_id"),
+                "before": (False, True),
+                "filter": ("none", "exclude", "outside", "include"),
+            },
             rows=_ROWS,
         ),
         Case(

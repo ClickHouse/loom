@@ -5,7 +5,8 @@
     "namespace": "team",
     "agent": "parity",
     "query": "staging cluster deploys Tuesday",
-    "top_k": 2
+    "top_k": 2,
+    "explain": true
   },
   "answer": {
     "results": [

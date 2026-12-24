@@ -201,11 +201,12 @@ async def test_an_operator_tier_run_in_a_workers_pod_runs_every_entry(
     assert rows.sent == []
 
 
-def test_the_sharded_workers_read_an_entrys_mirror_or_claim_a_shard_groups_jobs() -> None:
+def test_the_sharded_workers_read_a_mirror_claim_group_jobs_or_sync_sources() -> None:
     from server.workers.registry import _WORKERS
 
     assert {w.name for w in _WORKERS if w.sharded} == {
         "code_paths_apply",  # claims the `code_paths` jobs of its shard group's namespaces
+        "knowledge_source_sync",  # leases each source's turn
         "ontology_code_refs",
         "code_ingest",
         "code_scip_delta",
@@ -898,7 +899,7 @@ async def test_a_workers_pod_syncs_its_shards_entries_in_order_and_walks_only_as
     own = [("sync", "code-b"), ("items", "code-b"), ("heads", "code-b"), ("links", "code-b")]
     monkeypatch.setattr(leader, "_CURRENT", _StaleLease())
     assert await _pr_history_legs(monkeypatch) == [*own, ("walk", "")]
-    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(fresh=lambda: True))
+    monkeypatch.setattr(leader, "leading_term", lambda: election_fence.Term(1))
     assert await _pr_history_legs(monkeypatch) == [*own, ("walk", "code-a,code-b")]
 
 
@@ -956,7 +957,9 @@ async def test_a_leader_that_loses_the_workers_lease_stops_its_history_walk(
 
     fresh = [True]
     monkeypatch.setattr(leader, "runs_shards", lambda: True)
-    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(fresh=lambda: fresh[0]))
+    monkeypatch.setattr(
+        leader, "leading_term", lambda: election_fence.Term(1) if fresh[0] else None
+    )
     stops: list[bool] = []
 
     async def walkable(cfg: Any, repo: Any, limited: set[str]) -> bool:

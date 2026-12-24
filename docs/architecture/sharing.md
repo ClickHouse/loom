@@ -27,7 +27,10 @@ flowchart LR
   document count, excluding child collections. Counts read the same current document
   metadata as `knowledge.list`, which can lag a commit awaiting publication. Without
   that option, `document_count` is null. Only namespaces authorized for the returned
-  page are counted, in one grouped query.
+  page are counted, in one grouped query. When a read that decides which collections
+  the caller reads (a grant, a group's members) fails without an outage,
+  `collection.list` answers 503 `BACKEND_UNAVAILABLE`, retryable, rather than list only
+  the caller's own collection as if it were all of them.
   `collection.delete` takes one out of the directory and the tree (its children become
   top-level) once an erasure of it has taken what it holds off disk
   (`namespace.delete` refuses a collection). A
@@ -38,7 +41,12 @@ flowchart LR
 - **Collections in the namespace lists.** `namespace.list_mine` gives a collection
   `kind = 'collection'` from its directory row; a `col-` name with no row takes
   `collection`, or `personal` for `col-me-…`, from its reserved prefix, so it still reads
-  as a collection. Each `list_mine` row also carries the directory's `title`. A refusal
+  as a collection. Each `list_mine` row also carries the directory's `title`.
+  `namespace.list` leaves out the collections the caller cannot read. When the read
+  that decides them fails without an outage, it lists the other namespaces, `degraded`
+  names `identity: collections_unread`, and the answer counts as the server's failure.
+  `namespace.list_accessible` answers 503 `BACKEND_UNAVAILABLE`, retryable, when a read
+  its list needs fails that way. A refusal
   on a collection says "cannot access the collection 'org/name'", chosen by the prefix
   alone, so it reads the same whether or not the collection exists. The dashboard never
   shows a collection as a namespace: the Documents page lists them, the token form and Flow give
@@ -67,13 +75,16 @@ flowchart LR
   refuse it), so `check_authorized` hands it to `server/auth/sharing.py` before any other
   rule, with no read. A token's namespace claim, an org admin role and the code-namespace
   rules reach no collection; a scoped or delegated token reaches one no further than its
-  own claim names it, and a delegated one no further than its creator's role there. A
-  token with an `ns_write` claim writes no collection outside it (it holds `viewer` there
-  at most), as on any namespace. A platform admin passes, for operator erasure and export.
+  own claim names it, and a delegated one no further than its creator's role there, read
+  from the creator's own grants, groups, `everyone` and `public` as the creator's own
+  requests read them ([security](security.md#tokens)). A token with an `ns_write` claim
+  writes no collection outside it (it holds `viewer` there at most), as on any namespace.
+  A platform admin passes, for operator erasure and export.
 - **Principals.** A request holds its subject, every group whose members include it, the
-  agent its end-user token signs in, and `everyone`. A grant names any of them: a login
-  handle or email, an `sa:` service account, `user:<id>`, `group:<id>`, `agent:<id>` or
-  `everyone`. Groups, agents and `everyone` hold grants on collections only.
+  agent its end-user token signs in, `everyone` and `public`. A grant names any of them: a
+  login handle or email, an `sa:` service account, `user:<id>`, `group:<id>`,
+  `agent:<id>`, `everyone` or `public`. Groups, agents, `everyone` and `public` hold
+  grants on collections only.
 - **Inheritance.** A collection's role for a request is the best role any of its
   principals holds on the collection or on one of its ancestors, at most eight up. A child
   only adds to what its parents give. To make a child narrower, detach it: it then keeps
@@ -150,7 +161,7 @@ secret per customer, and no header can name a different user.
 | An end-user token may name              | It may not                                                   |
 | --------------------------------------- | ------------------------------------------------------------ |
 | one user and one agent, in a listed org | name an org its issuer does not list, or none                |
-|                                         | carry namespaces, roles or a read scope                      |
+|                                         | carry namespaces, roles, a read scope or an audience         |
 |                                         | lack a `jti`                                                 |
 |                                         | live longer than `LOOM_JWT_END_USER_MAX_TTL_SECONDS` (5 min) |
 |                                         | be signed by a key of another issuer                         |
@@ -191,6 +202,14 @@ list spans the deployment, so revoking it there could name another org's token o
 `everyone` on a collection opens it to the whole org (a chat app's "public"), with no
 group to keep in step with the org's users. No token is ever `everyone`.
 
+**Public** is the principal every caller holds, as every caller holds `everyone`, for
+what may reach anyone a reply goes to. Its grant opens the shared collection it names
+and none of that collection's children, and at most to read: a `public` grant above
+`viewer` counts as `viewer`. It opens no personal collection. No grant is written under
+`public` but such a public grant, no token is ever `public`, and no account takes it as
+its login handle. A person's grant ranks a row under `public` as no grant of theirs,
+and revoking a person never takes the public principal's rows.
+
 **An agent's files** go in a collection of its own (say `col-agent-<id>`) granted to
 `agent:<id>`: whoever the service signs in with that agent reads them. An agent's search
 and listing name its collections explicitly (`knowledge.search` and `knowledge.list` with
@@ -203,6 +222,180 @@ admin. The group lands in that org; a member is a user id, held as `user:<id>`.
 Membership is read by Loom on every request, never claimed by a token, so removing a
 member takes effect within the consistency window below.
 
+## Reading for an audience
+
+A content read (an op that answers content, and `knowledge.download`) may name who will
+read its answer. Loom then serves only what both the caller and that audience may read,
+so a reply posted to a channel draws on nothing a member of the channel could not open
+(`server/auth/reach.py`).
+
+| Audience                        | Reads                                                                                                                                                                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user:<handle>`, `user:<email>` | That person's reach: their direct grants, the collections they, their groups, `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name one of their groups or `public` |
+| `group:<id>`                    | The collections the group, `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name the group or `public`                                                              |
+| `everyone`                      | The collections `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name `public`                                                                                      |
+| `public`                        | The collections `public` reads, and the repositories whose audience grants name `public`                                                                                                                                   |
+
+An org-readable repository counts for an audience only while neither its entry nor its
+directory row restricts it, as the gate decides. A restricted one reaches a person
+audience through that person's direct grant on it, or through its audience grants naming
+one of their groups, and a group audience through its audience grants naming that
+group; it never reaches `public`. A repository branch that takes its trunk's readers is
+read by every audience that reads the trunk. A narrowed read whose directory, or whose
+repositories' audience grants, cannot be read answers 503 `audience_directory_unread`, a
+retryable refusal, and serves nothing.
+
+A request names the audience in the op's `audience` field or, over HTTP, the
+`X-Loom-Audience` header; a token can be bound to one by its `aud_principal` claim, and
+then every content read of the token is answered for it. The value is lower-cased; a
+person is matched by a verified address or handle. An audience only narrows: what the
+audience reads and the caller does not stays refused. An audience that is the reading
+person narrows nothing: a person's own token, a delegation's, or a trusted caller acting
+for the person with `acting_for: strict`, which reads only what that person may read. A
+trusted caller acting for a person by attribution reads under its own token's roles, not
+as that person, so every audience narrows it, the person's own included. A person is
+counted with at most `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` groups; past it no
+group of theirs counts.
+
+Under any other audience a read also leaves out:
+
+- personal collections, and the rows of any one user: it reads the rows of no user
+  (`user_id` `-`), as every reader of the namespace does. A document's end user records
+  who wrote it, so a document is read as its namespace is;
+- documents mirrored under one person's access, and live reads of a connected account: a
+  search's live leg is `skipped` with reason `audience`, or `partial` with it when the
+  live sources' search operations of the namespaces read were searched.
+
+The gate decides the audience after the caller, in every form it takes
+(`authz.check_authorized`, `row_reach`, `row_in_scope`, the cached gate). A namespace the
+caller reads and the audience does not is refused in the words of a namespace that does
+not exist, and a read over many namespaces drops it. What the audience reads is read once
+per request from the cached grant maps, never per namespace. Each search leg an audience
+cut that does not count what it cut answers `partial` with reason `audience`, so the
+answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
+search, count instead: their ranked reads also rank the namespaces the audience cut,
+which the gate noted after the caller's own check passed, serve none of their rows, and
+count in `withheld.audience` those their ranking windows held ahead of the last row
+served. Such a leg stays `searched` unless the audience also cost it what no count covers
+(the mirrored copies of the namespaces it reads, the memories of one user). An answer
+that lost no candidate reads complete for the audience, and the summary never states the
+count ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
+answer echoes the audience sent (`audience`, left out when none was). An authority
+Loom keeps for an owner, such as a source's registration, is decided for that owner
+alone, never for the audience of the request that reads it. A route that verifies a
+bearer, other than the op endpoint, the download, the chat route and MCP, refuses both a
+token bound to an audience and an `X-Loom-Audience` header with `audience_unsupported`,
+with a token or without, once the token is verified; `/v1/whoami` reports the audience
+instead, and `/v1/health` serves its anonymous view. Over MCP, a tool call names its
+audience in its `audience` argument, and a request that sends the header, a session's
+`DELETE` included, is refused: one connection serves many turns. The namespace MCP fills
+into a `loom_search` that names none is the caller's own, which a group, `everyone` or
+`public` audience never reads, so under such an audience the search is addressed, among
+the namespaces of its knowledge fan-out that both read, to the one named after the
+caller, else the first of them the caller reads by its own claims and grants rather than
+a platform or org admin's reach (`caller_home.first_home`), and is refused as having
+nothing to search when there is none. A `loom_fetch` of `items` that names no namespace,
+each item naming its own, is addressed to the first item's namespace both the caller and
+the audience read, asked in the gate's order, else the first item's, which the gate
+decides as any other: its refusal is the same whether or not the audience reads a
+namespace the caller does not. On the `assistant` toolset the connection sets the
+namespace, and no audience moves it. A grants-only bot's content read, which the gate
+refuses whatever it names, reads for no audience on either transport: its audience is
+not looked up, so no `audience_unresolved` tells it whether a group has a member or a
+person exists, and over MCP the audience does not address the call. The gate refuses it
+on the namespace it names or the one filled in, in the words of a namespace that does
+not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. The person erasure's
+preview and export are refused 403 `grants_only` by name instead. A token pinned
+to one user's rows is served on any content read and on the download only under
+`user:<the person it reads as>`, spelled as the request names that person (the token's
+subject, or `X-Loom-On-Behalf-Of`); any other audience is refused `audience_user_rows`
+before it is looked up, so the refusal is the same whether whom it names exists. Another
+spelling of the same person, which only the directory could tell, is refused as well. A
+pinned token that reads as no person (an end-user token, a service account's token
+pinned with `--read-user-id`, or a caller acting for a person by attribution) is refused
+under every audience. A token bound to an audience gets its `initialize` and
+`server/discover` instructions without the caller's profile, and the primer's other
+surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
+with `audience_unsupported`: the primer is the caller's own. A bot registered with
+`require_audience` gets each of these surfaces without its profile.
+
+| Refusal                              | When                                                                                                                                                                                                                                    |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `audience_conflict`              | The field and the header name different audiences                                                                                                                                                                                       |
+| 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                                                                                                                                                                     |
+| 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members                                                                                                                                             |
+| 403 `audience_user_rows`             | The request names an audience and a user's rows, or its token is pinned to one user and the audience is not `user:<the person it reads as>`                                                                                             |
+| 403 `audience_unsupported`           | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                                                                                                                                        |
+| 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for an audience that narrows, an audience-bound token, and on the chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to a bot registered with `require_audience` |
+| 503 `audience_directory_unread`      | The namespace directory or the repositories' audience grants, which decide the repositories the audience reads, could not be read                                                                                                       |
+
+### Audiences and code
+
+A repository is read under an audience by its maintainers' or its operator entry's
+choice, not by a grant: its `audience_grants` names the groups and `public` it is served
+to ([audience grants](../features/code-index/repositories.md#audience-grants)). A
+repository served to `public` is served to every group, to `everyone` and to each
+person too, as a collection `public` reads is, and one served to a group is served to
+each of its members. The org-readable repositories are served to every audience
+of the org; a branch that takes its trunk's readers is served as its trunk is; `public`
+is never served from a restricted repository. Each process holds an org's grants as one
+grant-cache value, dropped on a change in the org within the watermark poll, and narrows
+a repository's stored grants by its own operator entry at once
+(`server/code/app/repo_audience.py`). A table that cannot be read refuses the read with
+503 `audience_directory_unread` rather than guess.
+
+`code.search` over several namespaces, or a repository group, under an audience searches
+only those the audience reads, after checking the whole list, with the namespace the
+request names or the deployment's default, on the caller's own grants: a namespace the
+caller cannot read is still refused, and one the audience does not read is never refused
+for the audience, whatever its place in the list. The others are counted, not searched:
+the count holds their lexical candidates, at most the lexical leg's pool of each, on the
+lexemes the lexical leg of each would search for the question alone: the identifiers
+`expand` proposes take a model call, which the count does not make. While
+`LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is above 0, a question of more than that many
+lexemes, counting those identifiers, is searched without the issue template's headings
+and by its rarest lexemes in each namespace, which the leg picks from that namespace's
+corpus statistics (`query_trim.select_rarest`). The count reads those statistics too,
+and counts the namespaces that search the same lexemes in one statement. Each statement
+of the count is best effort: it is sent only when one of the slots all such counts of a
+process share and a ClickHouse pool slot are free at once, and is otherwise refused,
+which leaves the namespaces uncounted. The counts' slots are an eighth of
+`LOOM_CH_POOL_MAXSIZE`, at least one, or 8 when the pool is unbounded, apart from the
+`lead` block's
+([best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes)). A
+count sends at most half of them at once, at least one: from 2 slots (a pool of 16 or
+more) two counts fit, and below that one count takes them all and a second is refused.
+Its statements end with the fan-out's deadline. A search with `legs="vector"` runs no
+lexical leg, and nothing is counted for it. The answer's `coverage.withheld.audience`
+carries the count.
+
+The count is a lower bound on what the search would have read in those namespaces in
+two cases. When the vector leg would fill its pool there, as the default hybrid search
+does over a namespace whose chunks are all embedded, that leg reads the 200 nearest
+chunks with no cut-off, and the count stops at 200. When the vector leg would read less
+(`legs="lexical"`, no embedder or a failed embedding, a namespace still embedding, a
+vector shortlist under 200), the count reads the lexemes the lexical leg would search,
+so that leg would read every chunk the count holds. With `expand`, this second case
+holds only while the leg does not trim, as the identifiers then only add to what it
+reads: a question that the leg trims with them can count higher, since the trim keeps
+identifiers first. Neither case covers a search answered before its legs run or with
+the legs narrowed: the symbol route can answer a symbol-shaped question alone or confine
+the legs to the identifier's chunks, and a `pattern` that matches more files than
+`LOOM_CODE_SEARCH_PATTERN_MAX_FILES` is refused.
+
+The code leg is `partial` with reason `audience` whether or not the count finds any, and
+`withheld.audience` is left out when it finds none. A count that is not made
+(`legs="vector"`), has a statement refused because the ClickHouse slots for best-effort
+work are busy, fails, or does not finish inside the fan-out's deadline leaves the read
+served with no `withheld.audience` and names `code_index: audience_uncounted` in
+`degraded`.
+
+Every replica narrows a read by its audience once every live process runs the build
+that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
+before. A build before it serves the field unread and names it in `ignored_args`, so an
+answer without the echo was not narrowed. `loom.read.audience` counts by outcome each
+narrowed request its op answered or its audience cut, alike over HTTP and MCP.
+
 ## Invitations
 
 `grants.invite` gives a person a role by what an admin knows of them. An email verified
@@ -213,22 +406,25 @@ live grant there (a person whose tokens Loom did not mint at sign-in has no acco
 row), under the spelling stored for it. The answer names the subject as `grants.create`
 writes it: a handle that is itself another account's verified email moves onto that
 account's handle. Only a verified tie counts for an email: a row's `owner_email` and a
-grant's subject are whatever their writer typed, and `namespace.register` takes any
-owner. A handle may count on the same fields because sign-up refuses a name a namespace
-is owned under or a grant names (`self_signup.refuse_empowered`), so no account made
-later takes a grant meant for it. A request with no token, which only a server with auth
-off serves, grants any other person as typed: no one signs in there to accept a link.
-Any other email, one plain address as sign-up checks it (a dot-atom local part of at
-most 64 bytes and a domain IDNA encodes, with a dot and a top-level label of two letters
-or more or `xn--`, 254 bytes in all, so no list, display name or comment), gets an
-invitation: a `loom.namespace_invites` row and the link
-`/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the
-secret's SHA-256 is stored, as the row's `invite_id`, and the link works once, for seven
-days by default (`invite_ttl_seconds`). The answer carries the link for the admin to
-pass on, and the server may also email it, as below. An invitation is made only on an active
-namespace, where its link can be accepted. With a token, any other handle is refused
-with 404, so a typo is never kept as a grant for whoever signs up under that handle
-later.
+grant's subject are whatever their writer typed. `namespace.register`, on a server that
+requires a token, names an owner by the same rule, except that an email a row is owned
+under or a grant is stored under counts too, since `admin.users` lists it already, and
+refuses an owner it finds nobody for
+([registering a namespace](../features/namespaces-and-sharing.md#registering-a-namespace)).
+A handle may count on the same fields because sign-up refuses a name a namespace is
+owned under or a grant names (`self_signup.refuse_empowered`), so no account made later
+takes a grant meant for it. A request with no token, which only a server with auth off
+serves, grants any other person as typed: no one signs in there to accept a link. Any
+other email, one plain address as sign-up checks it (a dot-atom local part of at most 64
+bytes and a domain IDNA encodes, with a dot and a top-level label of two letters or more
+or `xn--`, 254 bytes in all, so no list, display name or comment), gets an invitation: a
+`loom.namespace_invites` row and the link `/spaces#invite=<secret>&org=…&namespace=…`.
+The link is the credential. Only the secret's SHA-256 is stored, as the row's
+`invite_id`, and the link works once, for seven days by default (`invite_ttl_seconds`).
+The answer carries the link for the admin to pass on, and the server may also email it,
+as below. An invitation is made only on an active namespace, where its link can be
+accepted. With a token, any other handle is refused with 404, so a typo is never kept as
+a grant for whoever signs up under that handle later.
 
 Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), the identity
 provider verifies every account's email, so an email no account holds is granted as typed
@@ -324,14 +520,16 @@ admits two people: after a failed grant the link opens again only when no grant 
 above its role stands, so a failure after the grant row landed (a lost reply, a step
 after the write) leaves it used. A higher role the caller holds already stands. Its
 accepter opening the link again, as after a reply that was lost, is answered the role
-they hold now and writes nothing, while that role is at least the invitation's, even
-after an admin cancelled the used link. Once the namespace is deleted it is answered as
+they hold now, writes no grant and leaves the op's audit row, while that role is at
+least the invitation's, even after an admin cancelled the used link. Once the namespace is deleted it is answered as
 gone, as a first accept is. A lower role or none is answered as used: the grant failed
 and the link could not be reopened, or it was lowered or revoked since. So is a retry
 that lands while the first accept's grant is still being written, as the grant runs in
 that request right after the spend: the server has no request deadline to tell a grant
 still running from one that is gone. The dashboard sends one accept per link at a time,
-so its own second press never lands there.
+so its own second press never lands there. The op keeps no stored answer
+(`replays=False`), so a repeat sent with the first call's idempotency key is answered by
+these rules too.
 
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to
@@ -478,7 +676,9 @@ already past its maker check as that step runs can still write their id, as a gr
 issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
 nobody, since the step revokes the user's grants first. The request ledger keeps the
 user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
-has its `user:<id>` audience scrubbed and keeps its caller's identity. The user's newest-call
+has its audience scrubbed when it names them under any spelling the directory ties to
+them (a read records a person audience by login handle), and keeps its caller's
+identity. The user's newest-call
 row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
 later under the same id starts with none. Collections that hold other writers' documents
 stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what
@@ -591,6 +791,7 @@ One text serves agents and people, so there is no second copy to drift.
 ## Related
 
 - [Security](security.md): tokens, the gate, restricted namespaces.
+- [Labels](labels.md): derived namespaces, the label columns and the label state.
 - [Identities and namespaces](../concepts/identities-and-namespaces.md).
 - [Tokens and grants](../guides/tokens-and-grants.md).
 - [Choose retrieval scope from the audience](../guides/audience-scoped-retrieval.md):

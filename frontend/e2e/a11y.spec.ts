@@ -13,6 +13,7 @@ import {
   queuePage,
   queueRow,
   repoGroupsFixture,
+  routeDocumentLinks,
   ROUTES,
 } from "./fixtures";
 
@@ -151,6 +152,97 @@ for (const width of [1400, 375]) {
       for (const name of ["Keep both: profile/user_city", "Actions for profile/user_city"])
         await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
       await page.waitForTimeout(300); // the rows' entry animation
+      expect(await violations(page)).toEqual([]);
+      expect(
+        await page.evaluate(() => {
+          const main = document.getElementById("main");
+          return Math.max(
+            document.documentElement.scrollWidth - window.innerWidth,
+            main ? main.scrollWidth - main.clientWidth : 0,
+          );
+        }),
+      ).toBeLessThanOrEqual(0);
+    });
+  });
+}
+
+// A sample of an extractor's links to label: the matched text marked in its context, the
+// item, the relation and both ends, and the card's Correct, Incorrect and Skip wrap inside
+// the window rather than past its edge.
+for (const width of [1400, 375]) {
+  test.describe(`${width} px`, () => {
+    test.use({ viewport: { width, height: 900 }, hasTouch: width === 375, isMobile: width === 375 });
+    test(`the review queue's Link audits tab with a sample to label at ${width} px`, async ({ page }) => {
+      const owner = { address: "https://tracker.example.com/acme/41", title: "Deploy fails on boot", state: "live" };
+      await installApi(page, {
+        knowledgeSources: [
+          {
+            ...knowledgeSourcesFixture()[0],
+            extractors: [
+              {
+                id: "error_codes",
+                version: 2,
+                origin: "deployment",
+                matched: 4,
+                linked: 4,
+                dropped: {},
+                serving: "lead",
+                labels: 12,
+                lower_bound: 0.7575,
+                labels_to_pass: 61,
+              },
+            ],
+          },
+        ],
+      });
+      await page.route("**/v1/knowledge.links.audit", (r) =>
+        r.fulfill({
+          json: {
+            source: "design-docs",
+            extractor: "error_codes",
+            version: 2,
+            origin: "deployment",
+            serving: "lead",
+            verdict: "undecided",
+            labels: 12,
+            correct: 12,
+            incorrect: 0,
+            unlabelled: 1,
+            lower_bound: 0.7575,
+            upper_bound: 1,
+            floor: 0.95,
+            min_labels: 50,
+            labels_to_pass: 61,
+            samples: [
+              {
+                sample_id: "00000000000000a1",
+                owner,
+                owner_revision: 3,
+                relation: "mentions",
+                from: owner,
+                to: { address: "entity:error_code/E1042", title: null, state: "unresolved" },
+                span: {
+                  start: 45,
+                  end: 56,
+                  text: "error E1042",
+                  before: "Deploy fails on boot\n\nThe service exits with ",
+                  after: " once the config loads.",
+                },
+                stale: false,
+                label: "unlabelled",
+              },
+            ],
+          },
+        }),
+      );
+      await page.goto("/admin/review_queue?tab=link_audits");
+      const card = page.getByRole("region", { name: "Sample from Deploy fails on boot" });
+      await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
+      await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
+      const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
+      await buttons[2].scrollIntoViewIfNeeded();
+      for (const button of buttons) await expect(button).toBeInViewport({ ratio: 1 });
+      await page.waitForLoadState("networkidle"); // the tabs' late counts
       expect(await violations(page)).toEqual([]);
       expect(
         await page.evaluate(() => {
@@ -709,6 +801,25 @@ test.describe("open overlays", () => {
     });
   }
 
+  for (const width of [1400, 375]) {
+    test(`the document view's Links section at two steps with leads at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      const sent = await routeDocumentLinks(page);
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await expect(dialog.getByRole("region", { name: "Directly linked" })).toBeVisible();
+      await dialog.getByRole("radio", { name: "2 steps" }).click();
+      await expect(dialog.getByRole("region", { name: "Two steps away" })).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "Show leads" }).click();
+      await expect(dialog.getByText("Lead", { exact: true })).toBeVisible();
+      expect(sent.at(-1)).toEqual({ depth: 2, authority: "all" });
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+
   test("the Library's collections, a collection's menu, Share and the New collection dialog", async ({ page }) => {
     // Under 1280 px, where the select lists the places (the tree's own scan is in
     // library-tree.spec.ts).
@@ -1029,6 +1140,15 @@ for (const width of [1400, 375]) {
         await page.keyboard.press("Escape");
         await expect(dialog).toBeHidden();
       }
+    });
+
+    test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      await page.goto("/library?sources=open&sources_tab=catalogue");
+      const advice = page.getByRole("region", { name: "runbooks" }).getByRole("region", { name: "Mode advice" });
+      await advice.getByRole("button", { name: "Apply" }).click();
+      await expect(advice.getByRole("group", { name: /^Change documents from/ })).toBeFocused();
+      expect(await violations(page)).toEqual([]);
     });
 
     test("a source's details", async ({ page }) => {

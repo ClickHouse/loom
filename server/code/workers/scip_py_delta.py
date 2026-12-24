@@ -1,19 +1,17 @@
 """Python compiler-tier deltas per merge.
 
-The parser tier binds a Python call through its imports, receivers, chains
-and heritage and still misses the calls only
-inference types — attributes set on a base in another file, unannotated
-parameters, metaclass-built APIs — the compiler tier's ground. Without this
-worker an operator runs `scripts/scip_harness/run_python_delta.sh` against
-the server with a writer token by hand. For a repository entry whose
-`scip_producer` is "python" (explicit, or inferred from its manifests) this
-worker compares `git_head` with `scip_commit_py` and,
-when the head has moved, runs scip-python and converts the index to a delta
-bounded to the Python files the window touched (a first run indexes the
-whole tree) in DELTA_OUT mode, then applies it in process — the TypeScript
-worker's shape without an install step: scip-python reads
-the repository's own modules from the tree and third-party packages from an
-environment file the operator may leave empty.
+The parser tier binds a Python call through its imports, receivers, chains and heritage
+and still misses the calls only inference types — attributes set on a base in another
+file, unannotated parameters, metaclass-built APIs — the compiler tier's ground. Without
+this worker an operator runs `scripts/scip_harness/run_python_delta.sh` against the
+server with a writer token by hand. For a repository entry whose `scip_producer` is
+"python" (explicit, or inferred from its manifests) this worker compares `git_head` with
+`scip_commit_py` and, when the head has moved, runs scip-python over the Python files
+the window touched and the files they import, directly or through other files (a first
+run indexes the whole tree), converts the index to a delta of the touched files in
+DELTA_OUT mode, then applies it in process — the TypeScript worker's shape without an
+install step: scip-python reads the repository's own modules from the tree and
+third-party packages from an environment file the operator may leave empty.
 """
 
 from __future__ import annotations
@@ -28,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index.compiler_tier import (
+    capped_heap_mb,
     checkout_fetch_args,
     compiler_target,
     fetch_timeout_s,
@@ -160,7 +159,9 @@ def _harness_env(delta_path: Path, cfg: RepoConfig) -> dict[str, str]:
         "PYTHON": sys.executable,  # converter needs the server's venv (protobuf runtime)
         "DELTA_OUT": str(delta_path),
         "SCIP_PYTHON": str(binary),
-        "SCIP_PYTHON_HEAP_MB": str(settings.code_scip_py_heap_mb),
+        "SCIP_PYTHON_HEAP_MB": str(
+            capped_heap_mb(settings.code_scip_py_heap_mb, "LOOM_CODE_SCIP_PY_HEAP_MB")
+        ),
         "HOME": str(Path.home()),
     }
     for key in ("NODE_OPTIONS", "SCIP_ENV_JSON"):  # the operator's node flags / environment file

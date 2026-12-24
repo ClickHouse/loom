@@ -79,7 +79,10 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   SELF_SERVICE_OFF: "The operator turned this off:",
   // A refresh of a worker source that was paused after the list was read.
   SOURCE_PAUSED: "Paused: resume it first.",
-  REPO_EXISTS: "This repository is already indexed:",
+  // An add of a repository or of a branch: the branch is indexed here already, or the
+  // namespace its index would get is taken. The server's words say which reason it is, and
+  // for an add of a repository the way through.
+  REPO_EXISTS: "Not added:",
   DOCUMENTS_PLACED: "This repository's documents are in a collection:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",
@@ -262,6 +265,15 @@ function codeSentence(err: ApiError): string | undefined {
   if (err.code === "PRECONDITION_FAILED" && typeof reason === "string" && Object.hasOwn(INGEST_RETRY_SENTENCES, reason))
     return INGEST_RETRY_SENTENCES[reason];
   return ERROR_CODE_PREFIXES[err.code];
+}
+
+/** The first input a validation refusal names (`detail.errors`, `server/transport/http.py`):
+ *  its path, such as `["objects", 1, "type"]`, and its message; null for any other failure. */
+export function firstFieldError(err: unknown): { loc: unknown[]; msg: string } | null {
+  const first: unknown = err instanceof ApiError && Array.isArray(err.detail.errors) ? err.detail.errors[0] : null;
+  return isRecord(first) && Array.isArray(first.loc) && typeof first.msg === "string"
+    ? { loc: first.loc, msg: first.msg }
+    : null;
 }
 
 /** How many errors of a validation refusal a line names: as many as the MCP tool error. */

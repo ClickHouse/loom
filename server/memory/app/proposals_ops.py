@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import get_client
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now as _now
@@ -460,12 +460,10 @@ def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
 async def _keep_visible_conflicts(
     ch: Any, org: str, namespace: str, page: list[MemoryProposal], scope: ReadFilters
 ) -> None:
-    """Under a scope below the namespace, drops from each row of `page` the contradicting
-    rows outside the scope: such a row is not named, not even by its id."""
+    """Drops from each row of `page` the contradicting rows outside the caller's read scope
+    or label scope: such a row is not named, not even by its id."""
     from server.memory.store import conflicts as conflicts_repo
 
-    if not scope.narrowed:
-        return
     visible = await conflicts_repo.ids_in_scope(
         ch, org, namespace, [i for p in page for i in p.conflict_with], scope
     )
@@ -505,25 +503,28 @@ async def _name_replaced(
 ) -> None:
     """Sets `replaces`, `replaces_total` and `flagged_total` on each row of `page`, built
     from the located `rows` in the same order, over one read of the current versions of
-    the peers they name. Where the namespace is the caller's own (`own`), a capture's
-    peers split as a keep of it splits them (`split_peers`), and only those inside the
-    caller's read scope are named. Any other row counts the peers of its
-    `conflict_with` still live or waiting, which an accept of it flags (`live_peers`). A
+    the peers they name, inside the caller's read scope. Where the namespace is the
+    caller's own (`own`), a capture's peers split as a keep of it splits them
+    (`split_peers`). Any other row counts the peers of its `conflict_with` still live or
+    waiting, which an accept of it flags (`live_peers`). A peer the caller's label scope
+    leaves out is counted, as a keep replaces or flags it all the same, and never named. A
     read that fails fails the listing: a keep would replace rows the answer did not name."""
     heads = await capture_review.peer_heads(org, namespace, rows, follow=own, ch=ch)
-    visible = {
+    in_scope = {
         memory_id: head
         for memory_id, head in heads.items()
         if row_in_read_scope(scope, head.user_id, head.session_id)
     }
+    label = await label_scope.scope(org, [namespace])
     for p, r in zip(page, rows, strict=True):
         if not (own and is_capture(r)):
-            p.flagged_total = len(live_peers(p, heads))
+            p.flagged_total = len(live_peers(r, in_scope))
             continue
-        gone, edit_only, flagged = split_peers(r, visible)
+        gone, edit_only, flagged = split_peers(r, in_scope)
         roles = [t for t in p.tags if t.startswith(memory_stage.ROLE_PREFIX)]
         shown = [(h, False) for h in gone] + [(h, True) for h in edit_only]
-        p.replaces = [_replaced(h, roles, by_edit=e) for h, e in shown[:REPLACES_SHOWN]]
+        named = [(h, e) for h, e in shown if label_scope.admits(h, label)]
+        p.replaces = [_replaced(h, roles, by_edit=e) for h, e in named[:REPLACES_SHOWN]]
         p.replaces_total = len(shown)
         p.flagged_total = len(flagged)
 

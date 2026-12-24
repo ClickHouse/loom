@@ -40,6 +40,10 @@ Name one or more of `cursor`, `copilot`, `gemini` and `opencode`. The command:
 | Gemini CLI          | entries merged under `hooks` in `~/.gemini/settings.json`                                             | `~/.gemini/settings.json`          |
 | OpenCode            | `~/.config/opencode/plugins/loom-code-hook/server.js`, a directory of its own, which loads the bundle | `~/.config/opencode/opencode.json` |
 
+The MCP entry is user-wide and names no repository. To bind a client to the repository a
+project works in, see
+[Bind a client to a repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository).
+
 Restart the client afterwards. The entries name the Node binary and the bundle by absolute
 path. Running the command again with the same `loom` changes no file and prints one
 `code hook unchanged` line. A newer `loom` moves the entries to its own bundle and removes

@@ -25,6 +25,7 @@ from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
+from server.core.read_envelope import current_budget
 from server.core.tag_sql import list_tag_filter
 from server.knowledge.api.models_anchors import CheckStateOut
 from server.knowledge.app import document_rules, drafts, marks_read
@@ -39,7 +40,7 @@ from server.knowledge.domain.drafts import OpenDraft, OpenRow
 from server.knowledge.domain.mark_notes import CheckView, WriteMode
 from server.knowledge.domain.sections import SectionLookup
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import TextOwner, text_owner
+from server.knowledge.domain.text_owner import TextOwner, as_noted, text_owner
 from server.knowledge.store import document_links, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.observability import degradations
@@ -153,7 +154,7 @@ class Selection:
         )
         return both(withheld, opened, self.rests_on, self._mine_term(), self.drafts, self.protected)
 
-    def documents_term(
+    async def documents_term(
         self, input: KnowledgeListInput, namespaces: Sequence[str], withheld: Withheld
     ) -> Term | None:
         """The stale list's document filter: only when a filter of the documents is set
@@ -174,7 +175,7 @@ class Selection:
             or self.protected is not None
         ):
             return None
-        return documents_repo.documents_term(
+        return await documents_repo.documents_term(
             input.org,
             namespaces,
             include_superseded=input.include_superseded,
@@ -305,7 +306,7 @@ async def stale_since_page(
         after=after or document_marks.STALE_START,
         limit=input.limit + 1,
         uri_prefixes=input.uri_prefix,
-        documents_term=selection.documents_term(input, namespaces, withheld),
+        documents_term=await selection.documents_term(input, namespaces, withheld),
     )
     page = keys[: input.limit]
     last = page[-1] if page and len(keys) > input.limit else None
@@ -376,9 +377,11 @@ class Living:
             out["open_drafts"] = [drafts.open_draft_out(d) for d in waiting]
         if doc is not None:
             cleared = {mark_id for d in waiting or () for mark_id, _ in d.clears}
+            # Over MCP the notes name a copied path by its field, which the reply fences.
+            fenced = current_budget().fences_copied_text
             out["marks"] = marks_read.mark_outs(
                 doc,
-                owner=owner,
+                owner=as_noted(owner, row["source_class"], fenced=fenced),
                 mode=_mode(row, owner, rules),
                 draft_clears=lambda m: m.mark_id in cleared,
             )

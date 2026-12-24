@@ -5,12 +5,16 @@ reference show; each op describes its other fields in the comment above each."""
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from collections.abc import Sequence
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import AwareDatetime, Field, field_validator
 
 from server.core.input_bounds import ClosedModel
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_facets import FacetFilters
+from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
+from server.settings.catalog import RECHECK_CEILING
 
 # A literal string the text must hold, in any case (1-200 characters).
 LiteralText = Annotated[str | None, Field(min_length=1, max_length=200)]
@@ -50,6 +54,20 @@ DateBasis = Literal["modified", "created"]
 Preference = Literal["recent", "current", "authoritative"]
 # Whether a search also ranks by a model's hypothetical answer to its query (`rewrite`).
 Rewrite = Literal["off", "on"]
+# The most characters each document hit's text keeps (`snippet_chars`); None keeps the
+# whole passage.
+SnippetChars = Annotated[int | None, Field(ge=SNIPPET_MIN, le=SNIPPET_MAX)]
+# How many of the top hits whose access is checked per item a search rechecks live
+# (`recheck_permissions`); 0 rechecks none.
+RecheckPermissions = Annotated[int, Field(ge=0, le=RECHECK_CEILING)]
+# A field a projection keeps (`fields`), by its name in the answer.
+FieldName = Annotated[str, Field(min_length=1, max_length=64)]
+# The most names `fields` takes.
+FIELDS_MAX = 64  # not a setting: an answer names fewer fields
+# How a search renders each list of hits (`format`): one object per hit, or a table.
+ReplyFormat = Literal["objects", "table"]
+# The keys a hit list sent as a table puts in its place: absent from an answer of objects.
+TABLE_KEYS = ("columns", "rows", "constants")
 # The most `uri_prefix` entries a search takes, and the longest one.
 URI_PREFIXES_MAX = 8  # not a setting: one OR arm each in every leg's statement
 _URI_PREFIX_MAX_CHARS = 1024  # not a setting: a stored address is no longer
@@ -92,7 +110,9 @@ class DocSetSpec(ClosedModel):
     # Keep documents of these sources, by name, their mirrored copies included; a name the
     # caller cannot read is refused (`unknown_source`). At most `search_sources_max`.
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep documents of sources of these kinds; with `sources`, both must hold.
+    # Keep documents of sources of these kinds, or those with a chunk holding a term of
+    # `query` as a key (`<kind>:<term>`) of a key kind a source's extractor declares;
+    # with `sources`, both must hold. A key kind needs a term (`key_kind_needs_query`).
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # Keep documents dated at or after this time, ISO 8601 with an offset, by `date`.
     since: AwareDatetime | None = None
@@ -104,6 +124,11 @@ class DocSetSpec(ClosedModel):
     # change, else the write time; created, when the document was created at its source (a
     # document with no creation time is left out).
     date: DateBasis | None = None
+    # Keep documents whose facets match: per field a value, a list of values (any one) or
+    # {gte, lte}; every field must match, as `knowledge.search` `facets` matches. A field
+    # the namespace's sources (those `sources` and `kinds` select, when sent) do not
+    # declare is refused (`unknown_facet`). Unset = no facet filter.
+    facets: FacetFilters | None = None
 
     @field_validator("uri_prefix")
     @classmethod
@@ -120,3 +145,25 @@ def known_source_classes(classes: list[str]) -> list[str]:
     if unknown:
         raise ValueError(f"source_classes {unknown} are not among {sorted(SOURCE_CLASSES)}")
     return list(dict.fromkeys(classes))
+
+
+class ShapedSearch(Protocol):
+    """A search whose hits the transport shapes: `knowledge.search`'s or `search.query`'s
+    input."""
+
+    @property
+    def fields(self) -> Sequence[str] | None: ...
+
+    @property
+    def format(self) -> ReplyFormat: ...
+
+
+def shaping_arguments(request: ShapedSearch) -> dict[str, Any]:
+    """The arguments that shape the hits of `request` as a call that continues it sends
+    them: its `fields` when set, and `format` when it asks a table."""
+    out: dict[str, Any] = {}
+    if request.fields is not None:
+        out["fields"] = list(request.fields)
+    if request.format == "table":
+        out["format"] = "table"
+    return out

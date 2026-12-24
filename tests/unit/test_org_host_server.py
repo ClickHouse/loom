@@ -903,6 +903,7 @@ CENSUS = {
     "server/auth/platform_signin.py:_offer_choice": "c",
     "server/auth/platform_signin.py:_cell_origin": "c",
     "server/auth/oauth.py:token": "b",
+    "server/auth/consent.py:page_origin": "b",
     "server/auth/device.py:device_authorization": "b",
     "server/auth/dpop.py:targets": "a",
     "server/auth/public_url.py:public_base_url": "c",

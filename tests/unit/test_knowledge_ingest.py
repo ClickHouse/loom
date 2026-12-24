@@ -13,6 +13,7 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -42,9 +43,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestStatusInput,
 )
 from server.knowledge.app import dependency_checks, dependency_holds, extractors, ingest, ingest_run
+from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import ingestions, pg_jobs, pg_uploads
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.source_claims_fake import heads_from_reads
+
+# The store's own delete of a version's datasets, which `world` replaces.
+_FORGET = datasets_repo.forget
 
 SQL = b"-- raw events\nCREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id;\nSELECT 1;\n"
 
@@ -146,7 +151,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     from server.core.vectors import codes_state
     from server.knowledge.store import blobs
     from server.knowledge.store import chunks as chunks_repo
-    from server.knowledge.store import datasets as datasets_repo
     from server.knowledge.store import documents as documents_repo
 
     async def insert_ingestion(row: dict[str, Any], **_: Any) -> None:
@@ -2464,7 +2468,6 @@ def test_a_delete_during_a_first_ingest_leaves_the_running_jobs_datasets_whole(
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
     from server.knowledge.app import datasets
     from server.knowledge.app.writes import handle_knowledge_delete
-    from server.knowledge.store import datasets as datasets_repo
 
     monkeypatch.setattr(datasets, "_BATCH", 1)
     retired: list[dict[str, int]] = []
@@ -2512,11 +2515,52 @@ def test_a_delete_of_a_deleted_source_clears_a_snapshot_left_behind(world: World
 
 
 def test_forget_takes_one_version_bound() -> None:
-    from server.knowledge.store import datasets as datasets_repo
-
     for bounds in ({}, {"before": 2, "only": 1}):
         with pytest.raises(ValueError, match="before or only"):
             asyncio.run(datasets_repo.forget("o", "ns", ["u"], **bounds))
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_publish_forgets_the_earlier_datasets_inside_their_journal_path(
+    world: World,
+    authority: str,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+) -> None:
+    """A publish deletes the datasets of the address's earlier versions with the store's
+    own statements, in ClickHouse and under the Postgres authority in its catalog first,
+    while the guard refuses a delete outside a journal path that holds its table: the run
+    ends ready and the guard counted nothing."""
+    from server.core import governance_journal, pg
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH().on("SELECT DISTINCT dataset_id", [{"dataset_id": "ds_x"}])
+    census_guard(ch)
+    in_postgres: list[str] = []
+
+    class Conn:
+        async def fetch(self, sql: str, *_: Any) -> list[dict[str, Any]]:
+            in_postgres.append(sql)
+            return [{"dataset_id": "ds_x"}]
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Conn]:
+        yield pooled_guard(Conn())
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(datasets_repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(datasets_repo, "forget", _FORGET)
+
+    job_id = _ingest(world, _upload(world))
+    assert _run(world, job_id) == "ready"
+
+    assert governance_journal.bypasses() == []
+    deleted = [s.sql.split()[2] for s in ch.statements("DELETE FROM", kind="execute")]
+    assert deleted == ["loom.dataset_rows", "loom.datasets"]
+    catalog = ["loom.knowledge_datasets"] if authority == "postgres" else []
+    assert [sql.split()[2] for sql in in_postgres] == catalog
 
 
 def test_a_metadata_edit_keeps_serving_the_datasets_and_their_approval(world: World) -> None:
@@ -2662,15 +2706,11 @@ def _gzipped(response: Any) -> Any:
 
 
 def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> None:
-    import httpx
-
     from server.core.errors import EmbedTimeoutError, ProviderUnavailableError
     from server.core.object_store import ObjectStoreError
+    from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
     from server.knowledge.app import extractors
     from server.knowledge.store import blobs
-
-    def unreachable(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("unreachable", request=request)
 
     async def bucket_fails(*a: Any, **k: Any) -> bytes:
         raise ObjectStoreError("get failed: ServiceUnavailable", operation="read")
@@ -2679,7 +2719,8 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         raise ObjectStoreError("put failed: ServiceUnavailable", operation="put")
 
     if name == "extractor down":
-        monkeypatch.setattr(extractors, "transport", httpx.MockTransport(unreachable))
+        # No connection, so no call's body went out: a hold refunds its attempt.
+        monkeypatch.setattr(extractors, "transport", _unreachable_transport())
     elif name == "extractor past the timeout":
         settings_override(document_extractor_timeout_s=0.2)
         _extract_answers(monkeypatch, lambda r: _answer(200, r.content), slow_s=1.0)
@@ -2716,6 +2757,19 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         w.fail_embed = EmbedTimeoutError("embedding took past its deadline")
     elif name == "embedder down after its client's retries":
         w.fail_embed = ProviderUnavailableError("no answer", provider="openai", model="m")
+    elif name in ("embedder without its key", "local embedder without its package"):
+        refusal = (
+            EmbedderKeyMissing("m", "openai", "OPENAI_API_KEY is not set")
+            if name == "embedder without its key"
+            else EmbedderExtraMissing("local:bge-small", "fastembed is not installed")
+        )
+
+        def builds_none() -> Any:
+            raise refusal
+
+        # This process builds no embedder: the job's build of it and the dependency
+        # check's both meet the refusal, before anything is embedded.
+        monkeypatch.setattr("server.embedding.get_embedder", builds_none)
     elif name == "embedder defect":
         w.fail_embed = ValueError("the provider answered 3 vectors for 4 inputs")
     else:
@@ -2742,6 +2796,8 @@ FAULTS = [
     ("embedder down", "dependency_hold"),
     ("embedder past its deadline", "retries_exhausted"),
     ("embedder down after its client's retries", "dependency_hold"),
+    ("embedder without its key", "dependency_hold"),
+    ("local embedder without its package", "dependency_hold"),
     ("embedder defect", "internal"),
     ("document row refused after the chunks", "internal"),
 ]
@@ -2762,11 +2818,16 @@ def test_a_fault_on_the_next_revision_fails_typed_and_the_earlier_one_keeps_serv
     settings_override(knowledge_ingest_max_attempts=1)
     _fault(fault, world, monkeypatch, settings_override)
     job_id = _ingest(world, _upload(world, SQL + b"SELECT 2;\n"))
+    queued = world.job(job_id)
+    assert queued is not None
+    attempts = queued["attempts"]
     state = "pending" if code == "dependency_hold" else "failed"
     assert _run(world, job_id) == state
     job = world.job(job_id)
     assert job is not None and (job["state"], job["error_code"]) == (state, code)
     assert job["error_message"], "a failed job says why"
+    if code == "dependency_hold":
+        assert job["attempts"] == attempts, "a hold refunds the attempt"
     # Revision 1 is the live row, and only its chunks are served.
     assert world.documents == [first]
     live = [

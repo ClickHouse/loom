@@ -3,18 +3,22 @@
 The admission pass (`pick_stored`) leases a `stored` turn with no order rule and leaves it
 `admitted`. The answering pass (`pick`) leases an `admitted` turn only once every earlier
 open turn of the same requester in the same thread has ended, and settles it. A row holds
-platform ids, enums, counts and times, never message, question or answer text.
+platform ids, enums, counts and times, never message, question or answer text. Beside the
+turns the store keeps a person's delegation grant and PKCE verifier, and when each private
+line last went to them.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, fields
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
 State = Literal["stored", "admitted", "running", "posted", "failed", "dead"]
+# A question within its person's limit; the first one past it in the window; a later one.
+PersonVerdict = Literal["ok", "notice", "mark"]
 EventKind = Literal["mention", "direct", "follow_up", "edit", "automation"]
 Delivery = Literal["thread", "asker"]
 
@@ -22,6 +26,10 @@ Delivery = Literal["thread", "asker"]
 POSTED_MAX = 32
 # The reason `replay` gives a dead turn: its last attempt may have posted the answer.
 REPLAYED = "replayed"
+# The sweep keeps a prompt for the longest interval a line may repeat at, and a PKCE
+# verifier for a day after a consent link last used it: a link lives an hour at most.
+PROMPT_KEEP = timedelta(days=90)
+VERIFIER_KEEP = timedelta(days=1)
 
 
 def turn_id(platform: str, workspace: str, conversation: str, message_key: str) -> str:
@@ -77,7 +85,12 @@ TURN_COLUMNS: tuple[str, ...] = tuple(f.name for f in fields(Turn) if f.name != 
 @dataclass(frozen=True)
 class StoreCounts:
     by_state: Mapping[State, int]
-    oldest_due_s: float  # the oldest due open turn's wait since its next_attempt_at
+
+
+@dataclass(frozen=True)
+class DueTurns:
+    turns: int  # open turns whose next attempt is due: waiting for a pass
+    oldest_s: float  # the oldest one's wait since its next_attempt_at
 
 
 class StoreUnavailable(Exception):
@@ -96,6 +109,14 @@ class Store(Protocol):
         """Connect and apply the backend's numbered migrations in order, once."""
 
     async def close(self) -> None: ...
+
+    async def ping(self) -> None:
+        """One trivial statement; `StoreUnavailable` when the database cannot answer."""
+
+    async def take_owner(self) -> bool:
+        """Whether this process may serve from the store. The embedded file has one
+        owner, which holds an exclusive lock on it for the process's life; a shared
+        store has none, and answers True."""
 
     async def put(self, new: NewTurn) -> bool:
         """Store a new turn; False when the turn exists."""
@@ -158,6 +179,27 @@ class Store(Protocol):
         """Release the lease into `to` after `delay_s`, or into `dead` when a counted
         attempt reached `max_attempts`; None when the lease was lost."""
 
+    async def per_person(self, turn: Turn, *, questions: int, window_s: int) -> PersonVerdict:
+        """Count the requester's turns created in the last `window_s` seconds and posted
+        before this one, under a lock per requester, so two replicas never both see room
+        for one more: under `questions`, "ok"; else "notice" when no turn of theirs in
+        the window got it, recorded as the reason `limited_notice`, and "mark" otherwise,
+        recorded as `per_person`."""
+
+    async def requeue_kept(
+        self, turn_id: str, holder: str, *, retry_after_s: float, queue_wait_s: int, reason: str
+    ) -> bool:
+        """Back to `admitted` after `retry_after_s`, the attempt not counted and
+        `queued_since` kept; False when the lease was lost, or when the turn's wait for
+        a slot would pass `queue_wait_s` before the retry."""
+
+    async def expire_queued(self, holder: str, *, queue_wait_s: int, ttl_s: int) -> Turn | None:
+        """Lease to `holder` the open turn that waited longest for a slot, once that
+        wait passed `queue_wait_s`; None when no turn did. One turn per call, so a turn
+        is leased only when it is next to be refused. A turn waiting behind an earlier
+        open turn of its requester in its thread is not waiting for a slot and is never
+        taken."""
+
     async def reap(self, max_attempts: int, limit: int = 500) -> list[tuple[str, State]]:
         """Return lapsed leases to `stored`, or `dead` at `max_attempts`."""
 
@@ -168,13 +210,65 @@ class Store(Protocol):
     async def dead(self, limit: int) -> list[Turn]:
         """Dead turns, newest first."""
 
-    async def forget(self, platform: str, person: str, workspace: str | None) -> tuple[int, int]:
-        """Delete a person's turns and fallback feedback rows; the two counts."""
+    async def forget(
+        self, platform: str, person: str, workspace: str | None
+    ) -> tuple[int, int, int, int]:
+        """Delete a person's turns, fallback feedback rows, delegation rows (grants and
+        verifiers) and prompts, by their platform member id, in one transaction; the four
+        counts."""
 
     async def claim_daily(self, name: str, holder: str) -> bool:
         """True for one holder per 23 hours: the replica that runs a daily job."""
 
-    async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int]:
-        """Delete turns and fallback feedback rows older than the retention."""
+    async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
+        """Delete turns and fallback feedback rows older than the retention, prompts older
+        than `PROMPT_KEEP` and verifiers unwritten for `VERIFIER_KEEP`; the four counts."""
+
+    async def grant_get(
+        self, platform: str, workspace: str, requester: str, keys: Sequence[str]
+    ) -> dict[str, str]:
+        """The values stored under `keys` for the member, by key; a key with none is left
+        out."""
+
+    async def grant_put(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        values: Mapping[str, str],
+        dropped: Collection[str],
+        now: datetime,
+    ) -> None:
+        """Write `values` and delete `dropped` for the member in one transaction, each
+        written key's `updated_at` set to `now`, an unchanged value's included."""
+
+    async def claim_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        interval: timedelta,
+        now: datetime,
+    ) -> bool:
+        """Record the line (`kind`, `target`) as sent to the member at `now`, unless one was
+        within `interval`. True for exactly one of any claims made at once, so a line goes
+        once per interval however many replicas send it."""
+
+    async def prompt_live(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        interval: timedelta,
+        now: datetime,
+    ) -> bool:
+        """Whether a claim of the line made within `interval` before `now` stands."""
 
     async def counts(self) -> StoreCounts: ...
+
+    async def due(self) -> DueTurns:
+        """The open turns due for a pass, read over the open turns only."""

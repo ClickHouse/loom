@@ -249,6 +249,7 @@ async def test_listed_documents_carry_marks_read_with_their_owner_columns(
             "tags": [],
             "actor": "user:ada",
             "format": "",
+            "source_class": "",
             "protected_by": "",
         }
         return [{**row, "namespace": ns, "source_uri": uri} for ns, uri in keys]

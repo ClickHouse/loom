@@ -16,7 +16,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 ALLOWED: dict[str, str] = {
     "server/__init__.py": "ONNX Runtime's ORT_DISABLE_TELEMETRY, set before the library loads",
-    "server/core/env_file.py": "which dotenv and settings files to load, before settings exist",
+    "server/core/env_file.py": (
+        "which dotenv and settings files to load, before settings exist, and which names"
+        " the CLI's dotenv copy leaves to the environment, and whether"
+        " PYTHON_DOTENV_DISABLED turns the copy off"
+    ),
     "server/core/provider_keys.py": "provider credentials under their vendors' variable names",
     "server/core/llm_provider.py": "the LLM provider implied by which vendor key is set",
     "server/observability/problems.py": "which vendor keys are set, for health problems",
@@ -28,12 +32,13 @@ ALLOWED: dict[str, str] = {
     "which the launchers hand uvicorn",
     "server/core/webhooks.py": "webhook secrets, each named by its registration or inbox row",
     "server/workers/child.py": "the environment handed to the workers child process",
+    "server/auth/sealing.py": "the environment handed to the key manager command, without "
+    "Loom's settings and provider keys",
     "server/code/app/index/gitrepo.py": "the environment handed to git",
     "server/code/app/index/sandbox.py": "macOS's DEVELOPER_DIR, which picks the Xcode a job "
     "runs, and the environment handed to xcode-select without it",
     "server/code/app/index/compiler_tier.py": "code_tier_env_passthrough's variables",
     "server/tracker/app/patch_history.py": "the environment handed to git",
-    "server/core/key_rewrite.py": "the environment handed to pg_repack",
     "server/code/workers/scip_go_delta.py": "the environment handed to the indexer",
     "server/code/workers/scip_py_delta.py": "the environment handed to the indexer",
     "server/code/workers/scip_jvm_delta.py": "the PATH the build's tools are found on",

@@ -90,9 +90,8 @@ DECISION_PURGE_TABLES: Final = {
     "pg:loom.memory_redactions": "redaction rows of the ids, in delete_pg_memory_keys",
     # pinned to pg_followers.DELETE_CONTENT_KEYS_SQL in tests/unit/test_pg_authority.py
     "pg:loom.content_keys": (
-        "the ids' content keys, in delete_pg_memory_keys; the key partition's rewrite, before"
-        " any edge is written deleted, drops them from its file (key_rewrite, in"
-        " purge_decisions)"
+        "the ids' content keys, in delete_pg_memory_keys; unreadable once the org's next"
+        " retirement deletes the wrap they sit under, which no edge waits for"
     ),
     "pg:loom.records": "the extractor's decision heads of the keys, under each key's record lock",
     "pg:loom.record_fields": "the heads' field rows (ON DELETE CASCADE)",
@@ -124,10 +123,19 @@ DECISION_PURGE_TABLES: Final = {
         "triples every link of which was a purged key (graph_owned_only, by hash)"
     ),
     "loom.entity_vectors": "by the extractor identity and key",
+    "loom.entity_canonical_map": (
+        "every map row naming a name only the purged rows held, a mention of one mapped as"
+        " itself first (names_held, then entity_names.prune_names), before any of those rows"
+        " goes and again after"
+    ),
+    "loom.entity_name_keys": "the blocking keys of those names, in prune_names",
+    "loom.entity_degree": "the degree rows of those names, in prune_names",
+    "loom.entity_decisions": "the one-time pass's entries naming those names, in prune_names",
     "loom.memory_categories": "key links, as entity_edge_memories",
     "loom.derived_facts": "key links, as entity_edge_memories",
     "loom.memory_code_links": "code links, by memory_id",
     "loom.memory_event_refs": "event references, by memory_id",
+    "loom.memory_change_requests": "what agents asked to change on the ids, by memory_id",
     "loom.memory_instruction_refs": "instruction references, by memory_id",
     "loom.memory_belief_sources": "belief sources, by memory_id",
     "loom.code_answers": "cached answers whose memory_keys name a purged key",
@@ -312,6 +320,7 @@ _AFTER_GRAPH: Final = (
     ("loom.entity_vectors", _BY_USER),
     ("loom.memory_code_links", _IDS),
     ("loom.memory_event_refs", _IDS),
+    ("loom.memory_change_requests", _IDS),
     ("loom.memory_instruction_refs", _IDS),
     ("loom.memory_belief_sources", _IDS),
     ("loom.code_answers", _NS + " AND hasAny(memory_keys, {keys:Array(String)})"),
@@ -327,6 +336,48 @@ GRAPH_PAIRS: Final = (
     ("loom.entity_edges", "loom.entity_edge_memories", "entity_a, entity_b"),
     ("loom.entity_triples", "loom.entity_triple_memories", "subject, relation, object"),
 )
+
+
+# The names the group's rows hold: their memory rows' entities, every version, and the
+# names of their link and type rows, by every id the purge read.
+_NAMES_HELD: Final = (
+    "SELECT DISTINCT toString(held) AS name FROM ("
+    f"SELECT arrayJoin(entities) AS held FROM loom.memory WHERE {_MINE}"
+    f" UNION ALL SELECT arrayJoin(entities) FROM loom.memory_versions WHERE {_MINE}"
+    f" UNION ALL SELECT entity_a FROM loom.entity_edge_rows WHERE {_IDS}"
+    f" UNION ALL SELECT entity_b FROM loom.entity_edge_rows WHERE {_IDS}"
+    f" UNION ALL SELECT subject FROM loom.entity_triple_rows WHERE {_IDS}"
+    f" UNION ALL SELECT object FROM loom.entity_triple_rows WHERE {_IDS}"
+    f" UNION ALL SELECT entity FROM loom.entity_type_rows WHERE {_IDS})"
+    " WHERE held != ''"
+)
+
+
+# The ids of the link and type rows naming one of the names, read through each table's
+# name column.
+_NAMING: Final = " UNION ALL ".join(
+    f"SELECT memory_id FROM {table} WHERE {_NS} AND {column} IN {{names:Array(String)}}"
+    for table, column in (
+        ("loom.entity_edge_rows", "entity_a"),
+        ("loom.entity_edge_rows", "entity_b"),
+        ("loom.entity_triple_rows", "subject"),
+        ("loom.entity_triple_rows", "object"),
+        ("loom.entity_type_rows", "entity"),
+    )
+)
+# Of those, the ids whose memory row `loom.memory` no longer holds: a delete left their
+# link rows for a mutation still to run.
+_WITHOUT_ROWS: Final = (
+    f"SELECT DISTINCT toString(memory_id) AS id FROM ({_NAMING}) WHERE memory_id NOT IN"
+    f" (SELECT memory_id FROM loom.memory WHERE {_NS} AND memory_id IN ({_NAMING}))"
+)
+
+
+def name_holders(ids: Collection[str]) -> tuple[str, dict[str, list[str]]]:
+    """A row that holds a name for another than the purge, as the prune of its names
+    judges it (`prune_names`' `others`), and its parameters: a row none of `ids` names,
+    the ids the purge read and those of `links_without_rows`."""
+    return ch_params.none_of("memory_id", sorted(ids), "purged", of="UUID")
 
 
 # The group's agent and session at the keys no kept row holds under both (`_partial_keys`).
@@ -676,6 +727,41 @@ async def delete_rows(
         await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
         sent += 1
     return sent
+
+
+async def names_held(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    ids: Mapping[str, Collection[str]],
+    *,
+    identity: Identity = EXTRACTOR,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The names the identity's rows of `keys` hold (`_NAMES_HELD`), read before any of
+    them goes."""
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            _NAMES_HELD, {**_scope(org, namespace, keys, identity), "ids": _all_ids(ids)}
+        )
+    return sorted(str(r["name"]) for r in rows)
+
+
+async def links_without_rows(
+    org: str, namespace: str, names: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The ids of the link and type rows naming one of `names` in the namespace whose
+    memory row `loom.memory` no longer holds (`_WITHOUT_ROWS`), whatever their writer: a
+    purge or a delete took the row and its link rows wait for their mutation."""
+    client = ch or _default_client()
+    found: set[str] = set()
+    with sequential_reads(), decision_reads():
+        for part in ch_params.chunks(sorted(names)):
+            rows = await client.query_all(
+                _WITHOUT_ROWS, {"org": org, "ns": namespace, "names": part}
+            )
+            found.update(str(r["id"]) for r in rows)
+    return found
 
 
 async def graph_owned_only(

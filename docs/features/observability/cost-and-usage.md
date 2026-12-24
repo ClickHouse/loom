@@ -14,7 +14,7 @@ separate series, `loom.agent_turn_usage`, holds what a coding agent spent on its
 model turns. The two never overlap: one estimates Loom's provider usage, the other records
 the agent's.
 
-This page also covers memory **usage** (recalls, evidence, reliance), which the
+This page also covers memory **usage** (served, cited, used), which the
 `usage_fold` worker folds back into ranking.
 
 ## Where the numbers come from
@@ -25,7 +25,7 @@ flowchart LR
     A["embedder / LLM client"] -->|tokens, USD| B["cost accumulator<br/>(per request)"]
   end
   B -->|one row per op| E["loom.agent_events"]
-  W["worker pass<br/>emit_worker_cost_event_for"] -->|kind = worker| E
+  W["worker pass<br/>worker cost event"] -->|kind = worker| E
   E -->|REFRESH EVERY 1 MINUTE| R["loom.agent_cost_rollup_daily"]
   R --> S["cost.summary"]
   E -->|live tail past the roll-up mark| S
@@ -43,13 +43,29 @@ flowchart LR
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
    `llm_calls`, `unpriced_calls` and `cost_by_model`, plus identity, latency and outcome
    ([the ledger](./telemetry.md#the-ledger)).
-3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
+3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`, or
+   `emit_split_cost_events` when one call can serve several sessions
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
-   counters. A deferred `memory.set_from_messages` gets one `worker.extraction_queue` row
-   for each replay that spent, with the request's agent, user and session as well.
-   `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each pass
-   that spent or failed, with what the pass itself drained on the same counters.
+   counters. Work done for saved memories also names the agent, user, session and run
+   that caused it, where the memory or the request names them: `worker.extraction_queue`
+   (one row for each replay of a deferred `memory.set_from_messages` that spent),
+   `worker.observe_extract` (one for each session distilled), `worker.link_suggestions`,
+   `worker.embedding` and `worker.entity_extractor`. One embedding or entity call can hold
+   the memories of several sessions or runs. Its bill is split among those whose texts the
+   provider answered, by the input tokens of each, or by the length of their texts when
+   these pass 200,000 characters, into rows that add up to it, with `args['split']` set to
+   `estimated`, or to `estimated_unpriced` when the bill holds a call with no price:
+   `unpriced_calls` counts such a call on one of the rows alone. A bill makes at most 1,000
+   rows: past that, the smallest shares are one row that names no session, and names the
+   namespace only when the call held one. A row whose token count is Loom's, because the
+   provider reported no usage, has `args['out_cost_estimated'] = 'true'`. Work that belongs
+   to no session names none: consolidation, profiles, conflict checks, the retrieval judge,
+   code summaries, pull request decisions, the curators, the knowledge workers and
+   repository indexing.
+   `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row, under org `-`,
+   for each pass that spent or failed, with what no other row of the pass took, on the
+   same counters.
 4. **Roll-up.** A refreshable materialized view appends to `loom.agent_cost_rollup_daily`
    (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute. It
    folds the current and the previous month (UTC) by when ClickHouse took each row
@@ -135,8 +151,8 @@ bench by label.
 
 ### By bot, by source and by identity-provider group
 
-- **`bot`** is the bot a call ran as, from the ledger row's `bot` column; a call that
-  ran as no bot reads `''`.
+- **`bot`** is the bot behind a call, by its name, from the ledger row's `bot` column;
+  a call with no bot behind it reads `''`.
 - **`source`** is the registered knowledge source a row books to, the
   `args['source_id']` of its ledger row, and each row also carries `source_name`. A
   source's sync turn writes one `worker.knowledge_source_sync.turn` row (or
@@ -189,11 +205,11 @@ follow items a namespace admin may not be admitted to.
 
 `measures` adds three figures the ledger does not hold:
 
-| Measure        | Row field            | What it counts                                                                                                                                                                                                    |
-| -------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage`      | `storage_bytes`      | bytes on disk today: each active part's `bytes_on_disk` in each table keyed by `org` and `namespace`, times the namespace's share of the part's rows                                                              |
-| `index_memory` | `index_memory_bytes` | bytes of the namespace's loaded vector index graphs (documents and memories) today, as their build rows record them; a graph still building, or whose row does not say how its bytes were counted, counts nothing |
-| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and request id of a summary's ledger row, over the window, on every replica                                                 |
+| Measure        | Row field            | What it counts                                                                                                                                                                                                                     |
+| -------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`      | `storage_bytes`      | bytes on disk today: each active part's `bytes_on_disk` in each table keyed by `org` and `namespace`, times the namespace's share of the part's rows                                                                               |
+| `index_memory` | `index_memory_bytes` | bytes of the namespace's loaded vector index graphs (documents and memories) today, as their build rows record them; a graph not ready since its build began, or whose row does not say how its bytes were counted, counts nothing |
+| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and request id of a summary's ledger row, over the window, on every replica                                                                  |
 
 Storage and index memory are per namespace: they fill rows grouped by `namespace` alone,
 and the single row when `group_by` is empty, where they are the scope's sum. A namespace
@@ -241,7 +257,14 @@ What the measures leave out:
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
   reused for calls of the same operation in the org counts the statements of all of them
   in each of their rows.
-- **Index memory** reads the build rows, not a process's memory.
+- **Index memory** reads the build rows, not a process's memory. For a namespace whose
+  documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
+  that `knowledge.vector_search_status` reports for the documents class's namespace-wide
+  scope: both read the same build row. A memory graph adds its own recorded bytes, which
+  the status does not report. A graph that has not been ready since its build began
+  counts nothing here, while the status already shows a figure for it. A graph that was
+  ready and is catching up still counts, although the status reads its phase as
+  `building`. While `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` is `0`, no graph counts.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/cost.summary" \
@@ -270,8 +293,8 @@ and compute section reads the last seven days by namespace when you choose **Mea
 or session: its calls, the reads among them that found nothing, the time to its first
 read that returned items, and where its time and money went.
 
-- **Turn**: the prompt id a caller declares on each call, the `X-Loom-Prompt-Id` header
-  over HTTP or `prompt_id` in an MCP call's `_meta.loom`
+- **Turn**: the prompt id a caller declares, the `X-Loom-Prompt-Id` header on an HTTP call
+  or the MCP connection, or `prompt_id` in an MCP call's `_meta.loom`, which wins
   ([the ledger](./telemetry.md#the-ledger)). An id labels the call's row and grants
   nothing.
 - **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
@@ -279,15 +302,25 @@ read that returned items, and where its time and money went.
   `operation: assistant.ask` keeps the answer's own, whose `cache_read_tokens` and
   `cache_write_tokens` are those of its completion
   ([how an answer ran](../../architecture/assistant.md#how-an-answer-ran)).
-- **Session**: the `session_id` of the call's identity.
+- **Session**: the `session_id` of the call's identity. A call that names none is filed
+  under the conversation its client declared, the `X-Loom-Conversation-Id` header or
+  `conversation_id` in an MCP call's `_meta.loom`, so the MCP calls of a coding session
+  count in it. The Claude Code plugin declares it unless `LOOM_SHUNT_REPORT=off`; the MCP
+  calls of Codex declare none and are found by run. A memory does not store the declared
+  conversation. So what a worker later spends on a memory saved over MCP without a
+  `session_id`, such as its entity extraction, is in the undeclared group when you group by
+  session. When you group by run, it is under the memory's run, which is its connection's
+  unless the save named one. [`session.receipt`](#one-sessions-receipt) counts it in the
+  session, unless several sessions shared the connection.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
 window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
-`agent_events`, and the answer holds at most 5,000 groups: the undeclared group first,
-then the most recently started. Without `namespace`, each group sums only the rows in the
-namespaces you read: a turn that also called a namespace you cannot read counts none of
-those calls. Marked requests count only for a platform admin, as on every grouping finer
-than a namespace's days.
+`agent_events`, and the answer holds at most 5,000 groups: the undeclared group first, then
+those that made a call, the most recently started first, then those that hold worker rows
+alone. Without `namespace`, each group sums only the rows in the namespaces you read: a
+turn that also called a namespace you cannot read counts none of those calls. Marked
+requests count only for a platform admin, as on every grouping finer than a namespace's
+days.
 
 Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
 latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and these:
@@ -295,7 +328,7 @@ latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and the
 | Field                               | Meaning                                                                                                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `prompt_id`, `run_id`, `session_id` | the group's id, the one grouped by; `''` is the undeclared group                                                    |
-| `started_at`                        | when the group's first call started: its row's time, which is when it ended, less its latency                       |
+| `started_at`                        | when its first call started: its row's time, when it ended, less its latency; its first worker row's if it has none |
 | `calls`                             | the group's request rows; `ops` also counts the worker rows that carry its id (see below)                           |
 | `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
 | `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |
@@ -321,8 +354,9 @@ columns wrote during a rolling upgrade. It sums like any group and has no
 `first_evidence_ms`, since it is many turns. A worker pass a call started carries the
 call's prompt id, so a turn's `ops` and cost count it, but not its time: its row records no
 provider wait, and a pass the call ran inline is already in the call's latency. It carries
-the call's session only where the worker knows it, and no run: by run, and by session
-where the worker does not know it, the pass counts in `''`. A server that predates these
+a session and a run only where the worker knows whose work it did
+([worker spend](#where-the-numbers-come-from)); elsewhere it counts in `''`, by session
+and by run. A server that predates these
 groupings answers 422 to them and leaves `group_by_values` out of its answers.
 
 ```bash
@@ -348,8 +382,9 @@ Each namespace has a daily spend cap over the current hour and the 24 before it
 the expansion and pick calls of `code.search` check both ceilings; `memory.ask` uses their
 largest spend fraction for budget-pressure routing, including whole-document synthesis.
 Workers and operations that record cost without a named user remain namespace-only.
-Deferred extraction records each request's user, so its spend counts toward that user's
-allowance and the namespace's.
+Deferred extraction, observation distillation, link suggestions, the embedding worker and
+entity extraction record the user of the request or memory they worked for, so their
+spend counts toward that user's allowance and the namespace's.
 These are soft spend controls:
 concurrent calls can overshoot, and the logical user is the request's cost attribution,
 not the authenticated account or a billing identity.
@@ -371,7 +406,8 @@ callers skip their paid step, or refuse where noted:
 | request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`, `knowledge.gaps.draft` (refuses) |
 
 Callers not in the table do not check the cap, for example embeddings in direct
-`memory.set` and search requests, and deferred extraction. The guard defaults to
+`memory.set` and search requests, deferred extraction, the embedding worker and
+observation distillation. Their spend still counts toward it. The guard defaults to
 **fail-open**: a failed spend read counts as under the cap. The conflict resolver,
 knowledge gaps, query history, document source sync and the definition drafting step
 that query history and `knowledge.gaps.draft` share pass `fail_open=False` and instead
@@ -448,6 +484,14 @@ A turn may also carry `prompt_id`, the prompt it answered, and `reasoning_tokens
 share of `output_tokens` the provider reported as reasoning
 ([join a turn with Loom's calls](#join-a-turn-with-looms-calls)).
 
+A call may also say what its client ran under, for every turn it carries: `plugin_version`,
+`recall_mode` (`first`, `topic`, `on` or `off`: when the client recalls memories) and
+`recall_arm` (`on` or `holdout`: whether the session recalls or is held back for
+comparison). The Claude Code plugin sends all three
+([compare the arms](../integrations/claude-code.md#compare-sessions-with-and-without-recalled-memory)).
+A value outside these, or a version that is not 1 to 32 letters, digits or
+`.+-`, is stored as `''`, and the turns are still recorded.
+
 `cost.agent_summary` reads the series over a date window, grouped by `namespace`,
 `agent`, `day`, `model` (default), `consumer`, `session_id` or `prompt_id`. Rows carry
 turns, sessions, token classes, `reasoning_tokens`, `cost_usd` and `unpriced_turns`.
@@ -489,8 +533,9 @@ so use smaller date windows when you need the full set of sessions.
 
 ### Join a turn with Loom's calls
 
-A client that declares a prompt id on its Loom calls (the `X-Loom-Prompt-Id` header, or
-`prompt_id` in an MCP call's `_meta.loom`) can post the same id as each turn's `prompt_id`.
+A client that declares a prompt id on its Loom calls (the `X-Loom-Prompt-Id` header, on an
+HTTP call or the MCP connection, or `prompt_id` in an MCP call's `_meta.loom`, which wins)
+can post the same id as each turn's `prompt_id`.
 `cost.agent_summary` grouped by `prompt_id` then gives the client's own turns and tokens per
 prompt, and [`cost.summary` grouped by `prompt_id`](#spend-by-turn-run-and-session) gives
 Loom's calls of the same prompt: the two rows share the key. The Claude Code plugin's `Stop`
@@ -511,6 +556,175 @@ and the hook does not send it again, so that turn stays in the undeclared group.
 loom call cost.agent_summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["prompt_id"]'
 ```
 
+### Spend by MCP listing
+
+Each ledger row of a request names the MCP listing it came from in `args['toolset']`, in
+the spelling the listing uses (`coding+context`). An MCP request takes it from its
+connection's URL (`?toolset=`, else the deployment's `LOOM_MCP_TOOLSET`), the handshake's
+`mcp.initialize` row and a `loom` prompt's row as well as a call's, and no header or
+`_meta.loom` value changes it. An HTTP request takes it from the `X-Loom-Toolset` header.
+The Claude Code plugin's hooks send their endpoint's toolset when the endpoint names one,
+and the Codex and hand-wired hooks send `LOOM_TOOLSET` when it is set. A value that names
+no listing is left out, and so is the key on a request that sends none: a hook on an
+endpoint without `?toolset=` files rows with no key, while the MCP entry's rows carry the
+deployment's default. It is a label for attribution, not a boundary: what the call may
+read is the token's. A server that predates the key writes rows without it, so a report
+reads a missing key as unknown. A marked request, one that touched a
+[mirror](../../architecture/document-sources.md), files its row in
+`loom.agent_events_private` with the key; the query below reads the ordinary store.
+
+```sql
+SELECT args['toolset'] AS toolset, agent, count() AS calls, sum(upstream_cost_usd) AS cost_usd
+FROM loom.agent_events
+WHERE org = 'acme' AND kind = 'request' AND ts >= now() - INTERVAL 7 DAY
+GROUP BY toolset, agent
+ORDER BY cost_usd DESC
+```
+
+### Automatic recalls by trigger
+
+A coding-agent hook's request can name what started it. Each value is a label the client
+declares, over HTTP in a header or over MCP in `_meta.loom` under the key's name, and the
+ledger row keeps it in `args`. The Claude Code and Codex plugins send `hook_event` with
+each hook's request, `recall_trigger` with each automatic recall (a session's start, a
+prompt, a subagent's start, a failed command, a file read or edit), and `recall_cause` with
+a file's, its path in the checkout, and with a failed command's, its program and subcommand:
+
+| `args` key       | Header                  | Value                                                                                                                                                     |
+| ---------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hook_event`     | `X-Loom-Hook-Event`     | the host event the hook ran on, such as `UserPromptSubmit`                                                                                                |
+| `recall_trigger` | `X-Loom-Recall-Trigger` | `session_start`, `first_prompt`, `prompt`, `topic`, `error`, `file`, `subagent` or `compaction`; any other word is dropped                                |
+| `recall_cause`   | `X-Loom-Recall-Cause`   | one line of at most 80 characters: the program and subcommand, or the end of the file path; a longer one is cut, and one over 1,024 characters is dropped |
+
+A row without a key declared none. The cause can name a file, so it goes to no span and no
+metric, and the row of a call in a restricted namespace, under no org or namespace, or to
+an op that retains no payload keeps the trigger without it. The erasure of a user or a
+speaker writes `<erased>` over the cause on the ledger rows it scrubs. A
+[marked](../../architecture/document-sources.md) request's row keeps none of the three.
+`empty_packs` counts the packs that rendered no section; a `memory.for_file` row records no
+such count.
+
+```sql
+SELECT args['recall_trigger'] AS trigger, count() AS calls,
+       countIf(operation = 'context.pack' AND success AND args['out_pack_sections'] = '') AS empty_packs
+FROM loom.agent_events
+WHERE org = 'acme' AND kind = 'request' AND ts >= now() - INTERVAL 7 DAY
+  AND args['recall_trigger'] != ''
+GROUP BY trigger
+ORDER BY calls DESC
+```
+
+## One session's receipt
+
+`session.receipt` answers, for one coding session, what it cost and which memories it was
+served, with what became of each. `session.list` finds the session: by default the caller's
+own, latest activity first, narrowed by `repo` and `branch`.
+
+```bash
+loom call session.list repo=acme/app branch=feat/oauth
+loom call session.receipt session_id=<session>
+loom call session.receipt run_id=<run>          # the session that run began in
+```
+
+A receipt reads the last `since_hours` (720 by default, at most 4,320), and from an hour
+before the session's first run when that is earlier. `limit` and `cursor` page the reads;
+the cost and `totals` cover every page. `include` takes `cost` or `reads` for one half. When
+one half cannot be read, it is null, `degraded` says so and the other half answers; when that
+one shows nothing of yours, the call fails instead of answering that no such session exists.
+
+**The cost** has three lines and, when the client reported its turns, their sum:
+
+| Line              | What it holds                                                                                |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `agent_model`     | the client's own model turns, as `cost.record_turns` stored them; null when it reported none |
+| `loom_requests`   | what Loom spent on the session's calls                                                       |
+| `loom_background` | what Loom spent afterwards on what the session saved: its embeddings and extraction          |
+
+On either Loom line `estimated` says that some of it is estimated: a row's share of a batch,
+split by tokens, or a call whose provider reported no usage.
+
+`partial` lists why the numbers may leave something out:
+
+| Reason                  | Meaning                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `no_agent_turns`        | the client reported no turns, so there is no total                                                        |
+| `starts_before`         | the session began before what was read                                                                    |
+| `session_open`          | the client has not closed the session yet                                                                 |
+| `subagents_not_counted` | the session started subagents, or its client cannot tell; their turns are not reported                    |
+| `shared_connection`     | background work names an MCP connection that several sessions used and no session, so it is in no receipt |
+| `unpriced_model`        | a model has no known price; `unpriced_calls` counts its calls, in dollars as 0                            |
+
+Consolidation and repository indexing are shared work and in no session's receipt.
+
+**The reads** are one entry an answer that served a memory, in time order: what began it
+(`trigger`, and for a failed command or a file its `cause`), the operation and the memories.
+Each memory has the version served and what happened to it since: `current`, `changed`,
+`deleted`, or `''` when that cannot be told, for a receipt that holds no hash of the text.
+It also has what the session reported: `used`, `likely_used`, `misled` or nothing. The four
+counts of `totals` add up to `memories`. A later mark in the dashboard changes no past
+session. `silent` counts the recalls the client considered and did not make; the client
+sends the count when it closes the session.
+
+**Who sees what.** The administrator of a namespace sees every session's rows in it. Anyone
+else sees the rows of their own calls, those of their personal tokens included. Turns, runs
+and background work name no person, so they count only where the caller sees a call or a
+read of the session. Another person's own namespace adds nothing for an administrator
+either, and when its owner shares it, only the owner sees sessions there. A session the
+caller sees nothing of answers `empty_reason: no_such_session`, the same as one that does
+not exist.
+
+What a receipt leaves out:
+
+- The calls of a client that declares no session, such as Codex.
+- Answers that read a [protected mirror](../../architecture/read-receipts.md#the-private-store):
+  their receipts go to the private store, which this op does not read.
+- Memories served while read receipts were off, or longer ago than they are kept
+  (`coverage.receipts_on`, `coverage.kept_since`).
+- Reads past the first 5,000 memories; `coverage.truncated` says so.
+
+`session.list` lists a session for 30 days after its last run, and only one whose client
+began a run; `session.receipt` answers any session by its id. Its `memories_served` counts
+the calls that named the session, not those that named only a run. With `namespace` it lists
+everyone's sessions there for the namespace's administrator.
+
+### In a terminal
+
+`loom session show` prints a receipt. In a checkout it takes your latest session of the
+repository its origin names, on the checkout's branch before any other; anywhere, it takes
+the id of a session, which `loom session list` prints:
+
+```bash
+loom session show                    # this checkout's latest session
+loom session show <session> --cost   # or --memory, for one part
+loom session list --branch feat/oauth
+```
+
+```text
+Session 7f3a… · Claude Code · 2h 14m · org/app @ feat/oauth
+Cost                       USD   input   output    embed
+  Agent model             4.12    1.2M      38k        -
+  Loom requests           0.01     41k        -       9k
+  Loom background         0.03     88k       6k      12k   estimate
+  Total                   4.16    1.3M      44k      21k   partial: subagents are not counted
+Memory served: 9 in 5 reads · used 3 · likely used 1 · misled 0 · no signal 5
+  10:02  session start    4   acme/ch-port, acme/deploy-freeze …
+  10:41  topic changed    2   acme/oauth-retry (used), acme/token-ttl
+  11:05  error            1   acme/ch-port (likely used)
+  11:20  file             1   acme/auth-owner (used)
+  11:52  agent's search   1   acme/retry-limits (used)
+Silent 12 times: 9 on the same topic, 2 with no confident match, 1 past the limit
+```
+
+The dollars are rounded so that the lines add up to the total, and a line below a cent reads
+`under 0.01`. A total that leaves something out says why after `partial:`, and there is none
+when the client reported no turns. When `coverage.truncated` is set, the second line says
+that the numbers may be too low. For a client whose MCP calls name no session, such as
+Codex, a line says that those calls are not listed. A read's line has its local time, its
+trigger, how many memories it served and the first two of their keys; `--json` prints the
+whole receipt, a failed command's or a file's `cause` included. The command exits 1 when you
+see no such session or none is recorded for the repository, and 2 outside a checkout with a
+remote when no session is named.
+
 ## Which agents are talking to Loom
 
 `agents.connected` rolls `agent_events` up per agent over `window_hours` (24, up to 720):
@@ -521,8 +735,8 @@ the replay of the agent's deferred extraction, adds no op, last-seen time or cos
 
 ## Memory usage counters
 
-**Usage** is what agents did with a memory: recalled it, cited it as evidence, used it in
-a run, or used it in a run that ended badly. Events land in `loom.memory_usage_events`;
+**Usage** is what happened to a memory: it was served, cited as evidence, used in a run,
+or used in a run that ended badly. Events land in `loom.memory_usage_events`;
 `loom.memory_usage_totals` (`SummingMergeTree`) sums them per memory. A memory keeps its
 id across revisions, so its totals cover every version.
 
@@ -550,21 +764,28 @@ first read, so an event a replica shows late is still folded
 ([how the fold reads](../../architecture/clickhouse.md)).
 
 Each target is an **absolute** value recomputed from the totals, never an increment, so
-re-runs, overlapping passes and restarts do not double-count. Reliance counts more than
-exposure: `used` is weighted by `LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT`, `memory.ask`
-citations by `LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT`, and harm subtracts with
-`LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT`, floored at the write-time value. See
-[retrieval and ranking](../../concepts/retrieval-and-ranking.md).
+re-runs, overlapping passes and restarts do not double-count. The count is the memory's
+write-time one plus 1 for each evidence event, each `used` event weighted by
+`LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT` and each `memory.ask` citation by
+`LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT`, less each `harm` event weighted by
+`LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT`, and never below the write-time one
+(`server/memory/domain/usage_score.py`). Being shown counts for nothing, in the count and in
+`last_reinforced_at`, which is the newest use, citation or evidence that still counts. The
+same count orders `memory.list` with `sort_by: "score"`, the most used rows of
+`memory.stack` and the rules of `memory.instructions_plan`; a pinned memory is ordered by its
+write-time count. See [retrieval and ranking](../../concepts/retrieval-and-ranking.md).
 
-An agent's label (`used`, `evidence` or `harm` from `run.complete`, `memory.outcome` or
-`memory.outcome_run`) carries the `run_id` it was posted under and the `actor` that
-posted it; the server's own events carry neither. `run.retract_credit` cancels a run's
-labels with compensating events of negated `event_count`, so the totals sum them away and
-the next fold writes the reinforcement back from what is left, keeping as its last
-activity the later of the last recall, the newest credit that still counts, and the
-memory's own last write. A retracted evidence label lowers the evidence count a read
-serves back towards the row's own, as it lowers the search boost. See
-[taking back a run's credit](../runs.md#taking-back-a-runs-credit).
+An agent's label (`used`, `evidence`, `harm`, `misled` or `likely_used` from
+`run.complete`, `memory.outcome` or `memory.outcome_run`) carries the `run_id` it was
+posted under and the `actor` that posted it; the server's own events carry neither.
+`misled` and `likely_used` are in no total and rank no memory: what misled a run is
+charged by the `harm` beside it ([served is not used](../runs.md#served-is-not-used)). `run.retract_credit` cancels a run's labels
+with compensating events of negated `event_count`, so the totals sum them away and the
+next fold writes the reinforcement back from what is left, keeping as its last activity
+the later of the newest credit that still counts and the memory's own last write. A
+retracted evidence label lowers the evidence count a read serves back towards the row's
+own, as it lowers the search boost. See [taking back a run's
+credit](../runs.md#taking-back-a-runs-credit).
 
 The fold also records `acted` events, which no ranking reads: a key a run was shown and then
 rewrote, tombstoned, superseded or named as a duplicate's canonical. Each pass looks up each
@@ -687,6 +908,16 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
   after spending upstream, by operation; their cost and error code are still on the
   ledger row (`loom.agent_events` rows with `success = 0` and `upstream_cost_usd > 0`).
+
+## Where to use it
+
+- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)): in
+  the dashboard, the [session timeline](../code-index/agent-use.md#a-sessions-timeline);
+  [`loom session show`](#in-a-terminal); `loom call session.receipt`; the SDKs. Not served
+  over MCP: a person reads what a session cost outside the chat.
+- `session.list` ([reference](../../reference/operations/session.md#sessionlist)):
+  `loom session list`, `loom call session.list`, and the SDKs. Not served over MCP, as the
+  receipt.
 
 ## Related
 

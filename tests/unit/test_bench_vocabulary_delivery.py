@@ -639,7 +639,8 @@ def test_usage_errors_exit_2() -> None:
         ["--repeats", "0", "--dry"],
         ["--agent"],
         ["--dry", "--gate-failure-limit", "1.5"],
-        # The paid arm prints its verdict block on every run, so `--gate` is no flag here.
+        # The paid arm prints its verdict on every run, as the block for a published pair
+        # and as the reason for a withheld one, so `--gate` is no flag here.
         ["--dry", "--gate"],
     ):
         with pytest.raises(SystemExit) as e:
@@ -1172,7 +1173,7 @@ def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
     # The paired verdict, its interval and run health are part of the report.
     gate = summary["gate"]
     assert (gate["verdict"], gate["delta_pp"], gate["lb_pp"]) == ("pass", 100.0, 100.0)
-    # It sets the exit code, so its block prints on every run.
+    # It sets the exit code, so a published pair prints its block on every run.
     assert lines[-1] == f"  VERDICT PASS — {gate['reason']}"
     assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == asked
     # Fewer clusters than FEW_CLUSTERS: the pass stands because the sign-flip test confirms it.

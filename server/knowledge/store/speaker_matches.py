@@ -20,7 +20,12 @@ from typing import Any
 from server.core.ch import decision_settings
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.knowledge.domain.discussion import DISCUSSION_DOC_SQL, SLACK_ITEM_TYPES, speaker_key
+from server.knowledge.domain.discussion import (
+    DISCUSSION_DOC_SQL,
+    SLACK_ITEM_TYPES,
+    TURN_MAPPED_DOC_SQL,
+    speaker_key,
+)
 
 _DISCUSSION = DISCUSSION_DOC_SQL
 _NOT_RESERVED = not_reserved_sql("namespace")
@@ -43,7 +48,8 @@ WHERE 1{view}
 ORDER BY namespace LIMIT {{limit:UInt32}}"""
 
 
-# S1 / S1d: heads, live or deleted, whose map at the head's revision names a person key.
+# S1 / S1d: heads, live or deleted, whose map at the head's revision names a person key:
+# a discussion, or a page whose map names its blocks' authors (`TURN_MAPPED_DOC_SQL`).
 # No FINAL on the maps (DISTINCT folds versions); the head join keeps a match at an older
 # revision out of the cap.
 _CANDIDATE_JOIN = f"""FROM (
@@ -54,7 +60,7 @@ _CANDIDATE_JOIN = f"""FROM (
 INNER JOIN (
     SELECT source_uri, revision FROM loom.documents FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
-      AND superseded_at IS {{head}} AND {_DISCUSSION}
+      AND superseded_at IS {{head}} AND {TURN_MAPPED_DOC_SQL}
 ) AS d ON d.source_uri = t.source_uri AND d.revision = t.revision"""
 _CANDIDATES = f"""SELECT t.source_uri AS source_uri, t.revision AS revision
 {_CANDIDATE_JOIN}
@@ -486,8 +492,9 @@ async def stored_ids(
 
 
 # S6: heads, live or deleted, whose map at the head's revision names one of a person's
-# hashed keys (`person_hash`), an upstream id's included: what a speaker saga finds beyond
-# the preview's selection.
+# hashed keys (`person_hash`), an upstream id's included: the heads past the preview's
+# selection a speaker saga counts as naming the person by a name alone (what it erases
+# there is S6a's), and the heads an attribution opt-out reads.
 # The kind is inside the hashed string, so a name key never matches an email hash. Under
 # the Postgres authority a head ClickHouse is still owed matches no `d` row: the caller adds
 # it from `owed_heads`. (revision, version): a map rewritten at the same revision leaves two
@@ -563,6 +570,67 @@ async def matching_by_hash(
     }
     rows = await _client(ch).query_all(MATCHING_BY_HASH, params)
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
+
+
+# S6a: the addresses any stored map of which names one of a person's hashed keys by email,
+# Slack id or upstream id: every revision's map, the head's and those below it, whatever
+# the head is (live, deleted or gone). What a speaker saga reads a namespace by past the
+# documents the preview listed, a scope namespace or an included mirror (of which a preview
+# lists nothing): a head edited or deleted before or since the preview still leaves the
+# version that named the person. Each revision is read at its latest version, as FINAL
+# would read it: an older unmerged map of a revision is the merge's to remove, and no purge
+# below a head reaches one at the head's own revision. Only the strong keys are hashed,
+# and the kind is inside the hashed string, so one list of the person's hashes serves all
+# three. The inner read keeps the (address, revision) pairs some version of which names
+# the person, and only those are folded, each to one flag: the memory grows with the
+# person's documents, not the mirror's. No FINAL. Read by address after `after`, a page
+# at a time.
+_NAMES_PERSON = """hasAny(arrayMap(k -> lower(hex(SHA256(concat({p:String}, k)))),
+                   arrayFilter(k -> startsWith(k, 'email:') OR startsWith(k, 'slack_id:')
+                                    OR startsWith(k, 'uid:'), speaker_keys)),
+       {hashes:Array(String)})"""
+_IN_NS = "org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String}"
+NAMED_IN_ANY_VERSION = f"""SELECT source_uri FROM (
+    SELECT source_uri, revision, argMax({_NAMES_PERSON}, version) AS named
+    FROM loom.discussion_turns
+    WHERE {_IN_NS}
+      AND (source_uri, revision) IN (
+          SELECT source_uri, revision FROM loom.discussion_turns
+          WHERE {_IN_NS} AND {_NAMES_PERSON})
+    GROUP BY source_uri, revision
+)
+GROUP BY source_uri
+HAVING max(named)
+ORDER BY source_uri LIMIT {{limit:UInt32}}"""
+
+
+async def named_in_any_version(
+    org: str,
+    ns: str,
+    *,
+    prefix: str,
+    hashes: Collection[str],
+    limit: int,
+    after: str = "",
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """S6a: the addresses of `ns` any stored map of which names one of `hashes` (the
+    person's email, Slack id and upstream id hashes) by address after `after`. `prefix` is
+    `person_hash.key_prefix`. A decision statement: its answer decides which documents past
+    the preview's list a speaker saga loads and judges, in a scope namespace or a mirror,
+    and what its census counts there."""
+    if not hashes:
+        return []
+    params = {
+        "org": org,
+        "ns": ns,
+        "p": prefix,
+        "hashes": sorted(hashes),
+        "limit": limit,
+        "after": after,
+    }
+    rows = await _client(ch).query_all(NAMED_IN_ANY_VERSION, params, settings=decision_settings())
+    return [str(r["source_uri"]) for r in rows]
 
 
 # S9: the text an address still holds below its head: each `loom.documents` row of a
@@ -742,6 +810,7 @@ __all__ = [
     "DELETED_CANDIDATE_URIS",
     "LABEL_COUNTS",
     "MATCHING_BY_HASH",
+    "NAMED_IN_ANY_VERSION",
     "NAMESPACES_MATCHING",
     "OWED_MAP_KEYS",
     "PENDING_URIS",
@@ -763,6 +832,7 @@ __all__ = [
     "discussion_namespaces_sql",
     "label_counts",
     "matching_by_hash",
+    "named_in_any_version",
     "namespaces_matching",
     "owed_map_keys",
     "pending_uris",

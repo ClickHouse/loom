@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
@@ -9,28 +10,37 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage, CoverageView
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
-from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
+from server.memory.api.models_common import (
+    HoldsPrivateNotes,
+    MemoryType,
+    PrivateNoteOptional,
+    _Identity,
+    without_unscoped_fields,
+)
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplacedOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.event_refs import EventFlag
-from server.memory.domain.fact_scope import FactScope, ServeLine
+from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef, PageFilters
+from server.memory.domain.search_types import ChunkRef, Looked, PageFilters
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -42,7 +52,8 @@ from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
 SEARCH_TOP_K_MAX = 500  # not a setting: the wire bound of memory.search's top_k
-SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the wire bound of body_budget_tokens
+SEARCH_BODY_BUDGET_MIN = 200  # not a setting: the wire bounds of body_budget_tokens
+SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the same bounds
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 
@@ -97,11 +108,13 @@ class MemorySearchFields(BaseModel):
         max_length=64,
         description="Rows carrying any of these tags are left out of the results; default none.",
     )
-    # Which rows to read: "private" = the namespace's rows as their writers stored them,
-    # every writer's unless `agent` names one (the rows' stored scope, not a read limit);
-    # "shared" = rows promoted to the namespace's shared scope. Under either, a governed
-    # definition whose term or alias the query names is served first.
-    scope: Literal["private", "shared"] = "private"
+    # Under either, a governed definition whose term or alias the query names is served first.
+    scope: Literal["private", "shared"] = Field(
+        default="private",
+        description="`private` reads the namespace's own rows, whoever wrote them, and `shared` "
+        "the rows promoted to its shared layer; `private` is not about privacy. A private note "
+        "is one saved with `private: true`.",
+    )
     # "this" reads input.namespace only; "all_mine" also the caller's own
     # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
     # "taken_up" reads input.namespace as "this" does and answers up to three hits of
@@ -152,7 +165,7 @@ class MemorySearchFields(BaseModel):
     # lives in tags ("kind:lesson", "source:…") reads it from the hit instead
     # of one memory.get per hit.
     include_tags: bool = False
-    # Carry each hit's reliance counters on the response —
+    # Carry each hit's usage counters on the response —
     # `reinforcement_count` (the folded rank signal), `used_count` (an agent's
     # label: memory.outcome used / run.complete memories_used),
     # `used_cited_count` (memory.ask's own credit for citing the key),
@@ -176,14 +189,11 @@ class MemorySearchFields(BaseModel):
     include_superseded: bool = False
     # `status='proposed'` rows (facts on trial; a human
     # administrator accepts one, no policy does) are served only here, when
-    # asked. A run that opts in and relies on one names it in run.complete's
+    # asked. A run that opts in and uses one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
-    # Carry per-hit `explanation` and `score_components`.
-    # None = the server default: on at top_k <= memory_search_excerpt_bodies_k
-    # (15), off above it. True / False pin it for this call. Above the same k an
-    # unpinned `bodies` serves the excerpt tier (memory_search_excerpt_chars)
-    # instead of the full clip.
+    # Carry per-hit `explanation` and `score_components`: only `true` does; unset and
+    # `false` send neither.
     explain: bool | None = None
     # The legs the caller can show. None = every leg
     # (memory.ask, the MCP tools, the SDKs). The dashboard's
@@ -295,8 +305,10 @@ class MemorySearchFields(BaseModel):
     # known-noise markers (e.g. "recurring_false_positive") that still surface.
     demote_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Decayed-reinforcement boost overrides (None → server default). weight sizes
-    # the boost from reinforcement_count (recall + positive memory.outcome),
-    # half_life_days sets how fast it decays since last reinforcement.
+    # the boost from reinforcement_count (reported use, citations and evidence),
+    # half_life_days sets how fast it decays since last reinforcement. A pinned row
+    # takes no boost, a locked or verified one does not decay, and semantic mode
+    # has none.
     reinforcement_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     # Per-request override of the recency pool re-rank weight
     # applied on a recency-intent query; None = the namespace's
@@ -341,9 +353,9 @@ class MemorySearchFields(BaseModel):
     # (about half the bytes per query on a 30k-row namespace). None = the
     # server setting LOOM_MEMORY_SEARCH_KEY_AXIS.
     key_axis: bool | None = None
-    # What each hit carries back. A hit's key is a handle; the
-    # body is context the agent can be made to repeat, so a
-    # caller that only needs to know WHAT matched should not receive it.
+    # What each hit carries back. A hit's key is a handle;
+    # the body is context the agent can be made to repeat, so a caller that only needs to
+    # know WHAT matched should not receive it.
     #   "full"    — content_excerpt as stored (write-time clip; the default).
     #   "excerpt" — the first LOOM_MEMORY_SEARCH_EXCERPT_CHARS (200) chars; a
     #               decision or constraint row keeps its stored clip;
@@ -353,8 +365,8 @@ class MemorySearchFields(BaseModel):
     #   "unit"    — the STORED VALUE, whole, filled in the order served until
     #               body_budget_tokens is spent; the rest keep the clip and
     #               carry `next` (a memory.get call; for a shared row, this
-    #               search with a larger budget when the largest one serves it
-    #               whole, else empty, and empty under search.query) with
+    #               search with a larger budget when the largest one the reply
+    #               holds serves it whole, else empty) with
     #               body_truncated=true. A record keeps the text the records
     #               leg renders.
     #               For a consumer that must reuse an exact earlier value
@@ -372,7 +384,9 @@ class MemorySearchFields(BaseModel):
     # cites three earlier steps needs three whole traces plus the base; a
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
-    body_budget_tokens: int = Field(default=4000, ge=200, le=SEARCH_BODY_BUDGET_MAX)
+    body_budget_tokens: int = Field(
+        default=4000, ge=SEARCH_BODY_BUDGET_MIN, le=SEARCH_BODY_BUDGET_MAX
+    )
     # True serves a `kind:summary` row by its first 200 characters
     # (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the
     # memory.get that reads that row; a decision or constraint stays whole. Default false.
@@ -461,6 +475,7 @@ class MemorySearchFields(BaseModel):
     # Personalization arm. "full" = the default ranking. "none"
     # drops every user-derived rank term in every mode — preference boost,
     # discretionary prior group, reinforcement — and keeps relevance terms.
+    # The rows `include_top_n_unmatched` adds are then ordered without their use too.
     # Per request, so the two arms can be compared on one server; the
     # score_components on each hit name what "full" added.
     personalization: Literal["full", "none"] = "full"
@@ -514,9 +529,9 @@ class MemorySearchFields(BaseModel):
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False
-    # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
-    # the body budget cut is named no larger budget: its `next` is empty.
-    _no_larger_budget: bool = False
+    # Internal: the call a shared row the body budget cut names in `next` when a larger
+    # budget serves it whole; search.query's memory leg names search.query.
+    _larger_budget_next: str = LARGER_BUDGET_NEXT
     # Internal: the page `page` names, as a caller that checked it read it
     # (`search_pages.read_parked`, search.query), so it is read once.
     _parked: Any = None
@@ -550,10 +565,34 @@ class MemorySearchFields(BaseModel):
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
     _reader_session_id: str | None = None
-    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`). A
-    # taken-up hit off it gives its place to the next one before the cut to
-    # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
+    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`), set
+    # by a pack alone. No leg reads a private note of another namespace
+    # (`filters.leg_input`), so an `all_mine` search ranks none; the undecided hits leave
+    # before the verdict, and until then none takes another hit with it
+    # (`memory_stage.may_be_undecided`); a taken-up hit off the line, or undecided, gives its
+    # place to the next one before the cut to `TAKEN_UP_HITS`; and a computed row or a digest
+    # rests on the memories the pack serves (`pack_rule.rule_of`). None (every other search)
+    # answers every hit, labelled.
     _serve_line: ServeLine | None = None
+    # Internal: the `repo:` tags of the checkout an automatic surface serves
+    # (`request_repo.current_request_repos`). A row tagged only with other repositories
+    # leaves in each leg's statement. () (every other search) reads every repository's.
+    _repo_tags: tuple[str, ...] = ()
+    # Internal: True also reads the caller's own private notes about the namespace into
+    # `private_results` (`search.private`). An op that serves them sets it; any other
+    # in-process search never sees one it did not ask for.
+    _private_notes: bool = False
+    # Internal: True marks each hit that names what a replaced decision was about
+    # (`guidance.flag_replaced`). An op that serves the mark sets it; memory.ask and any
+    # other in-process search read none.
+    _names_replaced: bool = False
+    # Internal: why this search ranks a memory below the others (`settled_first`). Set by
+    # memory.search and search.query, less the reasons whose memories the call asks for;
+    # empty for any other in-process search, whose order these reasons do not change.
+    _ranks_settled: frozenset[RankReason] = frozenset()
+    # Internal: the private notes a read of another namespace takes or leaves out
+    # (`SearchQuery.private_tag`).
+    _private_tag: str | None = None
 
     @model_validator(mode="after")
     def _tags_every_needs_a_hard_filter(self) -> Self:
@@ -565,7 +604,7 @@ class MemorySearchFields(BaseModel):
         return self
 
 
-class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput):
+class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceInput):
     """Search the namespace's memories.
 
     Only `semantic`, `procedural`, and `preference` memories are embedded
@@ -626,7 +665,9 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
 
 
-class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
+class _MemorySearchHit(
+    DecisionTrustOptional, KindStateOptional, PrivateNoteOptional, NamesReplacedOptional
+):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not
@@ -650,7 +691,10 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
         for name in ("upstream_changed", "upstream_change"):
             if getattr(self, name) is None:
                 data.pop(name, None)
-        # Same rule for the reliance counters (`include_usage`).
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
+        # Same rule for the usage counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
                 data.pop(name, None)
@@ -661,7 +705,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
         # `governed` rides only on a governed definition the term leg served.
         if self.governed is None:
             data.pop("governed", None)
-        # `author` rides only on a hit of `taken_up_results`.
+        # `author` rides only on a hit of `taken_up_results` or `private_results`.
         if self.author is None:
             data.pop("author", None)
         without_unscoped_fields(data)
@@ -680,8 +724,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
         # The fields the handler elided for this response
-        # (`explanation` / `score_components` above the excerpt k without
-        # `explain: true`). Empty for every response that pinned nothing.
+        # (`explanation` / `score_components` without `explain: true`).
         for name in self._elide:
             data.pop(name, None)
         return without_unset_trust(data, self)
@@ -753,6 +796,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # A refuted or set-aside row: `code_change.rank_down` moves it below current rows of
     # equal relevance as it moves a row whose code changed; it stays findable.
     _kind_ranked_down: bool = False
+    # Undecided, or applies elsewhere than where the caller works (`settled_first`):
+    # `code_change.rank_down` moves it as it moves a refuted row; it stays findable.
+    _elsewhere_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False
     # Its upstream state (`upstream.notes_for_rows`), which its use guidance reads.
@@ -788,8 +834,8 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # term or an alias (an admin promoted it and its source still holds the promoted
     # text); off the wire on every other hit.
     governed: bool | None = None
-    # On a hit of `taken_up_results`: the recorded writer of the row the hit came from,
-    # "" when the row names none. Off the wire on every other hit.
+    # On a hit of `taken_up_results` or `private_results`: the recorded writer of the row
+    # the hit came from, "" when the row names none. Off the wire on every other hit.
     author: str | None = None
     # The row's tags, present only under `include_tags=true`:
     # a list (possibly empty for chunk / digest / derived hits) when asked,
@@ -815,8 +861,8 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # add a flat 1.0). After an external reranker that changed the order it is
     # the pool's score for the rank the row now holds, its own in
     # score_components.rank_score_pre_rerank; a kept order changes no score. A
-    # row moved down for stale code (score_components.code_changed_places) scores
-    # between its new neighbours; a decision loom_search merges in keeps its own.
+    # row moved down (score_components.code_changed_places, not_here_places, ...)
+    # scores between its new neighbours; a decision loom_search merges in keeps its own.
     # A key's newest row in a better-ranked row's place (score_components.newest_of_key)
     # scores as that place, above its own by score_components.newest_of_key_lift.
     # For the per-component decomposition read score_components (explain=true).
@@ -941,6 +987,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     upstream_changed: bool | None = None
     # The newest such change: the upstream key, the change and when; off the wire otherwise.
     upstream_change: UpstreamFlag | None = None
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Compact agent-facing provenance so a hit can be cited without search_trace.
     explanation: Annotated[str, CONTENT] = ""
     # Provenance: the `session_id` the memory was written under; "" when the
@@ -994,7 +1043,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     entity_via: Annotated[str | None, CONTENT] = None
 
 
-class MemorySearchOutput(BaseModel):
+class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_unset_disclosures(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `reinforcement` is on the wire only when the read asked for a
@@ -1023,6 +1072,16 @@ class MemorySearchOutput(BaseModel):
     # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
     # as served (False for a search or a page of its ranked tail). Private, never on the wire.
     _reply_cut: bool = False
+    # What of `namespaces_searched` the search did not read, and what became of its read of
+    # the caller's private notes, for `searched`; private, never on the wire.
+    _looked: Looked = PrivateAttr(default_factory=Looked)
+    # Whether the private notes' own search abstained, and its confidence (`search.private`);
+    # private, never on the wire.
+    _private_verdict: tuple[bool, float] = (True, 0.0)
+    # The namespace of each private note, of another namespace than the addressed one, that
+    # `candidates_total` counts, on this page or not: the team's ledger row leaves them out.
+    # Private, never on the wire.
+    _counted_notes: tuple[str, ...] = ()
     # The hits `reader_block` was rendered from, in its order; private, never on the wire.
     _reader_rows: tuple[_MemorySearchHit, ...] = ()
     # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
@@ -1032,6 +1091,16 @@ class MemorySearchOutput(BaseModel):
     # took up, highest similarity first, each with its `namespace` and `author`. They
     # are apart from `results`, which are those of scope "this". Empty otherwise.
     taken_up_results: list[_MemorySearchHit] = Field(default_factory=list)
+    # Up to three of the caller's own private notes about the namespace, highest similarity
+    # first, each with `private: true`, its `namespace` (the caller's own) and `author`.
+    # They are apart from `results` and in no count or coverage of them. Left out when
+    # there is none; nobody else's answer has them. A reply over its budget leaves them out
+    # before any of `results`.
+    private_results: list[_MemorySearchHit] = Field(default_factory=list, exclude_if=operator.not_)
+    # When no list above holds a hit, one sentence that says where the search looked: the
+    # namespaces, the caller's private notes if they can have any, and what it did not
+    # search in time. Over MCP an abstaining search says it too. Left out otherwise.
+    searched: str = Field(default="", exclude_if=operator.not_)
     # What the answer covers and may leave out: the memory leg, partly searched with the
     # readable namespaces a limit left unread, and one sentence. An answer to a request
     # that sent a time field carries the past-time block instead.
@@ -1047,8 +1116,9 @@ class MemorySearchOutput(BaseModel):
     # mark is `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next`
     # is empty.
     reader_block: Annotated[str, CONTENT] = ""
-    # render="reader" only: the synthesizer instructions memory.ask pairs
-    # with `reader_block`; empty otherwise.
+    # render="reader" only: the synthesizer instructions memory.ask pairs with
+    # `reader_block`, holding, when the block fences copied text, the sentence that says
+    # what its data markers mean before the abstention rule that ends them; empty otherwise.
     reader_instructions: str = ""
     # Whole values the unit step of bodies "unit" and "source" served, where under "source"
     # a hit counted here can then be served its passage instead.
@@ -1094,7 +1164,7 @@ class MemorySearchOutput(BaseModel):
     # The embedding model the query was embedded with.
     embedding_model: str
     # Protocol nudge, set only when the call carried a run_id: how to report
-    # which of these hits the agent relied on (run.complete memories_used).
+    # which of these hits the agent used (run.complete memories_used).
     # A description is read once; a field on the response is read every call.
     next: str = ""
     # The identity's working-memory blocks, rendered as markdown, when the
@@ -1230,7 +1300,7 @@ class MemorySearchOutput(BaseModel):
 # lands typed records; free-text rows are silently excluded (JSONExtract → 0).
 
 
-class MemoryAggregateInput(_Identity, ReplyResume, PerItemInput):
+class MemoryAggregateInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Templated SQL aggregation over typed records in loom.memory.
 
     A high row is never counted, grouped or matched: its value is readable by key only.
@@ -1259,7 +1329,7 @@ class _AggregateRow(BaseModel):
     metric: float  # float for sum/avg/min/max; int for count
 
 
-class MemoryAggregateOutput(BaseModel):
+class MemoryAggregateOutput(AudienceEcho):
     # One row per group (a single row when `group_by` is empty).
     rows: list[_AggregateRow] = Field(default_factory=list)
     # the exact SQL run, for debugging without trace logs
@@ -1271,7 +1341,7 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchFields, ReplyResume, PerItemInput):
+class MemorySearchTraceInput(MemorySearchFields, ReplyResume, PerItemInput, AudienceInput):
     """Same shape as memory.search, less `coverage`; returns the vector leg's
     per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
@@ -1297,7 +1367,7 @@ class _SearchTraceHit(BaseModel):
     parent_memory_key: str = ""
 
 
-class MemorySearchTraceOutput(BaseModel):
+class MemorySearchTraceOutput(AudienceEcho):
     # Every candidate the fact leg scored that is still served (all of them under an
     # `as_of` replay), in the leg's rank order, with its breakdown.
     results: list[_SearchTraceHit]
@@ -1323,7 +1393,7 @@ class MemorySearchTraceOutput(BaseModel):
 # ============================================================
 
 
-class SearchTraceLogInput(ReplyResume, PerItemInput):
+class SearchTraceLogInput(ReplyResume, PerItemInput, AudienceInput):
     """Read loom.search_trace_log for a namespace (requires the telemetry
     flag). Optional agent / run_id filters; time window in hours."""
 
@@ -1356,7 +1426,7 @@ class _SearchTraceLogRow(BaseModel):
     operation: str = ""
 
 
-class SearchTraceLogOutput(BaseModel):
+class SearchTraceLogOutput(AudienceEcho):
     # Recorded searches, newest first. A non-admin sees only its own principal's rows;
     # rows recorded while the log was on are served after it is turned off.
     rows: list[_SearchTraceLogRow]

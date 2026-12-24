@@ -20,12 +20,14 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_upstream import Relation
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 
-class MemoryMoveInput(_Identity, PerItemInput):
+class MemoryMoveInput(_Identity, PerItemInput, AudienceInput):
     """Rename `from_key` to `to_key`, leaving the old key answering.
 
     The destination row takes the source's value, type, tags, entities,
@@ -54,8 +56,9 @@ class MemoryMoveInput(_Identity, PerItemInput):
 
     from_key: str = Field(..., description="The key to rename.")
     to_key: str = Field(..., description="The key the row moves to.")
-    # Overrides applied to the NEW row only; the source row is never rewritten.
-    value: Any = Field(
+    # Overrides applied to the NEW row only; the source row is never rewritten. The new row
+    # keeps the source's level, so the ledger row keeps only the value's length.
+    value: Annotated[Any, LEDGER_WITHHELD] = Field(
         default=None,
         description="Rewrite the value on the destination (e.g. the claim-first "
         "text that replaces a JSON blob). Default: the source's value.",
@@ -103,7 +106,7 @@ class CarriedEdge(BaseModel):
     already_present: bool = False
 
 
-class MemoryMoveOutput(BaseModel):
+class MemoryMoveOutput(AudienceEcho):
     # Echo of the source key.
     from_key: str
     # Echo of the destination key.

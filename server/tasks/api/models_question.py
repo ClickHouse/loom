@@ -15,9 +15,10 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.tasks.api.models_task import MAX_WAIT_SECONDS, _Caller
 from server.tasks.domain.questions import QuestionStatus
 
@@ -45,23 +46,27 @@ class QuestionLinks(BaseModel):
     )
 
 
-class QuestionAskInput(_Caller, PerItemInput):
+class QuestionAskInput(_Caller, PerItemInput, AudienceInput):
     """Ask, or with `question_id` read a question asked before and wait for its answer."""
 
     # The asking run; '' takes the run the X-Loom-Run-Id header claims in this namespace.
     run_id: str = Field(default="", max_length=128)
-    # The question, required when asking; credentials in it are masked.
-    question: str = Field(default="", max_length=1000)
+    # The question, required when asking; credentials in it are masked. It, the context,
+    # the options, the reason and the links are stored masked, and the reason becomes an
+    # answer's reasoning, so the ledger row keeps only their lengths.
+    question: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1000)
     # What the person needs to know to answer.
-    context: str = Field(default="", max_length=2000)
+    context: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # Two to six options, each with an id unique in the question.
-    options: list[QuestionOption] = Field(default_factory=list, max_length=6)
+    options: Annotated[list[QuestionOption], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=6
+    )
     # The id of the option you recommend; required when asking.
     recommended: str = Field(default="", max_length=40)
     # Why you recommend it; an answer that takes it records this reason.
-    recommended_reason: str = Field(default="", max_length=500)
+    recommended_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=500)
     # Files, a pull request and pages the question is about.
-    links: QuestionLinks = Field(default_factory=QuestionLinks)
+    links: Annotated[QuestionLinks, LEDGER_WITHHELD] = Field(default_factory=QuestionLinks)
     # Asking: the inbox to ask in, a name starting with `questions-`; '' asks in the run
     # namespace's default inbox. Polling: the answer's `inbox`, where the question is read.
     to: str = Field(default="", max_length=128)
@@ -129,7 +134,7 @@ class QuestionAnswer(BaseModel):
     decision_record_id: str = ""
 
 
-class QuestionAskOutput(BaseModel):
+class QuestionAskOutput(AudienceEcho):
     # The question's id: poll with it.
     question_id: str
     # The inbox the question waits in; send it as `to` when you poll.
@@ -155,7 +160,7 @@ class QuestionAskOutput(BaseModel):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class QuestionAnswerInput(_Caller, PerItemInput):
+class QuestionAnswerInput(_Caller, PerItemInput, AudienceInput):
     """Answer a question as a writer of the namespace its inbox belongs to; send that
     namespace as `namespace`."""
 
@@ -163,13 +168,15 @@ class QuestionAnswerInput(_Caller, PerItemInput):
     question_id: str = Field(min_length=1, max_length=36)
     # An option id, `recommended`, or `other` with `text`.
     choice: str = Field(min_length=1, max_length=40)
-    # The answer in your own words; required with `other`, unused with an option.
-    text: str = Field(default="", max_length=1000)
+    # The answer in your own words; required with `other`, unused with an option. It and
+    # the note are recorded as the decision's text, so the ledger row keeps only their
+    # lengths.
+    text: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1000)
     # Why you chose it; recorded as the decision's reasoning.
-    note: str = Field(default="", max_length=2000)
+    note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
 
 
-class QuestionAnswerOutput(BaseModel):
+class QuestionAnswerOutput(AudienceEcho):
     # The question answered.
     question_id: str
     # Always `answered`: an answer to a closed question is refused.

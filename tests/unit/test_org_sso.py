@@ -3,15 +3,19 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any
 
 import asyncpg
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
-from server.auth import org_connections, org_scim_tokens
+from server.auth import org_connections, org_scim_tokens, single_user
 from server.core import pg, webhooks
 from server.core.errors import (
     BackendUnavailableError,
@@ -26,8 +30,13 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
 )
 from server.identity.app import org_sso
+from server.observability import audit, capture_consent, consumer, instance
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import _common as common
+from server.transport import http as http_mod
+from server.transport import mcp_call, mcp_op, mcp_outcome
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.principals import acting_as, principal
 
 ISSUER = "https://idp.acme.example"
@@ -82,6 +91,16 @@ class _Table:
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.statements.append(sql)
+        if sql == org_connections._DELETE:
+            org, cid = args
+            # `$2::uuid` reads every spelling of an id as one.
+            stored = str(uuid.UUID(cid))
+            gone = self.rows.pop((org, stored), None)
+            return gone and {
+                "connection_id": stored,
+                "issuer": gone["issuer"],
+                "client_id": gone["client_id"],
+            }
         org, cid, issuer, client_id, sealed, domains, jit, group, enabled = args
         row = {
             "org": org,
@@ -109,11 +128,6 @@ class _Table:
         self.rows[(org, cid)] = row
         return dict(row)
 
-    async def execute(self, sql: str, *args: Any) -> str:
-        self.statements.append(sql)
-        assert sql == org_connections._DELETE
-        return f"DELETE {1 if self.rows.pop(tuple(args), None) else 0}"
-
 
 def _refused(sqlstate: str, constraint: str) -> pg.PostgresRefusedError:
     """What `pg` raises for asyncpg's unique (23505) or check (23514) violation."""
@@ -129,7 +143,6 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", t.fetch)
     monkeypatch.setattr(pg, "transaction", t.transaction)
-    monkeypatch.setattr(pg, "execute_in_transaction", t.execute)
     monkeypatch.setattr(settings, "org_host_suffix", "loom.example")
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.deployment.example")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
@@ -151,6 +164,29 @@ def _reread_scim_orgs() -> None:
     """The next read of the orgs holding a SCIM token reads the table again, as one past
     `org_identity_cache_s` does."""
     org_scim_tokens._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
+
+
+def _respelled(connection_id: str) -> str:
+    """Another spelling of an id, which the store reads as the same id."""
+    spelled = connection_id.replace("-", "").upper()
+    assert spelled != connection_id
+    return spelled
+
+
+# What the audit row of a set that created `_set()`'s connection holds beside its id.
+_CREATED_ROW = {
+    "issuer": ISSUER,
+    "client_id": "c",
+    "email_domains": [],
+    "jit_role": "writer",
+    "admin_group": "acme-admins",
+    "enabled": True,
+    "version": 1,
+    "serving": True,
+    "not_serving_reason": "",
+    "secret_changed": True,
+    "created": True,
+}
 
 
 def _set(**kw: Any) -> OrgSsoSetInput:
@@ -455,7 +491,7 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
     assert c["issuer"] == ISSUER
     subject = org_sso.set_audit_subject(made, out)
     # A create records the id it made and the defaults it took.
-    assert subject == {**c, "secret_changed": True}
+    assert subject == {**c, "secret_changed": True, "created": True}
     assert (subject["jit_role"], subject["enabled"], subject["email_domains"]) == (
         "writer",
         True,
@@ -466,12 +502,182 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
     subject = org_sso.set_audit_subject(
         change, (await org_sso.handle_set(change)).model_dump(mode="json")
     )
-    kept = {**c, "enabled": False, "serving": False, "version": 2, "secret_changed": False}
-    assert subject == kept
+    kept = {**c, "enabled": False, "serving": False, "version": 2}
+    assert subject == {**kept, "secret_changed": False, "created": False}
     assert "s3cret" not in repr(subject)
     assert "s3cret" not in repr(_set())
+    # A delete records the id, the issuer and the client id of the connection it removed,
+    # the last two of which its answer does not hold, and the id as the set's row holds
+    # it, whatever spelling the call typed. A repeat records that it removed none, and
+    # null for the id: text that named no connection of the org.
+    delete = OPERATIONS_BY_NAME["org.sso.delete"].audit_subject
+    assert delete is org_sso.delete_audit_subject
+    named = {"org": "acme", "connection_id": c["connection_id"]}
+    for row in (
+        named | {"issuer": ISSUER, "client_id": "c", "deleted": True},
+        named | {"connection_id": None, "deleted": False},
+    ):
+        asked = OrgSsoDeleteInput(org="acme", connection_id=_respelled(c["connection_id"]))
+        answer = (await org_sso.handle_delete(asked)).model_dump(mode="json")
+        assert delete(asked, answer) == row
+        # What the delete keeps for its subject is on no wire: not in the input's dump,
+        # nor in what a log line prints of the input.
+        sent = OrgSsoDeleteInput(org="acme", connection_id=asked.connection_id)
+        assert asked.model_dump() == sent.model_dump() and repr(asked) == repr(sent)
     for name in ("org.sso.set", "org.sso.get", "org.sso.delete"):
         assert "org" in OPERATIONS_BY_NAME[name].input_model.model_fields
+
+
+async def test_a_sets_audit_row_holds_what_that_set_wrote_whatever_its_answer_lists(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sets of one connection, the second committed before the first's answer is read:
+    the first's row is the create at version 1, though its answer lists the second's change."""
+    subject = OPERATIONS_BY_NAME["org.sso.set"].audit_subject
+    assert subject is org_sso.set_audit_subject
+    first = _set()
+    seconds: list[OrgSsoSetInput] = []
+    answers: list[dict[str, Any]] = []
+
+    async def after_the_second_set(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == org_connections._ROWS and not seconds:
+            ((_, made),) = table.rows
+            seconds.append(OrgSsoSetInput(org="acme", connection_id=made, enabled=False))
+            # The second set's own read goes to the table.
+            answers.append((await org_sso.handle_set(seconds[0])).model_dump(mode="json"))
+        return await table.fetch(sql, *args)
+
+    monkeypatch.setattr(pg, "fetch", after_the_second_set)
+    answer = (await org_sso.handle_set(first)).model_dump(mode="json")
+    (listed,) = answer["connections"]
+    assert [answer] == answers and (listed["version"], listed["enabled"]) == (2, False)
+    row = _CREATED_ROW | {"connection_id": answer["connection_id"]}
+    assert subject(first, answer) == row
+    off = {"enabled": False, "serving": False, "version": 2}
+    assert subject(seconds[0], answer) == row | off | {"secret_changed": False, "created": False}
+    # The connection a set keeps for its subject is on no wire: not in the input's dump,
+    # nor in what a log line prints of the input. It holds no secret, in clear or sealed.
+    assert first.model_dump() == _set().model_dump() and repr(first) == repr(_set())
+    (stored,) = table.rows.values()
+    kept = first._written.model_dump_json()
+    assert "s3cret" not in kept and stored["client_secret_sealed"] not in kept
+
+
+async def test_a_sets_audit_row_holds_the_connection_a_delete_removed_before_its_answer(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete of the connection committed before the set's answer is read: the answer
+    lists no connection, and the set's row is the connection its statement wrote."""
+    made = _set()
+    deleted: list[bool] = []
+
+    async def after_the_delete(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == org_connections._ROWS and not deleted:
+            ((_, connection_id),) = table.rows
+            gone = OrgSsoDeleteInput(org="acme", connection_id=connection_id)
+            deleted.append((await org_sso.handle_delete(gone)).deleted)
+        return await table.fetch(sql, *args)
+
+    monkeypatch.setattr(pg, "fetch", after_the_delete)
+    answer = (await org_sso.handle_set(made)).model_dump(mode="json")
+    assert deleted == [True] and answer["connections"] == [] and uuid.UUID(answer["connection_id"])
+    row = _CREATED_ROW | {"connection_id": answer["connection_id"]}
+    assert org_sso.set_audit_subject(made, answer) == row
+
+
+async def test_a_delete_over_http_stores_the_row_of_the_connection_it_removed(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the transport builds the subject from another object than the input the
+    handler ran on: the removed connection's issuer and client id are on that input alone.
+    A repeat, which removes nothing, stores null for the id the call typed."""
+    (c,) = (await org_sso.handle_set(_set())).connections
+    ch = RecordingCH(strict=False).install(monkeypatch, "server.observability.audit")
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME["org.sso.delete"]])
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    # A call with no token, on a server other machines reach: the row's actor is nobody.
+    monkeypatch.setattr(single_user, "reachable_only_locally", lambda: False)
+
+    async def off(org: str, namespace: str) -> str:
+        return "off"
+
+    # The call's capture consent is another table's read, which this table does not hold.
+    monkeypatch.setattr(capture_consent, "resolve_or_off", off)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    client = TestClient(app)
+    # The id in another spelling: the row holds it as the set's row does.
+    asked = {"org": "acme", "connection_id": _respelled(c.connection_id)}
+    removed = {"connection_id": c.connection_id, "issuer": ISSUER, "client_id": "c"}
+    for subject in (
+        {"org": "acme", "deleted": True} | removed,
+        {"org": "acme", "deleted": False, "connection_id": None},
+    ):
+        r = client.post("/v1/org.sso.delete", json=asked)
+        assert r.status_code == 200, r.text
+        within = settings.org_identity_cache_s
+        assert r.json() == {"deleted": subject["deleted"], "takes_effect_within_s": within}
+        row = ch.inserted("loom.audit_log")[-1]
+        # The hash covers the row's time, which no seam sets.
+        assert audit.row_matches_hash(row) and isinstance(row.pop("ts"), datetime)
+        assert len(row.pop("row_hash")) == 64
+        assert json.loads(row.pop("subject")) == subject
+        assert row == {
+            "event_type": "org.sso.delete",
+            "org": "acme",
+            "namespace": "-",
+            "actor": common.ANONYMOUS_ACTOR,
+            "request_id": r.headers["X-Request-Id"],
+            "consumer": consumer.CLASS_ANONYMOUS,
+            "token_id": "",
+            **instance.stamps(),
+        }
+    assert len(ch.inserted("loom.audit_log")) == 2
+
+
+async def test_mcp_serves_no_op_whose_row_reads_what_its_handler_kept(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subject that reads a private attribute of the input needs the input its handler
+    ran on, which the HTTP transport hands it (the case above). MCP serves none of these
+    ops: a call is refused before a handler runs and writes no audit row."""
+    held = ("org.issuers.set", "org.sso.set", "org.sso.delete", "org.scim.revoke")
+    for name in (*held, "person.alias_remove"):
+        assert mcp_op.is_hidden(name), name
+    (c,) = (await org_sso.handle_set(_set())).connections
+    ch = RecordingCH(strict=False).install(monkeypatch, "server.observability.audit")
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(mod, "_emit_mcp_event", lambda *a, **k: None)
+    params = {
+        "name": "loom_org_sso_delete",
+        "arguments": {"org": "acme", "connection_id": c.connection_id},
+    }
+    out = await mcp_call._call_tool(1, params, auth=None)
+    assert out["result"]["isError"] is True
+    assert out["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert ch.inserted("loom.audit_log") == []
+    assert (await org_sso.handle_get(OrgSsoGetInput(org="acme"))).connections == [c]
+
+
+async def test_the_audit_row_names_a_domain_and_keys_any_other_entry(table: _Table) -> None:
+    listed = ["@Acme.example", "Acme.example.", "Robin@Other.example", "d" * 5000]
+    made = _set(email_domains=listed)
+    subject = org_sso.set_audit_subject(
+        made, (await org_sso.handle_set(made)).model_dump(mode="json")
+    )
+    # A domain is named as stored, the text a sign-in's address is matched against: the
+    # entry with a trailing dot admits nobody at acme.example, and the row shows the dot.
+    assert subject["email_domains"] == [
+        "acme.example",
+        "acme.example.",
+        {"hmac": org_sso.entry_hmac("acme", "d" * 5000)},
+        {"hmac": org_sso.entry_hmac("acme", "robin@other.example")},
+    ]
+    assert "robin" not in repr(subject)
+    # No hash a reader computes without the root secret.
+    assert audit.digest("robin@other.example")["sha256"] not in repr(subject)
 
 
 async def test_with_clickhouse_alone_the_deployments_idp_reads_as_before(

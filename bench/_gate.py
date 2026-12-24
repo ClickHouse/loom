@@ -300,9 +300,8 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
     if not s:
         return None
     p = Path(s)
-    # Python's own text for a path `exists()` cannot stat (one in a directory the user may
-    # not enter, or a name too long), a directory, a JSON array, a missing or null field or
-    # an `n_pos` of 1e999 names neither the file nor the fields it wants.
+    # Python's own text for the errors caught below says neither that the value was read as
+    # a calibration file nor which four fields it needs.
     try:
         if p.exists():
             obj = json.loads(p.read_text())

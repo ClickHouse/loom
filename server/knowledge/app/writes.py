@@ -16,7 +16,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -78,6 +78,7 @@ from server.knowledge.app import (
     drafts,
     hidden_reads,
     hidden_visible,
+    key_outputs,
     legal_holds,
     link_targets,
     marks_confirm,
@@ -127,6 +128,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
+from server.memory.app import labels as write_labels
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain import trust
 from server.memory.domain.lineage import source_name_of
@@ -145,6 +147,8 @@ if TYPE_CHECKING:
 
 # The routes of a text write, which its effects name (`document_effects`).
 TextRoute = Literal["knowledge.add", "knowledge.upsert"]
+# The op whose wire handler labels the write (`handle_knowledge_upsert_op`).
+KNOWLEDGE_UPSERT: Final = "knowledge.upsert"
 # A write's original: (blob_path, blob_size, blob_content_type, original_filename).
 _Original = tuple[str, int, str, str]
 
@@ -349,7 +353,8 @@ def _live_id(prior: DocumentRow | None) -> str:
 def _keeps_author(prior: DocumentRow | None, content: str, fresh_sha: str = "") -> bool:
     """Whether a write leaves a live document's text as it was (a re-save, a title or tag
     edit, with no original or the same one): the document stays whoever wrote that text
-    and file. A new original makes its uploader the author, whatever the text."""
+    and file, and keeps the time they were written (`_Plan.written_at`). A new original
+    makes its uploader the author, whatever the text."""
     same_file = not fresh_sha or (prior is not None and fresh_sha == prior.blob_path)
     return (
         prior is not None and prior.superseded_at is None and prior.content == content and same_file
@@ -640,6 +645,42 @@ def _marks(
     return screening.combined(base, screened.spans, content) if screened is not None else base
 
 
+async def _keyed(
+    org: str,
+    namespace: str,
+    body: KnowledgeAddInput | _KnowledgeBulkEntry,
+    plan: _Plan,
+    chunks: list[Chunk],
+    marks: hidden_text.HiddenMarks | None,
+) -> key_outputs.Keyed:
+    """The chunks of a write of `body` with its source profile's key outputs, the
+    passages `marks` hides giving none (`key_outputs.keyed`): before the claim, since
+    they come from the text and the profile alone. Keyed as the author the stored row
+    keeps (`plan.author`), whom the item's derive reads, so another writer's rewrite of
+    a synced item's unchanged text, such as a rechunk, keys it as the sync's write does."""
+    profile = await key_outputs.key_profile(
+        org, namespace, actor=plan.author["actor"], source_uri=body.source_uri, tags=body.tags
+    )
+    return await key_outputs.keyed(
+        profile,
+        tags=body.tags,
+        title=body.title,
+        content=body.content,
+        metadata=body.metadata,
+        chunks=chunks,
+        hidden=marks.ranges() if marks is not None else (),
+    )
+
+
+def _keyed_alike(first: _Plan, again: _Plan) -> bool:
+    """Whether a write planned `again` under its source's claim, over a head that moved
+    since its `first` plan, still keys its chunks as they were keyed before the claim:
+    key outputs key only a row that keeps the sync as its author
+    (`key_outputs.keys_author`)."""
+    keys_author = key_outputs.keys_author
+    return keys_author(first.author["actor"]) == keys_author(again.author["actor"])
+
+
 def _held_chunks(chunk_marks: Sequence[hidden_text.ChunkMark] | None) -> frozenset[int]:
     """The indexes of the chunks that hold a held value's placeholder: never embedded."""
     return frozenset(i for i, m in enumerate(chunk_marks or ()) if m.reason == hidden_text.HELD)
@@ -713,13 +754,16 @@ class _Plan:
     class. `refine`: whether a chat's or meeting's turns state each chunk's kind and the
     row's (`_version_rows`); false while the write decides no kind (before every live
     process stores them, over a head that holds none), so the row and every chunk store
-    `author_kind`."""
+    `author_kind`. `written_at`: the head's `ingested_at`, when the write leaves the live
+    head's text and file as they were (`_keeps_author`): its rows keep the time of the
+    text beside its author. None for every other write, whose rows take its own time."""
 
     revision: int
     author: dict[str, str]
     author_kind: str = ""
     refine: bool = False
     evidence_class: str = ""
+    written_at: datetime | None = None
 
 
 def _plan(
@@ -739,7 +783,9 @@ def _plan(
     text keeps its kind, and its evidence class unless the body sends one; with `keep_kind`
     (an internal rewrite of the head) it keeps both whatever the text and the body. None,
     before every live process stores them: new text stores neither, and a write that keeps
-    the head's text keeps both. A write that leaves a live source's schema card exactly as
+    the head's text keeps both. The time of the head's text (`written_at`) is kept only
+    with that text and its file (`_keeps_author`), whatever `keep_kind`.
+    A write that leaves a live source's schema card exactly as
     it is passes the card's lock: a rechunk sends its stored fields again, and its rows keep
     the cards writer as their author. One that sends `derived_from` or `replaces` does not,
     since their links apply to the card, nor one that sends a `change_note`, which its
@@ -759,7 +805,8 @@ def _plan(
         require_live_card_writer(body.source_uri, stamp["actor"])
     revision = next_revision(head)
     live = head if head is not None and head.superseded_at is None else None
-    if live is None or not (keep_kind or _keeps_author(live, body.content, fresh_sha)):
+    keeps_text = _keeps_author(live, body.content, fresh_sha)
+    if live is None or not (keep_kind or keeps_text):
         if kind is None:
             return _Plan(revision, author)
         return _Plan(
@@ -769,6 +816,8 @@ def _plan(
             refine=True,
             evidence_class=body.evidence_class or "",
         )
+    # The time of the text the write keeps; an internal rewrite to other text takes its own.
+    written_at = live.ingested_at if keeps_text else None
     if kind is None:
         # A kind stored past the gate is carried, its turns stating each chunk's again;
         # a head stored before it holds '' and keeps it.
@@ -778,6 +827,7 @@ def _plan(
             author_kind=live.author_kind,
             refine=bool(live.author_kind),
             evidence_class=live.evidence_class,
+            written_at=written_at,
         )
     sent = None if keep_kind else body.evidence_class
     return _Plan(
@@ -786,6 +836,7 @@ def _plan(
         author_kind=live.author_kind,
         refine=True,
         evidence_class=live.evidence_class if sent is None else sent,
+        written_at=written_at,
     )
 
 
@@ -874,10 +925,13 @@ async def _settled_after_head_moved(
 
 @dataclass(frozen=True)
 class _Embedded:
-    """A text's chunks and their vectors."""
+    """A text's chunks and their vectors, and the `keys` digest of the source profile
+    whose key outputs keyed the chunks (`key_outputs.Keyed.digest`; '' for chunks none
+    keyed)."""
 
     chunks: list[Chunk]
     vectors: list[list[float]]
+    keys_digest: str = ""
 
 
 async def _embedded(
@@ -897,7 +951,8 @@ async def _embedded(
     and, in a mirror, the other sources' copies of `copies_of` first). Each window fits
     the embedder's limit by its own count, so none is cut; one past it is refused (422).
     The chunks of `held` (indexes) hold a held value's placeholder: none is embedded, and
-    each takes an empty vector."""
+    each takes an empty vector. A chunk's keys are not embedded, so a change of keys
+    alone reuses every stored vector."""
     sent = [c for i, c in enumerate(chunks) if i not in held]
     with traced("embed.chunks", model=embedder.model_name, chunk_count=len(sent)):
         got = await vector_reuse.embed_reusing(
@@ -952,8 +1007,13 @@ def _version_rows(
     plan's author kind is the row's and every chunk's, except where the plan refines it
     and `turn_map` (the text's turns) states its own: then each chunk takes its turns'
     kind and the row the kind they share (`provenance.chunk_author_kinds`,
-    `turns_author_kind`)."""
+    `turns_author_kind`). The row and every chunk store the time of the text as
+    `ingested_at`: the plan's `written_at` for a write that keeps the head's text, else
+    `now`, as for a draft's publish (`published_by`), whose row names its publisher at
+    that time. `now` is when the rows are stored: each chunk's `created_at`."""
     metadata = json.dumps(body.metadata, sort_keys=True)
+    # A publisher's name is dated by the row's `ingested_at`: a publish takes its own time.
+    written_at = now if published_by or plan.written_at is None else plan.written_at
     kind, kinds = plan.author_kind, None
     if plan.refine and turn_map is not None:
         kind = provenance.turns_author_kind(turn_map) or kind
@@ -975,7 +1035,7 @@ def _version_rows(
         tags=body.tags,
         metadata=metadata,
         version=version,
-        ingested_at=now,
+        ingested_at=written_at,
         blob_path=blob_path,
         blob_size=blob_size,
         blob_content_type=blob_content_type,
@@ -1006,10 +1066,12 @@ def _version_rows(
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
         now=now,
+        written_at=written_at,
         author=plan.author,
         hidden=_chunk_marks(marks, text.chunks, prior),
         hidden_spans=_hidden_count(marks, prior) + tag_runs,
         author_kinds=kinds or [kind] * len(text.chunks),
+        head=doc_row,
     )
     return doc_row, chunk_rows
 
@@ -1125,7 +1187,7 @@ async def prepare_text(
     text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
     org's documents limit, then stores the original's new bytes (inside `commit_guard`)
     and chunks and embeds the text, its windows snapped to the turns of `turn_map`, or of
-    the prior's map when the write stores the prior's own discussion text again, as the
+    the prior's map when the write stores the prior's own turn-mapped text again, as the
     write path `embed_path` and reusing stored vectors unless `reuse_vectors` is false
     (`vector_reuse.embed_reusing`). A write judged a draft is checked as storable and goes
     no further. A refusal stores nothing. `screened`: what the screen made of `body`, whose
@@ -1170,6 +1232,7 @@ async def prepare_text(
             shape=shape_of(body, carried, turn_map),
             counter=embedder,
         )
+    keyed = await _keyed(body.org, body.namespace, body, plan, chunks, marks)
     # New bytes are stored now, content-addressed; without them the prior's original
     # carries forward, so a metadata-only edit keeps the user's download.
     async with commit_guard() if commit_guard is not None else nullcontext():
@@ -1183,7 +1246,7 @@ async def prepare_text(
     # address holds a live document.
     text = await _embedded(
         embedder,
-        chunks,
+        keyed.chunks,
         org=body.org,
         namespace=body.namespace,
         source_uris=[body.source_uri] if _live_id(prior) else [],
@@ -1202,7 +1265,7 @@ async def prepare_text(
         fresh_sha=fresh_sha,
         admission=admission,
         original=original,
-        text=text,
+        text=replace(text, keys_digest=keyed.digest),
         embedder=embedder,
         access_json=access_list.to_json(permissions),
         now=datetime.now(UTC).replace(tzinfo=None),
@@ -1415,12 +1478,14 @@ async def commit_text(
     `conflict` there). A write judged a `draft`
     is held for a person (`drafts.store_draft`, `unchanged` when the head holds it), and a
     publish without the embedding of an earlier draft verdict is 503 `rules_changed`;
-    any other stores the chunks and the document row over that head, so the write lands
+    one whose new plan gives the sync's authorship or takes it away is HeadMoved (409,
+    retried): its chunks were keyed for the first plan's author (`_keyed_alike`). Any
+    other stores the chunks and the document row over that head, so the write lands
     above it with the next revision number. A guarded write whose Postgres commit is
     refused (HeadMoved) is a `conflict`. A draft's publish (`p.publish`) records the
     person as its publisher and anchors and closes as the draft's dry run did. Once the
     row is in, `turn_map` is written at the revision it landed as; without one, a write
-    of a discussion head's own text carries the head's map: the one `prepare_text` read
+    of a turn-mapped head's own text carries the head's map: the one `prepare_text` read
     for the prior when the head is the prior, else the head's, read again here
     (`discussion_writes.carried_map`). `moved_from`, the live document the write
     replaces under another address, is read again here for a row stored over a head
@@ -1461,6 +1526,8 @@ async def commit_text(
         )
     if p.text is None or p.admission is None:
         raise _rules_changed(ns)
+    if not _keyed_alike(p.plan, plan):
+        raise HeadMoved(uri)
     replaced = None if _live_id(head) else await _replaced_now(org, ns, moved_from)
     if turn_map is None:  # the same text at the next revision keeps the head's turns
         turn_map = (
@@ -1542,9 +1609,15 @@ def _stored_context(
     """The effects' view of a stored text write: a draft's publish is the person's act,
     anchored at the draft's commits and closing only the parts its dry run closed."""
     pub = p.publish
+    keys = p.text.keys_digest if p.text is not None else None
     if pub is None:
         return WriteContext.stored(
-            doc_row, route=p.route, actor=p.stamp["actor"], prior=head, links=p.links
+            doc_row,
+            route=p.route,
+            actor=p.stamp["actor"],
+            prior=head,
+            links=p.links,
+            keys_digest=keys,
         )
     return WriteContext.stored(
         doc_row,
@@ -1556,6 +1629,7 @@ def _stored_context(
         published_draft_id=pub.draft_id,
         anchor_at=pub.anchor_at,
         draft_clears=pub.draft_clears,
+        keys_digest=keys,
     )
 
 
@@ -1897,6 +1971,37 @@ def _refuse_upsert_args(
         or (moved_from.org, moved_from.namespace) != (input.org, input.namespace)
     ):
         raise ValueError("moved_from names a live document of the write's org and namespace")
+
+
+async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUpsertOutput:
+    """knowledge.upsert over the wire: the write's label is computed once, from the
+    caller's reads and declarations, before any claim or retry; a stored write is counted
+    (`labels.count_stored`) and leaves one audit row with the label's fields and the
+    documents it cites."""
+    # A list past its setting is refused before the label reads each of its sources.
+    entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
+    link_targets.check_lengths([entry], bulk=False)
+    refs = [
+        write_labels.EvidenceRef("knowledge", d.namespace or input.namespace, d.source_uri)
+        for d in input.derived_from or ()
+    ]
+    ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_UPSERT)
+    label = await write_labels.label_for_write(ctx, write_labels.Declared.of(input, refs))
+    out = await handle_knowledge_upsert(input)
+    if out.written or out.outcome == "draft":
+        write_labels.count_stored(KNOWLEDGE_UPSERT, label)
+        await audit.emit_unawaited(
+            event_type=KNOWLEDGE_UPSERT,
+            org=input.org,
+            namespace=input.namespace,
+            actor=writer_actor("-"),
+            subject={
+                "source_uri": input.source_uri,
+                "revision": out.revision,
+                **write_labels.audit_fields(label),
+            },
+        )
+    return out.model_copy(update=write_labels.reply_fields(label))
 
 
 async def handle_knowledge_upsert(
@@ -2792,8 +2897,9 @@ async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> Knowledg
         tags=edit.edited["tags"],
         metadata=(json.loads(edit.live.metadata) if edit.live.metadata else {}),
     )
-    # The same text: `knowledge.upsert` keeps its author (`_author_for`), and screens it
-    # as the stored text it is (`rewrite`), under its source's policy and allow patterns.
+    # The same text: `knowledge.upsert` keeps its author and the time of its text
+    # (`_plan`), and screens it as the stored text it is (`rewrite`), under its source's
+    # policy and allow patterns.
     try:
         return await handle_knowledge_upsert(
             upsert_in, read_version=edit.version, review_route="internal:reindex", rewrite=True
@@ -3118,7 +3224,7 @@ class _Bulk:
     # Each entry's resolved `derived_from` and `replaces` (`link_targets.resolve_many`);
     # None: neither sent.
     links: dict[str, LinkPlan | None]
-    # The turn map of each entry that stores its prior's own discussion text again, read
+    # The turn map of each entry that stores its prior's own turn-mapped text again, read
     # before the claims (`discussion_writes.carried_maps`): its windows snap to it.
     carried: dict[str, TurnMap]
     # What the screen made of each entry's text, by source_uri (`_screened_entries`).
@@ -3147,6 +3253,8 @@ class _BulkStored:
     over: int
     built_from: str
     chunks: list[Chunk]  # the windows `chunk_rows` were built from
+    # The `keys` digest its chunks were keyed under (`_Embedded.keys_digest`).
+    keys_digest: str
 
 
 def _entry_outcome(
@@ -3413,24 +3521,26 @@ async def _embed_entries(
     text keeps its hidden passages apart (`_marks`) and its windows snap to the head's
     turns (`carried`, by source_uri), and it is windowed by the original it carries
     (`_bulk_version`). The screen's hidden spans join each entry's marks (`screens`, by
-    source_uri), and a chunk that holds a held value's placeholder is not embedded."""
+    source_uri), and a chunk that holds a held value's placeholder is not embedded. An
+    entry whose row keeps the sync as its author (`plans`) takes its source profile's
+    key outputs (`_keyed`)."""
     cut: list[list[Chunk]] = []
     held: list[frozenset[int]] = []
+    keys: list[str] = []
     for i, entry in enumerate(entries):
         prior = priors.get(entry.source_uri)
+        plan = plans[entry.source_uri]
         marks = _marks(None, prior, entry.content, screens.get(entry.source_uri))
         chunks = await plan_text(
             entry.content,
             what=f"entries[{i}] ({entry.source_uri})",
             marks=marks,
-            shape=shape_of(
-                entry,
-                _original_of(prior, plans[entry.source_uri].author),
-                carried.get(entry.source_uri),
-            ),
+            shape=shape_of(entry, _original_of(prior, plan.author), carried.get(entry.source_uri)),
             counter=embedder,
         )
-        cut.append(chunks)
+        keyed = await _keyed(org, namespace, entry, plan, chunks, marks)
+        cut.append(keyed.chunks)
+        keys.append(keyed.digest)
         held.append(_held_chunks(_chunk_marks(marks, chunks, prior)))
     live = [e.source_uri for e in entries if _live_id(priors.get(e.source_uri))]
     sent = [
@@ -3456,9 +3566,10 @@ async def _embed_entries(
             _Embedded(
                 chunks,
                 with_held(list(islice(vectors, len(chunks) - len(skip))), len(chunks), skip),
+                digest,
             ),
         )
-        for entry, chunks, skip in zip(entries, cut, held, strict=True)
+        for entry, chunks, skip, digest in zip(entries, cut, held, keys, strict=True)
     ]
 
 
@@ -3494,7 +3605,9 @@ def _bulk_version(
         tag_runs=screened.tag_runs if screened is not None else 0,
         turn_map=b.carried.get(entry.source_uri),
     )
-    return _BulkStored(entry, doc_row, chunk_rows, over, _live_id(head), text.chunks)
+    return _BulkStored(
+        entry, doc_row, chunk_rows, over, _live_id(head), text.chunks, text.keys_digest
+    )
 
 
 def _rebuilds_entry(b: _Bulk, uri: str) -> bool:
@@ -3525,7 +3638,9 @@ async def _store_bulk_under_claim(
     again over its head (`_judged`, first, as before the claims), a rebuild too; the plan
     of one that moved made again over it, and the entry settled again over it
     (`_settle_entry`), a rebuild that no longer settles `unchanged` there refusing the
-    batch (HeadMoved: its text was not embedded); the entries judged drafts stored as
+    batch (HeadMoved: its text was not embedded), as does an entry to store whose new
+    plan gives the sync's authorship or takes it away (`_keyed_alike`: its chunks were
+    keyed for the first plan's author); the entries judged drafts stored as
     drafts (`_hold_drafts`), a rebuild among them with the live text and its links, and
     one held before the claims that would now publish refused `OVERLOADED`
     `rules_changed`, having no embedding; then one insert of every
@@ -3544,6 +3659,8 @@ async def _store_bulk_under_claim(
     judged = await _judged(b.input, every, heads.rows, b.stamp["actor"], b.links)
     b.outcomes.update(judged.refused)
     moved = [e for e in every if e.source_uri in heads.moved and e.source_uri not in judged.refused]
+    # The plans the embedded entries' chunks were keyed for, before the claims.
+    keyed_for = {e.source_uri: b.plans[e.source_uri] for e, _ in writing}
     for entry in moved:  # the source's locks refuse the batch here, as before the claims
         b.plans[entry.source_uri] = _plan(
             heads.rows[entry.source_uri], entry, b.stamp, kind=b.writer_kind
@@ -3559,7 +3676,11 @@ async def _store_bulk_under_claim(
         head = heads.rows[uri]
         if settled := _settle_entry(b.input.replace, entry, head, same, b.stamp, b.writer_kind):
             b.outcomes[uri] = _entry_settled(uri, settled)
-        elif uri in unembedded:
+        elif uri in unembedded or (
+            uri in keyed_for
+            and uri not in judged.drafts
+            and not _keyed_alike(keyed_for[uri], b.plans[uri])
+        ):
             raise HeadMoved(uri)
     await _hold_drafts(
         b,
@@ -3616,6 +3737,7 @@ async def _store_bulk_under_claim(
             actor=b.stamp["actor"],
             prior=heads.rows[s.entry.source_uri],
             links=b.links[s.entry.source_uri],
+            keys_digest=s.keys_digest,
         )
         for s in committed
     ]

@@ -1,12 +1,30 @@
-"""The person a verified credential may read mirrored document lists as."""
+"""The person a verified credential may read mirrored document lists as, the bot that
+reads them through the identity labels its row declares, and whether an address a
+mapping names is a person's."""
 
+import logging
+import time
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
-from server.auth import pg_sso_links
+from server.auth import aliases, fail_closed, pg_sso_links
 from server.auth.jwt import AuthInfo
 from server.core import pg
+from server.core.background import bounded_gather
+from server.core.principals import SERVICE_ACCOUNT
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+# (org, address lower-cased, the org's alias generation) -> whether the address is a
+# person's, kept grant_cache_ttl_seconds from the read's start.
+_PERSONS: TtlCache[tuple[str, str, int], bool] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.person_addresses", maxsize=10_000
+)
+# Directory reads one person check keeps in flight: each is one to three statements.
+_PERSON_READS_AT_ONCE: Final = 8  # not a setting: one call's fan-out, not a policy
 
 
 def reader_subject(auth: AuthInfo | None) -> str:
@@ -30,11 +48,84 @@ def reader_subject(auth: AuthInfo | None) -> str:
     return ""
 
 
+def signed_in_subject(auth: AuthInfo | None) -> str:
+    """The subject of a person's own sign-in session, issued at a known time in one org;
+    '' for any other token, one reading as its creator included. The one token a
+    person's connected account is read or driven from (`connected_accounts.own_subject`,
+    the live broker's `connected` and `obo` legs). Wider than
+    `sessions.is_primary_session`, which an act only the person may take requires: it
+    admits a third-party client's sign-in session (`first_party` false) and a token made
+    from a session (`parents`)."""
+    subject = reader_subject(auth)
+    if (
+        auth is None
+        or not subject
+        or auth.org in ("", "*")
+        or auth.issued_at is None
+        or auth.reads_as_creator
+    ):
+        return ""
+    return subject
+
+
 @dataclass(frozen=True)
 class ReaderIdentity:
     subject: str
     emails: frozenset[str]
     domains: frozenset[str]
+
+
+@dataclass(frozen=True)
+class BotReader:
+    """A registered bot reading on its own token: its subject (`sa:<name>`) and the
+    identity labels its row declares, which a namespace administrator maps, on a mirrored
+    source, to principals that source's lists name."""
+
+    subject: str
+    labels: tuple[str, ...]
+
+
+def bot_name(auth: AuthInfo | None) -> str:
+    """The name of the bot whose labels `auth` would read mirrored lists through: an
+    `sa:<name>` subject (no agent's) on its own token, which acts for nobody, names no end
+    user, was made from no other token and reads as no person (`reader_subject`), or the
+    answer token the assistant minted from such a token (`reads_as_bot`), on a deployment
+    that requires sign-in; '' for every other credential. Reads nothing: the token cannot
+    tell a bot from another service account (a self-signup agent's or one minted from the
+    CLI), so whether an active bot holds the name is its row's answer (`bot_reader`)."""
+    if (
+        auth is None
+        or not settings.auth_actually_required()
+        or not auth.is_service_account
+        or auth.impersonated_by
+        or auth.act
+        or auth.agent_principal
+        or auth.read_user_id
+        or reader_subject(auth)
+    ):
+        return ""
+    # Of the tokens made from another, only that answer reads as the bot: it names the bot
+    # its creator, and the assistant signs the claim only into an answer of the bot's own.
+    if (auth.creator or auth.parents) and not (auth.reads_as_bot and auth.creator == auth.subject):
+        return ""
+    name = auth.subject.removeprefix(SERVICE_ACCOUNT)
+    return name if name != auth.subject and ":" not in name else ""
+
+
+async def bot_reader(auth: AuthInfo | None, org: str) -> BotReader | None:
+    """The bot `auth` is (`bot_name`) with the labels its row in `org` declares
+    (`bot_flags.for_subject`), never the token's, so a replace that changes them reaches
+    its next request. None for a credential `bot_name` names no bot for, which costs no
+    row read, and for an `sa:` token no active bot holds or one whose bot declares no
+    label, each after one memoised row read. BackendUnavailableError when the row cannot
+    be read, for any `sa:` token `bot_name` names: the caller fails closed."""
+    name = bot_name(auth)
+    if not name or auth is None:
+        return None
+    from server.auth import bot_flags
+
+    labels = (await bot_flags.for_subject(org, name)).reads_as
+    return BotReader(auth.subject, labels) if labels else None
 
 
 async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIdentity | None:
@@ -119,3 +210,83 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
         if (domain := hosted_domain(r.get("hosted_domain")))
     )
     return ReaderIdentity(canonical, emails, domains)
+
+
+def names_person(identity: ReaderIdentity | None) -> bool:
+    """Whether `resolve_reader`'s answer for an address is a person: an account's
+    verified email or login handle, or a verified alias of one; a read that matched more
+    rows than it holds, or accounts of several people (None), counts as one."""
+    return identity is None or bool(identity.emails)
+
+
+async def _read_and_keep(org: str, address: str, key: tuple[str, str, int]) -> bool | None:
+    """Whether `address` names a person of `org` (`_reads_person`), kept under `key` for
+    `grant_cache_ttl_seconds` from the read's start. None for a read that failed, which is
+    not kept: the address admits nothing until it reads."""
+    started = time.monotonic()
+    try:
+        found = await _reads_person(org, address)
+    except Exception as e:  # noqa: BLE001 — an unread address must admit nothing
+        log.warning("reader identity: an address could not be read: %s", type(e).__name__)
+        return None
+    _PERSONS.put(key, found, started=started)
+    return found
+
+
+async def _reads_person(org: str, address: str) -> bool:
+    """`names_person` of `address`, read uncached as a decision read; a failed read raises."""
+    from server.core.ch import decision_reads
+
+    with decision_reads():
+        return names_person(await resolve_reader(org, address))
+
+
+@dataclass(frozen=True, slots=True)
+class PersonCheck:
+    """Of the addresses checked, those that name a person and those whose read failed.
+    Neither admits a bot, but only the first are known as persons."""
+
+    persons: frozenset[str]
+    unread: frozenset[str]
+
+
+async def check_persons(org: str, addresses: Iterable[str]) -> PersonCheck:
+    """Whether each of `addresses` names a person of `org`, for a read that must not admit
+    through one: answered from what this process keeps under the org's alias generation
+    (`aliases.generation`), which a link, an unlink or an alias change here bumps, and the
+    rest read at most `_PERSON_READS_AT_ONCE` at a time (`_read_and_keep`), a failed read
+    answered in `unread` and not kept."""
+    generation = aliases.generation(org)
+    keys = {a: (org, a.lower(), generation) for a in addresses}
+    known: dict[str, bool | None] = {
+        a: hit for a, key in keys.items() if (hit := _PERSONS.get(key)) is not None
+    }
+    if missed := sorted(keys.keys() - known.keys()):
+        found = await bounded_gather(
+            _PERSON_READS_AT_ONCE, (_read_and_keep(org, a, keys[a]) for a in missed)
+        )
+        known.update(zip(missed, found, strict=True))
+    return PersonCheck(
+        persons=frozenset(a for a, person in known.items() if person),
+        unread=frozenset(a for a, person in known.items() if person is None),
+    )
+
+
+async def persons_among(org: str, addresses: Iterable[str]) -> frozenset[str]:
+    """Those of `addresses` that admit no bot, for the read path: each that names a person
+    of `org` or whose read failed (`check_persons`). A failed read marks the request as
+    answered unverified (`fail_closed`), so a directory outage that hides copies counts as
+    the server's failure."""
+    found = await check_persons(org, addresses)
+    if found.unread:
+        fail_closed.note_answered_unverified()
+    return found.persons | found.unread
+
+
+async def refused_persons(org: str, addresses: Iterable[str]) -> frozenset[str]:
+    """Those of `addresses` that name a person of `org`, for a write that refuses one:
+    each read uncached, at most `_PERSON_READS_AT_ONCE` at a time, and a failed read
+    raises, so a directory that cannot be read refuses the write."""
+    asked = sorted(set(addresses))
+    named = await bounded_gather(_PERSON_READS_AT_ONCE, (_reads_person(org, a) for a in asked))
+    return frozenset(a for a, person in zip(asked, named, strict=True) if person)

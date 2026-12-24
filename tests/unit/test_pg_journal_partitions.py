@@ -6,14 +6,14 @@ into them is carried forward, and the reading each pass reports for the gauges."
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import asyncpg
 import pytest
 
-from server.core import election_fence, pg, settings_overrides
+from server.core import election_fence, governance_journal, pg, settings_overrides
 from server.memory.domain import pg_followers
 from server.memory.store import payload_horizon, pg_journal
 from server.memory.workers import pg_journal_partitions
@@ -720,6 +720,33 @@ async def test_the_redaction_rows_past_the_horizon_are_deleted(
             (timedelta(hours=25), False, None),
         )
     ]
+
+
+async def test_a_pass_deletes_redaction_rows_past_the_horizon_inside_the_retention_sweeps_path(
+    monkeypatch: pytest.MonkeyPatch, pooled_guard: Callable[[Any], Any]
+) -> None:
+    """The redaction rows past the horizon are copies ClickHouse holds, past their keep
+    window: the pass deletes them on the retention sweep's path."""
+    trim = pg_journal.trim_redactions
+    ahead = set(map(pg_journal.partition_name, pg_journal.hours_ahead(NOW)))
+    journal = _Journal({*ahead, "memory_journal_2030030105"})
+    _store(monkeypatch, journal)
+    monkeypatch.setattr(pg_journal, "trim_redactions", trim)
+    scopes: list[frozenset[str]] = []
+
+    async def execute(sql: str, *args: Any) -> str:
+        assert sql.startswith("DELETE FROM loom.memory_redactions ")
+        scopes.append(governance_journal.scope_tables())
+        return "DELETE 2"
+
+    monkeypatch.setattr(pg, "execute", pooled_guard(execute))
+    assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 1, "refused": 0}
+    assert governance_journal.bypasses() == []
+    # The guard does not observe the partition drop: DROP TABLE, on a dedicated connection.
+    assert scopes == [governance_journal.REMOVAL_PATHS["pg.retention_sweep"].tables]
+    # Outside the sweep's path the guard refuses the same delete.
+    with pytest.raises(governance_journal.GovernanceBypass, match="pg:loom.memory_redactions"):
+        await pg_journal.trim_redactions(timedelta(hours=1))
 
 
 @pytest.mark.parametrize(

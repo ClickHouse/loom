@@ -79,7 +79,7 @@ tests:
               worker: code_ingest
             exp_annotations:
               summary: The code_ingest worker failed more than half its passes in 30 minutes
-              description: At least 5 failed passes in 30 minutes, without three in a row. /v1/admin/workers.status and the worker's log lines name the errors.
+              description: At least 5 failed passes in 30 minutes, over half of its passes, while its failure streak reads under 3. /v1/admin/workers.status and the worker's log lines name the errors.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomworkerfailingoften
       - eval_time: 40m
         alertname: LoomWorkerFailing
@@ -130,6 +130,66 @@ tests:
               summary: The code_ingest worker failed three passes in a row
               description: "The supervisor logs 'code_ingest: DEGRADED' at this streak. /v1/admin/workers.status names its last pass, the process that ran it and its error."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomworkerfailing
+  # Passes 2 minutes apart: failed, failed, succeeded, then three failed, the last at
+  # 12m. LOOM_LLM_PROVIDER=none then takes effect at 14m: the streak gauge reads 0 and the
+  # held worker runs no further pass.
+  - name: a worker held for an LLM after 5 failures in 6 passes, the last 3 in a row
+    interval: 1m
+    input_series:
+      - series: loom_worker_passes_total{job="loom/loom.loom",instance="web-1",worker="structured_profile",outcome="failure"}
+        values: 0x1 1x1 2x3 3x1 4x1 5x48
+      - series: loom_worker_passes_total{job="loom/loom.loom",instance="web-1",worker="structured_profile",outcome="success"}
+        values: 0x5 1x54
+      - series: loom_worker_consecutive_failures_ratio{job="loom/loom.loom",instance="web-1",worker="structured_profile"}
+        values: 0x1 1x1 2x1 0x1 1x1 2x1 3x1 0x46
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: LoomWorkerFailingOften
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: LoomWorkerFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              worker: structured_profile
+            exp_annotations:
+              summary: The structured_profile worker failed three passes in a row
+              description: "The supervisor logs 'structured_profile: DEGRADED' at this streak. /v1/admin/workers.status names its last pass, the process that ran it and its error."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomworkerfailing
+      - eval_time: 15m
+        alertname: LoomWorkerFailing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomWorkerFailingOften
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              worker: structured_profile
+            exp_annotations:
+              summary: The structured_profile worker failed more than half its passes in 30 minutes
+              description: At least 5 failed passes in 30 minutes, over half of its passes, while its failure streak reads under 3. /v1/admin/workers.status and the worker's log lines name the errors.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomworkerfailingoften
+      - eval_time: 30m
+        alertname: LoomWorkerFailingOften
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              worker: structured_profile
+            exp_annotations:
+              summary: The structured_profile worker failed more than half its passes in 30 minutes
+              description: At least 5 failed passes in 30 minutes, over half of its passes, while its failure streak reads under 3. /v1/admin/workers.status and the worker's log lines name the errors.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomworkerfailingoften
+      - eval_time: 30m
+        alertname: LoomWorkerFailing
+        exp_alerts: []
+      # Clear once the failure at 2m has left the window: at 32m the range starts at 2m,
+      # so the sample at 1m is outside it whether the range's start is included or not.
+      - eval_time: 32m
+        alertname: LoomWorkerFailingOften
+        exp_alerts: []
   - name: the verifier five hours behind for 30 minutes
     interval: 1m
     input_series:
@@ -253,7 +313,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: "A Slack source is behind: Slack's deletions and edits are not followed within 26 hours, or a followed channel waits for its notice past the incident bound"
-              description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more Slack sources than one pass turns: about 5 typical sources per Slack app token and 80 in all at the defaults; split a token's sources over more Slack apps, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources per token). Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often). A followed channel waits for its notice past knowledge_source_pending_notice_incident_days: ops.incidents names the source (notice_waiting_sample); a namespace admin posts the notice and confirms the channel; a channel not to be read is settled by removing the app from it (its entry leaves after two syncs, nothing read) or by an exclude pattern."
+              description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more sources than the passes turn: each workers pod runs up to knowledge_source_sync_concurrency sync turns at once, about 20 typical Slack sources a pass at the defaults; raise knowledge_source_sync_concurrency, add a workers pod, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources for each turn that runs at once), and split a token's sources over more Slack apps when its turns end rate_limited. Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often). A followed channel waits for its notice past knowledge_source_pending_notice_incident_days: ops.incidents names the source (notice_waiting_sample); a namespace admin posts the notice and confirms the channel; a channel not to be read is settled by removing the app from it (its entry leaves after two syncs, nothing read) or by an exclude pattern."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslackfollowbehind
   - name: a followed channel inside its notice bound for two hours stays quiet
     interval: 1m
@@ -294,7 +354,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: "A Slack source is behind: Slack's deletions and edits are not followed within 26 hours, or a followed channel waits for its notice past the incident bound"
-              description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more Slack sources than one pass turns: about 5 typical sources per Slack app token and 80 in all at the defaults; split a token's sources over more Slack apps, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources per token). Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often). A followed channel waits for its notice past knowledge_source_pending_notice_incident_days: ops.incidents names the source (notice_waiting_sample); a namespace admin posts the notice and confirms the channel; a channel not to be read is settled by removing the app from it (its entry leaves after two syncs, nothing read) or by an exclude pattern."
+              description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more sources than the passes turn: each workers pod runs up to knowledge_source_sync_concurrency sync turns at once, about 20 typical Slack sources a pass at the defaults; raise knowledge_source_sync_concurrency, add a workers pod, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources for each turn that runs at once), and split a token's sources over more Slack apps when its turns end rate_limited. Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often). A followed channel waits for its notice past knowledge_source_pending_notice_incident_days: ops.incidents names the source (notice_waiting_sample); a namespace admin posts the notice and confirms the channel; a channel not to be read is settled by removing the app from it (its entry leaves after two syncs, nothing read) or by an exclude pattern."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslackfollowbehind
   - name: a recording source 1.9 full-listing intervals behind stays quiet
     interval: 1m
@@ -380,4 +440,58 @@ tests:
     alert_rule_test:
       - eval_time: 20m
         alertname: LoomTranscriberQueueOld
+        exp_alerts: []
+  - name: a worker whose last success grows past its objective
+    interval: 1m
+    input_series:
+      - series: loom_worker_success_age_seconds{job="loom/loom.loom",instance="loom-workers-1:12",worker="knowledge_source_sync"}
+        values: 0+60x30
+      - series: loom_worker_success_objective_seconds{job="loom/loom.loom",instance="loom-workers-1:12",worker="knowledge_source_sync"}
+        values: 900x30
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LoomWorkerSuccessOld
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomWorkerSuccessOld
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LoomWorkerSuccessOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              worker: knowledge_source_sync
+            exp_annotations:
+              summary: The knowledge_source_sync worker has not finished a pass successfully within its objective
+              description: "No pass of knowledge_source_sync ended ok or idle for 16m 0s. /v1/admin/workers.status names its last pass and error."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomworkersuccessold
+  - name: a pass that succeeds clears it
+    interval: 1m
+    input_series:
+      - series: loom_worker_success_age_seconds{job="loom/loom.loom",instance="loom-workers-1:12",worker="audit_verifier"}
+        values: 0+60x20 0+60x10
+      - series: loom_worker_success_objective_seconds{job="loom/loom.loom",instance="loom-workers-1:12",worker="audit_verifier"}
+        values: 900x30
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomWorkerSuccessOld
+        exp_alerts: []
+  - name: the old lease holder stops exporting, the new holder starts its own age
+    interval: 1m
+    input_series:
+      - series: loom_worker_success_age_seconds{job="loom/loom.loom",instance="loom-workers-1:12",worker="code_ingest"}
+        values: 300+60x9 stale
+      - series: loom_worker_success_objective_seconds{job="loom/loom.loom",instance="loom-workers-1:12",worker="code_ingest"}
+        values: 900x9 stale
+      - series: loom_worker_success_age_seconds{job="loom/loom.loom",instance="loom-workers-2:12",worker="code_ingest"}
+        values: _x10 0+60x14
+      - series: loom_worker_success_objective_seconds{job="loom/loom.loom",instance="loom-workers-2:12",worker="code_ingest"}
+        values: _x10 900x14
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LoomWorkerSuccessOld
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomWorkerSuccessOld
         exp_alerts: []

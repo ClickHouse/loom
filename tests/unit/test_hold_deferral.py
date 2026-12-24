@@ -328,9 +328,56 @@ def test_the_purge_defers_a_record_a_hold_covers_by_any_head_tag(
     assert deferred["actor"] == "worker:knowledge-document-purge"
 
 
+def test_a_batch_that_raises_counts_what_a_hold_deferred_first_deferred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    holds = FakeHolds(holds={("o", "n"): HeldSet({"B": (9,)}, {})}, tags={"u1": ["source:B"]})
+    removals, purge, driver = _purge_world(monkeypatch, holds)
+    purge.failing = {"o"}
+    ran = asyncio.run(driver())
+    assert ("deferred", ["u1"]) in removals.states
+    assert ran.outcome["deferred"] == 1 and ran.outcome["left"] == 1
+    assert ran.failures == ["document purge batch"]
+
+
+@pytest.mark.parametrize("failing", ["the second hold's write", "the audit row"])
+def test_a_batch_that_raises_while_it_defers_counts_the_records_it_wrote_deferred(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Each hold's records are counted deferred once written, before the next hold's and
+    the audit row, so a batch that raises between them counts them deferred, not left."""
+    holds = FakeHolds(
+        holds={("o", "n"): HeldSet({"A": (8,), "B": (9,)}, {})},
+        tags={"u1": ["source:A"], "u2": ["source:B"]},
+    )
+    removals, purge, driver = _purge_world(monkeypatch, holds)
+
+    async def set_state(org: str, ns: str, records: Any, state: str, **kw: Any) -> Any:
+        if records[0].source_uri == "u2":
+            raise RuntimeError("the write did not answer")
+        return await removals.set_state(org, ns, records, state, **kw)
+
+    async def audit_removed(rows: Any, **kw: Any) -> None:
+        raise RuntimeError("the audit write did not answer")
+
+    if failing == "the audit row":
+        monkeypatch.setattr(document_removals.removal_audit, "audit_removed", audit_removed)
+    else:
+        monkeypatch.setattr(document_removals, "set_state", set_state)
+    ran = asyncio.run(driver())
+    written = 2 if failing == "the audit row" else 1
+    assert ("deferred", ["u1"]) in removals.states and purge.calls == []
+    assert ran.outcome["deferred"] == written and ran.outcome["left"] == 2 - written
+    assert ran.failures == ["document purge batch"]
+
+
 def test_unread_holds_purge_nothing_in_the_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     holds = FakeHolds(unreadable={("o", "n")})
     removals, purge, driver = _purge_world(monkeypatch, holds)
     ran = asyncio.run(driver())
     assert purge.calls == [] and ran.public["deferred"] == 2
     assert all(r.state == "removed" for _, _, r in removals.records)
+    # The batch says why it counts them deferred: the revocation leg counts none of them.
+    group = [r for _, _, r in removals.records]
+    batch = asyncio.run(document_removals.purge_batch("o", "n", group, "p_again"))
+    assert (batch.holds_unread, batch.deferred, batch.group) == (True, 2, [])

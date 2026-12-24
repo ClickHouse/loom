@@ -44,6 +44,8 @@ from server.knowledge.domain.source_contract import (
 )
 
 DEFAULT_DATA_SET: Final = "documents"  # the one data set of a source whose spec declares none
+CACHE_TTL_MIN_S: Final = 60  # not a setting: the wire's bounds on a cache's time to live
+CACHE_TTL_MAX_S: Final = 86_400  # not a setting: the upper of those bounds, one day
 CLOCKS: Final[tuple[ClockName, ...]] = get_args(ClockName)
 _RUNGS: Final[tuple[RungName, ...]] = get_args(RungName)
 _STORAGES: Final[tuple[Storage, ...]] = get_args(Storage)
@@ -109,7 +111,7 @@ def _bound(value: object) -> int | None:
     return value if type(value) is int and value > 0 else None
 
 
-def _rung(value: object) -> Rung | None:
+def parse_rung(value: object) -> Rung | None:
     """A stored rung, the shape of a card's `RungView`; None for any other value."""
     if not isinstance(value, dict):
         return None
@@ -127,7 +129,7 @@ def parse_choices(raw: str) -> dict[str, Rung] | None:
     stored = _object(raw)
     if stored is None:
         return None
-    choices = {name: _rung(value) for name, value in stored.items()}
+    choices = {name: parse_rung(value) for name, value in stored.items()}
     return None if None in choices.values() else {n: r for n, r in choices.items() if r}
 
 

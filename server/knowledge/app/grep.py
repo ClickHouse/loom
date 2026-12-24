@@ -44,6 +44,7 @@ from server.knowledge.domain.list_order import PathBound
 from server.knowledge.domain.serving import serves_document
 from server.knowledge.store import document_grep, pg_documents
 from server.knowledge.store.document_grep import GrepKey, GrepRow
+from server.memory.app.read_receipts import note_document
 from server.observability.otel import traced
 
 GREP_SCAN_BYTES_MAX = 64 * 1024 * 1024  # not a setting: max_bytes_to_read of one statement
@@ -212,6 +213,7 @@ def _grep_line(f: Found) -> GrepLine:
         context_before=list(f.before),
         context_after=list(f.after),
         hidden=f.hidden,
+        source_class=f.source_class,
     )
 
 
@@ -344,6 +346,7 @@ async def _scan_batch(
             texts = await served(
                 req.org, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
             )
+            _note_read(sub, texts)
         scan = partial(
             grep_match.scan_rows,
             iter_doc_texts(sub, texts, include_hidden=req.include_hidden),
@@ -359,6 +362,16 @@ async def _scan_batch(
         if part.stopped_by:
             break
     return result
+
+
+def _note_read(rows: Sequence[GrepRow], texts: dict[GrepKey, tuple[int, str]]) -> None:
+    """Note the revision of each hit row whose text was read at the revision its row names,
+    the text its lines are cut from (`_doc_text`): the receipt of a document a listed line
+    comes from names it."""
+    for row in rows:
+        text = texts.get(GrepKey(row.namespace, row.source_uri)) if row.hit else None
+        if text is not None and text[0] == row.revision:
+            note_document(row.namespace, row.source_uri, revision=row.revision)
 
 
 def _sub_batches(rows: Sequence[GrepRow]) -> Iterator[Sequence[GrepRow]]:
@@ -414,13 +427,16 @@ def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) 
         return DocText(row.namespace, row.source_uri, b"", hit=False)
     if text is None or text[0] != row.revision:
         return DocText(row.namespace, row.source_uri, b"", hit=False, counted=False)
+    cls = row.source_class
     if not row.hidden_json:
-        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True)
+        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True, source_class=cls)
     s = hidden_reads.served(
         text[1], row.hidden_json, row.hidden_visible, op="knowledge.grep", include=include_hidden
     )
     hidden = _passage_lines(s.text, s.passages)
-    return DocText(row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden)
+    return DocText(
+        row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden, source_class=cls
+    )
 
 
 def _passage_lines(

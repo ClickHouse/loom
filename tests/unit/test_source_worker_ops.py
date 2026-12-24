@@ -107,6 +107,8 @@ class _World:
         self.retiring: set[str] = set()
         # The retirement entries a commit queued, each with its `pending`.
         self.queued: list[tuple[Any, bool]] = []
+        # The revocation purges a commit queued: (source id, cause).
+        self.purges: list[tuple[str, str]] = []
         # Each read of the registry (org, namespace or '' for the whole org, subject),
         # and the sources each cross-namespace state read named.
         self.reads: list[tuple[str, str, str]] = []
@@ -309,6 +311,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(turns.leases, "held_by", held_by)
     monkeypatch.setattr(cleanup, "store", fake)
     monkeypatch.setattr(retirement_queue, "write", fake.queue)
+
+    async def queue_purge(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
+        fake.purges.append((src.source_id, cause))
+        return True
+
+    monkeypatch.setattr(turns.revocation_purge, "queue", queue_purge)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_retirement_pending", retiring)
     monkeypatch.setattr(turns, "utc_now", lambda: fake.now)
@@ -1303,6 +1311,62 @@ def test_a_worker_commit_never_clears_revoked(world: _World) -> None:
     assert world.detail()["status"] == "ok"
 
 
+def test_the_claim_lists_upstream_disabled_once_every_process_takes_it(world: _World) -> None:
+    """Fails when a claim lets a worker commit `upstream_disabled` while a live process
+    of an older build, which refuses the code, may serve the commit, or never lets it
+    once every process takes the code."""
+    from server.core import ttl_cache
+
+    world.assign()
+    assert "upstream_disabled" not in _claim().server_features
+    world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
+    ttl_cache.clear_all()  # the fleet answer a process keeps
+    assert _claim().server_features[-1] == "upstream_disabled"
+
+
+def test_a_commit_naming_a_disabled_api_holds_the_source_until_a_request(world: _World) -> None:
+    """Fails when a commit that names a disabled API loses the admin action or keeps its
+    control characters, or the source is claimed again before a person asks for a
+    sync."""
+    world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
+    world.assign()
+    answer = _claim()
+    assert "upstream_disabled" in answer.server_features
+    action = "Turn the API on\x00in the account console\u2028"
+    _done(answer.claim, listing="partial", error="upstream_disabled", disabled_action=action)
+    detail = world.detail()
+    assert (detail["status"], detail["reason"]) == ("upstream_disabled", "upstream_disabled")
+    off = detail["disabled"]
+    assert (off["reason"], off["action"]) == (
+        "upstream_disabled",
+        "Turn the API on in the account console",
+    )
+    world.tick(30 * 86_400)
+    waiting = _claim()
+    assert waiting.status == "none" and waiting.attention[0].status == "upstream_disabled"
+    _sync_now()
+    again = _claim()
+    assert again.status == "claimed"
+    # No action named: the default; and any other ending clears the record.
+    _done(again.claim, listing="partial", error="upstream_disabled")
+    assert world.detail()["disabled"]["action"] == domain.DISABLED_ACTION
+    _sync_now()
+    _done(_claim().claim)
+    assert world.detail()["status"] == "ok" and "disabled" not in world.detail()
+    with pytest.raises(pydantic.ValidationError):
+        KnowledgeSourceWorkerCommitInput(
+            org=ORG, namespace=HOME, name="notes", claim="c", seq=1, disabled_action="x" * 201
+        )
+
+
+def test_a_stored_title_drops_line_and_paragraph_separators() -> None:
+    """Fails when a worker's title keeps a control character, a line or a paragraph
+    separator, each of which breaks the one line a surface shows it on, or is not cut."""
+    assert observations.clean_title(" Q3\u2028plan\u2029review\x07 ") == "Q3 plan review"
+    long = "x" * observations.MAX_TITLE_CHARS
+    assert observations.clean_title(f"{long}\u2028tail") == long
+
+
 def test_a_source_with_a_pending_retirement_is_not_claimed(world: _World) -> None:
     """Fails when a removal that queued its retirement entry before the row went
     inactive still hands out a turn."""
@@ -2149,7 +2213,9 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
         with acting_as(_worker()):
             for name in ("knowledge.add", "knowledge.upsert"):
                 op = OPERATIONS_BY_NAME[name]
-                await op.handler(op.input_model(**body, source_uri=f"doc-{name}"))
+                # The worker declares content from outside Loom where the op takes it.
+                declared = {"labels": []} if "labels" in op.input_model.model_fields else {}
+                await op.handler(op.input_model(**body, **declared, source_uri=f"doc-{name}"))
             bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
             entry = {"source_uri": "doc-bulk", "content": TEXT}
             await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))
@@ -2590,6 +2656,8 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         assert _put(claim, _upload(f"page-{n}")).status == "stored"
     answer = _done(claim, error="access_revoked", listing="partial")
     assert answer.retired == 3 and library.copies(src.source_id) == []
+    # A rolling source's purge is queued beside the retirement; the purge reads its mode.
+    assert world.purges == [(src.source_id, "access_revoked")]
     ((entry, pending),) = world.queued
     assert pending and (entry.source_id, entry.reason, entry.namespace, entry.home) == (
         src.source_id,

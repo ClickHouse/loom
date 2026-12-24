@@ -136,11 +136,20 @@ def _initialize(client: TestClient, bearer: str, name: str, session: str | None)
     return client.post("/mcp", json=frame, headers=_headers(bearer, session))
 
 
-def _call(client: TestClient, bearer: str, session: str, name: str, arguments: Any) -> str:
-    """A `tools/call` that succeeds: the text block of its answer."""
+def _call(
+    client: TestClient,
+    bearer: str,
+    session: str,
+    name: str,
+    arguments: Any,
+    declared: dict[str, str] | None = None,
+) -> str:
+    """A `tools/call` that succeeds, with the caller headers `declared`: the text block of
+    its answer."""
     params = {"name": name, "arguments": arguments}
     frame = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-    result = client.post("/mcp", json=frame, headers=_headers(bearer, session)).json()["result"]
+    headers = {**_headers(bearer, session), **(declared or {})}
+    result = client.post("/mcp", json=frame, headers=headers).json()["result"]
     assert result["isError"] is False, result
     return str(result["content"][0]["text"])
 
@@ -190,12 +199,14 @@ class _Sessions:
         assert answer.status_code == 200 and "result" in answer.json()
         return str(answer.headers["mcp-session-id"])
 
-    def write(self, bearer: str, session: str, **arguments: Any) -> tuple[str, str]:
-        """A write naming no agent unless `arguments` do: the agent it was filed under
-        and the text block of its answer."""
+    def write(
+        self, bearer: str, session: str, declared: dict[str, str] | None = None, **arguments: Any
+    ) -> tuple[str, str]:
+        """A write naming no agent unless `arguments` do, with the caller headers
+        `declared`: the agent it was filed under and the text block of its answer."""
         org = _TOKENS[bearer].org if bearer else "o"
         named = {"org": "o" if org == "*" else org, "namespace": "n", "text": "t", **arguments}
-        text = _call(self.client, bearer, session, tool(self.op), named)
+        text = _call(self.client, bearer, session, tool(self.op), named, declared)
         subject, agent = self.filed.pop()
         assert subject == (_TOKENS[bearer].subject if bearer else "-") and not self.filed
         return agent, text
@@ -282,6 +293,17 @@ def test_a_session_writes_as_the_agent_its_own_caller_named(
     assert sessions.write("alice", session) == (_AGENT, _RESULT)
     if other:
         assert sessions.write(other, session) == (_SINGLE, STRUCTURED_POINTER)
+
+
+def test_an_sdk_call_reads_its_text_on_a_session_whose_answers_carry_a_pointer(
+    sessions: _Sessions,
+) -> None:
+    """The SDKs' toolset helper hands its model a result's text alone: a call that declares
+    the `sdk` caller type keeps it whatever agent its session names."""
+    session = sessions.initialize("alice", _SINGLE)
+    sdk = {"x-loom-caller-type": "sdk"}
+    assert sessions.write("alice", session, sdk) == (_SINGLE, _RESULT)
+    assert sessions.write("alice", session) == (_SINGLE, STRUCTURED_POINTER)
 
 
 @pytest.mark.parametrize("second", list(_SECOND))
@@ -1070,6 +1092,10 @@ _BY_CALLER_SESSION = {
         "the cap: a session whose mark is dropped is sent the reading rule again",
     ),
     "_CLAIMED": (
+        "TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool]",
+        "the cap: a dropped check is read again from the ledger",
+    ),
+    "_UNCLAIMED": (
         "TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool]",
         "the cap: a dropped check is read again from the ledger",
     ),

@@ -127,8 +127,9 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   restricted one for the tracker bound to it;
 - `namespace.list_mine`, which reads the configured kinds and asks each grant a token
   inherits from its creator whether its entry is restricted;
-- `memory.for_file`, which asks each extra namespace and the request's `repo:` tag for
-  their trunk, each link for the trunk its memory names, and the gate for each of them;
+- `memory.for_file`, which asks each extra namespace and the request's `repo:` tag, or
+  with neither its own namespace, for their trunk, each link for the trunk its memory
+  names, and the gate for each of them;
 - the link recheck that `code.refresh` asks for (`code_link_recheck.recheck_repository`),
   which asks for the repository's entry at each git read and file read, and each link it
   moves for the trunk its memory names;
@@ -163,6 +164,85 @@ with a namespace name. The gate then authorizes the namespace the name resolves 
 exactly as it authorizes a namespace named directly, and a branch the repository does not
 index, or the caller cannot read, answers `UNKNOWN_BRANCH` naming the branches the caller
 can read.
+
+### An entry added by path
+
+On a single-user server only this machine reaches, `code.repo.add` takes a path under a
+directory `LOOM_CODE_LOCAL_ROOTS` lists
+([adding a checkout](../features/code-index/repositories.md#a-checkout-on-a-single-user-server),
+[why and what bounds it](security.md#a-path-the-one-user-names)). The pieces:
+
+- `remote.server_path` reads the value: an absolute path, or a `file` URL with an empty
+  authority, percent-decoded once, with no `.` or `..` segment. The path, never the
+  URL, is what Loom then walks, stores, mounts and gives git, so the value is read
+  in one place.
+- `local_paths.admit` checks the path in a thread and follows no link under a listed
+  directory. The path is under a listed directory as text; a job mounts that directory
+  and shows the path under it (`gitrepo.mount_fault`, which resolves the server's home
+  and Loom's own directories and nothing else outside the list); each part below the
+  directory is opened inside the one before it, with `O_NOFOLLOW`, and is a directory;
+  the directory reached holds a repository of its own, looked at through its
+  descriptor. So the walk looks at nothing outside the listed directories, and its
+  answer describes the directory it walked whatever stands at the path by then. It
+  answers the entry's name and the path with a repeated or trailing `/` dropped, which
+  is the registry row's `git_remote`.
+- `remote.path_repo_name` names the entry `local/<10 hex>/<slug>`: the hex is the start
+  of the SHA-256 of the stored path, so two paths whose last folders are named alike
+  get two names unless their hashes agree in those ten digits, and the entry's id
+  (`entry_tag`) follows from the name alone. An entry's name is one path: the add, the
+  branch listing and a branch added to the entry are refused where another entry of
+  the org holds the name over another path or remote
+  (`repo_admin._require_name_of_one_checkout`), and an add by path claims the name
+  with no branch before its branch's claim, so of two such adds at once one lands.
+  `parse_remote` refuses a network remote whose name, registry key or id text has that
+  form, such as `https://local/<10 hex>/<slug>` and `git@local:<10 hex>/<slug>`, so no
+  remote a caller adds shares the name, the mirror or the id of a path's entry: the
+  refusal reaches `code.repo.add`, `code.repo.remote_branches` and the check
+  `code.repo.add_branch` makes of an operator entry's remote. An entry is one added by
+  path (`gitrepo.is_path_entry`) when it is a registry entry, its remote is a path
+  and its name has that form; a branch added to an operator entry over a path keeps
+  that entry's name, which the operator wrote, and is not one. `code.repo.add` reads
+  whether a repository was named by its path from the route its value took
+  (`repo_admin._named_remote`), not from the name.
+- `gitrepo.remote_access` mounts, for a remote that is a path, the listed directory that
+  holds it where a job reads the path under that directory (`gitrepo.mounted_root`).
+  Otherwise it mounts the path itself for an operator's entry and raises
+  `PathNotMounted` for an entry added by path, so no job of such an entry starts with
+  its path as the mount, and none starts where the sandbox is not available. Each call
+  that reads a remote says which it is: it passes `by_path`, `gitrepo.is_path_entry` of
+  its entry, or the route the value took in `code.repo.add` and
+  `code.repo.remote_branches`. The registry's reads (`repo_registry.remote_branches`,
+  `remote_has_branch`) take it with no default; the reads of `gitrepo` read it as off
+  unless passed, and `tests/unit/test_code_local_paths.py` reads every call of them in
+  `server/`.
+  `gitrepo.mount_fault` is the one test of the mount, for the add, the job and the
+  rule below: `listed_root`, a comparison of text, then whether the directory is there
+  and the server can look at it, `sandbox.mount_refusal` of it (the server's home or
+  above it, a system path), a walk of the places a job hides under it
+  (`sandbox.hidden_places`: the directory's `var`, the `var` of the server's working
+  directory and install root, Loom's mirrors and checkouts), which finds one that is
+  a link or passes through one, whether the directory is inside Loom's data, and
+  `sandbox.hidden_by`, which names the place at or above the path. The places are
+  compared as written and walked with `gitrepo.descend`, the walk `admit` makes, which
+  follows no link; a job hides each where it leads, so a link at one is a fault of
+  the mount and not something to follow. On a platform that cannot open a name inside
+  a directory without following a link (Windows), the walk does not run and
+  `mount_fault` answers for every listed directory as for one the server cannot look
+  at, so no job mounts one there. `gitrepo.auth_env` sets
+  `GIT_NO_LAZY_FETCH=1` for such a remote.
+- `local_paths.path_entry_skip` is the rule every later clone and fetch asks: the
+  sandbox, a single-user server only this machine reaches, a listed directory under
+  which a job reads the path. It reads the settings, the launch environment, the
+  listed directory, the server's home and Loom's own directories, and never the
+  entry's path. A job asks `mount_fault` again when it starts
+  (`gitrepo.remote_access`), since the disk can change after the rule answered.
+  `compiler_tier.unsandboxed_skip`
+  asks it first, which covers the ingest pass, a host's mirror round, a history read's
+  clone and fetch, and the compiler tiers; `code.repo.add_branch` and the `loom code`
+  commands that clone or fetch ask it themselves.
+
+The mirror and the checkout of such an entry are named as for any repository added with
+`code.repo.add` ([below](#git-mirrors-on-every-replica)).
 
 ## Git mirrors on every replica
 
@@ -315,7 +395,8 @@ flowchart LR
    the pass takes one commit per entry per round, so a long backlog never holds another
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
-   heals and extractor re-chunks (below).
+   heals, extractor re-chunks (below), then the [registration facts](#registration-facts)
+   of the files that have none yet.
 4. **Brings the Markdown files over as documents** for a repository whose maintainer
    turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
    same budget; an entry that never set the option is not in the step, so a pass the
@@ -511,11 +592,182 @@ commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
 every `code_ingest` pass while reconciliation is off. A
 reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
-the same caps. Before each write it records those files' symbols in their own
-`code_index_state` row (`dependents_owed`), which no queue writer rewrites, adding to any
-record already there. The step reads the change from the rows against that record, then
-drops the files it ran over from it; a worker that dies between the writes and the step,
-or a step that fails, leaves them for the next reconciliation.
+the same caps. Before each write, a commit's round of files and a reconciliation's batch
+record those files' symbols in their own `code_index_state` row (`dependents_owed`), which
+no queue writer rewrites, adding to any record already there. The step reads the change
+from the rows against that record, then drops the files it ran over from it. A worker that
+dies between the writes and the step, a commit sliced across passes, or a step that fails
+leaves them for the next commit's step or the next reconciliation; the watermark moves
+with the commit's last file whether or not its step ran. A commit, and
+`loom code reconcile --heal`, runs a record an earlier step left before it writes anything,
+at the revision whose writes the record holds, which the record keeps (the commit whose
+rounds wrote it, or the branch tip a `--heal` wrote at; the commit the index is at for a
+reconciliation's), sibling texts included, and fails until
+that step has run, so a file it changes again never keeps an older record that misses a
+name added and removed in between.
+
+### An open pull request's files
+
+`pr_number` lays the post-image of an open pull request over the index for one read of
+`code.callers`, `code.callees`, `code.impact` or `code.diagram`
+(`server/code/app/index/pr_overlay.py`). Nothing is stored.
+
+The overlay **replaces** a deleted file and a changed file whose calls were all listed: every
+index row of that path is hidden, then the edges of its new text are added, with tier
+`overlay`. A deleted call is gone, and a call that moved has its new line.
+
+The parse of one text binds fewer calls than the ingest did with headers, receiver types,
+import chains and the compiler tier. So each index row of a replaced file is first looked for
+in the new text (`server/code/domain/index/overlay_merge.py`):
+
+1. by a parsed edge to the same target, its module included: `a.util::load` is not
+   `b.util::load`;
+2. by a parsed edge below 0.8, whose target the index knows better;
+3. by a call site of that name in the same function (`overlay_sites.py` lists every call and
+   every component that markup renders);
+4. by the name as a word of the function's code, without comments, imports and strings: a
+   constructor declaration, a function passed as a value;
+5. for a class, at a site that does not write its name: a C++ member or element whose type a
+   header declares, a base's constructor, an Angular selector. The site must be where the
+   line can have moved to between the nearest places that both texts have.
+
+In Python, TypeScript and JavaScript the compiler tier also has a row where a function imports
+what it calls (`const { load } = await import("./api")`). Before these steps that row is placed
+at the import, unless the parser binds the name to another definition there: the import changed.
+When a function imports one name from two modules and the pull request removes one of the
+imports, the row of the parser's target stays. The row of the other can then move to a line
+that passes the function as a value.
+
+Steps 3 and 4 also look for the names that the file's imports give the callee. They do not find
+a default export that an expression binds to another name
+(`const run = (await import("./load")).default`), so its rows are removed.
+
+A row found keeps the target the index gave it, at its new line; one not found is removed. A
+function that moved or was renamed keeps its calls. An `overrides` row moves with its method,
+whose text does not name the base. A Go type does not name an interface that it satisfies, so
+that `inherits` row stays too; the row of a type that it embeds is removed with the embedding.
+The two are told apart by the package: its name in the file or the last part of its import path.
+So the row also stays when the type embeds instead a namesake from a package with the same last
+part (`foo/v1` and `bar/v1`), or from one that the file imports under the same name
+(`pb "api/v1"` changed to `pb "api/v2"`). A parsed edge that answers to no row is new, unless it
+is below 0.8 and the index declined that call: it stays a candidate site.
+
+The declined calls of a replaced file are those of its new text, in the counts as in the
+candidate sites. The compiler tier never read that text, so a starting point of the walk in
+such a file makes the answer `lower_bound`, with the cause `treesitter_only_files`.
+
+The caller of a table is the SQL statement in a string, named by its number in the file
+(`jobs.store::stmt_0002`). A statement added above it changes that number, so its rows are
+looked for by the name of the table in the strings of the function around it, or, for a
+statement in no function, in the strings outside every function. A row found keeps the indexed
+name of its statement. The overlay parses no SQL: a statement that the pull request adds, or
+moves to another function, has no edge in the answer.
+
+Any other changed file keeps its index rows and hides nothing: its language has no call list,
+its parse, its calls, their binding or their merge failed, it was not reached in time, it is
+over the size cap, it is past the first 50 or the cut of the diff, or its text was not sent.
+`PrOverlay.unused` holds the reason. `overlay_note` counts the files past those two limits and
+the ones without text, and the deleted files and removed definitions whose callers were not
+checked. A deleted file past the first 200, or one whose merge failed, stays hidden, and a
+working tree's `overlay_note` counts it too: the calls it removes are not listed as removed, so
+its answer leaves out `overlay_changes_known`. A pull request's answer lists no changes and
+serves the same rows either way, so its note leaves this count out. A review brief leaves these
+counts out of its own `overlay_note` (`brief_note`), as its verdict rests on the changed lines.
+A working tree's brief still serves the `overlay_changes` of its `code.impact` read: when they
+lack the removed calls of such a deleted file, the brief leaves out `overlay_changes_known`, and
+no part of its note says why.
+
+The rows of a renamed file are looked for in the text at its new path. A row found has the new
+path, and the callers and callees that moved with the file have the names of its new module.
+While the calls of the new path are not known, the old path keeps its rows. They are hidden
+when the file became one of another language that has no call list, such as a document. When
+git cannot list the renames (`git_mirror: overlay_paths_unread`), any deleted file can be one
+that moved: each keeps its rows while the calls of a changed file are not known.
+
+A call that still names a definition the pull request removes or renames stays, with
+`resolved: false`. A compiler-tier definition counts as removed only with the parser-tier
+definition around its line, since the two tiers can spell one name differently, and none does
+while the index names a file outside the change for its id. For each tier the index holds one
+file for a name and signature. So when two C files define `static void usage()`, it can name
+only the changed one: a call that the parser bound inside its own C or C++ file is never marked.
+A Go name holds its package and not its file, so no definition of a Go file for one platform or
+build tag (`open_linux.go`, `//go:build linux`) counts as removed: the files of the other builds
+can define it too.
+While a changed source file is unread, a definition counts as removed only when its name holds
+its module (`pkg.util::store`): any other (`DB::load`) can be in that file now.
+
+A bare name of `code.callers` or `code.callees` follows its definition. When the pull request
+removes a definition that the index has for the name, or the file of one, the definitions of
+that name in the changed files are starting points of the walk too: a function that moved to
+another module, file or class, and a type that moved. For `code.callers` the methods of a type
+are starting points as well, with those the pull request adds to it. The old qualified name
+stands for the removed definition alone. The limits on the definitions of one name count those of
+the index and those of the changed files apart, so one that moved counts once.
+
+A call follows the import of its file to another module, whether the definition moves there or
+both modules define the name. The imports of a Python, TypeScript or JavaScript file decide
+this. In another language, or under an import alias (`load as fetch`), a call that switches
+between two definitions that both stay can keep its indexed target. So can one through a Python
+module of one word that is not at the root of the repository, which can be a library's. A
+method without a body has no counterpart in the new text: a call of one whose interface moves
+keeps the old target, with `resolved: false`.
+
+The merge makes one read of the edges and one of the definitions of the changed files for
+each tier, one of their declined calls and one by the ids of the removed definitions, all in
+the load of the overlay: a hop adds none. If one fails, the parsed edges answer alone,
+`degraded` lists `code_index: overlay_index_rows_unread`, and the overlay is not cached.
+
+### The edited files of a checkout
+
+`working_files`, `working_deleted` and `working_diff` carry a checkout's edits, which belong
+to no pull request, to `code.symbol`, `code.outline`, `code.callers`, `code.callees`,
+`code.impact`, `code.verify_citations` and `code.review_brief`
+([how to ask](../features/code-index/freshness.md#ask-with-your-edited-files)). They become
+the request's `PostImage`, of kind `working`, and take the path of the section above.
+
+- **Scope.** `working_image` is the one way to the text. It first refuses files the
+  addressed namespace does not index (`check_working_scope`, 403 `WRONG_REPOSITORY`): a
+  parse of another repository's file would hide this one's rows at the same path. The
+  overlay's fail-open load passes this refusal on.
+- **Time.** The parses of a working tree and the binding of its calls, which takes as long,
+  share 1.0 s (`WORKING_PARSE_WINDOW_S`), and a request stops waiting at its end, since a
+  coding agent's hook waits a few seconds at most. What still runs then ends on its pool and
+  is kept by path and content: the next ask has it, or waits for the same job while it runs.
+- **Definitions.** `sent_lookup` (`server/code/app/symbol/sent.py`) answers `code.symbol`: a
+  definition of a sent file is a symbol of its parse, and no index row or chunk of the file
+  gives a line or a body. The index row of the same name and signature, else of the same
+  qualified name, lends its ids, so what is kept under them (history, tests, callers) is
+  still found, and those reads get the index row itself. In another file only a row of the
+  very same name does, since a file-local name can be another function's there. A move is
+  measured from the line the index row starts at, which for a compiler row is the line of
+  the name. A definition the index has and the text does not is left out of the answer.
+  `code.outline` lists the parse, and reads the index's outline beside it, only to name the
+  changes.
+- **Definitions with unknown changes.** Two kinds of index row do not say what the edits
+  did, so the answer lists no change for them and leaves `overlay_changes_known` out. One is
+  a row only the compiler tier has, when the text has no such definition or has it on
+  another line: a macro can define it, or the row is of an older file than the parser's.
+  Beside a parser row of its name, a compiler row is of the same definition when both tiers
+  give it one id or its line is inside the parser's. Any other can be a second definition,
+  so the flag is left out, and a definition of the name that only the text has is not
+  `added`. Until the compiler tier has read a changed file again, this holds for its
+  unchanged definitions too. The other is a row of the same id in another file
+  (`ids_defined_outside`): a C or C++ `main`, a `static` outside a class or a member of an
+  unnamed namespace has one id in every file that defines it, and the index keeps one row
+  for them. When the edits take that row's file or its definition away, the one here is
+  still unknown. Any other definition is then `added` here.
+- **Citations.** `replace_sent` (`server/code/app/citations.py`) takes the rows of each sent
+  or deleted file out of what every namespace's read found and puts the sent text's own in
+  their place, so a file the edits delete is not found in the base namespace either. A
+  renamed file's old path keeps its rows as in the overlay (`keeps_rows`). The
+  index alone is judged first, on the same rows, to say what the edits changed.
+- **Brief.** It is built as an open pull request's with `pr_number` 0. No stored brief is
+  read and none is written.
+- **What is kept.** The parse and the overlay stay in process memory for
+  `LOOM_CODE_PR_OVERLAY_FILE_TTL_S` and `LOOM_CODE_PR_OVERLAY_CACHE_TTL_S`. No table, log
+  line, trace argument or audit row holds the text. The three fields are session content
+  (`Operation.session_content_fields`): a call that fills one needs session protection, and
+  a call of the same op without them does not.
 
 ### Contract facets
 
@@ -625,6 +877,217 @@ row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ing
 lease, and a file being ingested writes its contract rows before its file row. A failed
 read or batch is counted in the run's `errors` and the index phase still closes.
 
+### Registration facts
+
+`loom.code_registrations` holds where the code hands a function to something that calls it
+later, and where that call is made. In C and C++ that is a command table, a struct of
+callbacks, an array of handlers, a macro that registers; in JavaScript, TypeScript and
+Python an event emitter, a signal, an observer's method, a list of callbacks. A function
+reached only that way has no caller in `code_edges`. The rows are kept apart from the edges
+because an edge counts in callers, impact, test selection and risk, and which function such
+a call reaches is not in the text: two rows that share a key say only that it can be that
+one. `code.symbol` and `code.callers` read them
+([registrations in an answer](#registrations-in-an-answer)).
+
+C and C++:
+
+| `role`       | The file states                       | `key`                                                                         |
+| ------------ | ------------------------------------- | ----------------------------------------------------------------------------- |
+| `field`      | a member of a struct holds a function | `T#i`, its position from 0, and `*.member`                                    |
+| `table`      | a function is an entry of a table     | `T.member` (designated), `T#i` (by position), `name[]` (array) or `MACRO()`   |
+| `field_call` | a call through a member               | `T.member`, or `*.member` when the file does not say the type of the receiver |
+| `list_call`  | a call through an element of an array | `name[]`                                                                      |
+
+JavaScript, TypeScript and Python:
+
+| `role`      | The file states                                                                                             | `key`                                                            |
+| ----------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `on`        | `r.on("k", f)`, also `once`, `addListener`, `prependListener`, `addEventListener`; Python also `@r.on("k")` | the event `k`, a string without a computed part                  |
+| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`                                                                  | `signal:sig`                                                     |
+| `on`        | `r.m(f)`, for a method `m` such as `subscribe`                                                              | `m()`                                                            |
+| `emit`      | `r.emit("k")`; Python: `sig.send()`, `sig.send_robust()`                                                    | `k`, or `signal:sig`                                             |
+| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, also `add`, `unshift`, `insert`                                       | `Class.F`, or `[]name` for a list of a module                    |
+| `list_add`  | the same with a parameter of the enclosing method                                                           | `m()`, the method; `container` is the list and `symbol` is empty |
+| `list_call` | `for (const l of this.F) l()`, `this.F.forEach(l => l())`; Python: `for cb in self.F: cb()`                 | `Class.F`, or `[]name`                                           |
+
+In every language a `file` row, whose key is empty, says that the file was read.
+
+`symbol` is the function (for a call, the one that makes it), by its qualified name when the
+file has a symbol for it and by its bare name otherwise. The qualified name of a C or C++
+function does not say which file defines it, so a `table` row writes the file's path before
+it: `src/a.c::init` is the `init` of that file, and `init` one that another file defines.
+That name has no template arguments: `src/a.hpp::Box::init` for `Box<T>::init`.
+`container` is the table's variable, the struct of a member, or the emitter as written. On a
+`file` row `symbol` is the blob the facts were read from and `facts_version` the rules they
+were read under; its empty key puts the markers of a namespace in one key range.
+
+In C and C++ a struct has its `field` rows under its own name and under each typedef of it
+in the file, since another file writes the type by any of them; one without a tag is named
+by its `using` alias or its first typedef that is no pointer. `receiver` is the path for an
+array that no other file can name, so an array of the same name in another file is another
+table: a local variable, a parameter and, outside a header, a `static` array and in C++ one
+in an unnamed namespace or a `const` one that is not written `inline` nor, there or in an
+earlier declaration of the file, `extern`. A header's array has none, since each file that
+includes the header names it. A `const` array of a C++ file that only a header declares
+`extern` counts as the file's own.
+
+The C and C++ extraction (`registrations_c.py` in `code/domain/extract/`) finds its nodes
+with one tree-sitter query over the parse the ingest already has. A file with a call
+through a named receiver is walked once more, by the typer of the C++ edges
+(`cpp_receivers.py`), for the receiver's type. A type whose name ends like one of a
+function (`Proc`, `Callback`, `_handler`) is taken for one only when the file does not say
+what it is. The extraction leaves out what may be no function: an ALL-CAPS name, an
+enumerator or a variable of the file, one that points to a function among them, and, in a
+table a function builds on each call, a name that is not a function of the file. An element
+after a designator, a macro or a preprocessor line has no position, nor has a member in or
+after an `#if`, after a macro, an `#include` or a line the grammar cannot read, or of a
+struct with a base class. A table whose struct type has no name
+(`static struct { ... } t[]`) has no key and states nothing.
+
+An array of functions that is a member has the key of the member: `T.member` or `T#i` for
+each function in its list, and `T.member` for the call `x->member[i]()`. A list inside a
+struct's initialiser is read as such an array when the file does not say what the member is.
+It states nothing when the file says that the member is no array or is one of a primitive or
+a `struct` type, and the entries of a struct inside a struct (`.ops = { .read = f }`) state
+nothing.
+
+In a C++ file `x.f()` is mostly a method, so it is a call through a member only when the file
+declares `f` as one or the call is written `(*x.f)()` or `x.f[i]()`.
+
+In JavaScript, TypeScript and Python `receiver` holds up to two tokens, separated by a
+space, that say which emitter or list a row is about. `type:Billing` is the class of the
+object as the file states it, and `module:src/bus#bus` is the module a name is imported
+from, or the file itself for a name of its top level (in Python also one assigned under
+`if`, `try` or `with` there, but not under `if __name__ == "__main__"`), and the name
+there, which for the `exports.bus` of a CommonJS file is `bus`. A path has no extension and
+no `/index` (in Python, no `/__init__`), so an import and the module it names give one
+token; a package is named as it is imported, and so is a path alias such as `@/bus`, which
+therefore shares no token with its file. Two rows are about one object only when they
+share a token. A type of a library (`EventEmitter`, `Subject`, `Signal`) gives none, nor
+does a local variable or a parameter whose type the file does not state, or that hides a
+name of an outer function or a typed one of the top level: `$(el).on("click", f)` is a fact
+that meets no other. Nor does a name that a Python file imports from two modules, or the
+`this` of a `function` or an object's method inside a class. A token over 200 characters is
+left out.
+
+The extraction of these languages (`registrations_events.py`) finds the sites with a
+pattern over the bytes and asks the tree only there. A handler counts when the file
+defines or imports it, or when it is a method of the class or of a class it extends (an
+interface it implements holds none); a function written in place has no name to store. A
+name to which the class itself gives a value (`self.x = 1`, a field, a constructor's
+parameter that is one) is no method of a base class and states nothing, unless the value
+is a function written there in JavaScript or TypeScript. An imported module
+(`import json`, `import * as ns`) is neither a function nor a signal, and a name that a
+Python file gives to two different imports states nothing, since it does not say which one
+it is. A bare name is the function that the innermost scope around the call defines, so a
+parameter or a variable that hides a function of the file states nothing. Of keyword
+arguments only the `receiver` of `connect` is read. A `send` counts only on a name of a
+module, since on any other object it is mostly a socket's.
+
+In every language a file over 512 KiB states nothing, and one file states at most 2,000
+facts. The size and the blob of a notebook are those of its file, not of the code cells.
+
+The per-file ingest key-diffs a file's facts against its live rows, and writes nothing for
+a blob whose marker it finds. A deleted file's rows are tombstoned before its file row. The
+modules are outside the [extractor stamp](#the-extractor-stamp): the fill step
+(`code/app/index/registration_fill.py`), the last of the walk, reads the files whose marker
+is missing, names another blob or has a lower `facts_version`, from the mirror by blob id,
+100 at a time and at most 2,000 a pass, and re-indexes nothing else of them. Once none is
+left it tombstones the rows of paths the index no longer holds, at most 2,000 paths a pass,
+and then does not look again for 24 hours (`registrations_filled` in `code_index_state`).
+
+A file whose parse or extraction fails, or whose blob the mirror lacks, gets a marker of
+version 0: the next ingest of the same bytes writes its facts, and the fill step tries it
+again after a day. An extraction that nests past the recursion limit runs again under a
+higher one, as the edge stage does.
+
+Raising `FACTS_VERSION` reads every file again. The facts also follow from the symbols and
+the grammar of each language, from the typers of the receivers (`cpp_receivers.py`,
+`ts_receivers.py`, `py_receivers.py`), from the import bindings of `package_keys.py` and
+from the caller that `edges_treesitter.py` gives a line outside a function. A re-index
+under a new extractor stamp leaves the facts as they are, so a change of any of those
+raises `FACTS_VERSION` too. A larger version than a build's own counts as read, so two
+builds that serve side by side do not rewrite each other's rows
+([rolling upgrades](rolling-upgrades.md), rule 718).
+
+An entry another Loom instance indexes has no registration facts: a shipped index does not
+carry them, and this deployment has no mirror to read them from.
+`LOOM_CODE_REGISTRATION_FACTS=false` stops the writes, the reads and the fill step.
+
+#### Registrations in an answer
+
+`code.symbol`, for the first definition it serves, and `code.callers`, for the first five
+functions of its name, list the `table`, `on` and `list_add` rows that name the function as
+`registrations`, each with a sentence and its place. In an answer about several functions
+the sentence starts with the one that is registered. The certain registrations come first,
+and before the others those in the function's own file. Registrations are in no count, so
+fan-in, impact, test selection and risk are what they are without them
+(`tests/unit/test_registrations_count_nowhere.py`).
+
+A row names a function that its file defines in full, and any other by its bare name. So
+does a row for a method that a class of the file inherits, also from a class of the same
+file. A bare name can be each function of the row's language family that has it, those of the
+row's own file included. When there are several, the sentence says how many (`several` for
+more than 20 definitions of the name) and the row is used for nothing else. `.vue`,
+`.svelte` and `.astro` files count as JavaScript, and a file without an extension as Python.
+C and C++ functions of several files that share a qualified name and parameters are one row
+of `code_symbols`, so they count as one. Only the functions of the repository are counted: a
+name that a file imports from a library, or that a C file takes from one, is given to the
+repository's function of that name when there is exactly one. A function that only the
+compiler tier has, such as one that a macro defines, is counted only in an answer about it.
+In C and C++ the parser does not see a namespace that a macro opens, so there a function of
+its file whose name is its own without some of the scopes counts as the same one: a free
+`init` for `A::init`, and `A::init` for `A::v1::init`, but not `B::init`. Where the two
+tiers spell a function's name differently, the rows of its own file have the parser's name.
+A lookup by the bare name joins the rows of both tiers and finds them; one by the compiler
+tier's qualified name or `symbol_id` reads that tier's row alone and leaves them out.
+
+`server/code/app/registrations.py` also has the rules that lead from a registration to the
+calls that can reach the function through it, and, for an event, back from the call that
+sends it for `code.callees`:
+
+| The function's row    | The calls                                                                                        | `reason`     |
+| --------------------- | ------------------------------------------------------------------------------------------------ | ------------ |
+| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field` |
+| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field` |
+| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`  |
+| `on` at an event      | `emit` at the event with a shared token of `receiver`                                            | `same_event` |
+| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
+| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
+
+The rows of another language family are left out: `bus` of `app/bus.js` and `bus` of
+`app/bus.py` have the same token and are two objects. `MACRO()` leads to no call, nor does a
+key with more than 20 calls. An event with more than 20 handlers or calls in the function's
+language family leads to none either, and the `note` says `common event, not linked`. So does
+one with 200 of either over all languages, the most that one read returns.
+Two places that are both in tests are not linked, since what one test registers is gone
+before the next.
+
+A call found this way is a guess, so it is a row of `candidate_sites` with the confidence
+0.5 and the disposition `registration`, never an edge, and only for the pairs of a language
+family and a reason in `LINKED`. A pair is there when a labelled sample has at least 30 rows
+of it and at least 80% of them are right. `bench/registration_links.py` draws the sample
+from checkouts and scores it, and `tests/fixtures/registrations/gate.json` holds the labels,
+which an agent gave from the source without the reason:
+
+| Family                 | `reason`     | Labelled | Right      | Served |
+| ---------------------- | ------------ | -------- | ---------- | ------ |
+| C, C++                 | `same_field` | 88       | 70 (79.5%) | no     |
+| C, C++                 | `same_list`  | 12       | 5 (42%)    | no     |
+| JavaScript, TypeScript | `same_event` | 51       | 48 (94%)   | yes    |
+| Python                 | `same_event` | 100      | 87 (87%)   | yes    |
+
+A function of a pair that is not served has its registrations alone. Neither the JavaScript
+nor the Python sample has a `same_list` row: for a list of callbacks in these languages the
+pair is not measured, and so not served. A change of one of these rules needs a new sample.
+
+A function without a registration costs one statement, by the bloom filter on `symbol`; one
+with registrations at most four: the rows at its keys, and the definitions of its name when
+a row has the bare name. `code.callers` sends them beside its walk. All of them have
+0.25 s together, and a read that fails or takes longer leaves the block out of the answer
+(`registrations_unread`). In a file whose text the request sends, the facts are those of
+that text, unless they cannot be read from it: then the rows of the index stay.
+
 ### Embeddings and vector tables
 
 `code_ingest` embeds new chunks inline, memoized by content hash (`embed_reuse.py`),
@@ -731,7 +1194,7 @@ delta gives the same live set.
 | `scip-clang`      | C++                     | `scip_commit`     | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (explicit tsconfig file references, or a root that reaches its sources through `include`: the members are the configs whose file lists, as the TypeScript compiler gives them, cover it), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none, except that a project whose compiler file list holds such a file is selected for it. The merge keeps a document from the project whose file list holds it, wherever the file lies. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. A window's delta is bounded to the window's TypeScript files; a config change that reindexes every member converts as a full pass and retires the documents the new index no longer emits. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`) over the window's changed files and the files they import, directly or through other files; a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `scip-jvm`        | Java, Kotlin, Scala     | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven, Gradle or sbt root the window touches once: a Maven root with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents), a Gradle root with scip-java over its wrapper (Java and Kotlin), an sbt root with sbt `Test/compile` and SemanticDB on (Scala 2 and 3); a first run indexes the tree. An upload of the same harness, run where the worker does not run, moves the watermark too.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
@@ -901,6 +1364,8 @@ read and render limits. A configured `code_result_lessons_tokens` budget leaves 
 whole lessons rather than cutting their conditions. Its default of zero is
 unlimited. With an explicit symbol request budget, source definitions take precedence;
 whole linked lessons fit in the remainder and `lessons_left_out` counts omissions.
+Under either budget the changed code a lesson names (`dependencies_changed`) takes the
+room that the lessons leave.
 
 `bench/replay_code_lessons.py` compares recorded lesson order with query-aware order
 from an evaluation's native memory certificates and grep answers. It retains every
@@ -1165,6 +1630,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                               |
 | `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                           |
 | `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                                |
+| `code_registrations`                                           | RMT(`version`), `(org, namespace, key, role, path, line, ordinal)`                            | [Registration facts](#registration-facts) per file; bloom filters on `symbol` and `path`.             |
 | `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                                  |
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.             |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                        |
@@ -2200,15 +2666,16 @@ A link or anchor that follows a definition compares prints of it taken at two co
 tree-sitter parse where its language has a grammar (`declaration.has_grammar`: Python,
 TypeScript, JavaScript, Go, Java, Rust, C and C++):
 
-| Print            | What it covers                                             | What leaves it                                       |
-| ---------------- | ---------------------------------------------------------- | ---------------------------------------------------- |
-| `body_hash`      | every token, overloads and `#if` branches joined           | a comment, a reformat                                |
-| `sig_hash`       | the head: the tokens before the body, the name written `_` | a body edit, a rename                                |
-| `doc_blind_hash` | every token, docstrings left empty                         | a docstring edit                                     |
-| `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
-| `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
-| `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
-| `head_hash`      | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods |
+| Print              | What it covers                                             | What leaves it                                                                             |
+| ------------------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `body_hash`        | every token, overloads and `#if` branches joined           | a comment, a reformat                                                                      |
+| `sig_hash`         | the head: the tokens before the body, the name written `_` | a body edit, a rename                                                                      |
+| `doc_blind_hash`   | every token, docstrings left empty                         | a docstring edit                                                                           |
+| `own_hash`         | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member                                       |
+| `member_prints`    | each member's name and fingerprint                         | an edit to another member                                                                  |
+| `members_sig`      | each direct member's name and head, in source order        | a member's body edit                                                                       |
+| `head_hash`        | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods                                       |
+| `docless_own_hash` | `own_hash`, a Python class's string statements left out    | a docstring added, removed or edited, a member's body edit, a rename or retype of a member |
 
 `member_lines` keeps the line each of those members is named on, for a reviewer. The
 members print also lists members the other prints leave out, as stored links and anchors
@@ -2223,13 +2690,21 @@ TypeScript enum member, a Go embedded field or type set) has every token as its 
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
-names. They do not read `members_sig`, `member_lines` or `head_hash`, so those change no
-stored link or anchor. A Go struct or interface has no body, so its `sig_hash` covers the
-fields, methods and type sets its type lists; `head_hash` stops before them, so a follower
-that compares it with `members_sig` reads a field renamed as a change of the members, not
-of the head. `members_sig` tells a container whose member was renamed, retyped or given
-other parameters from one whose member bodies changed, which the own print cannot: it
-writes every member as the same placeholder.
+names. They do not read `members_sig`, `member_lines`, `head_hash` or `docless_own_hash`,
+so those change no stored link or anchor. A Go struct or interface has no body, so its
+`sig_hash` covers the fields, methods and type sets its type lists; `head_hash` stops
+before them, so a follower that compares it with `members_sig` reads a field renamed as a
+change of the members, not of the head. An edit of a class docstring's text moves
+`own_hash` and leaves `doc_blind_hash`, and a member's body edit does the reverse, so a
+follower that reads a container as changed when both moved compares `docless_own_hash`,
+which neither moves. It leaves out each string statement of a Python class, quotes and
+all, such as its docstring, an attribute docstring after a field or a string after a
+method. Such a statement does nothing, so one added or removed, which moves both of the
+others, leaves it too, as does an edit of a string after the first statement, whose text
+`doc_blind_hash` keeps. An f-string that interpolates runs code and stays in it.
+`members_sig` tells a container whose member was renamed, retyped or given other
+parameters from one whose member bodies changed, which the own print cannot: it writes
+every member as the same placeholder.
 
 A language without a grammar has no parse to print from. Memory links and document anchors
 print a definition there by its whole text, so any edit to it, a comment included, changes
@@ -2247,25 +2722,25 @@ every print but the text drops it outside strings, so `id : ID!` prints as `id:I
 keeps a space between two operator characters that can join one operator (`i++ + j` is not
 `i + ++j`): not one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as
 `x=-1`. PostgreSQL joins a sign to an operator that holds one of `~`, `!`, `@`, `#`, `%`,
-`^`, `&`, `|`, `?` or a backtick (such as `!=`, `@>` or `~=`), into one operator it has not
-got, so a statement edited between `!= -1` and `!=-1` reads unchanged, and so does HCL's
-`<<-EOT` heredoc opener edited to `<< -EOT`. A string ends at its line, so the text of a
-heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a multi-line
-string after its first lose the spaces too. Ruby, the shell, Swift, Scala, YAML and markup
-keep them, as a space there can separate arguments
-or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head
-runs from the definition's first line through the attribute and annotation lines before
-the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list
-stays open over, and stops at the body: `{`, `=>`, or `=` after the parameter list
-(`fun total() = a + b`). Where it names, nests and ends is read outside strings, so
-`@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the line naming it.
-A SQL function's or procedure's head runs through its parameters and what it returns, to
-`AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters follow its `AS`
-(`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head and a Markdown
-head is its first line, as a SQL table's `(` opens its columns. A proto or Prisma field, a
-C# auto-property and a GraphQL field other than a root operation type's are not
-definitions in the index, so they stay in the container's own text. A language with no
-comment syntax there (Markdown, plain text) only has its whitespace folded.
+`^`, `&`, `|`, `?` or a backtick (such as `!=`, `@>` or `~=`), into one operator it has
+not got, so a statement edited between `!= -1` and `!=-1` reads unchanged, and so does
+HCL's `<<-EOT` heredoc opener edited to `<< -EOT`. A string ends at its line, so the text
+of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a
+multi-line string after its first lose the spaces too. Ruby, the shell, Swift, Scala, YAML
+and markup keep them, as a space there can separate arguments or tokens
+(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs from the
+definition's first line through the attribute and annotation lines before the line naming
+it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list stays open over,
+and stops at the body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`).
+Where it names, nests and ends is read outside strings, so `@GetMapping("/orders")` is an
+annotation over `fun orders(...)`, not the line naming it. A SQL function's or procedure's
+head runs through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a
+ClickHouse function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs
+to the `->`. Any other SQL head and a Markdown head is its first line, as a SQL table's
+`(` opens its columns. A proto or Prisma field, a C# auto-property and a GraphQL field
+other than a root operation type's are not definitions in the index, so they stay in the
+container's own text. A language with no comment syntax there (Markdown, plain text) only
+has its whitespace folded.
 
 ## The code hook
 
@@ -2629,7 +3104,42 @@ same commit, so a fetch that moves it recomputes the base. The server's lists ar
 the same way per server, namespace and commit pair (`code-changed`). `git status` runs on
 every call, so an edit is seen at once and no cached answer lags it.
 
-There is no overlay of local content on the index: a file the checkout changed runs where
+`loom-code-note` reads the same state after a Loom code answer, to name the files whose
+lines are not the checkout's (`lib/code-note.mjs`). By default it makes no request: with `offline`,
+a base that only the server can compare counts when an earlier call left its list in the
+cache, and is otherwise `unknown` with cause `not_asked`, which is not cached, so the next
+read still asks. The state's `mine` lists the files that changed on the checkout's side
+since the two histories parted (`git diff asOf...HEAD`, or the local diff from the shared
+base), so the hook calls those newer and the rest another version. `mine` is null where git
+cannot tell the two apart, as in a shallow clone without the commit where they parted; the
+hook then says that it cannot compare the checkout. It takes `asOf` from
+the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
+`code.impact` name no commit, so for them it is the repository entry's, and for up to ten
+minutes after the index moved on a line can name a file that no longer differs, or miss
+one that does.
+
+With the person's consent (`working_tree` set to `send`) the hook asks the server the same
+question again with the source files in `mine` as `working_files`, and reports the answer's
+`overlay_changes`. Where git alone cannot tell what changed since the answer's commit, it
+compares again without `offline`, and asks `code.changed_paths` with `as_of: ""` for the
+full commit of an answer whose short one the checkout does not hold. The changes the server
+lists are of calls and of the lines definitions start at. An edit inside a body is none of
+them, nor is a subclass, an override or a call that may be of the function when it moves,
+comes or goes. So the hook compares the two answers itself (`staleFiles`): it keeps the
+plain line for a file with a definition's text, or a row, that only one answer has and no
+listed change accounts for, and for a file named in a block that the server takes from the
+index both times (`uses`, `examples`, `hierarchy`, `touched_symbols`). It keeps that line
+for every file when the first answer has a `neighbours` block, which comes from the index
+and names callers without their files, and when the second lists changes without
+`overlay_changes_known`, counts more calls it could not bind without saying where they
+are, or lists no change and gives another count of the symbols of a hop or of the callers
+beside a definition. `tests/integration/test_edit_drift.py` makes 20 edits in a checkout and
+holds both modes to this: every place an answer gives is on disk as the answer says, or the
+note names it or its file. Consent is read from the process environment alone, and is refused
+while a tracked settings file names the option: the host merges a repository's settings
+into that environment, where the two cannot be told apart.
+
+The read shunt lays no local content over the index: a file the checkout changed runs where
 it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the
 call ran nowhere, and ends with how to run it anyway; the identical call within ten
 minutes runs (`repeat_allowed`).
@@ -2668,11 +3178,14 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                                   | Languages.                                                                                    |
 | `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`                      | Chunks and edges.                                                                             |
 | `server/code/domain/extract/extractor_stamp.py`                                                                                              | The stamp.                                                                                    |
+| `server/code/domain/extract/registrations.py`, `registrations_c.py`, `registrations_events.py`; `server/code/app/index/registration_fill.py` | Registration facts and their fill step.                                                       |
+| `server/code/app/registrations.py`                                                                                                           | A function's registrations in an answer, and the calls that can reach it through them.        |
 | `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`; `server/code/workers/paths_apply.py` | An index shipped by another instance: the format, the two operations, the apply.              |
 | `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`                    | Drift, coverage, tiers.                                                                       |
 | `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |
 | `server/code/workers/embed_recovery.py`, `summary.py`, `graph_stats.py`, `pr_history.py`, `backport_gaps.py`, `coverage_notify.py`           | Background workers.                                                                           |
 | `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`                      | Entries, mirrors, namespaces.                                                                 |
+| `server/code/app/index/local_paths.py`; `server/code/domain/index/remote.py`                                                                 | A repository added by its path: what is admitted, its name, the rule its later reads ask.     |
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                              | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                                        | Reads and writes.                                                                             |
 | `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                               | Per-commit caches, the head-stable build, the graph stamp.                                    |

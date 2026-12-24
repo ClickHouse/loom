@@ -602,7 +602,8 @@ export function guardOf(guard: RevisionGuard): RevisionGuard {
 }
 
 /** A live document's revision, when its text was written, and its title and tags: a write
- *  of its text renews `ingested_at`, an edit of its details keeps it. */
+ *  of new text or of a new original and a draft's publish renew `ingested_at`, an edit of
+ *  its details or any other write of the same text keeps it. */
 export interface LiveRevision {
   revision: number;
   ingested_at: string;
@@ -628,6 +629,120 @@ export async function liveRevision(
     signal,
   );
   return d.found ? liveOf(d) : null;
+}
+
+// ===== A document's links =====
+
+export type LinkDirection = "both" | "out" | "in";
+
+/** `knowledge.get`'s `links`: which of the document's links its `graph` holds. A field left
+ *  out takes the server's default, so `{}` reads what a fetch naming no option reads. */
+export interface LinksRequest {
+  /** Relation names to follow; unset follows every relation. */
+  relations?: string[];
+  /** Unset: both. */
+  direction?: LinkDirection;
+  /** Unset: strong links only; `all` adds the leads. */
+  authority?: "strong" | "all";
+  /** Hops to walk; unset: 1. */
+  depth?: number;
+}
+
+/** A linked item, listed once however many links reach it. */
+export interface LinkNode {
+  /** Its address: `knowledge.get` with `namespace` and this source URI reads it. */
+  address: string;
+  /** "" for an entity. */
+  title: string;
+  kind: string;
+  /** The namespace to read it in; "" for an entity. */
+  namespace: string;
+  /** `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
+   *  entity no item stands for. */
+  state: "live" | "revised" | "gone" | "unresolved";
+  /** Hops from the document read: 0 for the document itself. */
+  hop: number;
+  /** The address a link named, when the item has moved from it since. */
+  moved_from?: string;
+  /** More links than a walk expands: listed, not walked through. */
+  hub?: boolean;
+  /** Its links the reader may read, counted up to a bound (`degree_bounded`). */
+  degree?: number;
+  degree_bounded?: boolean;
+  truncated?: boolean;
+  /** Why its links were not all served. The server counts the links a cut leaves only
+   *  for a read that sends `limit`, which the dashboard never sends. */
+  cut?: { reason: "limit" | "hub"; next: NextCall };
+}
+
+/** One logical link, read from the node nearer the document: `relation` and `direction`
+ *  are as that node reads them. */
+export interface LinkEdge {
+  from: string;
+  to: string;
+  relation: string;
+  direction: "out" | "in";
+  /** `lead`: worth following, though no trusted rule stated it. */
+  authority: "strong" | "lead";
+  basis: string;
+  asserters: string[];
+  attributes: Record<string, string>;
+  validity: { from?: string; to?: string };
+  hop: number;
+}
+
+export interface LinkGraph {
+  nodes: LinkNode[];
+  edges: LinkEdge[];
+  truncated: boolean;
+  /** `nodes`: past the server's node cap; `reply_budget`: past the reply's size. */
+  cut?: { reason: "nodes" | "reply_budget"; next: NextCall };
+}
+
+/** A request option the server served otherwise than sent, and the setting that bounded it. */
+export interface AppliedOption {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+}
+
+/** A links read: `graph` is null when the answer carried none (a missing document, or a
+ *  server that names `links` in `ignored`). */
+export interface DocumentLinks {
+  found: boolean;
+  graph: LinkGraph | null;
+  ignored: string[];
+  applied: AppliedOption[];
+}
+
+type LinksAnswer = Pick<KnowledgeDocument, "found" | "ignored_args"> & {
+  graph?: LinkGraph | null;
+  applied?: AppliedOption[];
+};
+
+/** One `knowledge.get` of a document's links, its first line alone of text. */
+async function readLinks(body: Record<string, unknown>, signal?: AbortSignal): Promise<DocumentLinks> {
+  const a = await post<LinksAnswer>("/v1/knowledge.get", { ...body, lines: { start: 1, end: 1 } }, signal);
+  return { found: a.found, graph: a.graph ?? null, ignored: a.ignored_args ?? [], applied: a.applied ?? [] };
+}
+
+/** The links of the document at `sourceUri`, as `links` asks. */
+export function documentLinks(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  links: LinksRequest,
+  signal?: AbortSignal,
+): Promise<DocumentLinks> {
+  return readLinks({ org: id.org, namespace: id.namespace, source_uri: sourceUri, links }, signal);
+}
+
+/** The page a cut's `next` serves, called with its arguments as given: they name the item
+ *  and the links fields its cursor is bound to. Every cut of a graph reads on with
+ *  `knowledge.get`. */
+export function moreLinks(org: string, next: NextCall, signal?: AbortSignal): Promise<DocumentLinks> {
+  return readLinks({ ...next.arguments, org }, signal);
 }
 
 /** Edit doc-level metadata (title / description / tags) without
@@ -911,6 +1026,11 @@ export interface KnowledgeDocument {
   /** The frontmatter properties of the revision read; null for a copy of a source and on
    *  a read of the past that returns no text. */
   properties?: Record<string, string> | null;
+  /** The facet values its source's profile read of it, by field, each list sorted; absent
+   *  when it has none, on a read of the past and from an older server. */
+  facets?: Record<string, string[]> | null;
+  /** With `explain: "facets"`: where each facet value came from. */
+  facet_explain?: FacetExplain[] | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
   /** How many passages the original hid are left out of the text, the whole text's count
@@ -947,6 +1067,29 @@ export interface KnowledgeDocument {
   discussion?: DiscussionDocument | null;
   /** The request's fields this server did not apply. */
   ignored_args?: string[];
+}
+
+/** Where one facet value of a document came from (`facet_explain` of `knowledge.get`). */
+export interface FacetExplain {
+  field: string;
+  value: string;
+  /** keyword, enum, number, version, datetime, duration, boolean, person or address. */
+  type: string;
+  rule_id: string;
+  /** `metadata.<path>`, `title`, `text` or `derived`. */
+  input: string;
+  /** The value's characters in the title, or in the text the answer serves (its hidden passages left
+   *  out): start, end. Absent unless the value was read from the revision served, and when a
+   *  passage the answer leaves out overlaps the value. */
+  span?: [number, number] | null;
+  /** Up to 160 characters of the title or text at `span`, sent with the span. */
+  excerpt?: string | null;
+  /** The map entry that gave the value, by its index in the rule. */
+  entry?: number | null;
+  /** The template generation the document matched. */
+  generation?: string | null;
+  /** The facet fields a derived value was computed from. */
+  inputs?: string[] | null;
 }
 
 /** A passage of a document's text that its original file hid. */
@@ -1059,6 +1202,8 @@ export async function getKnowledge(
     /** At most this many characters in the answer: a longer text is served a page at a
      *  time, and `cut.next` reads on (`readNextPage`). */
     replyChars?: number;
+    /** `facets`: also where each facet value came from, in `facet_explain`. */
+    explain?: "facets";
   } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
@@ -1074,6 +1219,7 @@ export async function getKnowledge(
       ...(opts.includeTurns ? { include_turns: true } : {}),
       ...(opts.turnsCursor ? { turns_cursor: opts.turnsCursor } : {}),
       ...(opts.replyChars ? { reply_chars: opts.replyChars } : {}),
+      ...(opts.explain ? { explain: opts.explain } : {}),
     },
     opts.signal,
   );
@@ -1265,10 +1411,14 @@ export interface ReadCoverage {
   legs?: ReadCoverageLeg[];
 }
 
-/** One corpus a read of now searched, as far as the passage search shows it: the
- *  reranker its head went through, or why it was skipped. */
+/** One corpus a read of now searched, as far as the passage search shows it: its state and
+ *  why, which the `facet_counts` leg of counts that left items out or could not be read
+ *  says, and the reranker its head went through, or why it was skipped. */
 export interface ReadCoverageLeg {
   leg: string;
+  /** `searched`, `partial`, `cut_off`, `unavailable` or `skipped`. */
+  state?: string;
+  reason?: string | null;
   rerank?: RerankLeg | null;
 }
 
@@ -1369,7 +1519,8 @@ export interface KnowledgeSearchResult {
   reranked_by?: string;
   /** What the answer covers: on a search at a record time, the past-time block, and an
    *  answer to one without it is from a server that did not read the time; on any other,
-   *  the block of the sources read, absent from an older server. */
+   *  the block of the sources read, absent from an older server, whose `legs` name the
+   *  facet counts (`facet_counts`) when they left items out or could not be read. */
   coverage?: Coverage | ReadCoverage | null;
   /** On a search ordered by date: the cursor of the next page, null when none follows. */
   next_cursor?: string | null;
@@ -1381,7 +1532,23 @@ export interface KnowledgeSearchResult {
   /** What the answer left out or fell back on, one note each; absent when nothing was
    *  noted. */
   degraded?: string[];
+  /** With `facet_counts` sent: each field's values over every readable item that passes the
+   *  filters, not only the page; absent when no count was asked or the counts could not be
+   *  read. */
+  facet_counts?: Record<string, FacetFieldCounts>;
 }
+
+/** One counted facet field: the most frequent values first, the value counts not listed,
+ *  how many values it has and the items with none. */
+export interface FacetFieldCounts {
+  values: { value: string; count: number }[];
+  other_count: number;
+  distinct_values: number;
+  missing: number;
+}
+
+/** A facet filter: the values any one of which matches, or an inclusive range. */
+export type FacetFilter = string[] | { gte?: string | number; lte?: string | number };
 
 /** What narrows or orders a passage search; each is sent only when set. */
 export interface PassageFilters {
@@ -1412,10 +1579,32 @@ export interface PassageFilters {
   folder?: string;
   /** The `next_cursor` of the page before, with the same query and filters. */
   cursor?: string;
+  /** Only passages of documents whose facets match, every field. */
+  facets?: Record<string, FacetFilter>;
+  /** The facet fields to count over every readable item that passes the filters. */
+  facetCounts?: string[];
+}
+
+/** What `facets` sends for each field: one value as itself, several as a list, a range as
+ *  its bounds set. */
+function facetsSent(facets: Record<string, FacetFilter>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [field, filter] of Object.entries(facets)) {
+    if (Array.isArray(filter)) {
+      if (filter.length) out[field] = filter.length === 1 ? filter[0] : filter;
+    } else if (filter.gte !== undefined || filter.lte !== undefined) {
+      out[field] = {
+        ...(filter.gte !== undefined ? { gte: filter.gte } : {}),
+        ...(filter.lte !== undefined ? { lte: filter.lte } : {}),
+      };
+    }
+  }
+  return out;
 }
 
 /** The request fields `filters` sends, by name: what an answer's `ignored_args` is read for. */
 export function passageFilterFields(filters: PassageFilters): Record<string, unknown> {
+  const facets = filters.facets ? facetsSent(filters.facets) : null;
   return {
     ...(filters.since ? { since: filters.since } : {}),
     ...(filters.until ? { until: filters.until } : {}),
@@ -1430,6 +1619,8 @@ export function passageFilterFields(filters: PassageFilters): Record<string, unk
     // One prefix of the eight the op takes.
     ...(filters.folder ? { uri_prefix: [filters.folder] } : {}),
     ...(filters.cursor ? { cursor: filters.cursor } : {}),
+    ...(facets && Object.keys(facets).length ? { facets } : {}),
+    ...(filters.facetCounts?.length ? { facet_counts: filters.facetCounts } : {}),
   };
 }
 
@@ -1530,95 +1721,189 @@ export async function searchKnowledgeLive(
   return { ...found, live: found.live ?? null };
 }
 
-/** A namespace's document vector search method. */
-export type VectorSearchMethod = "brute_force" | "hnsw";
+/** A vector search method: a full-precision scan, a scan of compressed codes rescored at
+ *  full precision, a graph index, or clusters of the compressed copy. */
+export type VectorSearchMethod = "exact" | "codes_first" | "hnsw" | "ivf";
+/** What a set may ask for besides a method: `brute_force`, the class's scan, and
+ *  `default`, which clears the scope's override so it follows the class default. */
+export type VectorSearchRequest = VectorSearchMethod | "brute_force" | "default";
+/** The kinds of vectors a namespace holds, each with its own default method. */
+export type VectorClass = "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
 
-/** What `knowledge.vector_search_status` answers: the method chosen, the state of the
- *  index, and what an index of the namespace costs. */
-export interface VectorSearchStatus {
-  /** What was chosen; `brute_force` for a namespace that never set it. */
-  method: VectorSearchMethod;
-  /** `off` (no index), `building` (a queued or held build among them), `ready` or
-   *  `failed`. */
-  state: string;
-  /** Whether a search that sets only its query uses the index now. */
-  serving: boolean;
-  /** The word for why such a search does not use the index (`building`, `merging`,
-   *  `page_size`, `filtered`, `unverified`, `erasure`, `fleet_upgrading`,
-   *  `recall_check_failed`, `queued`, `held`, `disabled`); "" when it does. The control
-   *  shows `detail`, the sentence for it. */
-  reason?: string;
-  /** One sentence on why such a search does not use the index; "" when it does. */
-  detail?: string;
-  /** The embedding model and the vector width, in dimensions, the build is of, or would be. */
-  embedding_model?: string;
-  embedding_dim?: number;
-  /** The namespace's live chunks, and the rows the index holds. */
-  chunks_live: number;
-  chunks_indexed?: number;
-  /** The share, 0 to 1, of the index's rows whose chunk is no longer live. */
-  dead_share?: number;
-  /** The parts the index is stored in. */
-  parts?: number;
-  /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
-   *  null before a build checked it. */
-  checked_recall?: number | null;
-  /** When the build was first ready; null before that. */
-  built_at?: string | null;
-  /** When the index build last verified the index; null unless the state is `ready`. */
-  verified_at?: string | null;
-  /** The index's bytes on disk, and the bytes its graphs take loaded in ClickHouse's
-   *  vector index cache. */
-  index_bytes?: number;
-  memory_bytes?: number;
-  /** How `memory_bytes` was counted: `observed` (the cache's growth when the build loaded
-   *  the graphs) or `block_capacity` (the allocator's block model of their parts). A
-   *  server one release behind answers neither. */
-  memory_counted_by?: "observed" | "block_capacity";
-  /** The setting that queues or holds the build; "" when none does. */
-  budget_limit?: string;
-  /** What an index of the namespace's live chunks would take. */
-  estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
-  /** The benchmark row nearest the namespace's size at the deployment's vector width, for
-   *  the default search on synthetic vectors; null when the benchmark has none. */
-  reference?: {
-    chunks: number;
-    recall_hnsw: number;
-    recall_brute_force: number;
-    p95_hnsw_ms: number;
-    p95_brute_force_ms: number;
-  } | null;
-  /** Whether `hnsw` may be set now, and the sentence a set to it is refused with. */
-  eligible: boolean;
-  refusal?: string;
+/** A fact of a scope's state worth reading, in one sentence. */
+export interface VectorScopeWarning {
+  code: string;
+  text: string;
 }
 
-/** A namespace's document vector search method and the status of its index
+/** The clusters of a scope configured or serving `ivf`. */
+export interface VectorIvfStatus {
+  clusters_capped_by: string;
+  probes: number;
+  codes_multiplier: number;
+  checked_recall_strict?: number | null;
+  band: number;
+  band_held_by: string;
+}
+
+/** One scope's method and state: `""` is the whole namespace. A viewer reads its sizes
+ *  on the documents whole-namespace scope only, and each agent scope as `agent#<n>`. */
+export interface VectorScopeStatus {
+  scope: string;
+  label?: string;
+  /** The method set (or the class default), and the one searches read now. */
+  configured: VectorSearchMethod;
+  serving: VectorSearchMethod;
+  /** `ready`, `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`,
+   *  `clustering`, `warming` or `below_minimum`. */
+  phase: string;
+  source: "default" | "override" | "upgrade";
+  /** Why `serving` is not `configured`, as a word, and as the sentence the control shows. */
+  reason?: string;
+  detail?: string;
+  /** Whole percent of the build or the copy; null where nothing is under way. */
+  progress?: number | null;
+  /** recall@10 the build checked on the scope's own vectors; null before a check. */
+  recall?: number | null;
+  clusters?: number | null;
+  generation?: number | null;
+  fresh_rows?: number | null;
+  recentre_due?: boolean;
+  rows?: number | null;
+  indexed_rows?: number | null;
+  /** The share, 0 to 1, of the index's rows whose chunk is no longer live. */
+  dead_share?: number | null;
+  parts?: number | null;
+  partitions?: number | null;
+  /** Bytes the index takes loaded in ClickHouse memory, and how they were counted. */
+  memory_bytes?: number | null;
+  memory_counted_by?: "observed" | "block_capacity" | null;
+  storage_bytes?: number | null;
+  /** The setting that queues or holds the build; "" when none does. */
+  budget_limit?: string;
+  built_at?: string | null;
+  verified_at?: string | null;
+  ivf?: VectorIvfStatus | null;
+  /** The sentence each method is refused with now; an admin's only. */
+  refused?: Partial<Record<VectorSearchMethod, string>>;
+  warnings?: VectorScopeWarning[];
+}
+
+/** One vector class of the namespace: its default, the vector its search embeds, its
+ *  coded copy, and its scopes where the namespace holds its vectors or a state of them. */
+export interface VectorClassStatus {
+  vector_class: VectorClass;
+  default: VectorSearchMethod;
+  exact_tables: string[];
+  embedding_model: string;
+  embedding_dim: number;
+  /** The class's coded copy of its vectors; null where there is none to fill. */
+  vector_copy?: VectorCopyStatus | null;
+  scopes: VectorScopeStatus[];
+}
+
+/** What `knowledge.vector_search_status` answers: every class with its default and its
+ *  scopes, whether the caller may change the class defaults (a platform admin, in
+ *  Deployment settings), and the org's use of the memory budget for a namespace admin. */
+export interface VectorSearchStatus {
+  classes: VectorClassStatus[];
+  can_change_defaults: boolean;
+  org_budget?: { memory_share: number | null; parts_share: number | null } | null;
+}
+
+/** One warning of a dry run, with the setting that bounds it. */
+export interface VectorDryRunWarning {
+  code: string;
+  setting?: string | null;
+  text: string;
+}
+
+/** What a set would cost, as its dry run states it. */
+export interface VectorDryRun {
+  method: VectorSearchMethod;
+  partitions: number;
+  parts: number;
+  table_parts: number;
+  part_budget: number;
+  memory_bytes: number;
+  storage_bytes: number;
+  build_seconds: number;
+  rebuild_seconds: number;
+  cold_load_seconds: number;
+  dead_row_rebuild_seconds?: number | null;
+  p95_ms?: number | null;
+  cpu_ms_per_search?: number | null;
+  org_share?: number | null;
+  deployment_share?: number | null;
+  clusters?: number | null;
+  warnings: VectorDryRunWarning[];
+}
+
+/** What `knowledge.vector_search_set` answers: the status after the call (of the class
+ *  set alone on a dry run), the dry run's figures, and whether anything changed. */
+export interface VectorSearchSetAnswer extends VectorSearchStatus {
+  /** Answered by every call; absent only from an older server, which states no costs. */
+  dry_run?: VectorDryRun;
+  changed: boolean;
+  applied?: { field: string; requested: string; served: string }[];
+  /** The fields of the call the server did not apply. */
+  ignored_args?: string[];
+}
+
+/** The back-fill of a namespace's coded copy of its document vectors. */
+export interface VectorCopyStatus {
+  /** `waiting` (the upgrade is not on every replica yet), `queued`, `backfilling` or
+   *  `ready`. */
+  state: "waiting" | "queued" | "backfilling" | "ready";
+  /** Rows copied, and rows to copy. */
+  copied: number;
+  total: number;
+  /** Whole percent of copied over total, rounded down: the figure the command line
+   *  prints too. */
+  progress: number;
+  started_at?: string | null;
+  ready_at?: string | null;
+  /** Why a copy that was ready is filled again: `copy_rows_missing`, or "". */
+  reason?: string;
+}
+
+/** A namespace's vector search methods per class and scope
  *  (`knowledge.vector_search_status`). */
 export async function vectorSearchStatus(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},
 ): Promise<VectorSearchStatus> {
-  return post<VectorSearchStatus>(
+  const out = await post<VectorSearchStatus>(
     "/v1/knowledge.vector_search_status",
     { org: id.org, namespace: id.namespace },
     opts.signal,
   );
+  // An older server answers without the class blocks: read as no class to choose for.
+  return { ...out, classes: out.classes ?? [] };
 }
 
-/** Set a namespace's document vector search method (`knowledge.vector_search_set`); the
- *  answer is the status after the call. A dry run changes nothing. */
+/** Set the method of one class and scope (`knowledge.vector_search_set`); the documents
+ *  whole namespace unless `vectorClass` or `scope` say otherwise, which the body names
+ *  only away from those defaults. A dry run changes nothing and states what the change
+ *  would cost; the answer is the status after the call. */
 export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
-  method: VectorSearchMethod,
-  dryRun = false,
-): Promise<VectorSearchStatus> {
-  return post<VectorSearchStatus>("/v1/knowledge.vector_search_set", {
+  method: VectorSearchRequest,
+  {
+    dryRun = false,
+    vectorClass = "documents",
+    scope = "",
+  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string } = {},
+): Promise<VectorSearchSetAnswer> {
+  const out = await post<VectorSearchSetAnswer>("/v1/knowledge.vector_search_set", {
     org: id.org,
     namespace: id.namespace,
     method,
+    ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }),
+    ...(scope ? { scope } : {}),
     dry_run: dryRun,
   });
+  return { ...out, classes: out.classes ?? [] };
 }
 
 /** One format `knowledge.formats` lists: the names that select it, and whether a

@@ -42,8 +42,10 @@ when all of these hold:
 | The first 12 hex digits of its id name no other memory the plan reads                                  | `id_prefix_collision`                                    |
 | Not [out of date](#out-of-date-memories): no PR or issue it waits on merged or closed since            | `out_of_date`                                            |
 
-The plan ranks the rules by the days they were served in the last two weeks, then by
-reinforcement, then by recency, and adds at most `limit` of them (5 by default, 20 at most).
+The plan ranks the rules by how much they helped (reported use, citations and evidence, less
+harm; a pinned one by the count it was written with), then by recency, and adds at most
+`limit` of them (5 by default, 20 at most). Being served ranks no rule higher: `served_days`
+says on how many of the last 14 days a listed one was.
 `memory_ids` names memories to add whatever their rank and `limit`, by full id or by the
 first 12 hex digits of the id; a named memory that fails a check is listed in `refused` with
 its reason.
@@ -143,7 +145,7 @@ the caller reads, is never touched.
 ## Out-of-date memories
 
 A memory that calls a PR or issue unfinished ("until #812 lands") is
-[out of date](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) once the item
+[out of date](../../concepts/memory.md#memories-a-pr-or-issue-made-out-of-date) once the item
 merges or closes after the text was written. The plan never adds such a memory: a named one
 is refused `out_of_date` with the label as its `detail`, `out of date: PR #812 merged
 2026-12-09`. A line Loom wrote earlier for one is removed with the same label as its

@@ -25,6 +25,8 @@ from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.api.models_docset import ReplyFormat
+from server.knowledge.api.models_links import RELATIONS_MAX
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
@@ -33,12 +35,14 @@ from server.knowledge.domain.session_refs import (
     reach_note,
     turn_line_from_wire,
 )
+from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
-from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
+from server.knowledge.domain.text_owner import named_path
+from server.memory.api.models_loom_search import BODIES, SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
-from server.memory.domain import code_change, prompt_fence, served_label
+from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
@@ -55,6 +59,7 @@ from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import NARROW_HINTS
 from server.operations.toolsets import (
+    _MCP_CONTEXT_OPS,
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
@@ -66,15 +71,25 @@ from server.operations.toolsets import (
     hidden_from_mcp,
     is_assistant,
     is_curated,
+    namespace_from_connection,
     resolve_toolset,
     toolset_parts,
 )
+from server.settings.catalog import LINKS_EXPAND_CEILING
+from server.transport.code_answers import ABSTAIN_REPO_NOT_INDEXED, ABSTAIN_UNKNOWN_NAMESPACE
 from server.transport.lean_results import lean_search_result
 from server.transport.mcp_config import (
     _DESTRUCTIVE_NAME_TOKENS,
     _LOOM_ACTIVATE_TOOL_NAME,
     _LOOM_SEARCH_TOOL_NAME,
     _READ_SHAPED_VERBS,
+)
+from server.transport.mcp_context import (
+    context_alone,
+    context_input_schema,
+    has_context,
+    in_context_order,
+    union_input_schema,
 )
 from server.transport.mcp_defaults import mcp_argument_defaults
 from server.transport.mcp_descriptions import (
@@ -87,11 +102,16 @@ from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
+    CONTEXT_FIELD_DESCRIPTIONS,
+    CONTEXT_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
+    FACET_COUNTS_SENTENCE,
     OP_POINTERS,
+    READ_BY_ADDRESS,
     UNCONFIRMED_LEADS,
     coding_search_description,
     every_tag_to_document_search,
+    without_facet_counts,
 )
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
@@ -106,18 +126,18 @@ from server.transport.mcp_op import (
 )
 from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
-    _shape_schema,
     _strip_blob_fields_from_knowledge,
-    _strip_org_from_input_schema,
     apply_schema_profile,
     compact_shapes,
     loads_on_demand,
-    model_schema,
     names_plugin_profile,
     plugin_plane,
     resolve_schema_profile,
+    shaped_input_schema,
     strip_model_docstring,
+    structured_output_schema,
 )
+from server.transport.schema_empty import without_empty_values
 
 log = logging.getLogger(__name__)
 
@@ -144,32 +164,37 @@ def _name_ops_in_fields(schema: Any, listed: Set[str], *, writes: bool) -> Any:
 
 # The hand-written tools of every listing but `assistant` and the listing of
 # code tools alone (which leaves them callable by name); the builder below makes
-# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`).
+# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`),
+# and in code mode a toolset with a `context` part keeps `loom_search` and `loom_op`.
 SYNTHETIC_TOOL_NAMES = frozenset(
     {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME, _LOOM_ACTIVATE_TOOL_NAME}
 )
 
 
 def _synthetic_tool_descriptors(
-    toolset: str, listed: Set[str], *, writes: bool
+    toolset: str, listed: Set[str], *, writes: bool, full: bool = False
 ) -> list[dict[str, Any]]:
     """The hand-written tools a listing carries. ``listed`` is that listing's tool
-    names and ``writes`` its `routes_writes`."""
+    names, ``writes`` its `routes_writes` and ``full`` whether its profile sends output
+    schemas: only then is `loom_search`'s, the largest, built."""
     from server.transport.mcp_schemas import collapse_nullable
 
+    parts = toolset_parts(toolset)
+    context = has_context(toolset)
     out = [d for d in _synthetic_tool_descriptors_core() if d["name"] in listed]
     for d in out:
         # The schema-shape rule (inert defaults go) applies to the hand-written
         # synthetic schemas as it does to the registry's.
         d["inputSchema"] = collapse_nullable(d["inputSchema"])
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and full:
+            d["outputSchema"] = search_output_schema()
         if d["name"] == LOOM_OP_TOOL_NAME:  # its text names what this listing leaves out
-            d["description"] = loom_op_description(listed, writes=writes)
+            d["description"] = loom_op_description(listed, writes=writes, read_surface=context)
             d["annotations"] = {
                 **d["annotations"],
                 "readOnlyHint": not writes,
                 "destructiveHint": writes,
             }
-    parts = toolset_parts(toolset)
     if "coding" in parts:
         # The coding tier's activation text (same triggers,
         # one line, no persona-tone clause) and search text (derived).
@@ -178,34 +203,23 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
-    unlisted = frozenset().union(*(_UNLISTED_SEARCH_FIELDS.get(part, ()) for part in parts))
+    unlisted = _unlisted(_LOOM_SEARCH_TOOL_NAME, toolset)
     for d in out:
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
             props = d["inputSchema"]["properties"]
             d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
             if "tags_every" in unlisted:
                 d["description"] = every_tag_to_document_search(d["description"])
+            if "facet_counts" in unlisted:
+                d["description"] = without_facet_counts(d["description"])
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and context:
+            # `context` lists its fixed set; a union, that set plus the other part's fields.
+            # Either way the tool takes the `context` text.
+            fixed = context_input_schema(OPERATIONS_BY_NAME["search.query"])
+            alone = context_alone(toolset)
+            d["inputSchema"] = fixed if alone else union_input_schema(fixed, d["inputSchema"])
+            d["description"] = _context_description("search.query")
     return out
-
-
-# The loom_search fields a tier's listing leaves out, since the listing sits at its
-# ceiling; a call that sends one is still served. The coding and tasks tiers leave out
-# the section options, the live deadline and the every-tag and excluded-tag filters,
-# and the coding tier the date window too.
-_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": frozenset(
-        {
-            "since",
-            "until",
-            "tags_every",
-            "exclude_tags",
-            "sections",
-            "coverage",
-            "live_deadline_ms",
-        }
-    ),
-    "tasks": frozenset({"tags_every", "exclude_tags", "sections", "coverage", "live_deadline_ms"}),
-}
 
 
 # loom_search's section options, with search.query's own values so listing and
@@ -241,6 +255,21 @@ _TAG_OPTIONS: dict[str, Any] = {
 }
 
 
+# loom_search's facet options: the filter on knowledge items' facets and the fields to count,
+# described as the `context` listing describes them.
+_FACET_OPTIONS: dict[str, Any] = {
+    "facets": {
+        "type": "object",
+        "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_search", "facets")],
+    },
+    "facet_counts": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_search", "facet_counts")],
+    },
+}
+
+
 # loom_search's live options: the connected-source and live-source search and its time.
 _LIVE_OPTIONS: dict[str, Any] = {
     "live": {
@@ -255,14 +284,117 @@ _LIVE_OPTIONS: dict[str, Any] = {
 }
 
 
-# search.query names no body budget: its memory leg spends memory.search's default.
+# loom_search's reply shaping. `snippet_chars` and `format` carry search.query's own
+# bounds and values so listing and validation agree; `fields` lists none of its bounds
+# (at most 64 names of 1 to 64 characters), which the server checks, to keep the listing
+# small.
+_SHAPING_OPTIONS: dict[str, Any] = {
+    "snippet_chars": {
+        "type": "integer",
+        "minimum": SNIPPET_MIN,
+        "maximum": SNIPPET_MAX,
+        "description": (
+            "Cut each document hit's text to at most this many characters around the match."
+        ),
+    },
+    "fields": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": (
+            "Only these hit fields; each hit keeps its address, namespace, ref, next and"
+            " source_class."
+        ),
+    },
+    "format": {
+        "type": "string",
+        "enum": list(get_args(ReplyFormat)),
+        "description": "table: each section's hits as columns, rows and constants.",
+    },
+}
+
+
+# loom_search's linked items, bounded as search.query bounds them; `authority` stays
+# unlisted, as on every links field.
+_EXPAND_OPTION: dict[str, Any] = {
+    "expand": {
+        "type": "object",
+        "properties": {
+            "links": {
+                "type": "object",
+                "properties": {
+                    "relations": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": RELATIONS_MAX,
+                    },
+                    "limit": {"type": "integer", "minimum": 1, "maximum": LINKS_EXPAND_CEILING},
+                },
+            }
+        },
+        "description": (
+            "links: add each document hit's readable links under `linked`; ranking holds."
+        ),
+    }
+}
+
+
+# The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
+# ceiling; a call that sends one is still served. The coding and tasks tiers both leave
+# out loom_search's tag, section, shaping and facet options, its live deadline and its
+# linked items, and the coding tier its date window and memory.set's `labels` too: there
+# a bot's write that declares nothing after reading nothing is stored unchecked, and the
+# one refusal that names `labels` answers a call that sent it.
+_UNLISTED_BY_BOTH_TIERS = frozenset(
+    {
+        *_TAG_OPTIONS,
+        *_SECTION_OPTIONS,
+        *_SHAPING_OPTIONS,
+        *_EXPAND_OPTION,
+        *_FACET_OPTIONS,
+        "live_deadline_ms",
+    }
+)
+_UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
+    "coding": {
+        _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
+        "memory.set": frozenset({"labels"}),
+    },
+    "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
+}
+
+
+def _unlisted(name: str, toolset: str) -> frozenset[str]:
+    """The fields of tool or op `name` a listing on `toolset` leaves out."""
+    tiers = (_UNLISTED_FIELDS.get(part, {}) for part in toolset_parts(toolset))
+    return frozenset().union(*(tier.get(name, ()) for tier in tiers))
+
+
+# The body budget `bodies: "unit"` spends when the call sends none: memory.search's default.
 _UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].default
 
 
-def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
-    search_schema = _shape_schema(model_schema(SearchOutput))
+def search_output_schema() -> dict[str, Any]:
+    """`loom_search`'s `outputSchema`, which only the full profile sends."""
+    schema = structured_output_schema(SearchOutput)
     # MCP omits the optional live section until a connected or live source answers.
-    search_schema["properties"]["live"] = {"type": "object"}
+    schema["properties"]["live"] = {"type": "object"}
+    return schema
+
+
+def _op_output_schema(op: Operation) -> dict[str, Any]:
+    """The `outputSchema` of an op's tool."""
+    schema = structured_output_schema(op.output_model)
+    if op.name == "code.search":
+        # The transport may answer in place of the op, with codes the op does not have.
+        schema["properties"]["abstain_code"]["enum"] += [
+            ABSTAIN_REPO_NOT_INDEXED,
+            ABSTAIN_UNKNOWN_NAMESPACE,
+        ]
+    return schema
+
+
+def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     return [
         dict(LOOM_OP_DESCRIPTOR),
         {
@@ -287,11 +419,10 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
-                "knowledge, arithmetic, or code/syntax help. A document hit without "
-                "`next` is read whole by knowledge.get of its `source_uri` and "
-                "`namespace`. Documents by line "
+                "knowledge, arithmetic, or code/syntax help. "
+                f"{READ_BY_ADDRESS} Documents by line "
                 "(string or regex): knowledge.grep; by date, folder, format or block "
-                "type: knowledge.search. " + UNCONFIRMED_LEADS
+                "type: knowledge.search. " + FACET_COUNTS_SENTENCE + UNCONFIRMED_LEADS
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the
@@ -326,13 +457,14 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         ),
                     },
                     **_TAG_OPTIONS,
+                    **_FACET_OPTIONS,
                     "recipe": {
                         "type": "string",
                         # search.query's own values, so listing and validation agree.
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Retrieval profile. Empty is Loom's default; fast is cheapest, "
+                            "Retrieval profile. Leave it out for Loom's default; fast is cheapest, "
                             "quality widens hybrid recall, verbatim/code favor lexical matches."
                         ),
                     },
@@ -387,21 +519,21 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         ),
                     },
                     **_SECTION_OPTIONS,
+                    **_EXPAND_OPTION,
                     "bodies": {
                         "type": "string",
-                        "enum": ["full", "excerpt", "none", "unit"],
-                        "default": "excerpt",
+                        "enum": list(BODIES),
                         "description": (
-                            "Memory: excerpt (200 chars), full (1,200 chars; a "
-                            "summary its head), unit (whole values within "
-                            f"{_UNIT_BUDGET_TOKENS:,} tokens), "
-                            "or none (keys, scores). More via memory.get."
+                            "Memory: unset or full is the stored clip (1,200 chars; a "
+                            "summary its head), excerpt (200 chars), unit (whole values "
+                            f"in {_UNIT_BUDGET_TOKENS:,} tokens), none (keys, scores). "
+                            "More via memory.get."
                         ),
                     },
+                    **_SHAPING_OPTIONS,
                 },
                 "required": ["query"],
             },
-            "outputSchema": search_schema,
             "annotations": {
                 "readOnlyHint": True,
                 "destructiveHint": False,
@@ -535,7 +667,7 @@ def _with_identity(
     return out
 
 
-def _without(schema: dict[str, Any], names: set[str]) -> dict[str, Any]:
+def _without(schema: dict[str, Any], names: Set[str]) -> dict[str, Any]:
     """Omit optional properties from a tool listing."""
     if not isinstance(schema.get("properties"), dict):
         return schema
@@ -546,6 +678,11 @@ def _without(schema: dict[str, Any], names: set[str]) -> dict[str, Any]:
     }
 
 
+def without_private(tool: dict[str, Any]) -> dict[str, Any]:
+    """`tool` without `memory.set`'s `private` argument; no other tool has one of the name."""
+    return {**tool, "inputSchema": _without(tool["inputSchema"], {"private"})}
+
+
 def assistant_connection(requested: str | None) -> bool:
     """Whether a connection's ``?toolset=`` (resolved against the deployment's) is the
     assistant toolset, where only its reads are callable."""
@@ -554,13 +691,36 @@ def assistant_connection(requested: str | None) -> bool:
     return is_assistant(resolve_toolset(requested, settings.mcp_toolset))
 
 
+def _context_description(op_name: str) -> str:
+    """A `context` tool's text with its LIMITS line filled from the live bounds, as the
+    listing reads every setting: the same bytes for every caller of the deployment. Only
+    the placeholders are replaced, so the shared sentences and the EXAMPLE JSON the text
+    holds keep their braces as written. A call's byte bound is named in whole MiB, at
+    least 1, which the setting's floor keeps."""
+    from server.settings import settings
+
+    return (
+        CONTEXT_TOOL_DESCRIPTIONS[op_name]
+        .replace("{top_k_max}", str(settings.search_top_k_max))
+        .replace("{items_max}", str(settings.knowledge_fetch_max_items))
+        .replace("{seeds_max}", str(settings.knowledge_links_traverse_max_seeds))
+        .replace("{calls_max}", str(settings.live_query_max_calls))
+        .replace("{result_mib}", str(settings.live_result_max_bytes // 2**20))
+        .replace("{handle_ttl_s}", str(settings.live_handle_ttl_s))
+    )
+
+
 def _curated_description(toolset: str, op_name: str) -> str | None:
-    """The curated prose for ``op_name`` on ``toolset``: the atomic tier has
-    its own policy-shaped texts; the coding tier trims a few sentences
-    a coding session does not act on; the assistant toolset replaces those that
-    point at tools it does not carry; the rest share TOOL_DESCRIPTIONS."""
+    """The curated prose for ``op_name`` on ``toolset``: a `context` tool has its
+    `context` text on a listing with a `context` part, a union included, where the other
+    part's tools keep their tier's; the atomic tier has its own policy-shaped texts; the
+    coding tier trims a few sentences a coding session does not act on; the assistant
+    toolset replaces those that point at tools it does not carry; the rest share
+    TOOL_DESCRIPTIONS."""
     if is_assistant(toolset):
         return _ASSISTANT_TOOL_DESCRIPTIONS.get(op_name) or _TOOL_DESCRIPTIONS.get(op_name)
+    if op_name in CONTEXT_TOOL_DESCRIPTIONS and has_context(toolset):
+        return _context_description(op_name)
     tiered = None
     for part in toolset_parts(toolset):  # a union takes its first part's tier
         if part == "atomic":
@@ -635,17 +795,31 @@ def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
 def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
-    the code tools alone, `memory` every tool but those. ``plugin`` is its
+    the code tools alone, `memory` every tool but those, whichever part holds them.
+    The `context` tools alone stay in either plane: on a toolset with a `context` part
+    `code` keeps them, `loom_search` and `loom_op` among them. ``plugin`` is its
     `plugin_listing`: the `coding` roster without the ops the plugin's hooks run, and
-    no `loom_activate`, whose profile the `initialize` instructions carry."""
+    no `loom_activate`, whose profile the `initialize` instructions carry. `context`
+    alone lists no `loom_activate` either: it has no memory loop to activate, and a
+    union with it keeps its other part's."""
     ops = listed_ops(resolved, hook_ops=PLUGIN_HOOK_OPS if plugin else frozenset())
     if plane == "code":
-        ops = [op for op in ops if op.name.startswith("code.")]
-        return ops, {op.mcp_tool_name for op in ops}
+        context = has_context(resolved)
+        ops = [
+            op
+            for op in ops
+            if op.name.startswith("code.") or (context and op.name in _MCP_CONTEXT_OPS)
+        ]
+        names = {op.mcp_tool_name for op in ops}
+        if context:
+            names |= {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME}
+        return ops, names
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
     names = _tool_names(ops, resolved)
-    return ops, names - {_LOOM_ACTIVATE_TOOL_NAME} if plugin else names
+    if plugin or context_alone(resolved):
+        return ops, names - {_LOOM_ACTIVATE_TOOL_NAME}
+    return ops, names
 
 
 def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -> list[Operation]:
@@ -790,10 +964,11 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
     repository whose URL asks for the compact profile, and a plugin connection in
     code mode, bound or not. `memory`, every tool but the code tools: a plugin
     connection in memory mode. A plugin's mode counts on a toolset with a `coding`
-    part, where its profile's own instructions do. ``schema_profile`` is the URL's
-    own value: a compact profile that is only the deployment's default keeps every
-    tool listed, since the client did not ask for the narrower listing. Every other
-    tool stays callable by name."""
+    part, where its profile's own instructions do, and narrows every part but
+    `context`: on a toolset with a `context` part the `context` tools stay in either
+    plane (`_listing`). ``schema_profile`` is the URL's own value: a compact profile that
+    is only the deployment's default keeps every tool listed, since the client did not
+    ask for the narrower listing. Every other tool stays callable by name."""
     from server.settings import settings
 
     if lists_follow_code_scope(toolset, schema_profile):
@@ -804,7 +979,8 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
 
 
 def code_only_listing(toolset: str | None, schema_profile: str | None) -> bool:
-    """Whether this connection lists the code tools alone (`listing_plane`)."""
+    """Whether this connection lists the code plane (`listing_plane`): the code tools
+    alone, and on a toolset with a `context` part the `context` tools beside them."""
     return listing_plane(toolset, schema_profile) == "code"
 
 
@@ -853,6 +1029,40 @@ def _without_dead_pointers(text: str, op_name: str, listed: Set[str], *, writes:
     return text
 
 
+def _base_input_schema(op: Operation, *, context: bool) -> dict[str, Any]:
+    """The input schema of ``op``'s tool before the listing's own cuts: an op of the
+    `context` roster takes its fixed set of options on a connection with a `context`
+    part, alone or in a union; any other op its shaped model schema."""
+    if context and op.name in _MCP_CONTEXT_OPS:
+        return context_input_schema(op)
+    input_schema: dict[str, Any] = _strip_blob_fields_from_knowledge(
+        op.name, shaped_input_schema(op)
+    )
+    if op.name == "code.read":
+        for choice in input_schema["properties"]["ranges"]["anyOf"]:
+            pair = choice["items"]
+            if pair.get("type") == "array" and pair.get("minItems") == pair.get("maxItems") == 2:
+                # Line endpoints fit a JavaScript integer and need numeric bounds.
+                pair["items"]["type"] = "integer"
+    return input_schema
+
+
+def _name_ops_in_descriptors(
+    descriptors: list[dict[str, Any]], listed: Set[str], *, writes: bool, full: bool
+) -> None:
+    """Render the ops each descriptor's text and field descriptions name for the listing
+    (`name_ops_for_listing`). ``full``: the profile sends output schemas, whose fields
+    are rendered too."""
+    schemas = ("inputSchema", "outputSchema") if full else ("inputSchema",)
+    for d in descriptors:
+        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
+            continue
+        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
+        for schema in schemas:
+            if schema in d:
+                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
+
+
 async def _tools_descriptor(
     *, schema_profile: str | None = None, toolset: str | None = None
 ) -> list[dict[str, Any]]:
@@ -876,6 +1086,7 @@ async def _tools_descriptor(
     code_only = plane == "code"
     ops, listed = _listing(toolset, plane=plane, plugin=plugin_listing(toolset, schema_profile))
     writes = routes_writes(toolset)
+    context = has_context(toolset)
     for op in ops:
         custom = _curated_description(toolset, op.name)
         if custom:
@@ -887,26 +1098,16 @@ async def _tools_descriptor(
                 f"{'idempotent' if op.idempotent else 'state-transition'}, "
                 f"min role {op.required_role.name})"
             )
-        input_schema = _strip_blob_fields_from_knowledge(
-            op.name,
-            _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
-        )
-        if op.name == "code.read":
-            for choice in input_schema["properties"]["ranges"]["anyOf"]:
-                pair = choice["items"]
-                if (
-                    pair.get("type") == "array"
-                    and pair.get("minItems") == pair.get("maxItems") == 2
-                ):
-                    # Line endpoints fit a JavaScript integer and need numeric bounds.
-                    pair["items"]["type"] = "integer"
+        input_schema = _base_input_schema(op, context=context)
         if custom:
             # The curated text is the guidance; the model docstring beside it
             # is developer prose.
             input_schema = strip_model_docstring(input_schema)
         if is_assistant(toolset):
+            dropped = {"namespace"} if namespace_from_connection(op.name) else set()
             input_schema = _without(
-                input_schema, set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS
+                input_schema,
+                set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS | dropped,
             )
             if isinstance(input_schema.get("properties"), dict):
                 input_schema["properties"] = capped_list_properties(
@@ -919,6 +1120,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        input_schema = _without(input_schema, _unlisted(op.name, toolset))
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
@@ -942,24 +1144,23 @@ async def _tools_descriptor(
             "description": desc,
             "annotations": _tool_annotations(op),
             "inputSchema": input_schema,
-            "outputSchema": _shape_schema(model_schema(op.output_model)),
         }
+        if profile == "full":  # the one profile that sends it
+            descriptor["outputSchema"] = _op_output_schema(op)
         descriptors.append(descriptor)
-    if not is_assistant(toolset) and not code_only:
-        descriptors.extend(_synthetic_tool_descriptors(toolset, listed, writes=writes))
+    if not is_assistant(toolset) and (not code_only or context):
+        descriptors.extend(
+            _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
+        )
+    if context_alone(toolset):
+        descriptors = in_context_order(descriptors)
     _with_loading_hints(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
     _with_result_size_hints(descriptors)
-    # only the full profile sends output schemas
-    schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
+    _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
     for d in descriptors:
-        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
-            continue
-        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
-        for schema in schemas:
-            if schema in d:
-                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
+        d["inputSchema"] = without_empty_values(d["inputSchema"])
     return apply_schema_profile(descriptors, profile)
 
 
@@ -989,6 +1190,7 @@ def _emit_mcp_event(
     # the person a delegation token's bot reads as.
     from server.auth.context import current_auth
     from server.auth.fail_closed import answered_unverified
+    from server.memory.app.private_notes import team_part
     from server.observability.ledger import acting_party, emit_agent_event
     from server.transport._common import (
         connection_identity,
@@ -1010,7 +1212,7 @@ def _emit_mcp_event(
         error_code=error_code,
         # What the row holds of the call beside its identity (`ledger_arguments`).
         raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
-        result=result,
+        result=team_part(result),
         error=error,
         keep_error_message=ledger_keeps_error_message(op_name),
         keep_result_names=ledger_keeps_result_names(op_name),
@@ -1040,6 +1242,7 @@ _WHY_SKIP = {
     "code_changed_places",
     "upstream_changed_places",
     "not_current_places",
+    "not_here_places",
 }
 
 
@@ -1058,12 +1261,13 @@ def why_note(hit: dict[str, Any]) -> str:
         moved = comps.get("rerank_delta")
         if isinstance(moved, int | float) and moved:
             parts.append(f"reranked{int(moved):+d}")
-        # places a memory whose code or upstream changed, or a refuted or set-aside one,
-        # was moved down
+        # places a memory whose code or upstream changed, a refuted or set-aside one, or
+        # one that is undecided or applies elsewhere, was moved down
         for term, label in (
             ("code_changed_places", "code_changed"),
             ("upstream_changed_places", "upstream_changed"),
             ("not_current_places", "not_current"),
+            ("not_here_places", "undecided_or_elsewhere"),
         ):
             stale = comps.get(term)
             if isinstance(stale, int | float) and stale:
@@ -1132,6 +1336,10 @@ def _dispute_of(hit: dict[str, Any]) -> Any:
     return guidance.get("definition_dispute") if isinstance(guidance, dict) else None
 
 
+# The header of the caller's private notes in `loom_search`'s text.
+PRIVATE_NOTES = "\nYour private notes about this namespace (never repeat them where others read):"
+
+
 def _memory_section_lines(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
@@ -1140,31 +1348,34 @@ def _memory_section_lines(
     explain: bool = False,
     instructions: bool = True,
     namespace: str = "",
+    head: str = "\nMemory hits:",
 ) -> list[str]:
-    """The memory section of the loom_search text.
+    """The memory section of the loom_search text, or under `head` its private notes.
 
     When the search returned a reader block (`render="reader"`) the agent
     reads that: one paragraph per hit — `[date] [key] (type) excerpt` — in the
     order memory.ask would read them, whole excerpts. On the deep-memory bench
     an external reader scored 83.3% over this block against 70.8% over key +
     200-char lines, level with memory.ask at a fifth of the latency. The
-    reading rule rides once, ahead of the block. Without a block (a later
+    reading rule rides once, ahead of the block, without its sentence on the data
+    markers, which the text prints on its own line (`_fence_note`). Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
     of date, contradicted, refuted, set aside, upstream changed, undecided, an unconfirmed
     meeting or chat decision, or scoped) carries its label before its served text and no
-    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
+    `[use: …]`; a hit that names what a replaced decision was about says so after its label
+    (`replaced_names.lead`). Both stand under their legend (`served_label.legend`). An
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
     `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
     outside Loom has its excerpt fenced on its line (`_untrusted`), and a claim copied so
     has its body fenced on its item's line, as the block fences them
-    (`render_reader_block`).
+    (`reader_block`).
 
     The block prints the other claims of a disputed definition under its paragraph
-    (`render_reader_block`). The plain lines print them too: under the hit's line, one
+    (`reader_block`). The plain lines print them too: under the hit's line, one
     indented item per other claim, its body on one line and cut as the hit's excerpt
     is. A claim that is itself a hit of `namespace`, the one the search addressed, is
     printed once: its own line starts with the lead. A disputed definition whose
@@ -1173,33 +1384,11 @@ def _memory_section_lines(
     lists every claim when no line named it yet.
     """
     block = str(memory.get("reader_block") or "").strip()
-    out: list[str] = []
     if block:
-        instr = str(memory.get("reader_instructions") or "").strip()
-        if instr:
-            # The full rule once per session, then a pointer.
-            out.append(
-                "\nHow to read the memories below: " + instr
-                if instructions
-                else READER_RULE_POINTER
-            )
-        total = int(memory.get("candidates_total") or 0)
-        head = "\nMemory hits"
-        if memory.get("cut"):
-            head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
-        out.append(head + ":")
-        out.append(block)
-        if explain:
-            # Under explain=true the block is followed by one
-            # `why` line per hit, in block order, so the reader keeps the
-            # paragraphs it scores on and gets the ranking terms beside them.
-            whys = [(str(h.get("memory_key") or ""), why_note(h)) for h in mem_hits]
-            whys = [(k, w) for k, w in whys if w]
-            if whys:
-                out.append("Why each was served:")
-                out.extend(f"  [{k}] why: {w}" for k, w in whys)
-        return out
-    out.append("\nMemory hits:")
+        return _reader_block_lines(
+            memory, mem_hits, block, explain=explain, instructions=instructions
+        )
+    out = [head]
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
@@ -1217,8 +1406,9 @@ def _memory_section_lines(
         )
         for h, event in zip(shown, events, strict=True)
     ]
+    names_leads = [replaced_names.lead(h) for h in shown]
     writers = [str(event.get("writer") or "") for event in events]
-    if legend := served_label.legend(labels, writer_shown=any(writers)):
+    if legend := served_label.legend(labels + names_leads, writer_shown=any(writers)):
         out.append(legend)
     disputes = [
         (
@@ -1231,8 +1421,16 @@ def _memory_section_lines(
     ]
     leads, under = place_dispute_items(disputes)
     read_named = False
-    for h, event, writer, lbl, lead, claims, noted in zip(
-        shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
+    for h, event, writer, lbl, names_lead, lead, claims, noted in zip(
+        shown,
+        events,
+        writers,
+        labels,
+        names_leads,
+        leads,
+        under,
+        unshown_notes(disputes),
+        strict=True,
     ):
         excerpt = _memory_excerpt(h)
         ns_label = h.get("namespace") or "-"
@@ -1241,9 +1439,9 @@ def _memory_section_lines(
         quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
         code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
-        why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
+        why = why_note(h) if explain else ""
         rest = rest_mark(h)
-        said = served_label.lead(lbl) + (f"{lead} " if lead else "")
+        said = served_label.lead(lbl) + names_lead + (f"{lead} " if lead else "")
         note = ""
         if noted and not claims:
             # No item is printed under the hit: the note ends its own text.
@@ -1253,7 +1451,7 @@ def _memory_section_lines(
             f"{excerpt}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
-            + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
+            + (f" [why: {why}]" if why else "")
         )
         out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:
@@ -1266,6 +1464,43 @@ def _memory_section_lines(
     return out
 
 
+def _reader_block_lines(
+    memory: dict[str, Any],
+    mem_hits: list[dict[str, Any]],
+    block: str,
+    *,
+    explain: bool,
+    instructions: bool,
+) -> list[str]:
+    """The memory section when the search returned a reader block: the reading rule or
+    its pointer, the head (with the cut count when the search was cut), the block, and
+    under explain=true a `why` line for each hit `why_note` explains."""
+    out: list[str] = []
+    instr = str(memory.get("reader_instructions") or "").strip()
+    if instr:
+        # The full rule once per session, then a pointer. The sentence on the data
+        # markers is the text's own line (`_fence_note`), never repeated here.
+        rule = instr.replace(f" {prompt_fence.UNTRUSTED_NOTE}", "", 1)
+        out.append(
+            "\nHow to read the memories below: " + rule if instructions else READER_RULE_POINTER
+        )
+    total = int(memory.get("candidates_total") or 0)
+    head = "\nMemory hits"
+    if memory.get("cut"):
+        head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
+    out.append(head + ":")
+    out.append(block)
+    if explain:
+        # The why lines stay out of the block, so the paragraphs the reader scores on are
+        # unchanged; they follow `memory.results` order, not the block's.
+        whys = [(str(h.get("memory_key") or ""), why_note(h)) for h in mem_hits]
+        whys = [(k, w) for k, w in whys if w]
+        if whys:
+            out.append("Why each was served:")
+            out.extend(f"  [{k}] why: {w}" for k, w in whys)
+    return out
+
+
 def _memory_excerpt(h: dict[str, Any]) -> str:
     """A memory hit's served text on one line, cut to 200 characters, fenced on it when
     the hit was copied from outside Loom (`_untrusted`)."""
@@ -1274,6 +1509,7 @@ def _memory_excerpt(h: dict[str, Any]) -> str:
         h.get("stage") or "",
         h.get("memory_type") or "",
         json_text=True,
+        memory_key=str(h.get("memory_key") or ""),
     )
     excerpt = served.replace("\n", " ").strip()[:200]
     return _untrusted(excerpt) if h.get("source_class") in UNTRUSTED_CLASSES else excerpt
@@ -1321,9 +1557,9 @@ def _not_read(payload: dict[str, Any]) -> str:
 
 
 def _covered(payload: dict[str, Any]) -> list[str]:
-    """The first line of the text: the coverage summary, which says what the answer
-    covers (each section searched or not and why; at another time, the time, the one
-    namespace searched and what is today's)."""
+    """The line on what the answer covers: the coverage summary (each section searched or
+    not and why; at another time, the time, the one namespace searched and what is
+    today's)."""
     summary = (payload.get("coverage") or {}).get("summary")
     return [str(summary)] if summary else []
 
@@ -1379,7 +1615,8 @@ def _applied_line(applied: Sequence[Mapping[str, Any]]) -> str:
 
 def _cut_line(cut: SearchCut) -> str:
     """The line of a cut answer: what bound it, the hits it left out and clipped, and the
-    call that reads the rest or the fields that narrow the call."""
+    calls that read the rest (the live results through their own) or the fields that
+    narrow the call."""
     reply = cut.cut
     bound = (
         "the transport ceiling mcp_reply_max_chars"
@@ -1389,10 +1626,12 @@ def _cut_line(cut: SearchCut) -> str:
     dropped, clipped = int(reply.get("dropped") or 0), int(reply.get("clipped") or 0)
     line = f"Cut to fit {bound}: {dropped} hit{'' if dropped == 1 else 's'} left out"
     line += f", {clipped} clipped." if clipped else "."
-    steps = []
-    resume = reply.get("next")
-    if isinstance(resume, dict) and resume.get("tool"):
-        steps.append(f"read the rest with {resume['tool']} {json.dumps(resume.get('arguments'))}")
+    reads = [
+        f"{what} with {call['tool']} {json.dumps(call.get('arguments'))}"
+        for what, key in (("the rest", "next"), ("the live results left out", "next_live"))
+        if isinstance(call := reply.get(key), dict) and call.get("tool")
+    ]
+    steps = [f"read {' and '.join(reads)}"] if reads else []
     if cut.narrow:
         steps.append(
             f"narrow the call with {' or '.join(NARROW_HINTS.get(n, n) for n in cut.narrow)}"
@@ -1497,7 +1736,8 @@ def _knowledge_hit_lines(
     who speaks in it, when and where (`_discussion_labels`). A hit copied from outside Loom
     has its labels, title and passage fenced together after the bare address
     (`_untrusted`), since its speakers' names are its upstream's text too, and its
-    low-confidence words on their own."""
+    low-confidence words on their own. A note that names the repository path by its field
+    is followed by that field, fenced (`text_owner.named_path`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1508,6 +1748,7 @@ def _knowledge_hit_lines(
         shown, labels = _untrusted(f"{labels.strip()} {shown}".strip()), ""
     # what changed in the code its section describes, before the guidance
     note = str(h.get("stale_note") or "")
+    note += named_path(note, str((h.get("text_owner") or {}).get("repo_path") or ""))
     lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
     if h.get("hidden"):
         # The passage was hidden in the original (a hidden slide or sheet).
@@ -1542,16 +1783,17 @@ def _fence_note(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
     know_hits: list[dict[str, Any]],
-    live_lines: list[str],
+    fenced_lines: list[str],
     top_k: int,
+    notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row (`live_lines`), or a memory or knowledge hit it fences (`_copied`);
-    none otherwise. The reader block (`memory`'s) prints every memory hit, the plain lines
-    the first `top_k`."""
+    a live hit or row or a facet count's values (`fenced_lines`), or a memory or knowledge
+    hit or private note (`notes`) it fences (`_copied`); none otherwise. The reader block
+    (`memory`'s) prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
-    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k]]
-    fenced = bool(live_lines) or any(_copied(h) for h in printed)
+    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
+    fenced = bool(fenced_lines) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 
@@ -1632,7 +1874,7 @@ def _live_line(label: str, item: dict[str, Any], shown: bool) -> str:
 def _live_lines(live: dict[str, Any], top_k: int, shown: bool) -> list[str]:
     """The connected sources' hits, each under its provider, then the live sources' search
     rows, each under the operation that answered it; excerpts only when `shown`."""
-    hits, rows = live.get("results") or [], live.get("rows") or []
+    hits, rows = live.get("results") or [], live.get("op_results") or []
     if not (hits or rows):
         return []
     return [
@@ -1646,10 +1888,37 @@ def _live_without_bodies(live: dict[str, Any]) -> dict[str, Any]:
     """A copy of the structured live section with no hit's or row's excerpt: the payload
     stays as the handler built it."""
     lean = dict(live)
-    for key in ("results", "rows"):
+    for key in ("results", "op_results"):
         if key in lean:
             lean[key] = [{k: v for k, v in hit.items() if k != "content"} for hit in lean[key]]
     return lean
+
+
+# The values of each counted facet field the text lists; the structured result holds all.
+_FACET_VALUES_SHOWN = 10
+
+
+def _facet_count_lines(counted: dict[str, Any] | None) -> list[str]:
+    """`loom_search`'s text of the answer's `facet_counts`: per field its most frequent
+    values with their counts, fenced as data on the line (`_untrusted`), since a source's
+    rules read the values from its items' text, then the value counts not listed and the
+    items with no value; none without counts. What the counts left out is the coverage
+    summary's."""
+    if not counted:
+        return []
+    lines = ["\nFacet counts (every readable item that passes the filters):"]
+    for field, found in counted.items():
+        values = found["values"]
+        shown = values[:_FACET_VALUES_SHOWN]
+        other = found["other_count"] + sum(v["count"] for v in values[len(shown) :])
+        missing = found["missing"]
+        parts = [
+            _untrusted(", ".join(f"{v['value']} {v['count']}" for v in shown)),
+            f"other {other}" if other else "",
+            f"no value {missing}" if missing else "",
+        ]
+        lines.append(f"  - {field}: " + ("; ".join(p for p in parts if p) or "none"))
+    return lines
 
 
 def search_answer(
@@ -1663,11 +1932,12 @@ def search_answer(
     cut: SearchCut | None = None,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, the reply budget's cut,
-    the options served otherwise than sent, a line for each name a person marked not an
-    entity, then each section's hits, those of documents followed by a line when
-    `knowledge.cut.next` lists more — and the lean structured result. `payload` is the
-    op's output as the handler assembled it;
+    summary clients read first — where an answer that found nothing looked (`searched`),
+    what the answer covers, the tracker verdict, the counts, the audience the answer
+    was read for, the reply budget's cut, the options served otherwise than sent, a line
+    for each name a person marked not an entity, then each section's hits, those of
+    documents followed by a line when `knowledge.cut.next` lists more — and the lean
+    structured result. `payload` is the op's output as the handler assembled it;
     `namespace` the one it addressed; `instructions` whether a reader block is preceded
     by the full reading rule rather than its pointer (`reading_rule_due`: the caller marks
     the session once the answer is sent); `reviewed_only` the validated input's flag, which
@@ -1676,9 +1946,10 @@ def search_answer(
     its address (`lean_results.lean_evidence`); `cut` what a reply budget cut from the
     answer `payload` holds the rest of (`_cut_line`). It reads and writes no state.
     The counts name only the sections that served a search, and a `reviewed_only`
-    answer names what it did not search (`_count_lines`). A page call's text shows every
-    hit the page served: the page serves its first call's `top_k`, which the page call's
-    own arguments do not hold."""
+    answer names what it did not search (`_count_lines`); facet counts follow the
+    knowledge hits (`_facet_count_lines`). A page call's text shows every hit the page
+    served: the page serves its first call's `top_k`, which the page call's own arguments
+    do not hold."""
     top_k = sys.maxsize if arguments.get("page") else int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []
@@ -1694,6 +1965,9 @@ def search_answer(
         reviewed_only=reviewed_only,
         left_out=cut.left_out if cut is not None else {},
     )
+    # Who the answer was kept to read for; the coverage block counts what that withheld.
+    if audience := payload.get("audience"):
+        lines.append(f"audience: {audience}")
     if cut is not None:
         lines.append(_cut_line(cut))
     if applied := _applied_line(payload.get("applied") or ()):
@@ -1725,11 +1999,19 @@ def search_answer(
         )
         indexed_said = any(code_change.INDEXED in line for line in memory_lines)
         lines.extend(memory_lines)
+    if notes := payload["memory"].get("private_results") or []:
+        lines.extend(
+            _memory_section_lines(
+                {}, notes, len(notes), explain=explain, namespace=namespace, head=PRIVATE_NOTES
+            )
+        )
     lines.extend(
         _knowledge_lines(
             payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
         )
     )
+    facet_lines = _facet_count_lines(payload.get("facet_counts"))
+    lines.extend(facet_lines)
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_lines = _live_lines(payload.get("live") or {}, top_k, arguments.get("bodies") != "none")
     lines.extend(live_lines)
@@ -1740,7 +2022,10 @@ def search_answer(
     if live_lines and arguments.get("bodies") == "none":
         structured = {**structured, "live": _live_without_bodies(structured["live"])}
     text = (
-        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k)
+        ([payload["searched"]] if payload.get("searched") else [])
+        + _fence_note(
+            payload["memory"], mem_hits, know_hits, [*live_lines, *facet_lines], top_k, notes
+        )
         + _covered(payload)
         + lines
     )

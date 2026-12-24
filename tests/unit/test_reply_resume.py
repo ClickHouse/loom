@@ -27,6 +27,7 @@ from server.operations.reply_shape import OFFSET, ReplyShape
 from server.settings import Settings
 from server.transport.reply_budget import (
     CLIP_MARKER,
+    CUT_NEXT_DROPPED,
     DEFAULT_SHAPE,
     HTTP_MEASURE,
     MIN_MARGIN_CHARS,
@@ -261,17 +262,90 @@ async def test_a_clipped_item_then_the_rest_continue_past_it():
     assert big == rows[0]["content"]
 
 
-async def test_a_clip_of_no_character_is_refused_rather_than_read_again():
+async def test_a_clip_of_no_character_is_refused_rather_than_read_again() -> None:
     """A continuation into a clipped item that served none of its text would name the
-    same position again: the reply is refused for the least budget that serves one."""
+    same position again: each budget below the least a refusal names is refused or serves
+    a character of the item, and that least serves one."""
     payload = {"rows": [{"key": "a", "content": "x" * 5_000}]}
     with pytest.raises(ReplyBudgetTooSmallError) as small:
         await _page(payload, DEFAULT_SHAPE, 10)
     least = small.value.extra["min_reply_chars"]
-    with pytest.raises(ReplyBudgetTooSmallError):
-        await _page(payload, DEFAULT_SHAPE, least - MIN_MARGIN_CHARS)
-    page = await _page(payload, DEFAULT_SHAPE, least)
-    assert page.payload["cut"]["next"]["arguments"]["reply_item_offset"] > 0
+    served = []
+    for chars in range(least - 2 * MIN_MARGIN_CHARS, least + 1):
+        try:
+            page = await _page(payload, DEFAULT_SHAPE, chars)
+        except ReplyBudgetTooSmallError:
+            continue
+        served.append(chars)
+        assert page.payload["cut"]["next"]["arguments"]["reply_item_offset"] > 0
+    assert served[0] > least - 2 * MIN_MARGIN_CHARS and served[-1] == least
+
+
+@pytest.mark.parametrize("blank", [" ", "\n"], ids=["spaces", "newlines"])
+async def test_a_text_of_whitespace_alone_pages_by_characters(blank: str) -> None:
+    """A text of whitespace alone holds no non-blank character to keep, and no fence wraps
+    it: it pages by characters, each page counting what remains."""
+    payload = {"body": blank * 9_000, "title": "t"}
+    pages = await _walk(payload, DEFAULT_SHAPE, 2_000)
+    assert len(pages) > 1
+    assert "".join(page.payload["body"] for page in pages) == payload["body"]
+    served = 0
+    for page in pages[:-1]:
+        served += len(page.payload["body"])
+        assert page.payload["cut"]["remaining"] == len(payload["body"]) - served
+
+
+@pytest.mark.parametrize(
+    "body",
+    [" " * 5_000 + "x" * 3_000, "a" * 1_000 + " " * 5_000 + "b" * 1_000],
+    ids=["leading", "inside"],
+)
+async def test_a_whitespace_run_longer_than_the_budget_pages_by_characters(body: str) -> None:
+    """A run of whitespace longer than the page, leading the text or reached when a page
+    ends inside it, is paged by characters, so the walk reads every character."""
+    pages = await _walk({"body": body, "title": "t"}, DEFAULT_SHAPE, 2_000)
+    assert "".join(page.payload["body"] for page in pages) == body
+
+
+async def test_a_lead_of_whitespace_alone_is_cut_and_its_items_follow() -> None:
+    """A lead text of whitespace alone that overflows its page is cut by characters, and
+    the pages after it serve every item."""
+    payload = {"content": " " * 5_000, "files": _rows(3)}
+    pages = await _walk(payload, LEAD, 1_200)
+    assert "".join(page.payload.get("content", "") for page in pages) == payload["content"]
+    served = [f["key"] for page in pages for f in page.payload.get("files", [])]
+    assert served == ["k00", "k01", "k02"]
+
+
+async def test_a_large_call_led_by_whitespace_is_refused_for_a_page_it_can_continue() -> None:
+    """A replayed range read whose arguments take more than half its page, its text led by
+    whitespace: the cut with no `next` that such a call falls back to serves no page of
+    the whitespace, which no call could continue, and the refusal the cut with its `next`
+    gave is raised; a retry at it is served a page with its `next`."""
+    payload = {"body": " " * 300 + "x" * 2_000, "title": "t"}
+    args = {**ARGS, "query": "q" * 80}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _page(payload, DEFAULT_SHAPE, 200, args=args)
+    least = refused.value.extra["min_reply_chars"]
+    page = await _page(payload, DEFAULT_SHAPE, least, args=args)
+    assert page.payload["body"] and payload["body"].startswith(page.payload["body"])
+    assert page.payload["cut"]["next"]["arguments"]["reply_offset"] == len(page.payload["body"])
+    assert HTTP_MEASURE.whole(page.payload) <= least
+
+
+async def test_a_large_call_on_whitespace_alone_is_refused_for_a_page_it_can_continue() -> None:
+    """A replayed read whose arguments take more than half its page, its text whitespace
+    alone: the cut with no `next` that such a call falls back to serves no page of it, and
+    the refusal the cut with its `next` gave is raised; a retry at it is served a page
+    with its `next`."""
+    payload = {"body": " " * 2_000, "title": "t"}
+    args = {**ARGS, "query": "q" * 80}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _page(payload, DEFAULT_SHAPE, 200, args=args)
+    least = refused.value.extra["min_reply_chars"]
+    page = await _page(payload, DEFAULT_SHAPE, least, args=args)
+    assert page.payload["body"] and page.payload["cut"]["next"]
+    assert HTTP_MEASURE.whole(page.payload) <= least
 
 
 async def test_a_text_answer_pages_by_characters():
@@ -416,6 +490,58 @@ async def test_a_call_that_leaves_its_page_no_room_for_its_next_is_cut_with_none
     least = small.value.extra["min_reply_chars"]
     held = await _page(payload, DEFAULT_SHAPE, least, args=args)
     assert held.payload["cut"]["next"]["arguments"]["diff"] == args["diff"]
+
+
+async def test_a_pin_is_stored_once_a_reply_is_over_its_budget_and_rides_its_next():
+    """An answer that rests on a ranking pins it (`PINNERS`): a cut stores the pin once,
+    however many measures the fit takes, and its `next` sends the pin's arguments beside the
+    call's own; a reply within its budget stores none."""
+    stored: list[str] = []
+    handle = "page/0123456789abcdef0123@0"
+
+    async def pin() -> dict[str, Any]:
+        stored.append(handle)
+        return {"page": handle}
+
+    async def fitted(payload: dict[str, Any]) -> Fitted:
+        return await fit_reply(
+            payload,
+            ReplyBudget(4_200, "call"),
+            op="audit.list",
+            args=ARGS,
+            shape=DEFAULT_SHAPE,
+            measure=HTTP_MEASURE,
+            pin=pin,
+        )
+
+    assert "cut" not in (await fitted({"rows": _rows(3)})).payload and stored == []
+    page = await fitted({"rows": _rows(50)})
+    assert HTTP_MEASURE.whole(page.payload) <= 4_200 and stored == [handle]
+    arguments = page.payload["cut"]["next"]["arguments"]
+    assert arguments["page"] == handle and {k: arguments[k] for k in ARGS} == ARGS
+
+
+async def test_a_pin_that_cannot_be_stored_cuts_with_no_next_and_says_so(caplog):
+    """A replay without its pin would rank again: a pin that cannot be stored leaves the
+    reply cut with no `next`, logged, and its `degraded` names it."""
+
+    async def refused() -> dict[str, Any]:
+        raise RuntimeError("the page store refused the insert")
+
+    with caplog.at_level("WARNING", logger="server.transport.reply_budget"):
+        page = await fit_reply(
+            {"rows": _rows(50), "degraded": []},
+            ReplyBudget(4_200, "call"),
+            op="audit.list",
+            args=ARGS,
+            shape=DEFAULT_SHAPE,
+            measure=HTTP_MEASURE,
+            pin=refused,
+        )
+    assert HTTP_MEASURE.whole(page.payload) <= 4_200
+    assert page.payload["cut"]["dropped"] > 0 and "next" not in page.payload["cut"]
+    assert page.payload["degraded"] == [f"audit.list: {CUT_NEXT_DROPPED} (RuntimeError)"]
+    assert "the page store refused the insert" in caplog.text
 
 
 async def test_a_replay_without_a_budget_is_served_from_its_position_whole():

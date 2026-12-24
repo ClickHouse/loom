@@ -4,12 +4,12 @@ for a token that reads as the person and a refresh grant, and exchanges the gran
 next token. The token reaches a namespace the person approved and holds a grant on, at the
 lower of the role approved and the bot's, and answers every other as missing: one past the bot's roles, another person's
 own, another org's, a repository the person may not read; `/v1/whoami` and the request
-ledger name the bot and the consent. It reads the person's mirrored copy, which neither
-the bot's own token nor a trusted caller acting for the person reads. Revoking the
-consent, disabling the bot, deactivating the person over SCIM or turning delegation off
-ends it on the next request, and the next exchange is refused; another bot cannot exchange
-the person's grant. These run in this process, which turns delegation on: the suite's
-server keeps it off."""
+ledger name the bot and the consent, and `loom whoami` with the token prints whoami's
+answer. It reads the person's mirrored copy, which neither the bot's own token nor a
+trusted caller acting for the person reads. Revoking the consent, disabling the bot,
+deactivating the person over SCIM or turning delegation off ends it on the next request,
+and the next exchange is refused; another bot cannot exchange the person's grant. These
+run in this process, which turns delegation on: the suite's server keeps it off."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -52,18 +53,20 @@ ISSUER = ORIGIN
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """The consent tests' server, with `/v1/whoami`, a fixed issuer, so a key's client
-    assertion names this token endpoint, `FRONT_DOOR` a trusted caller, and the outermost
-    middleware the server's op routes run under, which commits what a read of a mirrored
-    copy defers before its answer."""
+    """The consent tests' server, with `/v1/whoami`, MCP, the org admins' bot listing, a
+    fixed issuer, so a key's client assertion names this token endpoint, `FRONT_DOOR` a
+    trusted caller, and the outermost middleware the server's op routes run under, which
+    commits what a read of a mirrored copy defers before its answer."""
     from fastapi import FastAPI
 
     from server.auth import oauth, revocation, routes
     from server.auth.context import set_current_auth
     from server.core.request_tail import RequestTailMiddleware
+    from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport import mcp as mcp_transport
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -77,6 +80,8 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         app = FastAPI()
         app.include_router(http_transport.build_router())
         app.include_router(admin_router)
+        app.include_router(org_router)
+        mcp_transport.attach(app)
         routes.attach(app)
         oauth.attach(app)
         app.add_middleware(RequestTailMiddleware)
@@ -222,7 +227,11 @@ async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World
 
     who = await w.client.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
     body = who.json()
-    assert (body["subject"], body["act"]) == (w.ada, f"sa:{bot}"), body
+    assert (body["subject"], body["act"], body["acting_for_mode"]) == (
+        w.ada,
+        f"sa:{bot}",
+        "delegated",
+    ), body
     assert body["delegation_id"] == claims["delegation_id"] and body["impersonated_by"] == ""
 
     assert (await _search(w, token, w.ordinary)).status_code == 200
@@ -241,6 +250,50 @@ async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World
     assert exchanged["delegation_id"] == claims["delegation_id"]
     spent = await _redeem(w, bot, key, code)
     assert (spent.status_code, spent.json()["error"]) == (400, "invalid_grant")
+
+
+async def test_loom_whoami_prints_the_delegation_tokens_whoami_answer(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Fails when `loom whoami` with a consented bot's token prints other than
+    `/v1/whoami`'s answer for it after the credential and server it asked, or the answer
+    names another acting party or mode than the bot and `delegated`. The command runs in a
+    thread, and this loop answers its request through the routes above."""
+    from loom import cli
+    from loom._address import server_shown
+
+    w = world
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    token, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
+    who = await w.client.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    loop = asyncio.get_running_loop()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent = w.client.get(request.url.path, headers=request.headers)
+        r = asyncio.run_coroutine_threadsafe(sent, loop).result(timeout=60)
+        return httpx.Response(r.status_code, json=r.json())
+
+    real = httpx.Client
+
+    def client(*args: Any, **kw: Any) -> httpx.Client:
+        kw["transport"] = httpx.MockTransport(answer)
+        return real(*args, **kw)
+
+    for name in ("LOOM_PROFILE", "LOOM_CLIENT_ID", "LOOM_API_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    monkeypatch.setenv("LOOM_BASE_URL", ISSUER)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    monkeypatch.setattr("loom.credentials.httpx.Client", client)
+    capsys.readouterr()
+    assert await asyncio.to_thread(cli.main, ["whoami"], "loom") == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == {"credential": "LOOM_API_KEY", "server": server_shown(ISSUER), **who.json()}
+    assert (printed["act"], printed["acting_for_mode"]) == (f"sa:{bot}", "delegated")
 
 
 async def test_a_namespace_the_person_holds_no_grant_on_answers_as_missing(

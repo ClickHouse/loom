@@ -5,12 +5,17 @@ approves or denies.
 1. `GET /oauth/delegate?state=` reads the link and starts a sign-in of its own kind,
    `delegation`, at the identity provider, or shows the password form, which posts to
    `POST /oauth/delegate`. The sign-in names the link's org, so only that org's accounts
-   are read.
+   are read. Every page that reads a link, and the identity provider's callback before it
+   reads the account (`link_refusal`), checks that this cell holds the link's org and
+   that the org is active (`tenancy.ensure_held`, with no principal, so nothing is
+   placed), as the op gate checks it for `delegation.grant`.
 2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
    password post): the link again, the person not revoked and the one it was made for, the
    bot consented, and `consent.offered`, the bot's roles on what the person reads themself.
-   What it shows is saved in a single-use ticket, which the page's form posts back, with the
-   org connection the sign-in came through and its version then.
+   It says in words whom the bot reads for the person: what they read, or only what each
+   audience the link names may also read, a group by its display name. What it shows is
+   saved in a single-use ticket, which the page's form posts back, with the org connection
+   the sign-in came through and its version then.
 3. `POST /oauth/delegate/decide` approves through `consent.approve`, with the namespaces
    and roles the ticket holds less any namespace the bot no longer holds a role on, and
    sends the browser to the bot with a code and its state; or denies through
@@ -41,19 +46,20 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
-from server.auth import claims, consent, machines, oauth, org_connections, org_view, scim
+from server.auth import claims, consent, machines, oauth, org_connections, org_view, scim, tenancy
 from server.auth.attempts import client_address
 from server.auth.authz import Role
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
-from server.core.errors import LoomServerError
+from server.core import write_deadline
+from server.core.errors import LoomServerError, OrgNotFoundError, OrgSuspendedError, WrongCellError
 from server.core.request_ids import bind_request, request_id_from
 from server.observability import metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
     from server.auth.login import Identity
 
@@ -214,6 +220,22 @@ def _nothing(shown: str) -> Response:
     )
 
 
+async def _audience_lines(org: str, audiences: Sequence[str]) -> str:
+    """The page's lines on whom the bot reads for the person: with no audiences, what the
+    person reads within the bot's access; with some, only what one of them may also read,
+    each in words (`consent.audience_words`), within what the person reads.
+    ConsentUnavailable when the groups cannot be read."""
+    if not audiences:
+        return "<p>Reads what you can read, within the bot's own access</p>"
+    words = await consent.audience_words(org, audiences)
+    said = [words[a] for a in audiences]
+    who = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} or {said[-1]}"
+    return (
+        f"<p>Reads for you only what {html.escape(who)} may also read</p>\n"
+        "<p>It reads for you only what you can read yourself.</p>"
+    )
+
+
 def _bound(request: Request) -> str:
     """Bind the request's id to its log lines and queries, and return it."""
     rid = request_id_from(request.headers.get("x-request-id"))
@@ -221,8 +243,39 @@ def _bound(request: Request) -> str:
     return rid
 
 
+def _request_id(request_id: str = "") -> str:
+    """`request_id`, else the one bound to this request, else a new one bound here: the
+    identity provider's callback binds none."""
+    from server.core.logging_config import request_id_var
+
+    rid = request_id or request_id_var.get() or ""
+    if not rid:
+        rid = request_id_from(None)
+        bind_request("delegation.page", rid)
+    return rid
+
+
+def _org_refused(e: LoomServerError, shown: str) -> Response | None:
+    """The page for the link's org that the cell check refused: held by another cell, which
+    the page never names, suspended, or with no registry row here; None for another error."""
+    if isinstance(e, WrongCellError):
+        return _said("This link is not served here", "Ask the bot for a new one.", 409, shown=shown)
+    if isinstance(e, OrgSuspendedError):
+        text = "Loom approves nothing for its bots while it is suspended."
+        return _said("This organization is suspended", text, e.status_code, shown=shown)
+    if isinstance(e, OrgNotFoundError):
+        text = "Loom approves nothing for an organization it does not serve here."
+        return _said("This organization is not on this server", text, e.status_code, shown=shown)
+    return None
+
+
 async def _open(state: str, request_id: str, shown: str = "") -> consent.LinkState | Response:
-    """The link `state` signs, or the page that answers instead."""
+    """The link `state` signs, in an org this cell holds active, or the page that answers
+    instead. A link names the org of a bot this cell holds, but `delegation.consent_link`
+    signs it behind the op gate's cell check and the token endpoint (a `delegation_required`
+    answer's link, a renewal link) behind none, so the org is checked here, as the gate
+    checks it for `delegation.grant`: nothing is read or recorded for an org that is
+    suspended, has no registry row or is held elsewhere."""
     try:
         link = consent.read_link(state, now=datetime.now(UTC))
     except consent.LinkExpired as e:
@@ -235,7 +288,20 @@ async def _open(state: str, request_id: str, shown: str = "") -> consent.LinkSta
         return _turned_off(shown)
     if not await machines.fleet_at_cached(consent.DELEGATION_CONSENTS_MIGRATION):
         return _not_yet(shown)
+    write_deadline.start()  # before the check that admits the org
+    try:
+        await tenancy.ensure_held(link.org, None)  # no principal: nothing is placed
+    except LoomServerError as e:
+        return _org_refused(e, shown) or _failed(e, request_id, shown, _not_now)
     return link
+
+
+async def link_refusal(pending: Mapping[str, Any]) -> Response | None:
+    """For an identity provider sign-in of this kind, before its account is read or
+    attested: the page `_open` answers instead of the link it carries, or None to carry on
+    to `consent_page`, which opens the link again."""
+    opened = await _open(str(pending.get("link", "")), _request_id())
+    return opened if isinstance(opened, Response) else None
 
 
 @router.get(PATH)
@@ -328,12 +394,7 @@ async def consent_page(
     `email` of an identity provider sign-in, '' for a password one): the namespaces the bot
     asks for with a role on each, and a single-use ticket for Approve and Deny. Records
     nothing."""
-    from server.core.logging_config import request_id_var
-
-    rid = request_id or request_id_var.get() or ""
-    if not rid:  # the identity provider's callback binds none
-        rid = request_id_from(None)
-        bind_request("delegation.page", rid)
+    rid = _request_id(request_id)
     subject, org = identity[0], identity[1]
     shown = email or subject
     link = await _open(str(pending.get("link", "")), rid, shown)
@@ -355,6 +416,7 @@ async def consent_page(
         person = _person(identity, now)
         set_current_auth(person)  # the page is no registry op: no transport binds the caller
         roles = await consent.offered(m, person)
+        audiences = await _audience_lines(link.org, link.audiences)
     except consent.LinkExpired:
         return _expired(shown)
     except consent.DelegationDisabled:
@@ -398,6 +460,7 @@ async def consent_page(
         f"""<h2>Let <b>{bot}</b> {verb} as you?</h2>
 <p><b>{bot}</b> of {html.escape(link.org)} asks to {verb} as you in Loom, with these roles:</p>
 <table><tr><th>Namespace</th><th>Role</th></tr>{rows}</table>
+{audiences}
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
 <p>Loom sends your answer to <b>{html.escape(oauth.destination(link.return_url))}</b>.</p>
 <form method="post" action="{PATH}/decide">
@@ -413,8 +476,9 @@ async def _renewal_page(
     pending: dict[str, Any], identity: Identity, email: str, link: consent.LinkState, rid: str
 ) -> Response:
     """The page of a renewal link for the person `identity` signed in as: the consent's
-    bot, its namespaces and roles the person's view reaches, and the later expiry, and a
-    single-use ticket for Approve and Deny. Records nothing."""
+    bot, its namespaces and roles the person's view reaches, whom it reads for them (its
+    audiences, which a renewal keeps) and the later expiry, and a single-use ticket for
+    Approve and Deny. Records nothing."""
     subject, org = identity[0], identity[1]
     shown = email or subject
     now = datetime.now(UTC)
@@ -425,7 +489,8 @@ async def _renewal_page(
         )
         person = _person(identity, now)
         set_current_auth(person)  # the page is no registry op: no transport binds the caller
-        view = await org_view.org_wide_view(person, org)
+        view, cut = await org_view.org_wide_view_read(person, org)
+        audiences = await _audience_lines(org, c.audiences)
     except consent.LinkExpired:
         return _expired(shown, renewal=True)
     except consent.ConsentEnded:
@@ -441,7 +506,7 @@ async def _renewal_page(
         return _bot_gone(shown)
     except LoomServerError as e:
         return _failed(e, rid, shown, _not_now)
-    if view is None:
+    if view is None or cut:  # a namespace it leaves out may be one the person still reads
         return _not_now(rid, shown)
     ticket = secrets.token_urlsafe(32)
     try:
@@ -475,6 +540,7 @@ async def _renewal_page(
 <p><b>{bot}</b> of {html.escape(org)} {verb}s as you in Loom until
 {c.expires_at.strftime("%Y-%m-%d")}, with these roles:</p>
 <table><tr><th>Namespace</th><th>Role</th></tr>{rows}</table>
+{audiences}
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
 {sent}<form method="post" action="{PATH}/decide">
 <input type="hidden" name="ticket" value="{ticket}">

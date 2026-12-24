@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  BLANK_SYNC,
+  statusBadge,
+  TIP_LINE_STATUSES,
   absentHeldLine,
   absentHeldSourcesWords,
   acceptAbsentDescription,
@@ -9,6 +12,8 @@ import {
   burstMax,
   CAPABILITY_ROWS,
   capabilityWord,
+  CONTAINER_STATE_WORDS,
+  containerStateWords,
   copiesWords,
   copiesWithheld,
   outsideBound,
@@ -49,7 +54,9 @@ import {
   databaseIds,
   meetingIds,
   missingScopeLine,
+  notionExclusionProblems,
   pageIds,
+  pageStoreDashedId,
   participantsUnavailableLine,
   turnTimesLine,
   RECORDING_LINKS_HELP,
@@ -58,6 +65,8 @@ import {
   projectIds,
   removedForGoodMessage,
   retiredMessage,
+  revocationLine,
+  revokedSourceLines,
   rpsOf,
   rpsWords,
   sourceAddBody,
@@ -247,6 +256,47 @@ describe("syncBadge", () => {
     expect(Object.keys(DEPENDENCY_WORDS)).toEqual(["embedder", "extractor", "store", "upstream"]);
   });
 
+  // Fails when a turned-off upstream reads as a raw code or a plain failure, or loses the
+  // admin action the server sent.
+  it("reads an upstream whose API is turned off with what an admin does", () => {
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    const off = sync({
+      status: "upstream_disabled",
+      error: "the upstream API is turned off (accessnotconfigured)",
+      disabled: { reason: "accessnotconfigured", action, at: "2026-01-01T00:00:00Z" },
+    });
+    expect(syncBadge(off)).toEqual({ text: "Upstream API turned off", tone: "danger", tip: action });
+    expect(syncBadge(sync({ status: "upstream_disabled" }))).toEqual({
+      text: "Upstream API turned off",
+      tone: "danger",
+      tip: "An admin of the upstream account must turn the API back on.",
+    });
+    expect(TIP_LINE_STATUSES.has("upstream_disabled")).toBe(true);
+  });
+
+  // Fails when a source a passing check released reads as never synced.
+  it("reads a blank status as a requested sync once the source has synced", () => {
+    expect(syncBadge(sync({ last_synced_at: "2026-01-01T00:00:00Z" }))).toMatchObject({
+      text: "Sync requested",
+      tone: "muted",
+    });
+    expect(syncBadge(sync())).toMatchObject({ text: "Never synced", tone: "muted" });
+  });
+
+  it("words a bare status the way a whole sync block with it reads", () => {
+    expect(statusBadge("failed")).toEqual(syncBadge(sync({ status: "failed" })));
+    expect(statusBadge("failed")).toEqual(syncBadge({ ...BLANK_SYNC, status: "failed" }));
+  });
+
+  it("reads a turn that could not open the credential while the key manager is down as waiting, never the code", () => {
+    const waiting = sync({ status: "credential_unavailable", error: "the sealing root is not available" });
+    expect(syncBadge(waiting)).toEqual({
+      text: "Waiting to sync",
+      tone: "warn",
+      tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
+    });
+  });
+
   it("no text of the error decides the badge", () => {
     for (const error of ["pass bound reached", "listing: incomplete search", "listing: an item listed nothing"]) {
       expect(syncBadge(sync({ status: "ok", error }))).toEqual({
@@ -384,6 +434,42 @@ describe("syncBadge", () => {
     expect(refused(7)).toEqual([
       "7 documents not imported: the model gateway refused their embedding call for this namespace.",
     ]);
+  });
+
+  it("words a revocation purge while it runs, once it ended, and the holds that defer copies", () => {
+    const times = { learned_at: "2026-04-01T09:00:00+00:00", due_by: "2026-04-01T10:00:00+00:00" };
+    expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
+      "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    );
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
+    expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
+    );
+    // A caller who is not an admin is not told which holds.
+    expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
+    );
+    // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
+    expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
+    expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
+    expect(revocationLine({ revocation: null })).toBe("");
+    expect(revocationLine({})).toBe("");
+  });
+
+  it("names each source no longer listed whose copies a revocation purges", () => {
+    const revocation = {
+      state: "pending" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+    };
+    expect(revokedSourceLines([{ name: "drive-notes", revocation }])).toEqual([
+      "drive-notes: Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    ]);
+    // An entry with nothing to say, none, and an older server's answer: no line.
+    expect(revokedSourceLines([{ name: "old", revocation: { ...revocation, state: "not_rolling" } }])).toEqual([]);
+    expect(revokedSourceLines([])).toEqual([]);
+    expect(revokedSourceLines(undefined)).toEqual([]);
   });
 
   it("says an assigned source's copies were removed until a turn ends after it", () => {
@@ -707,13 +793,13 @@ describe("the add form's other kinds", () => {
 
   it("sends a page store's page and database ids, from ids with or without dashes or from links", () => {
     const dashed = `${PAGE.slice(0, 8)}-${PAGE.slice(8, 12)}-${PAGE.slice(12, 16)}-${PAGE.slice(16, 20)}-${PAGE.slice(20)}`;
-    expect(pageIds(`${dashed}, https://pages.example/team/Design-Notes-${PAGE}`)).toEqual([PAGE]);
+    expect(pageIds(`${dashed}, https://www.notion.so/team/Design-Notes-${PAGE}`)).toEqual([PAGE]);
     // A link with no title, and one to a block on the page.
-    expect(pageIds(`https://pages.example/${PAGE}?pvs=4`)).toEqual([PAGE]);
-    expect(pageIds(`https://pages.example/team/Design-Notes-${PAGE}#${DATABASE}`)).toEqual([PAGE]);
+    expect(pageIds(`https://www.notion.so/${PAGE}?pvs=4`)).toEqual([PAGE]);
+    expect(pageIds(`https://www.notion.so/team/Design-Notes-${PAGE}#${DATABASE}`)).toEqual([PAGE]);
     // A database link's view id (`?v=`) is not the database's id; under Databases it
     // gives the database, under Pages it is named as a database link.
-    const dbLink = `https://pages.example/team/${DATABASE}?v=${PAGE}`;
+    const dbLink = `https://www.notion.so/team/${DATABASE}?v=${PAGE}`;
     expect(databaseIds(dbLink)).toEqual([DATABASE]);
     expect(pageIds(dbLink)).toEqual([dbLink]);
     expect(sourceFormProblems({ ...named, kind: "notion", pages: dbLink })).toEqual([
@@ -721,18 +807,18 @@ describe("the add form's other kinds", () => {
     ]);
     // A peek link opens a page of the database: the page is its `p=`.
     const VIEW = "0123456789abcdef0123456789abcdef";
-    const peekLink = `https://pages.example/team/${DATABASE}?v=${VIEW}&p=${PAGE}&pm=s`;
+    const peekLink = `https://www.notion.so/team/${DATABASE}?v=${VIEW}&p=${PAGE}&pm=s`;
     expect(pageIds(peekLink)).toEqual([PAGE]);
     // A row's peek link on its parent page (a `p=`, no `v=`) is a page: under Pages it
     // gives the row, under Databases it is named, never read as the parent page.
-    const rowLink = `https://pages.example/team/Parent-${DATABASE}?p=${PAGE}&pm=s`;
+    const rowLink = `https://www.notion.so/team/Parent-${DATABASE}?p=${PAGE}&pm=s`;
     expect(pageIds(rowLink)).toEqual([PAGE]);
     expect(databaseIds(rowLink)).toEqual([rowLink]);
     expect(sourceFormProblems({ ...named, kind: "notion", databases: rowLink })).toEqual([
       `Paste a page link under Pages: ${rowLink}.`,
     ]);
     // A mistyped page in a peek link is named, never read as the database.
-    const badPeek = `https://pages.example/team/${DATABASE}?v=${VIEW}&p=${PAGE}0&pm=s`;
+    const badPeek = `https://www.notion.so/team/${DATABASE}?v=${VIEW}&p=${PAGE}0&pm=s`;
     expect(pageIds(badPeek)).toEqual([badPeek]);
     // In the databases field the same link is its database.
     expect(databaseIds(peekLink)).toEqual([DATABASE]);
@@ -743,8 +829,16 @@ describe("the add form's other kinds", () => {
     // Kept as typed, so the problem names it: an id one digit long is not cut to 32.
     expect(pageIds(`${PAGE}0`)).toEqual([`${PAGE}0`]);
     // A link whose id is mistyped one digit long is not cut to another id.
-    expect(pageIds(`https://pages.example/team/Home-${PAGE}0`)).toEqual([`https://pages.example/team/Home-${PAGE}0`]);
-    expect(pageIds(`https://pages.example/team/${PAGE}0`)).toEqual([`https://pages.example/team/${PAGE}0`]);
+    expect(pageIds(`https://www.notion.so/team/Home-${PAGE}0`)).toEqual([`https://www.notion.so/team/Home-${PAGE}0`]);
+    expect(pageIds(`https://www.notion.so/team/${PAGE}0`)).toEqual([`https://www.notion.so/team/${PAGE}0`]);
+    // A link of another host names no page, however its path ends.
+    const elsewhere = `https://pages.example/team/Home-${PAGE}`;
+    expect(pageIds(elsewhere)).toEqual([elsewhere]);
+    expect(databaseIds(elsewhere)).toEqual([elsewhere]);
+    expect(sourceFormProblems({ ...named, kind: "notion", pages: elsewhere })).toEqual([
+      `Not an id (32 hex digits): ${elsewhere}.`,
+    ]);
+    expect(pageIds(`https://acme.notion.site/Home-${PAGE}`)).toEqual([PAGE]);
     const f = { ...named, kind: "notion" as const, pages: PAGE, databases: DATABASE.toUpperCase() };
     expect(sourceFormProblems(f)).toEqual([]);
     expect(idConfig(f)).toEqual({ page_ids: [PAGE], database_ids: [DATABASE] });
@@ -762,6 +856,21 @@ describe("the add form's other kinds", () => {
         databases: many.map((id) => id.replace(/^0/, "f")).join("\n"),
       }),
     ).toEqual(["At most 20 pages and databases in all."]);
+  });
+
+  it("reads an excluded data source as the server does: an id, or a page store link's `p=` else its id", () => {
+    const dashedId = (hexes: string) =>
+      `${hexes.slice(0, 8)}-${hexes.slice(8, 12)}-${hexes.slice(12, 16)}-${hexes.slice(16, 20)}-${hexes.slice(20)}`;
+    expect(pageStoreDashedId(` ${DATABASE.toUpperCase()} `)).toBe(dashedId(DATABASE));
+    expect(pageStoreDashedId(`www.notion.so/team/Rows-${DATABASE}?v=${PAGE}`)).toBe(dashedId(DATABASE));
+    expect(pageStoreDashedId(`https://www.notion.so/team/${DATABASE}?p=${PAGE}`)).toBe(dashedId(PAGE));
+    // A `p=` that is no id leaves the link's own id, as the server reads it.
+    expect(pageStoreDashedId(`https://www.notion.so/team/${DATABASE}?p=${PAGE}0`)).toBe(dashedId(DATABASE));
+    // The page and database fields and this one take the same links: none of another host.
+    const elsewhere = `https://pages.example/team/Rows-${DATABASE}`;
+    expect(pageStoreDashedId(elsewhere)).toBe("");
+    expect(pageStoreDashedId("ftp://www.notion.so/" + DATABASE)).toBe("");
+    expect(notionExclusionProblems(elsewhere, "")).toEqual([`Not a data source id or link: ${elsewhere}.`]);
   });
 
   it("sends Zoom meeting ids and rejects space ids and meeting links", () => {
@@ -1105,7 +1214,9 @@ describe("kind words", () => {
     expect(kindLabel("linear")).toBe("Linear");
     expect(kindLabel("notion")).toBe("Notion");
     expect(kindLabel("recording")).toBe("meeting transcripts");
+    expect(kindLabel("github")).toBe("GitHub issues");
     expect(kindLabel("other")).toBe("other");
+    expect(credentialLabel("github")).toMatch(/^GitHub App credential \(JSON: app_id, /);
     expect(credentialLabel("linear")).toMatch(/^Read-only API key/);
     expect(credentialLabel("notion")).toMatch(/^Integration token/);
     expect(credentialLabel("recording")).toMatch(/^Read-only credential/);
@@ -1239,6 +1350,7 @@ describe("accessRuleWords", () => {
         limits: [],
         token: "",
         bound: "",
+        recheck: "",
         copy: "",
         later: "",
       });
@@ -1263,6 +1375,19 @@ describe("accessRuleWords", () => {
     // No bound: a source that is not a mirrored assignment, or a server that does not say.
     expect(words(null)).toBe("");
     expect(words(undefined, true)).toBe("");
+  });
+
+  it("words a source's recheck age in its largest whole unit, and nothing without one", () => {
+    const words = (recheck_after_s?: number) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", recheck_after_s }, "namespace").recheck;
+    expect(words(900)).toBe(
+      "A copy whose access list is older than 15 minutes is checked with the source before it is shown, and held back when the source does not answer.",
+    );
+    expect(words(3600)).toContain("older than 1 hour is");
+    // Not rounded to a unit that would read as no age at all.
+    expect(words(90)).toContain("older than 90 seconds is");
+    expect(words(0)).toBe("");
+    expect(words(undefined)).toBe("");
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -1295,6 +1420,7 @@ describe("accessRuleWords", () => {
         // A worker source has no permission listing for a token to read through.
         token: "",
         bound: "",
+        recheck: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });
@@ -1889,6 +2015,10 @@ describe("a source's retention in words", () => {
       lead: "Delete documents",
       tail: "days after the document's last change",
     });
+    expect(retentionSentence("github", "all")).toEqual({
+      lead: "Delete issues",
+      tail: "days after the issue's last change",
+    });
   });
 
   // Fails when several item types are not counted apart, a count of 1 reads as plural, or
@@ -1961,6 +2091,8 @@ describe("a source's retention in words", () => {
       "30 days after each document's last change, for meeting transcripts",
     );
     expect(retentionClause(1, "all", "recording")).toBe("1 day after the meeting");
+    expect(retentionClause(365, "all", "github")).toBe("365 days after the issue's last change");
+    expect(noRetentionLabel("github")).toBe("No retention: kept while GitHub has them");
     expect(retentionClause(0, "all", "recording")).toBe("");
     const served = { kind: "gdrive", credential_mode: "shared", access: "namespace", retention_scope: "all" };
     expect(retentionSummary({ ...served, retention_days: 0 })).toBe("No retention: kept while Drive has them");
@@ -2112,5 +2244,29 @@ describe("the largest burst a declared rate takes", () => {
     expect(burstMax([2, 0.5])).toBe(50);
     // 100 * 0.29 is 28.999999999999996 in floating point; the server reads 29 too.
     expect(burstMax([0.29])).toBe(29);
+  });
+});
+
+describe("a private channel's listing state and members read", () => {
+  it("has words for every code the server answers", () => {
+    for (const code of ["fresh", "stale", "unknown", "ok", "unread", "members_over_limit"]) {
+      expect(CONTAINER_STATE_WORDS[code]).toBeTruthy();
+      expect(containerStateWords(code)).toBe(CONTAINER_STATE_WORDS[code]);
+    }
+  });
+
+  it("words a state the server could not read, and a source not listed yet, as the source's evidence does", () => {
+    expect(containerStateWords("unknown")).toMatch(/could not be read/);
+    expect(containerStateWords("stale")).toMatch(/not listed yet/);
+  });
+
+  it("says when a channel's members read leaves its copies admitting nobody", () => {
+    expect(containerStateWords("ok")).toBe("Members read");
+    expect(containerStateWords("unread")).toMatch(/could not be read: nobody is admitted/);
+    expect(containerStateWords("members_over_limit")).toMatch(/limit: nobody is admitted/);
+  });
+
+  it("shows a code this build does not know as it is", () => {
+    expect(containerStateWords("withheld")).toBe("withheld");
   });
 });

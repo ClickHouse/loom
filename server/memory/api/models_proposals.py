@@ -4,7 +4,7 @@ evidence, and accept or reject them.
 A proposal is written with `memory.set(proposed=true)`; the read path serves
 it only under `include_proposed`. `memory.proposals` answers "which facts are
 on trial and how are they doing": each row carries the graded runs that
-relied on it (from `run.grade`), the self-reported usage counters, what the
+used it (from `run.grade`), the self-reported usage counters, what the
 namespace owner's policy thresholds say (`ready`), `advice` with the reasons
 for it: advice, not a decision, the state of the checks of the regression suite
 that covers its key (`checks`), for text a copy rule's run wrote the namespace and
@@ -28,14 +28,16 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import SourceState
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
-class MemoryProposalsInput(ReplyResume, PerItemInput):
+class MemoryProposalsInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Narrow the listing: a key prefix (`lesson_`), any-match tags.
@@ -213,15 +215,15 @@ class MemoryProposal(BaseModel):
     sensitivity: str = ""
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     created_at: str = ""
-    # Graded runs that relied on its current text (run.complete memories_used +
+    # Graded runs that used its current text (run.complete memories_used +
     # run.grade): the runs that named its key and started at or after that text was
     # first written.
     graded_passes: int = 0
-    # Failed graded runs that relied on its current text.
+    # Failed graded runs that used its current text.
     graded_fails: int = 0
     # The newest grade among the runs of its current text; "" when none counts.
     last_graded_at: str = ""
-    # Graded runs that relied on the key and started before the proposal's current text
+    # Graded runs that used the key and started before the proposal's current text
     # was written. They count toward neither `graded_passes` nor `graded_fails`.
     graded_set_aside: int = 0
     # Self-reported usage (run.complete / memory.outcome counters).
@@ -280,7 +282,8 @@ class MemoryProposal(BaseModel):
     # writer wrote under the key it was captured over (or a sibling of it) that keeping
     # it replaces: each superseded and restorable, except a `by_edit` one, which the keep
     # flags and only an edit replaces. One retired since stands for the memory that
-    # replaced it. At most `REPLACES_SHOWN`; `replaces_total` counts them all.
+    # replaced it. At most `REPLACES_SHOWN`, each one the caller may read; `replaces_total`
+    # counts them all.
     replaces: list[ReplacedMemory] = Field(default_factory=list, max_length=REPLACES_SHOWN)
     replaces_total: int = 0
     # How many memories accepting it flags as conflicting beside it. On a session memory
@@ -300,7 +303,7 @@ class MemoryProposal(BaseModel):
     label: str = ""
 
 
-class MemoryProposalsOutput(BaseModel):
+class MemoryProposalsOutput(AudienceEcho):
     # The proposals in scope, in the asked `order` (newest first by default), with graded
     # counts and `ready`.
     proposals: list[MemoryProposal] = Field(default_factory=list)
@@ -343,7 +346,7 @@ class MemoryProposalDecideInput(BaseModel):
     # Among several rows of a key, the hash names the one.
     approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500, fail_fast=True)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
-    reason: str = Field(default="", max_length=512)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
 
 class MemoryProposalDecision(BaseModel):

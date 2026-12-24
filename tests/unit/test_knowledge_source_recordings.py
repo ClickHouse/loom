@@ -24,9 +24,9 @@ from server.core.secrets_at_rest import seal
 from server.knowledge.app import discussion_hits, source_probes, source_sync, source_sync_recording
 from server.knowledge.domain import source_fields
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.discussion import CitedSpan, ItemMeta, offset_text
+from server.knowledge.domain.discussion import CitedSpan, ItemMeta, Participant, offset_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.domain.transcripts import Entry, parse_vtt, transcript_markdown
+from server.knowledge.domain.transcripts import Entry, parse_vtt, speaker_ref, transcript_markdown
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit.test_knowledge_source_sync import (  # noqa: F401
@@ -292,6 +292,22 @@ def test_a_name_prefix_is_a_speaker_only_when_most_cues_have_one() -> None:
         ("", "We ship on Friday."),
         ("", "Then we rest."),
     ]
+
+
+def test_only_whisperx_diarizer_labels_lose_their_brackets() -> None:
+    # A Zoom participant named `[Ana Ruiz]` keeps the name that ties the turn to them.
+    vtt = (
+        "WEBVTT\n\n00:01.000 --> 00:02.000\n[SPEAKER_00]: We ship.\n\n"
+        "00:03.000 --> 00:04.000\n[Ana] Ruiz: Not enclosed.\n\n"
+        "00:05.000 --> 00:06.000\n[Ana Ruiz]: A display name.\n"
+    )
+    entries = parse_vtt(vtt)
+    assert [(e.speaker, e.text) for e in entries] == [
+        ("SPEAKER_00", "We ship."),
+        ("[Ana] Ruiz", "Not enclosed."),
+        ("[Ana Ruiz]", "A display name."),
+    ]
+    assert speaker_ref(entries[2].speaker, [Participant("[Ana Ruiz]", "ana@example.com", "")]) == 0
 
 
 # the stores' clients
@@ -572,7 +588,7 @@ def test_unrecorded_instances_ahead_of_a_recorded_one_do_not_hold_it_back(
     monkeypatch: pytest.MonkeyPatch,
     hours: float,
 ) -> None:
-    monkeypatch.setattr(source_sync.settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(source_sync.settings, "knowledge_source_sync_documents_per_turn", 2)
     world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
     stores.instances = [{"uuid": f"none{i}", "start_time": _ago(hours + i)} for i in range(3)]
     stores.instances.append({"uuid": "rec1", "start_time": _ago(hours + 3)})
@@ -791,12 +807,13 @@ def test_a_401_on_recording_files_stops_the_turn(
         {"uuid": "rec2", "start_time": _ago(4)},
     ]
     stores.recordings = {"rec1": _zoom_recording(), "rec2": _zoom_recording()}
-    stores.recording_status = {"rec1": 401}
+    # The newer instance is read first.
+    stores.recording_status = {"rec2": 401}
     asyncio.run(source_sync.run_sync())
     detail = _detail(world, "calls")
     assert (detail["status"], detail["error"]) == ("credential_invalid", "recording: http_401")
     assert world.upserts == []
-    assert not any("/rec2/" in r.url.path for r in stores.requests)
+    assert not any("/rec1/" in r.url.path for r in stores.requests)
     assert world.states["calls"]["state_value"] == ""
 
 
@@ -1224,12 +1241,13 @@ def test_a_participants_401_is_the_turn_s_refused_credential(
         {"uuid": "rec2", "start_time": _ago(4)},
     ]
     stores.recordings = {"rec1": _zoom_recording(), "rec2": _zoom_recording()}
-    stores.participants_status = {"rec1": 401}
+    # The newer instance is read first.
+    stores.participants_status = {"rec2": 401}
     asyncio.run(source_sync.run_sync())
     assert world.upserts == []
     assert _detail(world, "calls")["status"] == "credential_invalid"
     # The turn stops: the next instance is not read.
-    assert not any("/rec2/" in r.url.path for r in stores.requests)
+    assert not any("/rec1/" in r.url.path for r in stores.requests)
 
 
 # What a participants read that gets no answer looks like: a 5xx, a timeout, a 200 whose

@@ -878,8 +878,7 @@ def test_a_hold_and_counts_an_older_build_left_beside_its_own_turn_hold_nothing(
     shown = sync_shown(src, json.dumps(detail))
     assert "dependency_hold" not in shown
     assert shown["failed_counts"] == {"item": 0, "dependency": 1, "queued": 0}
-    states = {source_sync._cursor_of(src): {"detail": json.dumps(detail)}}
-    assert not source_sync._upstream_held(states, src, datetime.now(UTC))
+    assert not source_sync._upstream_held(detail, datetime.now(UTC))
     assert source_sync._stored_hold(detail) is None
     clean = source_sync.TurnResult()
     assert source_sync._recovery_request(detail, dict(detail), clean) is None
@@ -952,9 +951,10 @@ def test_an_item_written_after_a_failure_charges_it_without_a_check(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked = _down(monkeypatch, "upstream")
+    # The failing file is the newer, handled first.
     world.files = [
-        _file("bad1", DOCS, "2026-01-01T00:00:00.000Z"),
-        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("bad1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-01T00:00:00.000Z"),
     ]
     world.file_answers["bad1"] = httpx.Response(503)
     asyncio.run(source_sync.run_sync())
@@ -965,9 +965,10 @@ def test_an_item_written_after_a_failure_charges_it_without_a_check(
 
 
 def _failing(world: _World, n: int) -> list[str]:
-    """`n` files the upstream answers a 5xx for, listed first."""
+    """`n` files the upstream answers a 5xx for, newest first: listed in the order of the
+    ids, which is the order the turn handles them."""
     ids = [f"bad{i}" for i in range(n)]
-    world.files = [_file(i, DOCS, f"2026-01-0{k + 1}T00:00:00.000Z") for k, i in enumerate(ids)]
+    world.files = [_file(i, DOCS, f"2026-01-0{9 - k}T00:00:00.000Z") for k, i in enumerate(ids)]
     for i in ids:
         world.file_answers[i] = httpx.Response(503)
     return ids
@@ -992,7 +993,7 @@ def test_failures_in_a_row_whose_dependency_answers_are_charged_and_the_turn_goe
     say) cost the items after them no turn."""
     asked = _down(monkeypatch)
     ids = _failing(world, failures.STREAK + 1)
-    world.files.append(_file("doc9", DOCS, "2026-01-09T00:00:00.000Z"))
+    world.files.append(_file("doc9", DOCS, "2026-01-01T00:00:00.000Z"))  # handled last
     asyncio.run(source_sync.run_sync())
     assert [_fetched(world, i) for i in [*ids, "doc9"]] == [1] * (failures.STREAK + 2)
     assert asked == ["upstream"], "asked at the streak; doc9's write charged the last"
@@ -1071,7 +1072,6 @@ def test_a_hold_set_after_a_turn_wide_status_is_stored_but_never_read(
     """A rate limit ended the turn before its end found the upstream down: the state keeps
     the rate limit and the hold beside it, a reader is shown no hold, and the next pass
     turns the source as after a rate limit, with no wait for the hold."""
-    src = _source()
     turn = source_sync.TurnResult()
     turn.fail("rate_limited", "rate_limited")
     hold = dependency_holds.renew_upstream(None)
@@ -1085,8 +1085,7 @@ def test_a_hold_set_after_a_turn_wide_status_is_stored_but_never_read(
     assert detail["dependency_hold"]["dependency"] == "upstream", "stored beside the status"
     assert "dependency_hold" not in sync_of_state(detail), "shown to no reader"
     assert source_sync._stored_hold(detail) is None, "the next hold starts over"
-    states = {source_sync._cursor_of(src): {"detail": json.dumps(detail)}}
-    assert not source_sync._upstream_held(states, src, datetime.now(UTC))
+    assert not source_sync._upstream_held(detail, datetime.now(UTC))
 
 
 def test_a_written_item_charges_no_embedder_failure_and_ends_no_embedder_hold() -> None:
@@ -1134,6 +1133,39 @@ def test_an_embedding_call_that_returns_ends_the_embedder_hold(
     assert dependency_holds.held_shared() is not None, "every vector reused: nothing asked"
     embed("kept", "new")
     assert dependency_holds.held_shared() is None
+
+
+@pytest.mark.parametrize("package", [False, True], ids=["key", "package"])
+def test_a_write_whose_embedder_this_process_cannot_build_holds_the_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch, package: bool
+) -> None:
+    """An embedder without its key or the local embedder's package fails every write: the
+    embedder's own check meets the same refusal and counts it down, so the turn holds on
+    the embedder and no file is charged. Fails with either class's `failure_dependency`
+    dropped."""
+    from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
+
+    refusal = (
+        EmbedderExtraMissing("local:bge-small", "fastembed is not installed")
+        if package
+        else EmbedderKeyMissing("m", "openai", "OPENAI_API_KEY is not set")
+    )
+
+    def builds_none() -> Any:
+        raise refusal
+
+    async def upsert(*_: Any, **__: Any) -> Any:
+        return builds_none()
+
+    monkeypatch.setattr("server.embedding.get_embedder", builds_none)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "dependency_hold" and detail["file_waits"] == {}
+    held = dependency_holds.held_shared()
+    assert held is not None and held.dependency == "embedder"
+    assert _uri("doc1") not in world.docs
 
 
 def test_an_item_failure_is_charged_at_once_and_holds_nothing(
@@ -1274,11 +1306,12 @@ def test_a_hold_that_ends_partway_through_a_pass_reads_the_capabilities_again(
     Either way the turn ends `dependency_hold`, never `failed`."""
     asked = _down(monkeypatch, "extractor")
     world.extractor_down = True
+    # Newest first: handled in the listed order.
     world.files = [
-        _file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="14"),
-        _file("pdf1b", PDF, "2026-01-02T00:00:00.000Z", size="14"),
-        _file("doc1", DOCS, "2026-01-03T00:00:00.000Z"),
-        _file("pdf2", PDF, "2026-01-04T00:00:00.000Z", size="14"),
+        _file("pdf1", PDF, "2026-01-04T00:00:00.000Z", size="14"),
+        _file("pdf1b", PDF, "2026-01-03T00:00:00.000Z", size="14"),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("pdf2", PDF, "2026-01-01T00:00:00.000Z", size="14"),
     ]
     written = writes.handle_knowledge_upsert
 
@@ -1376,7 +1409,7 @@ def test_an_entry_with_no_int_passes_is_no_wait_to_the_counts_and_the_turn(
     turn = source_sync.TurnResult()
     turn.waits = {"f1": entry}
     assert failures.failed_counts(turn.waits) == {"item": 0, "dependency": 0, "queued": 0}
-    assert not source_sync._spent(entry)
+    assert not failures.given_up(entry)
     assert source_sync._waiting(turn, {"id": "f1", "modifiedTime": "r"}) is None
     assert turn.waits == {}
 

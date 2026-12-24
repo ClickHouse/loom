@@ -16,7 +16,10 @@ Codes, refresh tokens and device codes are bearer secrets, so they are keyed by
 `token_id(token)` (sha256 hex), never the token: a key or row read out of
 storage is not a working credential. Device user codes are keyed with the
 server secret by device.py; the identity provider's refresh token has to be
-sent back to it, so it is sealed (secrets_at_rest). Expiry is a Unix epoch.
+sent back to it, so it is sealed (secrets_at_rest). A reader marks a grant whose
+stored token does not open (`upstream_lost`): nothing is minted from it and it is
+not saved again as a grant that can mint, so no record says a session held no
+token where it held one. Expiry is a Unix epoch.
 
 A record read from Keeper carries `held`, the values this request read or
 wrote by key, so its next write swaps from them: a put-back after a failure,
@@ -33,7 +36,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, Protocol, TypedDict, c
 
 from server.auth import claims, pg_oauth_store
 from server.core import mode_steps, pg
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import seal, unseal_or_lost
 
 _T = "loom.oauth_state"
 UPSTREAM_PURPOSE = "oidc refresh token"
@@ -56,6 +59,10 @@ class Grant(TypedDict):
     exp: int
     family: str
     upstream_refresh: str
+    # Set by the store's readers: an IdP token is stored and does not open (the root
+    # secret rotated without the previous one). `upstream_refresh` is '' then, as for none.
+    upstream_lost: NotRequired[bool]
+    # The email the IdP verified at a single sign-on sign-in; a password sign-in has none.
     verified_email: NotRequired[str]
     # A refresh token's place in its session's rotations (0 for the first).
     generation: NotRequired[int]
@@ -83,6 +90,7 @@ class Device(TypedDict):
     exp: int
     family: str
     upstream_refresh: str
+    upstream_lost: NotRequired[bool]  # as a Grant's
     verified_email: NotRequired[str]
     user_code: str
     status: DeviceStatus
@@ -217,12 +225,14 @@ def _record(g: Grant | Device, fields: tuple[str, ...], spent: bool) -> dict[str
 
 def _code(r: dict[str, Any]) -> Grant:
     g = {f: r[f] for f in _CODE_FIELDS}
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, r["upstream_refresh"])
     return cast(
         Grant,
         g
         | {
             "verified_email": r.get("verified_email", ""),
-            "upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"]),
+            "upstream_refresh": upstream,
+            "upstream_lost": lost,
             "connection_id": r.get("connection_id", ""),
             "connection_issuer": r.get("connection_issuer", ""),
         },
@@ -231,12 +241,14 @@ def _code(r: dict[str, Any]) -> Grant:
 
 def _device(r: dict[str, Any]) -> Device:
     d = {f: r[f] for f in _DEVICE_FIELDS}
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, r["upstream_refresh"])
     return cast(
         Device,
         d
         | {
             "verified_email": r.get("verified_email", ""),
-            "upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"]),
+            "upstream_refresh": upstream,
+            "upstream_lost": lost,
             "connection_id": r.get("connection_id", ""),
             "connection_issuer": r.get("connection_issuer", ""),
         },
@@ -270,19 +282,20 @@ def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
     }
 
 
-async def session_families(subject: str) -> dict[str, int]:
-    """The sign-in sessions of `subject`, in any org, that hold a refresh token
-    not yet expired, ended ones included: each family, and when its newest
+async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
+    """The sign-in sessions of `subject`, in `org` ('' for any org), that hold a refresh
+    token not yet expired, ended ones included: each family, and when its newest
     refresh token was written (unix seconds), which a refresh is judged by."""
     from server.core.ch import get_client
 
     if pg.enabled():
-        return await pg_oauth_store.session_families(subject)
+        return await pg_oauth_store.session_families(subject, org=org)
+    in_org = " AND org = {o:String}" if org else ""
     rows = await get_client().query_all(
         f"SELECT family, toUnixTimestamp(max(created_at)) AS at FROM {_T} FINAL "
         "WHERE record_type = {t:String} AND subject = {s:String} AND family != '' "
-        "AND expires_at > toUInt32(now()) GROUP BY family",
-        params={"t": _REFRESH_TYPE, "s": subject},
+        f"AND expires_at > toUInt32(now()){in_org} GROUP BY family",
+        params={"t": _REFRESH_TYPE, "s": subject, **({"o": org} if org else {})},
     )
     return {str(r["family"]): int(r["at"]) for r in rows}
 
@@ -344,6 +357,7 @@ def _held(g: Grant | Device, key: str) -> str | None:
 
 def _grant(row: dict[str, Any]) -> Grant:
     """A refresh token's grant from its stored row."""
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, row["upstream_refresh"])
     return {
         "client_id": row["client_id"],
         "redirect_uri": "",
@@ -356,7 +370,8 @@ def _grant(row: dict[str, Any]) -> Grant:
         "family": row["family"],
         "generation": int(row["generation"]),
         "verified_email": row.get("verified_email", ""),
-        "upstream_refresh": unseal(UPSTREAM_PURPOSE, row["upstream_refresh"]),
+        "upstream_refresh": upstream,
+        "upstream_lost": lost,
         "connection_id": row.get("connection_id", ""),
         "connection_issuer": row.get("connection_issuer", ""),
     }

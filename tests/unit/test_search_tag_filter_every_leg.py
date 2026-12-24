@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.search_tag_filter as tag_belt
+from server.core.label_scope import LabelScope
 from server.core.tag_sql import TagFilter, tag_where, tags_match
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
@@ -36,8 +37,16 @@ from server.memory.app.search.sql import (
 from server.memory.app.search.tiers import _prepend_anchor, _prepend_recent
 from server.memory.app.search.vector_legs import _stamp_row_fields
 from server.memory.app.search_tag_filter import stamp_row_tags, tagged_row_hit
+from server.memory.domain.fact_scope import ServeLine, same_repository_sql
+from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.query_intent import QueryIntent
 from server.memory.domain.search_sql import _build_where, hard_tag_filter, hard_tag_where
 from server.memory.domain.search_types import SearchHit, SearchQuery
+
+# The plain label scope of the namespace the inputs name.
+_LABEL = LabelScope(targets=("ns",))
+# The namespace names the key-match statements read, as the statements bind them here.
+_NAMES = "namespace = {ns:String}"
 
 TAG = "hasAny(e.tags, {tags:Array(String)})"
 EVERY = "hasAll(e.tags, {tags:Array(String)})"
@@ -55,6 +64,8 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "tags_every": False,
         "exclude_tags": [],
         "include_duplicates": None,
+        "_serve_line": None,
+        "_repo_tags": (),
     }
     base.update(kw)
     return SimpleNamespace(**base)
@@ -157,13 +168,13 @@ def test_tags_match_keeps_the_rows_each_filter_names_and_tag_where_reads_its_col
 
 def test_anchor_pool_where_carries_the_hard_tag_filter() -> None:
     params: dict[str, Any] = {}
-    parts = _anchor_pool_where(_inp(tags=["subsystem:Storages"]), params)
+    parts = _anchor_pool_where(_inp(tags=["subsystem:Storages"]), params, _LABEL)
     assert TAG in parts and params["tags"] == ["subsystem:Storages"]
     params = {}
-    parts = _anchor_pool_where(_inp(tags=["subsystem:Storages"], tags_soft=True), params)
+    parts = _anchor_pool_where(_inp(tags=["subsystem:Storages"], tags_soft=True), params, _LABEL)
     assert TAG not in parts and "tags" not in params
     params = {}
-    parts = _anchor_pool_where(_inp(), params)
+    parts = _anchor_pool_where(_inp(), params, _LABEL)
     assert TAG not in parts and "tags" not in params
     # the statement selects the row's tags so the belt needs no second read
     assert "e.tags AS tags" in anchor_pool_sql(" AND ".join(parts), 30)
@@ -171,28 +182,28 @@ def test_anchor_pool_where_carries_the_hard_tag_filter() -> None:
 
 def test_key_match_where_carries_the_hard_tag_filter_and_the_statements_select_tags() -> None:
     params: dict[str, Any] = {}
-    where = _key_match_where(_inp(tags=["kind:lesson"], agent="bot", run_id="r1"), params)
+    where = _key_match_where(_inp(tags=["kind:lesson"], agent="bot", run_id="r1"), params, _LABEL)
     assert TAG in where and params["tags"] == ["kind:lesson"]
     assert "(e.agent = {agent:String} OR e.scope = 'shared')" in where and params["agent"] == "bot"
     assert "e.run_id = {run_id:String}" in where and params["run_id"] == "r1"
     params = {}
-    assert TAG not in _key_match_where(_inp(tags=["kind:lesson"], tags_soft=True), params)
-    assert TAG not in _key_match_where(_inp(), params)
+    assert TAG not in _key_match_where(_inp(tags=["kind:lesson"], tags_soft=True), params, _LABEL)
+    assert TAG not in _key_match_where(_inp(), params, _LABEL)
     where_sql = " AND ".join(where)
-    assert "e.tags AS tags" in key_match_sql(where_sql)
+    assert "e.tags AS tags" in key_match_sql(where_sql, _NAMES)
     # the component statement's inner projection must expose `tags` for the
     # outer predicate to read
-    comp = key_match_component_sql(where_sql)
+    comp = key_match_component_sql(where_sql, _NAMES)
     assert "tombstoned_at, status, tags," in comp and TAG in comp
 
 
 def test_digest_descent_where_carries_the_hard_tag_filter() -> None:
     params: dict[str, Any] = {}
-    where = _digest_descent_where(_inp(tags=["t1", "t2"], agent="bot"), params)
+    where = _digest_descent_where(_inp(tags=["t1", "t2"], agent="bot"), params, _LABEL)
     assert "hasAny(tags, {tags:Array(String)})" in where and params["tags"] == ["t1", "t2"]
     assert "(agent = {agent:String} OR scope = 'shared')" in where
     params = {}
-    where = _digest_descent_where(_inp(), params)
+    where = _digest_descent_where(_inp(), params, _LABEL)
     assert not any("hasAny(tags" in w for w in where) and "tags" not in params
     sql = digest_descent_sql(" AND ".join(where))
     assert "toString(created_at) AS created_at,\n                       tags" in sql
@@ -596,17 +607,23 @@ def test_the_legs_carry_every_tag_and_the_excluded_tags() -> None:
     inp = _inp(tags=["a", "b"], tags_every=True, exclude_tags=["wip"])
     both = f"({EVERY} AND {EXCLUDED})"
     params: dict[str, Any] = {}
-    assert both in _anchor_pool_where(inp, params)
+    assert both in _anchor_pool_where(inp, params, _LABEL)
     assert params["tags"] == ["a", "b"] and params["exclude_tags"] == ["wip"]
     params = {}
-    assert both in _key_match_where(inp, params)
+    assert both in _key_match_where(inp, params, _LABEL)
     params = {}
     bare = "(hasAll(tags, {tags:Array(String)}) AND NOT hasAny(tags, {exclude_tags:Array(String)}))"
-    assert bare in _digest_descent_where(inp, params)
+    assert bare in _digest_descent_where(inp, params, _LABEL)
     # under tags_soft the excluded tags stay hard; the boosted tags bind nothing here
     params = {}
-    parts = _anchor_pool_where(_inp(tags=["a"], tags_soft=True, exclude_tags=["wip"]), params)
-    assert EXCLUDED in parts and TAG not in parts and params == {"exclude_tags": ["wip"]}
+    parts = _anchor_pool_where(
+        _inp(tags=["a"], tags_soft=True, exclude_tags=["wip"]), params, _LABEL
+    )
+    assert (
+        EXCLUDED in parts
+        and TAG not in parts
+        and params == {"ls_t0": "ns", "exclude_tags": ["wip"]}
+    )
 
 
 @pytest.mark.asyncio
@@ -703,6 +720,7 @@ def test_a_blank_tag_is_dropped_where_the_request_is_read() -> None:
 # ------------------------------------------------- side legs off the fact table
 
 WHOLE = TagFilter(("retry", "billing"), "exact_all", ("wip",))
+REPOS = ("repo:0123456789",)
 
 
 class _StubCH:
@@ -807,13 +825,17 @@ async def test_the_search_hands_its_filter_to_the_observation_and_date_differenc
     await task
     await computed._maybe_temporal_diff(ctx)  # type: ignore[arg-type]
     assert seen == {"observation": WHOLE, "diff": WHOLE}
+    # An observation carries no stage or tags a pack could judge: a pack opens none.
+    inp._serve_line = ServeLine()
+    assert side_legs._launch_observation_leg(ctx) is None  # type: ignore[arg-type]
 
 
 async def test_entity_summaries_do_not_open_under_a_hard_tag_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an entity summary, written over rows of any tags, is served to a search
-    that keeps only some tags or leaves one out."""
+    that keeps only some tags or leaves one out, or to a pack, which could not tell whether
+    it restates a memory the pack leaves out."""
     import server.memory.app.retrieval as retrieval
     from server.memory.app.search import side_legs
 
@@ -832,7 +854,7 @@ async def test_entity_summaries_do_not_open_under_a_hard_tag_filter(
             input=inp, embedder=None, namespaces=["ns"], effective_entity_filter=[]
         )
 
-    for hard in ({"tags": ["retry"]}, {"exclude_tags": ["wip"]}):
+    for hard in ({"tags": ["retry"]}, {"exclude_tags": ["wip"]}, {"_serve_line": ServeLine()}):
         assert await side_legs._launch_entity_summary_leg(_ctx(**hard)) is None
     assert asked == []
     await side_legs._launch_entity_summary_leg(_ctx(tags=["retry"], tags_soft=True))
@@ -903,3 +925,73 @@ def test_the_request_fields_reach_the_search_query() -> None:
         org="o", namespace="ns", embedding_model="m", query_vec=[0.1], top_k=5, **fields
     )
     assert hard_tag_filter(q) == TagFilter(("retry", "billing"), "exact_all", ("wip",))
+
+
+def test_a_packs_repositories_narrow_every_leg_and_no_other_search() -> None:
+    """The legs that read the request and the ones that read the query built from it carry
+    one predicate, beside the hard tag filter, before their limits; a search that names no
+    repository issues the statements it always did."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.filters import read_filters
+
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="retries", tags=["x"])
+    query = {"org": "o", "namespace": "ns", "embedding_model": "m", "query_vec": [0.1], "top_k": 5}
+    assert "repo_tags" not in _build_where(SearchQuery(**query, **read_filters(inp)))[1]
+    inp._repo_tags = REPOS
+    where, params = _build_where(SearchQuery(**query, **read_filters(inp.model_copy())))
+    assert TAG in where and same_repository_sql("e.") in where
+    assert params["repo_tags"] == ["repo:0123456789"]
+    for leg, alias in (
+        (_anchor_pool_where, "e."),
+        (_key_match_where, "e."),
+        (_digest_descent_where, ""),
+    ):
+        params = {}
+        assert same_repository_sql(alias) in leg(inp, params, _LABEL)
+        assert params["repo_tags"] == ["repo:0123456789"]
+
+
+@pytest.mark.parametrize("line", [None, ServeLine()], ids=["search", "pack"])
+async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
+    monkeypatch: pytest.MonkeyPatch, line: ServeLine | None
+) -> None:
+    """Fails when a pack counts a memory nobody decided or one of another repository or line
+    of work: a computed row carries no tags or stage, so its statement is the only place the
+    rule holds. Any other search reads every memory."""
+    from server.memory.app.search import computed
+
+    async def _embed(*a: Any, **kw: Any) -> list[float]:
+        return [0.1]
+
+    ch = _StubCH()
+    monkeypatch.setattr(computed, "bounded_embed", _embed)
+    monkeypatch.setattr(computed, "get_client", lambda: ch)
+    inp = _inp(user_id="u", session_id=None, session_ids=[], scope="private")
+    inp._serve_line, inp._repo_tags = line, REPOS if line else ()
+    ctx = SimpleNamespace(
+        input=inp,
+        embedder=SimpleNamespace(model_name="m"),
+        llm_free=True,
+        query_shape="aggregational",
+        stated_value_update=False,
+        parser_derived_intent={"op": "count", "predicate": "spent"},
+        derived_aggregate_cache={},
+    )
+    await computed._maybe_derived_aggregate(ctx)  # type: ignore[arg-type]
+    [(sql, params)] = [c for c in ch.calls if "FROM loom.derived_facts" in c[0]]
+    assert (PackRule(ServeLine(), REPOS).sql({}) in sql) == bool(line)
+    assert params.get("repo_tags") == (list(REPOS) if line else None)
+
+
+def test_a_pack_computes_no_date_difference() -> None:
+    """Fails when a pack runs the leg: its row names no memory the pack could judge."""
+    from server.memory.app.search.computed import _computed_answer_inputs
+
+    asked = QueryIntent(
+        query_shape="temporal_diff", op="date_span", diff_operands=("the launch", "the audit")
+    )
+    budget: Any = SimpleNamespace(plan_cache={})
+    search: Any = _inp(query="How many days between the launch and the audit?")
+    assert _computed_answer_inputs(search, asked, budget)[-1] == asked.temporal_diff_spec()
+    search._serve_line = ServeLine()
+    assert _computed_answer_inputs(search, asked, budget)[-1] is None

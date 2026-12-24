@@ -28,7 +28,7 @@ from server.auth.delegation import Delegated, ceiling_role, delegate
 from server.auth.jwt import CAPTURE_ORIGINS, AuthInfo
 from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
-from server.auth.service_accounts import hand_down_lineage, revoked_row
+from server.auth.service_accounts import PERSONAL_AGENT_KIND, hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
 from server.core import governance_journal, pg
 from server.core.datetimes import naive_utc_now_seconds
@@ -42,6 +42,7 @@ from server.identity.app.restricted_access import note_restricted_grants
 from server.identity.app.token_clients import client_configs
 from server.identity.app.token_saves_to import asked_saves_to, saves_to_target
 from server.operations.base import GRANT_ROLES, Role, grant_rank
+from server.operations.toolsets import named_toolset
 from server.settings import settings
 
 router = APIRouter()
@@ -129,6 +130,19 @@ def _requested_roles(payload: dict[str, object]) -> dict[str, str | None]:
 
 def _invalid(message: str) -> HTTPException:
     return HTTPException(status_code=422, detail={"code": "VALIDATION_FAILED", "message": message})
+
+
+def _asked_toolset(raw: object) -> str:
+    """The body's `toolset` as the MCP listing names it, "" when none is asked; 422 for a
+    value that names no listing. It shapes only the setups' URL and is never stored, so
+    the token's grants are the same on every listing."""
+    if raw is None:
+        return ""
+    if not (toolset := named_toolset(raw)):
+        raise _invalid(
+            "toolset must name an MCP listing, such as context, core+context or coding+context"
+        )
+    return toolset
 
 
 async def _bound_trackers(org: str, subject: str, parent: AuthInfo, repos: list[str]) -> list[str]:
@@ -252,7 +266,7 @@ async def save_token(
         "expires_at": delegated.expires_at(now),
         "revoked_at": None,
         "revoked_by": "",
-        "kind": "personal_agent" if personal else "service_account",
+        "kind": PERSONAL_AGENT_KIND if personal else "service_account",
         "client": client,
         # The gate and the namespace listings read this flag: a token
         # reads through its creator's live grants (server/auth/service_accounts.py).
@@ -283,9 +297,9 @@ async def save_token(
 
 async def dev_bearer(request: Request) -> AuthInfo | None:
     """A supplied bearer is checked in dev mode too; only absence returns None."""
-    from server.auth.bearer import verify_bearer_header
+    from server.auth.bearer import verify_request_bearer
 
-    return await verify_bearer_header(request.headers.get("Authorization"))
+    return await verify_request_bearer(request)
 
 
 async def dev_caller(request: Request, params: Mapping[str, object]) -> tuple[str, str]:
@@ -443,6 +457,9 @@ async def _create_token(
                           #   write there, else the first such entry. Not with "*".
       ttl_days: int|null  # default and null: 90 days; 0: never expires
       capture_origin?: "claude-code" | "codex"  # namespace-admin-issued capture credential
+      toolset?: str       # the MCP listing the answer's setups mount (`context`,
+                          #   `coding+context`, ...); echoed as named by the listing,
+                          #   null when none is asked. Never stored, never a grant.
 
     Each namespace's role is delegated from the caller's token
     (`server.auth.delegation.delegate`): at most the caller's live grant on
@@ -471,6 +488,7 @@ async def _create_token(
     capture_origin = str(payload.get("capture_origin") or "").strip()
     await _check_capture_credential(capture_origin, parent, requested_role, personal=personal)
     ttl_seconds = parse_ttl_days(payload.get("ttl_days"))
+    toolset = _asked_toolset(payload.get("toolset"))
     everything = "*" in requested_role
     asked = asked_saves_to(payload.get("saves_to"), everything=everything)
     # A restricted repository's bound tracker record is named beside it, read-only.
@@ -542,7 +560,7 @@ async def _create_token(
         # The token is minted and listed: hand it over without a name rather than
         # fail, or a retry would mint a second one. Each call resolves it.
         saves_to = None
-    mcp_url = f"{own_origin(request)}/mcp"
+    mcp_url = f"{own_origin(request)}/mcp" + (f"?toolset={toolset}" if toolset else "")
     return {
         "token": minted,
         "name": name,
@@ -562,6 +580,7 @@ async def _create_token(
         "expires_at": expires_at.isoformat() if expires_at else None,
         "restricted_namespaces": restricted_granted,
         "capture_origin": capture_origin or None,
+        "toolset": toolset or None,
         "mcp_url": mcp_url,
         "clients": client_configs(mcp_url, minted),
     }

@@ -36,17 +36,16 @@ line. So is a delete a request sends only while ClickHouse has not merged a row 
 repeats until ClickHouse has finished its mutation (`_POLL`) is one line, whatever its
 count: the count is the mutation's time.
 
-A request that retires an orphan row, reads a shared row's consent or captures an
-erasure's refusals replaces its query tag for the rest of the request, and a user
-erasure's email alias step replaces it for that step's statements only
-(`_SWITCHED_TAGS`): the statements under one of those tags carry no request id. The
-schema guard's ledger read, a refresh read, has a tag of its own. They are read by the
-tag and by the time between the send and the answer, so `memory.demote`'s file holds its
-writes. The statements read that started before the answer must be at least as many as
-the request's `Server-Timing` header counts, so a tag missing from `_SWITCHED_TAGS` fails
-the case. The header is built before the statements the request sends after its handler
-(its audit row, its tail), so a missing tag of no more statements than those still
-passes.
+A request that retires an orphan row or reads a shared row's consent replaces its query
+tag for the rest of the request, and a user erasure's email alias step replaces it for
+that step's statements only (`_SWITCHED_TAGS`): the statements under one of those tags
+carry no request id. The schema guard's ledger read, a refresh read, has a tag of its
+own. They are read by the tag and by the time between the send and the answer, so
+`memory.demote`'s file holds its writes. The statements read that started before the
+answer must be at least as many as the request's `Server-Timing` header counts, so a tag
+missing from `_SWITCHED_TAGS` fails the case. The header is built before the statements
+the request sends after its handler (its audit row, its tail), so a missing tag of no
+more statements than those still passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -829,6 +828,11 @@ _REFRESH_READS = frozenset(
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
         "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0",
+        # An org's label settings, read again once its copy is older than the grant cache
+        # TTL or its watermark moved (`server/auth/namespace_labels.py`).
+        "SELECT namespace, default_label, working_for, declassify_role, label_person_writes,"
+        " declassify_review FROM loom.namespace_label_settings FINAL WHERE org = 'o'"
+        " ORDER BY namespace ASC LIMIT _CAST(1, 'UInt64')",
     )
 )
 # The blacklist's version watermark, read at most once a check interval
@@ -862,17 +866,15 @@ _POLL = statement_shape(
     " FROM system.mutations WHERE (database = 'loom') AND (`table` = 'memory')"
     " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
 )
-# Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py
-# and server/erasure/store/refusals.py, and the alias step's `query_tag` in
-# server/erasure/store/steps_principals.py): its statements under one hold no request id.
-# The schema guard's ledger read has a tag of its own (server/core/ch_schema_guard.py),
-# and the request that found the guard's copy stale counts it.
+# Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py,
+# and the alias step's `query_tag` in server/erasure/store/steps_principals.py): its
+# statements under one hold no request id. The schema guard's ledger read has a tag of its
+# own (server/core/ch_schema_guard.py), and the request that found the guard's copy stale
+# counts it.
 _SWITCHED_TAGS = [
     "memory.retire_orphan_vector",
     "memory.shared_consent",
     "memory.retire_orphan_shared",
-    "erasure.memory_refusals",
-    "erasure.memory_refusals_delivered",
     "erasure.person_aliases.delete",
     "ch.schema_guard",
 ]

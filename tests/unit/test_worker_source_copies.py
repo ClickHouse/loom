@@ -824,7 +824,8 @@ async def test_a_plain_denial_of_an_uncopied_resource_waits_half_the_window(worl
 
 @pytest.fixture
 def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """The registration's end: its lease, queue, push retirement, row and state writes."""
+    """The registration's end: its lease, queue, push retirement, row, extractor audits'
+    retirement and state writes."""
     from contextlib import asynccontextmanager
 
     w = source_sync_worker
@@ -845,7 +846,11 @@ def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     async def state(org, namespace, name, *, source_id, state_value, detail) -> None:
         events.append(("state", name, detail))
 
+    async def audits(org, namespace, names, **_) -> None:
+        events.append(("audits", namespace, tuple(names)))
+
     monkeypatch.setattr(w.source_ops, "sources_lease", lease)
+    monkeypatch.setattr(w.source_ops.audit_store, "retire_sources", audits)
     monkeypatch.setattr(w.source_ops, "_queue_removal", queue)
     from server.knowledge.app import source_push
 
@@ -873,6 +878,9 @@ async def test_a_gone_approval_or_account_ends_the_registration(world, ending, l
         ("lease", "team"),
         ("queue", str(_SOURCE)),
         ("row", False, True, history),
+        # Its samples and labels go once its row is inactive, so a source added again
+        # under the name starts from none.
+        ("audits", "team", ("handbook",)),
         ("state", "handbook", {"status": "owner_inactive"}),
     ]
     assert not world.worker.calls and not world.retired
@@ -1344,15 +1352,13 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys)
     assert (
         capsys.readouterr()
         .out.rstrip()
-        .endswith("; stopped at the per-pass document limit, run again to go on")
+        .endswith("; stopped at the document limit, run again to go on")
     )
     result = source_sync.PassResult()
     result.cut_on("time")
     assert cli._cmd_sync(args) == 0
     assert (
-        capsys.readouterr()
-        .out.rstrip()
-        .endswith("; stopped at the per-pass time limit, run again to go on")
+        capsys.readouterr().out.rstrip().endswith("; stopped at the time limit, run again to go on")
     )
 
 
@@ -2593,8 +2599,9 @@ async def test_the_namespace_row_keeps_the_hint_time_until_a_turn_records_a_late
 ) -> None:
     """Fails when a turn with no hinted read drops the stored time from the namespace's
     row, when a turn with one does not replace it there and record it under the mirror,
-    when the namespace's row gains anything else of a turn's bookkeeping, or when a row
-    written without the key (as a build without it writes one) is given a time."""
+    when the namespace's row gains anything else of a turn's bookkeeping beside the time of
+    its last ok turn, or when a row written without the key (as a build without it writes
+    one) is given a time."""
     writes: dict[tuple[str, str], dict[str, Any]] = {}
 
     async def write_state(org, namespace, key, *, source_id, state_value, detail) -> None:
@@ -2607,7 +2614,8 @@ async def test_the_namespace_row_keeps_the_hint_time_until_a_turn_records_a_late
     quiet = source_sync.TurnResult(mirror=_MIRROR, kind_state={WORKER_COPIES: {}})
     await source_sync._write_mirrored_state(src, {}, quiet, stored, {})
     row = writes[("team", "handbook")]
-    assert row[HINTED_AT] == first and set(row) == {"last_synced_at", "status", HINTED_AT}
+    assert row[HINTED_AT] == first
+    assert set(row) == {"last_synced_at", "last_ok_at", "status", HINTED_AT}
 
     hinted = source_sync.TurnResult(mirror=_MIRROR, kind_state={HINTED_AT: later})
     await source_sync._write_mirrored_state(src, {}, hinted, stored, {})
@@ -2616,7 +2624,7 @@ async def test_the_namespace_row_keeps_the_hint_time_until_a_turn_records_a_late
 
     without = {"detail": json.dumps({"status": "ok", "last_synced_at": first})}
     await source_sync._write_mirrored_state(src, {}, quiet, without, {})
-    assert set(writes[("team", "handbook")]) == {"last_synced_at", "status"}
+    assert set(writes[("team", "handbook")]) == {"last_synced_at", "last_ok_at", "status"}
 
 
 class _Companion(_PacedWorker):

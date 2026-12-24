@@ -37,13 +37,16 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.core.ch import statement_timeout_var
+from server.core.governance_journal import GovernanceBypass
 from server.core.schema import vector_index_ddl
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as engine
@@ -54,13 +57,19 @@ from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
 from server.workers import pass_context, registry
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 S = index_state.sql(DOCUMENT_INDEX)
+# The deployment-wide read of the slots the clusters' upkeep reads each pass: its
+# `maintenance` rows, with the `generation` and copy rows when no earlier pass read them.
+_UPKEEP_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
+_UPKEEP_SLOT_NAMES = {"generation", "copy/documents", "maintenance"}
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, WIDTH = "fake-ngram-4", 4
 ORG, NS = "o", "docs"
@@ -262,6 +271,9 @@ class _CH:
             return [self._neighbour(scope, k) for k in [k for k in kept if k != own][: p["k"]]]
         if sql in (budget.CACHE_BYTES, budget.CACHE_BYTES_ALL_REPLICAS):
             return [{"replica": "ch-1", "bytes": self.cache_used}]
+        if sql == _UPKEEP_SLOTS and "maintenance" in p["slots"]:
+            assert set(p["slots"]) <= _UPKEEP_SLOT_NAMES
+            return []  # the clusters' upkeep: an `hnsw` build holds none of its slots
         if sql == repo.LOAD_PROBE:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             assert own in self.index.get(scope, []), "the reference vector is a stored one"
@@ -2767,3 +2779,103 @@ async def test_a_namespace_that_holds_only_postings_rows_changes_no_pass(
     assert padded.builds == without.builds and padded.index == without.index
     assert without.state().build == vi.READY and outcomes[0]["swept"] == 2
     assert padded.state((ORG, "off")).build == vi.OFF
+
+
+@pytest.mark.parametrize("route", ["rebuild", "turned off", "disabled", "orphan", "late writer"])
+async def test_each_drop_of_a_pass_is_inside_the_builds_journal_path(
+    ch: _CH,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    route: str,
+) -> None:
+    """A pass drops a namespace's partitions before it copies them again, once the
+    method is turned off, once every index is turned off for the deployment, for a
+    namespace with no `method` row and for what a late writer left, each time with the
+    erasure step's own statement while the guard refuses a drop outside a journal path
+    that holds the index table. Fails when a drop runs outside the build's path: the
+    turn or the pass fails, and a server counts a governance bypass."""
+    census_guard(ch)
+    failures: list[str] = []
+    hooks = replace(build.DOCUMENTS.hooks, note_failure=lambda e, what="": failures.append(what))
+    monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
+    ch.add(1)
+    ch.index[SCOPE] = _doc(1)
+    if route in ("rebuild", "disabled"):
+        ch.method(vi.HNSW)
+        ch.begun()
+        ch.elapse(60)
+    elif route == "turned off":
+        ch.ready(fill_started_at=3600)
+        ch.method(vi.BRUTE_FORCE)
+    elif route == "late writer":
+        ch.method(vi.HNSW)
+        ch.rows[SCOPE]["build"] = vi.OFF
+    if route in ("disabled", "late writer"):
+        monkeypatch.setattr(settings, BUDGET, 0)
+
+    outcome = await build.run_once()
+
+    assert failures == [] and "errors" not in outcome
+    assert governance_journal.bypasses() == []
+    assert _drops(ch) == 1
+    # A rebuild copies the namespace's chunks again after its drop.
+    assert ch.index[SCOPE] == (_doc(1) if route == "rebuild" else [])
+    # Outside the build the guard refuses the same step's drop.
+    ch.index[SCOPE] = _doc(1)
+    with pytest.raises(GovernanceBypass, match="loom.chunk_vectors"):
+        await build.DOCUMENTS.hooks.drop(ORG, NS)
+
+
+@pytest.mark.parametrize(
+    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.index_table
+)
+async def test_a_build_drops_either_index_table_inside_its_journal_path(
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
+) -> None:
+    """The document index and the memory index are dropped by the same build, each
+    through its plane's erasure step: both tables are the build's path's."""
+    drops = RecordingCH().on("_partition_id", [{"partition_id": "0af3", "n": 2}])
+    drops.install(monkeypatch)
+    census_guard(drops)
+
+    await engine._drop(plane, ORG, NS)
+
+    [sent] = drops.statements("DROP PARTITION ID", kind="execute")
+    assert sent.sql.startswith(f"ALTER TABLE {plane.spec.index_table} DROP PARTITION ID ")
+    assert sent.params == {"partition_id": "0af3"}
+    assert governance_journal.bypasses() == []
+    assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
+        build.DOCUMENTS.spec.index_table,
+        memory_build.MEMORY.spec.index_table,
+        build.DOCUMENTS.spec.state_table,
+        memory_build.MEMORY.spec.state_table,
+    }
+
+
+@pytest.mark.parametrize(
+    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.state_table
+)
+async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
+) -> None:
+    """A `build` row with no `method` row beside it, which a build wrote behind an
+    erasure of the namespace's state, is deleted by the sweep with the erasure step's own
+    statement while the guard refuses a delete outside a journal path that holds the
+    state table. Fails when the delete runs outside the build's path: the sweep raises,
+    and a server counts a governance bypass."""
+    sent = RecordingCH()
+    sent.on("NOT IN (SELECT org, namespace FROM loom.", [])  # no orphan partitions
+    sent.on("system.mutations", [{"is_done": 1}])
+    sent.install(monkeypatch)
+    census_guard(sent)
+    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {})
+
+    assert await engine.sweep(plane, [left]) == 1
+
+    [delete] = sent.statements("DELETE FROM", kind="execute")
+    assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
+    assert "slot = 'build'" in delete.sql
+    assert governance_journal.bypasses() == []
+    # Outside the sweep the guard refuses the same step's delete.
+    with pytest.raises(GovernanceBypass, match=plane.spec.state_table):
+        await plane.hooks.delete_build_row(ORG, NS)

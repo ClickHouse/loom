@@ -47,7 +47,7 @@ from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
-from server.core.ch import sequential_reads
+from server.core.ch import current_query_tag, query_tag, sequential_reads
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
@@ -84,6 +84,7 @@ from server.knowledge.app import (
     catalog_stats,
     contract_view,
     mirrors,
+    mode_advice,
     sync_health,
 )
 from server.knowledge.app import source_access as access
@@ -123,6 +124,7 @@ from server.knowledge.domain.sources import (
     item_key,
     json_object,
     private_slack,
+    propose_item,
     sync_of_state,
 )
 from server.knowledge.store import catalog as catalog_store
@@ -318,16 +320,50 @@ async def _read_stats(
     return _StatsRead(out, held.cut, as_aware_utc(newest) if newest is not None else None)
 
 
+def _whole_counts(stats: Mapping[str, _Stats]) -> dict[str, list[ShownStat]]:
+    """{source id: its count rows} of each source of `stats` whose copies were counted and
+    read whole: a source with no count generation that stands, or one a STATS_READ_MAX cut
+    reached, is left out, never a partial figure."""
+    return {sid: s.counts for sid, s in stats.items() if s.counted}
+
+
+async def counted_rows(
+    org: str, namespace: str, source_ids: Sequence[str]
+) -> dict[str, list[ShownStat]]:
+    """{source id: its count rows} of each of `source_ids` whose copies in `namespace`
+    were counted and read whole (`_whole_counts`)."""
+    if not source_ids:
+        return {}
+    return _whole_counts((await _read_stats(org, namespace, source_ids, ("count",), None)).stats)
+
+
 @dataclass(frozen=True, slots=True)
-class _Mirrored:
-    """A namespace's mirrored sources as the reader may see them: their rows by source
-    id, and the access sets that admit the reader."""
+class Mirrored:
+    """A namespace's mirrored sources as the reader may see them (`read_mirrored`): their
+    rows by source id, and the access sets that admit the reader."""
 
     stats: Mapping[str, _Stats] = field(default_factory=dict)
     admitted: frozenset[AccessSet] = frozenset()
     unread: bool = False
     cut: bool = False  # STATS_READ_MAX cut the mirror's rows
     newest: datetime | None = None
+
+    def counted(self) -> dict[str, list[ShownStat]]:
+        """{source id: its count rows}, of each source counted and read whole
+        (`_whole_counts`)."""
+        return _whole_counts(self.stats)
+
+
+def may_count(
+    row: ShownStat, *, mirrored: bool, platform_admin: bool, admitted: frozenset[AccessSet]
+) -> bool:
+    """Whether a reader may count a source's count row, the one rule the catalogue and a
+    source's answers (`source_items_view`) count by: every row of a namespace-wide source,
+    and every row to a platform admin; a mirrored source's row when its access set is one
+    of `admitted`, the sets that admit the reader (`Mirrored.admitted`)."""
+    if not mirrored or platform_admin:
+        return True
+    return (row["namespace"], row["source_id"], row["access_json"]) in admitted
 
 
 async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
@@ -369,28 +405,30 @@ async def _stats(
         return None
 
 
-# {(source id, kind): newest row} of the `probe` and `fields` kinds.
-_Probes = Mapping[tuple[str, StatKind], Clocked]
+# {(source id, kind): newest row} of the `probe`, `fields` and `advice` kinds.
+_Newest = Mapping[tuple[str, StatKind], Clocked]
 
 
-async def _probes(
+async def _newest(
     org: str, namespace: str, srcs: Sequence[KnowledgeSource], want: _Want
-) -> _Probes | None:
-    """The newest probe and fields rows of the namespace's sources, kept in the namespace
-    for a mirrored one too; None when they could not be read."""
-    if not srcs or not want.has("probe"):
+) -> _Newest | None:
+    """The newest probe and fields rows, and advice row, of the namespace's sources that
+    the parts read, kept in the namespace for a mirrored one too; None when they could not
+    be read."""
+    kinds: list[StatKind] = ["probe", "fields"] if want.has("probe") else []
+    if want.has("mode_advice"):
+        kinds.append("advice")
+    if not srcs or not kinds:
         return {}
     try:
-        return await catalog_store.newest_of(
-            org, namespace, [s.source_id for s in srcs], ("probe", "fields")
-        )
-    except Exception as e:  # noqa: BLE001 — the probe rows must not fail the cards
+        return await catalog_store.newest_of(org, namespace, [s.source_id for s in srcs], kinds)
+    except Exception as e:  # noqa: BLE001 — the newest rows must not fail the cards
         degradations.partial(OP, "stats_unread", e)
         return None
 
 
 def _probe(
-    src: KnowledgeSource, summary: SourceCardSummary, rows: _Probes, card: CatalogCard
+    src: KnowledgeSource, summary: SourceCardSummary, rows: _Newest, card: CatalogCard
 ) -> None:
     """The card's examples, their last probe and the fields its source's last complete
     listing did not provide, which a mirrored source's card never names. A probe made for
@@ -418,46 +456,114 @@ async def _mirrored(
     viewer: Viewer,
     want: _Want,
     pin: datetime | None,
-) -> _Mirrored:
-    """The rows, in the namespace's live mirror, of the mirrored sources the reader may
-    see some of: every one to an admin of its items (`_item_viewer`), else those its plan
-    binds. The request is marked before the mirror is read, and nothing read leaves the
-    private scope but the admitted sets. A failed read leaves the mirror's items out."""
+) -> Mirrored:
+    """The rows of the mirrored sources the reader may see some of (`read_mirrored`):
+    every one to an admin of its items (`_item_viewer`), else those its plan binds."""
     if not srcs or not want.stats:
-        return _Mirrored()
+        return Mirrored()
+    admin_of = {s.source_id for s in srcs if _item_viewer(auth, s, viewer).admin}
+    return await read_mirrored(
+        org,
+        namespace,
+        [s.source_id for s in srcs],
+        want.kinds,
+        platform_admin=viewer.platform_admin,
+        pin=pin,
+        shows=admin_of.__contains__,
+        op="knowledge",
+        code="mirror_unread",
+    )
+
+
+async def read_mirrored(
+    org: str,
+    namespace: str,
+    source_ids: Sequence[str],
+    kinds: Sequence[StatKind],
+    *,
+    platform_admin: bool,
+    pin: datetime | None = None,
+    plan: access.ReadPlan | None = None,
+    shows: Callable[[str], bool],
+    op: str,
+    code: str,
+) -> Mirrored:
+    """The rows of `kinds`, in the namespace's live mirror, of the mirrored sources
+    `source_ids` the reader may see some of: those the request's mirror plan binds
+    (`plan`, prepared here when none is given) and those `shows` names; and the access
+    sets of the bound sources' count rows that admit the reader (`ReadPlan.admits`), none
+    judged for a platform admin (`platform_admin`), who sees every row. The request is
+    marked before the mirror is read, and nothing read leaves the private scope but the
+    admitted sets. A failed read leaves the mirror's rows out. A failed read and a plan
+    that fails are noted as `code` of `op`, with no error text, which may name the
+    mirror."""
     try:
         mirror = await mirrors.live_mirror(org, namespace)
     except Exception:  # noqa: BLE001 — one namespace's mirror lookup must not fail the answer
-        degradations.partial("knowledge", "mirror_unread")
-        return _Mirrored(unread=True)
+        degradations.partial(op, code)
+        return Mirrored(unread=True)
     if not mirror:
-        return _Mirrored()  # no mirror holds a copy of them
-    plan = await access.prepare(org, [namespace])
-    bound = {s.source_id for s in srcs if (mirror, s.source_id) in plan.sources}
-    shown = sorted(
-        s.source_id for s in srcs if _item_viewer(auth, s, viewer).admin or s.source_id in bound
-    )
+        return Mirrored()  # no mirror holds a copy of them
+    if plan is None:
+        plan = await access.prepare(org, [namespace])
+    bound = {sid for sid in source_ids if (mirror, sid) in plan.sources}
+    shown = sorted(sid for sid in source_ids if sid in bound or shows(sid))
     if not shown:
-        return _Mirrored(unread=plan.unread or plan.failed)
+        return Mirrored(unread=plan.unread or plan.failed)
     if not (plan.marked or request_work.mark_mirrored()):
-        return _Mirrored(unread=True)  # an unbound direct call reads no mirror
+        return Mirrored(unread=True)  # an unbound direct call reads no mirror
     try:
         with sequential_reads(), private_work():
-            read = await _read_stats(org, mirror, shown, want.kinds, pin)
-    except Exception:  # noqa: BLE001 — a failed mirror read leaves the mirror's items out
-        degradations.partial("knowledge", "mirror_unread")
-        return _Mirrored(unread=True)
+            read = await _read_stats(org, mirror, shown, kinds, pin)
+    except Exception:  # noqa: BLE001 — a failed mirror read leaves the mirror's rows out
+        degradations.partial(op, code)
+        return Mirrored(unread=True)
     stats = read.stats
     sets = [
         (r["namespace"], r["source_id"], r["access_json"])
         for sid in sorted(bound)
         for r in (stats[sid].counts if sid in stats else ())
     ]
-    admitted = await plan.admits(sets) if sets and not viewer.platform_admin else frozenset()
+    admitted: frozenset[AccessSet] = frozenset()
+    if sets and not platform_admin:
+        # `admits` tags its statements as the mirror check's: the caller's later
+        # statements keep the caller's tag.
+        with query_tag(current_query_tag()):
+            admitted = await plan.admits(sets)
     if plan.failed:
-        degradations.partial("knowledge", "mirror_unread")
+        degradations.partial(op, code)
     unread = plan.failed or plan.unread
-    return _Mirrored(stats, admitted, unread=unread, cut=read.cut, newest=read.newest)
+    return Mirrored(stats, admitted, unread=unread, cut=read.cut, newest=read.newest)
+
+
+def _card_mode(
+    src: KnowledgeSource, row: Mapping[str, Any] | None, state: Mapping[str, Any] | None
+) -> ModeView:
+    """The card's own mode over its stored contract (`row`, its shown card's columns) and
+    the source's sync state: the admin's chosen rung, as a reader of the card is shown it
+    (`_card`)."""
+    detail = json_object(state.get("detail", "")) if state else {}
+    contract = contract_view.view(src, detail, contract_choice.card_contract(row), admin=False)
+    return contract_view.card_mode(contract)
+
+
+async def computed_rungs(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource]
+) -> dict[str, modes.Rung]:
+    """{source id: the rung its card computes} of the sources of `namespace`, active or
+    not, from their rows, sync states and cards' contract columns as their index lines
+    read them (`_source_lines`), in one read of each: what a deleting path decides by
+    without reading a card. Raises on a failed read."""
+    rows, states = await asyncio.gather(
+        catalog_store.read_shown_cards(org, namespace, [(s.name, s.source_id) for s in srcs]),
+        source_store.read_states_of(org, {(namespace, s.name): s.source_id for s in srcs}),
+    )
+    return {
+        s.source_id: contract_view.rung_of(
+            _card_mode(s, rows.get((s.name, s.source_id)), states.get((namespace, s.name))).computed
+        )
+        for s in srcs
+    }
 
 
 def _tier(src: KnowledgeSource, mode: ModeView) -> modes.QualityTier | None:
@@ -651,9 +757,9 @@ def _pending_order(waiting: PendingItem) -> tuple[bool, datetime | None, str]:
 
 
 def _followed(src: KnowledgeSource) -> Callable[[str], bool] | None:
-    """Whether an item key is a channel the source's follow item follows, rather than one
-    of its own channel items; None for a source with no follow item."""
-    if follow_item(src.items) is None:
+    """Whether an item key is a channel the source's follow or propose item found, rather
+    than one of its own channel items; None for a source with neither."""
+    if follow_item(src.items) is None and propose_item(src.items) is None:
         return None
     own = frozenset(item_key(i) for i in channel_items(src.items))
     return lambda key: key.startswith(CHANNEL_ITEM) and key not in own
@@ -666,19 +772,23 @@ def _counted(n: int, word: str) -> str:
 @dataclass(frozen=True, slots=True)
 class _Seen:
     """What one card's reader may see of its source's rows; `admin`: whether the reader
-    administers the namespace, which shows why a capability word is unproven."""
+    administers the namespace, which shows why a capability word is unproven; `sets_modes`:
+    whether it may set a data set's mode, a verified admin grant on the namespace."""
 
     stats: _Stats | None
     admitted: frozenset[AccessSet]
     viewer: Viewer
     admin: bool
+    sets_modes: bool = False
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
-        """Whether the reader may see a count row: every row of a namespace-wide source,
-        a mirrored one when its access list admits the reader or to a platform admin."""
-        if not mirrored or self.viewer.platform_admin:
-            return True
-        return (row["namespace"], row["source_id"], row["access_json"]) in self.admitted
+        """Whether the reader may see a count row (`may_count`)."""
+        return may_count(
+            row,
+            mirrored=mirrored,
+            platform_admin=self.viewer.platform_admin,
+            admitted=self.admitted,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -755,7 +865,7 @@ def _card(
     stored: CardContract | None,
     detail: Mapping[str, Any] | None,
     seen: _Seen,
-    probes: _Probes,
+    newest: _Newest,
     *,
     want: _Want,
     lint: bool,
@@ -795,11 +905,13 @@ def _card(
         pending_notice=sorted(rows.pending, key=_pending_order),
         tags_pending=summary.tags_pending,
     )
-    if any(want.has(part) for part in _CONTRACT_PARTS):
+    advised = want.has("mode_advice") and stored is not None
+    if advised or any(want.has(part) for part in _CONTRACT_PARTS):
         # The same view list and inspect answer, the admin's choice included. Unread
         # columns read every data set at `none`, never a guess above the choice, and show
-        # no contract, whose terms and bounds would leave the admin's out.
-        contract = contract_view.view(src, detail or {}, read, admin=seen.admin)
+        # no contract, whose terms and bounds would leave the admin's out, nor advice.
+        standing = contract_view.standing(src, detail or {}, read)
+        contract = contract_view.view_of(standing, admin=seen.admin)
         if want.has("mode"):
             card.mode = contract_view.card_mode(contract)
             card.quality_tier = _tier(src, card.mode)
@@ -809,6 +921,13 @@ def _card(
             card.data_sets = contract.data_sets
         if want.has("contract") and stored is not None:
             card.contract = contract
+        if advised:
+            card.mode_advice = mode_advice.card_advice(
+                newest.get((src.source_id, "advice")),
+                standing.data_set_modes(),
+                admin=seen.admin,
+                applicable=seen.sets_modes,
+            )
     if want.has("clocks"):
         card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
     if want.has("lifecycle"):
@@ -816,7 +935,7 @@ def _card(
     if lint and want.has("card_lint"):
         card.card_lint = summary.card_lint
     if want.has("probe"):
-        _probe(src, summary, probes, card)
+        _probe(src, summary, newest, card)
     head = f"{src.namespace}/{src.name}:"
     if want.has("items") and not want.include_items and rows.seen:
         docs = "" if card.documents is None else f", {_counted(card.documents, 'document')}"
@@ -895,11 +1014,11 @@ async def _namespace_cards(
     async def admin() -> bool:  # the grants `_viewer` read
         return viewer.admin
 
-    cards, details, stats, probes, rates, costs = await asyncio.gather(
+    cards, details, stats, newest, rates, costs = await asyncio.gather(
         catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
         _details(org, namespace, srcs),
         _stats(org, namespace, shared, want, pin),
-        _probes(org, namespace, srcs, want),
+        _newest(org, namespace, srcs, want),
         # The budgets, to an admin who asked for them: one read for the namespace. None of
         # a connected source, whose budget is its owner's account connection's.
         sync_health.rate_views(
@@ -916,7 +1035,7 @@ async def _namespace_cards(
     )
     if not cards.summaries:  # `cards_of` answers none for sources it could not read
         out.left("cards_unread", namespace)
-    if details is None or stats is None or probes is None:
+    if details is None or stats is None or newest is None:
         out.left("sources_unread", namespace)
     held, rows = details or {}, stats or _StatsRead()
     mirrored = await _mirrored(
@@ -931,14 +1050,20 @@ async def _namespace_cards(
     for src in srcs:
         own = mirrored.stats if src.access != NAMESPACE_ACCESS else rows.stats
         item_viewer = _item_viewer(auth, src, viewer)
-        seen = _Seen(own.get(src.source_id), mirrored.admitted, item_viewer, viewer.admin)
+        seen = _Seen(
+            own.get(src.source_id),
+            mirrored.admitted,
+            item_viewer,
+            viewer.admin,
+            sets_modes=viewer.namespace_admin,
+        )
         built = _card(
             src,
             cards.summaries.get(src.name) or SourceCardSummary(),
             cards.contracts.get(src.name),
             held.get(src.name),
             seen,
-            probes or {},
+            newest or {},
             want=want,
             lint=lint,
             now=now,
@@ -1062,8 +1187,9 @@ async def index_lines(org: str, namespace: str) -> list[IndexLine]:
     mirrored source's items get none: their names come from its mirror and stay there
     (docs/architecture/document-sources.md), and its card's line holds the configured
     name and description alone. Nor do the channels of a Slack source that reads private
-    channels, which list and inspect show to the namespace's admins alone. Each registered
-    provider adds its lines (`CardProvider.index_lines`). A read that fails raises, so the
+    channels, which list and inspect show only to the callers who may see each
+    (`source_items_view`). Each registered provider adds its lines
+    (`CardProvider.index_lines`). A read that fails raises, so the
     caller keeps the lines it has."""
     srcs = await source_store.list_sources(org, namespace)
     lines = await _source_lines(org, namespace, srcs) if srcs else []
@@ -1109,12 +1235,7 @@ async def _source_lines(
     for src in srcs:
         row = rows.get((src.name, src.source_id))
         card = catalog_admin.shown_card(row)
-        state = states.get((namespace, src.name))
-        detail = json_object(state.get("detail", "")) if state else {}
-        # The card's own mode, over its stored contract: the admin's chosen rung, as a
-        # reader of the card is shown it (`_card`).
-        contract = contract_view.view(src, detail, contract_choice.card_contract(row), admin=False)
-        mode = contract_view.card_mode(contract)
+        mode = _card_mode(src, row, states.get((namespace, src.name)))
         line = index_line(
             src.name, src.kind, rung_text(mode.computed), _tier(src, mode), card.description
         )
@@ -1424,8 +1545,8 @@ async def contract_incidents(
     first (`catalog_store.contract_incidents`): a source removed since its last refresh,
     or one of a deactivated namespace, which no pass refreshes, is none, and is left out
     before the rows are cut to `limit`. A failing probe's detail is its line, such as
-    "1 of 3 examples failed". The sources are read without their secrets,
-    items or options (`coverage_sources_in`)."""
+    "1 of 3 examples failed". The sources are read without their secrets or items, and
+    with their options reduced to a pause (`coverage_sources_in`)."""
     rows = await catalog_store.contract_incidents(org, scope=scope, scope_params=scope_params)
     if not rows:
         return []

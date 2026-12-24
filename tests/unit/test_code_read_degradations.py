@@ -206,7 +206,7 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
         top_similarity=0.5,
         score_explanation="",
     )
-    cursor = handler._issue_search_cursor(
+    cursor, _ = handler._issue_search_cursor(
         request,
         "o",
         "n",
@@ -526,7 +526,8 @@ async def test_a_fallback_the_ops_own_field_reports_is_in_degraded_too() -> None
         [],
         max_nodes=5,
         virtual=False,
+        overlay=None,
     )
-    assert block.note == "candidate read failed; none listed"
+    assert block.note == "candidate read failed; no declined site listed"
     assert degradations.current() == ["code_index: candidate_sites_unread (ConnectionError)"]
     assert provider_health.status()["providers"] == {}

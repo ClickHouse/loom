@@ -15,7 +15,7 @@ import { toast, toastError } from "../../components/Toast";
 import { ListTime } from "../../components/ui/ListTime";
 import { ApiError } from "../../lib/errors";
 import type { KnowledgeSource, KnowledgeSourceRate } from "../../lib/knowledgeSources";
-import { listTime } from "../../lib/format";
+import { listTime, listTimeTitle } from "../../lib/format";
 import { LIVE_COLUMNS, outcomeSummary, outcomeWord, STATE_WORDS, SYNCED_COLUMNS } from "../../lib/sourceHealthWords";
 import { useStore } from "../../lib/state";
 import { administered } from "./administered";
@@ -112,6 +112,13 @@ const cells = (row: HTMLElement) =>
     const text = cell.textContent ?? "";
     return label && text.startsWith(label) ? text.slice(label.length) : text;
   });
+/** Picks a state in the synced table's State filter: Click UI's Select opens its options
+ *  in a popover dialog, the last one open. */
+async function pickState(words: string) {
+  await userEvent.click(screen.getByLabelText(/^State$/));
+  const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+  await userEvent.click(await within(options).findByText(words));
+}
 const tick = () =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(30_000);
@@ -166,12 +173,20 @@ const liveRow = (name: string, over: Partial<LiveSourceRow> = {}): LiveSourceRow
   ...over,
 });
 
-const entry = (name: string, sync: Record<string, unknown>, rate?: KnowledgeSourceRate | null) =>
+const entry = (
+  name: string,
+  sync: Record<string, unknown>,
+  rate?: KnowledgeSourceRate | null,
+  over: Partial<KnowledgeSource> = {},
+) =>
   ({
     name,
     kind: "gdrive",
+    credential_mode: "shared",
+    access: "namespace",
     sync: { last_synced_at: "", status: "ok", error: "", ...sync },
     rate,
+    ...over,
   }) as unknown as KnowledgeSource;
 
 afterEach(() => {
@@ -187,10 +202,16 @@ describe("HealthSources for an org admin", () => {
   // Fails when a column is added for a field already shown, or a cell reads another field.
   it("draws each table's columns and every synced and live cell", async () => {
     const until = ahead(20 * 60_000);
+    const probed = ago(5 * 60_000);
     answer(() =>
       page({
         sources: [
-          synced({ name: "handbook", rate: rate({ state: "ok", learned_rps: 0.8333 }) }),
+          synced({
+            name: "handbook",
+            rate: rate({ state: "ok", learned_rps: 0.8333 }),
+            last_success_age_s: 7_200,
+            probe: { status: "failed", at: probed, failures: 3, reason: "credential_refused" },
+          }),
           synced({
             name: "faq",
             state: "behind",
@@ -202,6 +223,7 @@ describe("HealthSources for an org admin", () => {
             state: "paused",
             lag_bound_s: null,
             rate: rate({ state: "throttled", rate_limited_24h: 7 }),
+            failed_counts: { item: 0, dependency: 0, queued: 5 },
           }),
         ],
       }),
@@ -213,26 +235,31 @@ describe("HealthSources for an org admin", () => {
     expect(orgCalls("live")[0][0]).toEqual({ org: "acme", rows: "live", page_size: 50 });
 
     const handbook = cells(await rowOf("Synced sources", "handbook"));
+    const probeTime = render(<ListTime time={probed} quiet />).container.textContent;
     expect(handbook).toEqual([
       "team-a",
       "handbook",
       "Google Drive",
       STATE_WORDS.current,
       expect.stringContaining(listTime(ago(10 * 60_000))),
-      "3h 0m",
+      "2h 0m / 3h 0m",
       "0.83 req/s",
+      "—",
+      `Failed ×3: credential refused · ${probeTime}`,
     ]);
     const faq = cells(await rowOf("Synced sources", "faq"));
     expect(faq[3]).toContain(STATE_WORDS.behind);
     expect(faq[4]).toContain("never");
-    expect(faq[5]).toBe("3h 0m · past its bound");
+    expect(faq[5]).toBe("— / 3h 0m · past its bound");
     // A pause's end reads as the same list time the Library and the source's Overview draw.
     const { container } = render(<ListTime time={until} quiet />);
     expect(faq[6]).toBe(`Paused until ${container.textContent}`);
+    expect(faq.slice(7)).toEqual(["—", "—"]);
     const notes = cells(await rowOf("Synced sources", "notes"));
     expect(notes[3]).toContain(STATE_WORDS.paused);
     expect(notes[5]).toBe("—");
     expect(notes[6]).toContain("Throttled · 7 in 24 h");
+    expect(notes[7]).toBe("5 queued");
 
     const warehouse = cells(await rowOf("Live sources", "warehouse"));
     expect(warehouse).toEqual(["team-a", "warehouse", "clickhouse", "Closed", "searched 12"]);
@@ -265,13 +292,66 @@ describe("HealthSources for an org admin", () => {
     expect(within(cellsOf(await rowOf("Synced sources", "quiet"))[3]).queryByText("Show all")).toBeNull();
   });
 
+  // Fails when a status whose tip names the remedy shows its raw code or the upstream's
+  // words, or another status loses its detail line.
+  it("words a remedy status or a rate limit as its badge and tip in place of the detail", async () => {
+    const until = ahead(3600_000);
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    answer(() =>
+      page({
+        sources: [
+          synced({
+            name: "off",
+            state: "not_syncing",
+            status: "upstream_disabled",
+            detail: "the upstream API is turned off (accessnotconfigured)",
+            disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
+          }),
+          synced({
+            name: "budget",
+            state: "not_syncing",
+            status: "upstream_budget_unavailable",
+            detail: "upstream_budget_unavailable",
+          }),
+          synced({
+            name: "limited",
+            state: "paused",
+            status: "rate_limited",
+            detail: "rate_limited",
+            rate: rate({ state: "paused", paused_until: until }),
+          }),
+          synced({ name: "failing", state: "not_syncing", status: "failed", detail: "http_500" }),
+          synced({ name: "older", state: "not_syncing", detail: "http_502" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    const headerRow = await syncedTable();
+    expect(headers(headerRow)).toEqual(SYNCED_COLUMNS);
+    const off = cells(await rowOf("Synced sources", "off"))[3];
+    expect(off).toBe(`${STATE_WORDS.not_syncing}Upstream API turned off${action}`);
+    const budget = cells(await rowOf("Synced sources", "budget"))[3];
+    expect(budget).toContain("Waiting to sync");
+    expect(budget).not.toContain("upstream_budget_unavailable");
+    const limited = cells(await rowOf("Synced sources", "limited"))[3];
+    expect(limited).toContain("Rate limited");
+    expect(limited).toContain(listTimeTitle(until));
+    expect(limited).not.toContain("rate_limited");
+    expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe(`${STATE_WORDS.not_syncing}http_500`);
+    // An older server's row carries no status: its detail line stays.
+    expect(cells(await rowOf("Synced sources", "older"))[3]).toBe(`${STATE_WORDS.not_syncing}http_502`);
+  });
+
   it("pages with Next and Previous, each reading its own cursor", async () => {
     answer((body) =>
       body.cursor === "c2"
         ? page({ sources: [synced({ name: "second" })] })
         : page({
             sources: [synced({ name: "first" })],
-            next: { op: "knowledge.source.list_org", arguments: { org: "acme", rows: "synced", cursor: "c2" } },
+            next: {
+              op: "knowledge.source.list_org",
+              arguments: { org: "acme", rows: "synced", page_size: 50, cursor: "c2" },
+            },
           }),
     );
     render(<HealthSources />);
@@ -287,6 +367,190 @@ describe("HealthSources for an org admin", () => {
     expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
   });
 
+  // Fails when the totals leave the line on a later page, which answers none.
+  it("shows the first page's totals above the table, and keeps them while paging", async () => {
+    answer((body) =>
+      body.cursor === "c2"
+        ? page({ sources: [synced({ name: "second" })], totals: null })
+        : page({
+            sources: [synced({ name: "first" })],
+            totals: { sources: 7, failing: 2 },
+            next: {
+              op: "knowledge.source.list_org",
+              arguments: { org: "acme", rows: "synced", page_size: 50, cursor: "c2" },
+            },
+          }),
+    );
+    render(<HealthSources />);
+    await rowOf("Synced sources", "first");
+    expect(screen.getByText("7 sources · 2 failing")).toBeInTheDocument();
+    const pager = screen.getByRole("navigation", { name: "Pages of synced sources" });
+    await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
+    await rowOf("Synced sources", "second");
+    expect(screen.getByText("7 sources · 2 failing")).toBeInTheDocument();
+  });
+
+  // Fails when a refresh whose totals read failed leaves an earlier read's counts on show.
+  it("drops the totals line when a refresh of the first page could not read them", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let unread = false;
+    answer(() =>
+      unread
+        ? page({
+            sources: [synced({ name: "handbook" })],
+            totals: null,
+            degraded: ["knowledge.source.list_org: totals_unread (TimeoutError)"],
+          })
+        : page({ sources: [synced({ name: "handbook" })], totals: { sources: 7, failing: 2 } }),
+    );
+    render(<HealthSources />);
+    await screen.findByText("7 sources · 2 failing");
+    unread = true;
+    await tick();
+    await waitFor(() => expect(screen.queryByText("7 sources · 2 failing")).toBeNull());
+    expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("handbook");
+  });
+
+  // Fails when the filter offers a state no source reads, such as a live registration's
+  // Failed, which the server refuses as a filter.
+  it("offers every source state and no other in the State filter", async () => {
+    answer(() => page({ sources: [synced()] }));
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    await userEvent.click(screen.getByLabelText(/^State$/));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    const offered = [...options.querySelectorAll("[cui-select-item]")].map((item) => item.textContent);
+    expect(offered).toEqual(["All states", "Current", "Behind", "Not syncing", "Paused", "Unknown"]);
+  });
+
+  // Fails when the filter keeps the cursor of the page shown, or Next drops the filter.
+  it("sends a picked state from the first page, and Next sends the page's next arguments", async () => {
+    const next = { org: "acme", rows: "synced" as const, page_size: 50, states: ["paused"], cursor: "p2" };
+    answer((body) => {
+      if (body.states?.includes("paused"))
+        return body.cursor
+          ? page({ sources: [synced({ name: "paused-2", state: "paused" })] })
+          : page({
+              sources: [synced({ name: "paused-1", state: "paused" })],
+              next: { op: "knowledge.source.list_org", arguments: next },
+            });
+      return body.cursor === "c2"
+        ? page({ sources: [synced({ name: "second" })] })
+        : page({
+            sources: [synced({ name: "first" })],
+            next: {
+              op: "knowledge.source.list_org",
+              arguments: { org: "acme", rows: "synced", page_size: 50, cursor: "c2" },
+            },
+          });
+    });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "first");
+    const pager = () => screen.getByRole("navigation", { name: "Pages of synced sources" });
+    await userEvent.click(within(pager()).getByRole("button", { name: "Next" }));
+    await rowOf("Synced sources", "second");
+    await pickState(STATE_WORDS.paused);
+    await rowOf("Synced sources", "paused-1");
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50, states: ["paused"] });
+    expect(within(pager()).getByText("Page 1")).toBeInTheDocument();
+    await userEvent.click(within(pager()).getByRole("button", { name: "Next" }));
+    await rowOf("Synced sources", "paused-2");
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual(next);
+    await pickState("All states");
+    await rowOf("Synced sources", "first");
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
+  });
+
+  // Fails when going back to a filter reads the page it was on before another filter.
+  it("starts a filter picked again at its first page", async () => {
+    answer((body) => {
+      if (body.states) return page({ sources: [synced({ name: "paused-1", state: "paused" })] });
+      return body.cursor === "c2"
+        ? page({ sources: [synced({ name: "second" })] })
+        : page({
+            sources: [synced({ name: "first" })],
+            next: {
+              op: "knowledge.source.list_org",
+              arguments: { org: "acme", rows: "synced", page_size: 50, cursor: "c2" },
+            },
+          });
+    });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "first");
+    const pager = () => screen.getByRole("navigation", { name: "Pages of synced sources" });
+    await userEvent.click(within(pager()).getByRole("button", { name: "Next" }));
+    await rowOf("Synced sources", "second");
+    await pickState(STATE_WORDS.paused);
+    await rowOf("Synced sources", "paused-1");
+    await pickState("All states");
+    await rowOf("Synced sources", "first");
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
+    expect(within(pager()).getByText("Page 1")).toBeInTheDocument();
+  });
+
+  // Fails when a filtered page with no match reads as an org with no sources, or hides Next.
+  it("words a filtered page with no match by whether more sources remain to read", async () => {
+    let more = true;
+    answer((body) =>
+      body.states
+        ? page({
+            next: more
+              ? {
+                  op: "knowledge.source.list_org",
+                  arguments: { ...body, cursor: "s2" },
+                }
+              : null,
+          })
+        : page({ sources: [synced({ name: "first" })] }),
+    );
+    render(<HealthSources />);
+    await rowOf("Synced sources", "first");
+    await pickState(STATE_WORDS.not_syncing);
+    expect(await screen.findByText("No matching sources among the sources this page read")).toBeInTheDocument();
+    const pager = screen.getByRole("navigation", { name: "Pages of synced sources" });
+    expect(within(pager).getByRole("button", { name: "Next" })).toBeEnabled();
+    more = false;
+    await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("No matching sources")).toBeInTheDocument();
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({
+      org: "acme",
+      rows: "synced",
+      page_size: 50,
+      states: ["not_syncing"],
+      cursor: "s2",
+    });
+    expect(screen.queryByText("No document sources in this org.")).toBeNull();
+  });
+
+  // Fails when an older server's unfiltered rows read as rows of the picked state, on the
+  // page that named the filter or on the pages its `next` leads to, which carry none.
+  it("says when the server answered without reading the state filter, on every later page", async () => {
+    answer((body) =>
+      body.cursor === "c2"
+        ? page({ sources: [synced({ name: "second" })] })
+        : page({
+            sources: [synced({ name: "handbook" })],
+            ...(body.states ? { ignored_args: ["states"] } : {}),
+            // An older server's `next.arguments` are its own input, which dropped `states`.
+            next: {
+              op: "knowledge.source.list_org",
+              arguments: { org: "acme", rows: "synced", page_size: 50, cursor: "c2" },
+            },
+          }),
+    );
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(screen.queryByText("This server does not filter by state yet.")).toBeNull();
+    await pickState(STATE_WORDS.paused);
+    expect(await screen.findByText("This server does not filter by state yet.")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("handbook");
+    const pager = screen.getByRole("navigation", { name: "Pages of synced sources" });
+    await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
+    await rowOf("Synced sources", "second");
+    expect(orgCalls("synced").at(-1)?.[0]).not.toHaveProperty("states");
+    expect(screen.getByText("This server does not filter by state yet.")).toBeInTheDocument();
+  });
+
   // Fails when another org is read with the cursor of the org shown before.
   it("starts another org on its first page, without the last org's cursor", async () => {
     answer((body) => {
@@ -295,7 +559,10 @@ describe("HealthSources for an org admin", () => {
         ? page({ sources: [synced({ name: "second" })] })
         : page({
             sources: [synced({ name: "first" })],
-            next: { op: "knowledge.source.list_org", arguments: { org: "acme", rows: "synced", cursor: "c2" } },
+            next: {
+              op: "knowledge.source.list_org",
+              arguments: { org: "acme", rows: "synced", page_size: 50, cursor: "c2" },
+            },
           });
     });
     render(<HealthSources />);
@@ -435,6 +702,27 @@ describe("HealthSources for an org admin", () => {
     expect(screen.queryByText(/No live source ran/)).toBeNull();
   });
 
+  // Fails when a concurrency raised with `loom settings set` waits past one refresh to show.
+  it("captions the synced table with the sync turns each pod runs at once, read again on each refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let concurrency = 4;
+    answer(() => page({ sources: [synced({ name: "handbook" })], sync_concurrency: concurrency }));
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(await screen.findByText("Up to 4 sync turns at once on each pod that runs sync turns.")).toBeInTheDocument();
+    concurrency = 8;
+    await tick();
+    expect(await screen.findByText("Up to 8 sync turns at once on each pod that runs sync turns.")).toBeInTheDocument();
+    expect(screen.queryByText(/Up to 4 sync turns/)).toBeNull();
+  });
+
+  it("shows no concurrency caption for an answer without the field", async () => {
+    answer(() => page({ sources: [synced({ name: "handbook" })] }));
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(screen.queryByText(/sync turns? at once/)).toBeNull();
+  });
+
   it("says a server without the op does not serve the list", async () => {
     vi.mocked(listOrgSources).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }));
     render(<HealthSources />);
@@ -453,6 +741,8 @@ describe("HealthSources for an org admin", () => {
     // The namespace's own list holds every live source registered in it, so no window is named.
     expect(await screen.findByText("No live sources in the namespaces you administer.")).toBeInTheDocument();
     expect(screen.queryByText(/in the last 24 hours/)).toBeNull();
+    // Nor the sync concurrency, which only the org-wide list carries.
+    expect(screen.queryByText(/sync turns? at once/)).toBeNull();
   });
 });
 
@@ -539,12 +829,27 @@ describe("HealthSources for a namespace admin", () => {
 
   // Fails when a cell reads a field the namespace's lists do not serve, or drops one they do,
   // or when the live list asks for columns the table does not draw.
-  it("maps each entry's error, last sync, rate, breaker and outcomes, and reads what none holds as a dash", async () => {
+  it("maps each entry's state, error, last sync, age, bound, rate, failures, probe, breaker and outcomes, and reads what none holds as a dash", async () => {
     asNamespaceAdmin(["team-a"]);
     const last = ago(2 * 3600_000);
+    const probed = ago(60_000);
     vi.mocked(listKnowledgeSources).mockResolvedValue({
       sources: [
-        entry("failing", { error: "http_403", last_synced_at: last }, rate({ declared_rps: 5 })),
+        entry(
+          "failing",
+          {
+            status: "failed",
+            error: "http_403",
+            last_synced_at: last,
+            health: "behind",
+            last_success_age_s: 14_400,
+            lag_bound_s: 10_800,
+            failed_counts: { item: 0, dependency: 0, queued: 2 },
+            probe: { status: "skipped", at: probed, failures: 0, reason: "budget_unavailable" },
+          },
+          rate({ declared_rps: 5 }),
+        ),
+        // An older server's entry: no state, age or bound.
         entry("unsynced", {}),
       ],
       enabled: true,
@@ -558,11 +863,14 @@ describe("HealthSources for a namespace admin", () => {
     });
     render(<HealthSources />);
     const failing = cells(await rowOf("Synced sources", "failing"));
-    expect(failing[3]).toBe("—http_403");
+    expect(failing[3]).toBe(`${STATE_WORDS.behind}http_403`);
     expect(failing[4]).toContain(listTime(last));
-    expect(failing[5]).toBe("—");
+    expect(failing[5]).toBe("4h 0m / 3h 0m · past its bound");
     expect(failing[6]).toBe("5 req/s");
-    expect(cells(await rowOf("Synced sources", "unsynced")).slice(3)).toEqual(["—", "never", "—", "—"]);
+    expect(failing[7]).toBe("2 queued");
+    const probeTime = render(<ListTime time={probed} quiet />).container.textContent;
+    expect(failing[8]).toBe(`Skipped: rate limit could not be checked · ${probeTime}`);
+    expect(cells(await rowOf("Synced sources", "unsynced")).slice(3)).toEqual(["—", "never", "—", "—", "—", "—"]);
     expect(cells(await rowOf("Live sources", "warehouse"))).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
     expect(cells(await rowOf("Live sources", "events")).slice(3)).toEqual(["Half open", outcomeSummary(outcomes)]);
     expect(screen.queryByText(/live legs at once/)).toBeNull();
@@ -574,6 +882,61 @@ describe("HealthSources for a namespace admin", () => {
       "opened_at",
       "outcomes_24h",
     ]);
+  });
+
+  // Fails when the totals count a source of a namespace the caller does not administer, or
+  // one the server does not judge: its details are not shown to its namespace's readers, or
+  // an older server judges none.
+  it("totals the loaded rows of the namespaces the caller administers", async () => {
+    asNamespaceAdmin(["team-a"]);
+    useStore.setState({ myNamespaces: [grant("team-a"), { ...grant("team-b"), role: "viewer" }] });
+    // A source shown to every reader of its namespace, which the server judges.
+    const judged = (name: string, status: string) => entry(name, { status, health: "not_syncing" });
+    vi.mocked(listKnowledgeSources).mockImplementation(async (id) => ({
+      sources:
+        id.namespace === "team-a"
+          ? [
+              judged("handbook", "failed"),
+              judged("limited", "rate_limited"),
+              judged("faq", "ok"),
+              judged("waiting", "dependency_hold"),
+              entry("mirror", { status: "failed" }, null, { access: "mirrored" }),
+              entry("worker", { status: "failed" }, null, { kind: "mcp", credential_mode: "worker" }),
+            ]
+          : [judged("theirs", "failed")],
+      enabled: true,
+    }));
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "handbook");
+    expect(screen.getByText("6 sources · 2 failing")).toBeInTheDocument();
+    expect(vi.mocked(listKnowledgeSources).mock.calls.map(([id]) => id.namespace)).toEqual(["team-a"]);
+    expect(screen.queryByText("theirs")).toBeNull();
+  });
+
+  // Fails when the namespace path shows a remedy status's raw error in place of its badge.
+  it("words a namespace entry's remedy status as its badge and tip", async () => {
+    asNamespaceAdmin(["team-a"]);
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [
+        entry("off", {
+          status: "upstream_disabled",
+          error: "the upstream API is turned off (accessnotconfigured)",
+          disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
+        }),
+        entry("budget", { status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" }),
+        entry("failing", { status: "failed", error: "http_500" }),
+      ],
+      enabled: true,
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "off"))[3]).toBe(`—Upstream API turned off${action}`);
+    const budget = cells(await rowOf("Synced sources", "budget"))[3];
+    expect(budget).toContain("Waiting to sync");
+    expect(budget).not.toContain("upstream_budget_unavailable");
+    expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe("—http_500");
   });
 
   // Fails when a namespace past the live list's page drops its other sources without a word.

@@ -67,9 +67,11 @@ that needs no thought. Catch these:
   function pointers is invisible to any static tier.
 - An empty `code.impact` / `code.outline` names why in `verdict` (`code.verify`
   in `index_verdict`): `no_static_callers`, `no_indexed_paths` and
-  `no_seeds_in_hunks` are **answers** (nothing calls it; the change touches no
-  indexed function) — do not grep to double-check them. Only `not_covered` and
-  `no_match` mean the index could not tell (`abstain: true`); grep then.
+  `no_seeds_in_hunks` are **answers** (no static call reaches it; the change
+  touches no indexed function) — do not grep to double-check them. Before you
+  call a function unused, read `registrations` on `code.callers`: a table, an
+  event or a list can still call it. Only `not_covered` and `no_match` mean the
+  index could not tell (`abstain: true`); grep then.
 
 ## Drafting a module's document
 

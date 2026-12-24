@@ -9,12 +9,12 @@ live in `server/memory/app/facts.py`.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
@@ -33,12 +33,22 @@ def _named(relations: list[str]) -> list[str]:
 Relations = Annotated[list[str], AfterValidator(_named)]
 
 
+# A fact's or an edge's registered-name fields are left out of the wire at their
+# defaults, so a namespace with no registered verb answers without them.
+def _via_inverse() -> Any:
+    return Field(default=False, exclude_if=lambda value: not value)
+
+
+def _unless_set() -> Any:
+    return Field(default=None, exclude_if=lambda value: value is None)
+
+
 # ============================================================
 # facts.list
 # ============================================================
 
 
-class FactsListInput(ReplyResume, PerItemInput):
+class FactsListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Only triples with this subject, in any spelling a stored node can have for it
@@ -48,8 +58,10 @@ class FactsListInput(ReplyResume, PerItemInput):
     # Only triples with this object, in any spelling of it, as `subject`; ignored when
     # `entity` is set.
     object: str | None = None
-    # Only triples with this relation, normalised the way writes store it (`works_at` ->
-    # `work_at`).
+    # Only triples with this relation: a registered name, alias or inverse spelling, or
+    # any stored verb, normalised the way writes store it (`works_at` -> `work_at`). A
+    # registered verb also reads the facts stored under its aliases, and those stored
+    # under its inverse with their ends swapped, each served under the spelling's name.
     relation: str | None = None
     # Triples with this subject or object, in any spelling of it, as `subject`. Wins over
     # subject/object when both are passed.
@@ -79,8 +91,20 @@ class FactsListInput(ReplyResume, PerItemInput):
     )
 
 
+class SourceRef(BaseModel):
+    memory_key: str
+    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
+    # "deleted" for a deleted memory, or "" when no row was found. A key with several
+    # rows reads as its live one.
+    status: str
+
+
 class FactRow(BaseModel):
     subject: Annotated[str, CONTENT]
+    # The relation's registered name: the verb's name, or its inverse's for a read asked
+    # for the inverse, and for a row a read anchored by one end serves in that orientation.
+    # A verb the namespace does not register, or whose stored form two registered
+    # spellings share, as stored.
     relation: str
     object: Annotated[str, CONTENT]
     co_occur: int
@@ -108,17 +132,21 @@ class FactRow(BaseModel):
     # Why `current` is false ("identity: <subject> is the same entity as <name>"); null
     # when it is true.
     not_current_reason: Annotated[str | None, CONTENT] = None
+    # True when some fact behind this row is stored the other way, under the relation's
+    # inverse.
+    via_inverse: bool = _via_inverse()
+    # On a via_inverse row: the registered relation name its facts are stored under, read
+    # the other way.
+    read_from: str | None = _unless_set()
+    # The verb as stored, when it is not the stored form of `relation`: an alias's, or the
+    # inverse's on a via_inverse row.
+    relation_stored: Annotated[str | None, CONTENT] = _unless_set()
+    # The stored forms behind the row: the declared cardinality of a single-valued relation
+    # is read by stored form. Never served.
+    _stored: tuple[str, ...] = PrivateAttr(default=())
 
 
-class SourceRef(BaseModel):
-    memory_key: str
-    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
-    # "deleted" for a deleted memory, or "" when no row was found. A key with several
-    # rows reads as its live one.
-    status: str
-
-
-class FactsListOutput(OmitsEmptyIdentity):
+class FactsListOutput(OmitsEmptyIdentity, AudienceEcho):
     # The matching triples in `sort_by` order. Without `as_of`, only the triples a live
     # memory's current value states and whose interval has not ended.
     rows: list[FactRow]
@@ -126,7 +154,8 @@ class FactsListOutput(OmitsEmptyIdentity):
     # `object`, `entity` or `relation` stopped after testing 50 times `limit`
     # candidates with fewer than `limit` found: filter by a name for the exact list.
     # Also true when triples naming a name a person hides filled the page on its third
-    # read, at four times `limit`.
+    # read, at four times `limit`. Rows of one fact stored both ways are merged into one,
+    # so a truncated page may hold fewer than `limit` rows: raise limit.
     truncated: bool = False
     # One entry for each asked name the namespace's identity widened to more stored
     # names or hides; omitted when there is none.
@@ -141,7 +170,7 @@ class FactsListOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsRelatedInput(ReplyResume, PerItemInput):
+class FactsRelatedInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The entity whose neighbours to list, matched as subject or object in any spelling a
@@ -159,11 +188,12 @@ class _RelatedEntity(BaseModel):
     entity: Annotated[str, CONTENT]
     co_occur: int
     # The neighbour's side of the entity's relations: `object` where the entity is the
-    # subject, `subject` where it is the object, `both` for a neighbour on both sides.
+    # subject, `subject` where it is the object, `both` for a neighbour on both sides. A
+    # relation stored under its verb's inverse counts as its verb reads it, the other way.
     role: Literal["subject", "object", "both"]
 
 
-class FactsRelatedOutput(OmitsEmptyIdentity):
+class FactsRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
     # `entity` canonicalised like a write, or "" when it has no canonical form.
     entity: Annotated[str, CONTENT]
     # Its type among the namespace's accepted entity types: the one the most rows gave
@@ -185,7 +215,7 @@ class FactsRelatedOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsTraverseInput(ReplyResume, PerItemInput):
+class FactsTraverseInput(ReplyResume, PerItemInput, AudienceInput):
     """Walk the entity co-occurrence graph N hops out from a seed, one
     bounded query per hop. At each hop every frontier
     entity keeps its `top_k_per_hop` strongest unvisited neighbours and
@@ -219,7 +249,9 @@ class FactsTraverseInput(ReplyResume, PerItemInput):
     # entity_triple_memories, and `labeled=True` walks every typed edge. Either switches
     # the edge set; each returned node then carries `via_relation`, the label of the edge
     # that reached it, and `via_direction` ("out" = seed side is the subject, "in" = seed
-    # side is the object). Default off: the co-occurrence walk.
+    # side is the object). A registered verb walks the facts stored under its name,
+    # aliases and inverse, each edge labelled and directed as the spelling asked reads it.
+    # Default off: the co-occurrence walk.
     relations: Relations = Field(default_factory=list, max_length=20)
     # True walks every typed edge a live memory states (see `relations` above); False
     # walks co-occurrence.
@@ -255,21 +287,29 @@ class FactsTraverseInput(ReplyResume, PerItemInput):
     # (everything that depends on it). Up to max_hops (4 unless sent), cycle-safe, no
     # top-K or hub trimming; each node carries the chain of stored facts behind it, and
     # `truncated` says when max_nodes ended the walk. The relation must be marked
-    # transitive. Walks facts recorded in memories, not code imports: for code use
-    # code.impact or code.callers.
+    # transitive; an alias walks as its name, the inverse the other way, and the facts
+    # stored under the inverse are walked with their ends swapped. Walks facts recorded in
+    # memories, not code imports: for code use code.impact or code.callers.
     closure: Literal["out", "in"] | None = None
 
 
 class _PathEdge(BaseModel):
     entity_a: Annotated[str, CONTENT]  # the end nearer `entity_a` of the request
     entity_b: Annotated[str, CONTENT]  # the end nearer `entity_b`
-    relation: str = ""  # typed walk only
+    relation: str = ""  # typed walk only: the registered name, as FactRow.relation
     direction: str = ""  # typed walk only: "out" | "in" relative to entity_a
     co_occur: int  # observations of this pair inside the validity window
     # The span of the edge's observations' intervals; None for a bound any observation
     # leaves open, as on _TraversalNode.
     valid_from: datetime | None = None
     valid_to: datetime | None = None
+    # True when some fact behind the edge is stored the other way, under the relation's
+    # inverse: its `direction` is the one the relation asked reads.
+    via_inverse: bool = _via_inverse()
+    # On a via_inverse edge: the registered relation name its facts are stored under.
+    read_from: str | None = _unless_set()
+    # The verb as stored, when it is not the stored form of `relation`.
+    relation_stored: Annotated[str | None, CONTENT] = _unless_set()
 
 
 class _TraversalNode(BaseModel):
@@ -289,8 +329,17 @@ class _TraversalNode(BaseModel):
     # The node's total co-occurrence degree in the namespace (entity_degree)
     # as the hub policy or the specificity trim read it; 0 when neither ran.
     degree: int = 0
-    via_relation: str = ""  # typed walk only: the label of that edge
+    # Typed walk only: the label of that edge, the registered name as FactRow.relation.
+    via_relation: str = ""
     via_direction: str = ""  # typed walk only: "out" | "in" relative to the parent
+    # Typed walk only: true when some fact behind that edge is stored the other way, under
+    # the relation's inverse; `via_direction` is the one `via_relation` reads.
+    via_inverse: bool = _via_inverse()
+    # On a via_inverse node: the registered relation name the edge's facts are stored under.
+    read_from: str | None = _unless_set()
+    # Typed walk only: the edge's verb as stored, when it is not the stored form of
+    # `via_relation`.
+    relation_stored: Annotated[str | None, CONTENT] = _unless_set()
     # Typed walk only: provenance tier of the edge that reached
     # this node — "extracted", "inferred" or "facet"; "" on the co-occurrence walk.
     via_provenance: str = ""
@@ -308,12 +357,13 @@ class _TraversalNode(BaseModel):
     # may not be `seed`; hop == len(path) - 1. Lets a reader draw the walk as a tree
     # instead of a star, and lets an agent cite the route.
     path: Annotated[list[str], CONTENT] = Field(default_factory=list)
-    # Closure only: the stored facts from the seed to this node, in order; entity_a is the
-    # end nearer the seed, direction "out" when entity_a is the subject.
+    # Closure only: the facts from the seed to this node, in order, each served under the
+    # relation asked as a path edge is; entity_a is the end nearer the seed, direction "out"
+    # when entity_a is the subject as served.
     chain: list[_PathEdge] = Field(default_factory=list)
 
 
-class FactsTraverseOutput(OmitsEmptyIdentity):
+class FactsTraverseOutput(OmitsEmptyIdentity, AudienceEcho):
     # the first name of the seed's cluster with an edge, else its canonical form
     seed: Annotated[str, CONTENT]
     # Community of the seed in the latest community pass; `None` when unclustered.
@@ -338,7 +388,7 @@ class FactsTraverseOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsPathInput(ReplyResume, PerItemInput):
+class FactsPathInput(ReplyResume, PerItemInput, AudienceInput):
     """Find how two entities are connected: a bounded bidirectional
     breadth-first search over the same validity-filtered edge set
     `facts.traverse` walks, meeting in the middle. `max_hops` bounds the
@@ -363,14 +413,14 @@ class FactsPathInput(ReplyResume, PerItemInput):
     # Typed graph (loom.entity_triples) instead of co-occurrence: `relations` restricts
     # to those labels and ignores a blank entry, so a list of only blanks searches as no
     # list does; `labeled=True` walks every typed edge. Each returned edge then carries
-    # `relation` and `direction` ("out" = entity_a is the subject). Same switch, same
-    # meaning as facts.traverse.
+    # `relation` and `direction` ("out" = entity_a is the subject), a registered verb's
+    # edges under the name asked. Same switch, same meaning as facts.traverse.
     relations: Relations = Field(default_factory=list, max_length=20)
     # True walks every typed edge (see `relations` above); False walks co-occurrence.
     labeled: bool = False
 
 
-class FactsPathOutput(OmitsEmptyIdentity):
+class FactsPathOutput(OmitsEmptyIdentity, AudienceEcho):
     entity_a: Annotated[str, CONTENT]  # canonical form searched
     # Canonical form searched for the other end.
     entity_b: Annotated[str, CONTENT]

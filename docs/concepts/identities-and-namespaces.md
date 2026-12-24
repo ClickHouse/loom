@@ -46,7 +46,12 @@ each one a call does not name. Where one of these fields filters a read (searche
 the startup pack, conversation and run listings, `memory.update`'s key lookup), `-`
 means no filter: a search that names no run reads every run's rows. Where the field is
 the row's address (`memory.get`, `memory.list`, `memory.stack`, working memory, profile
-writes, saved messages), `-` is the row written with no user, session or run.
+writes, saved messages), `-` is the row written with no user, session or run. On a
+`run.*` operation, `run_id` names the run the operation reads or acts on, and `-` names
+none: the operation answers as it does when the call leaves `run_id` out. `run.begin`
+makes an id; `run.get` and `run.progress` refuse the call, and so does `run.complete`,
+unless its MCP connection claims a run
+([one close a run](../features/runs.md#one-close-a-run)).
 
 **Reads span every author.** A read defaults to `agent="*"`: every row of the namespace,
 whoever wrote it. Passing an `agent` only narrows. `user_id` and `session_id` on a read
@@ -146,19 +151,21 @@ read, and each admitted request is audited. The step-by-step setup is in
 Roles are ordered, and a higher role satisfies every check for a lower one. Each
 operation declares the minimum role it needs (`GET /v1/operations` lists it).
 
-| Role             | Grants                                                                                                                | How it is held                                                                                                                                                                                                                                                       |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewer`         | Read.                                                                                                                 | Token claim or namespace grant.                                                                                                                                                                                                                                      |
-| `writer`         | Read, and write memory, knowledge and the other data planes.                                                          | Token claim or namespace grant.                                                                                                                                                                                                                                      |
-| `admin`          | Administer one namespace: grants, configuration, policy, restores, promotion to the shared layer.                     | Token claim or namespace grant; registering a namespace makes you its admin.                                                                                                                                                                                         |
-| `org_admin`      | Org-wide views (for example cost without a namespace).                                                                | A recognised gate with no in-product assignment path.                                                                                                                                                                                                                |
-| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. | Conferred at login to the handles and verified emails in `LOOM_PLATFORM_ADMINS` and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, and to the tokens of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
+| Role             | Grants                                                                                                                                                                                                                                                                                                                   | How it is held                                                                                                                                                                                                                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                    | Token claim or namespace grant.                                                                                                                                                                                                                                                                                                                    |
+| `writer`         | Read, and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                             | Token claim or namespace grant.                                                                                                                                                                                                                                                                                                                    |
+| `admin`          | Administer one namespace: grants, configuration, policy, restores, promotion to the shared layer.                                                                                                                                                                                                                        | Token claim or namespace grant; registering a namespace makes you its admin.                                                                                                                                                                                                                                                                       |
+| `org_admin`      | Administer its own org: its accounts, settings and policies, and, on a token its principal uses itself, every namespace of it but restricted ones, repositories and collections, as their admin, with the org-wide views over them ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)). | Carried from sign-in by an account holding a live org admin row, or by a member of the admin group of its org's own sign-in connection; `loom mint-token --roles org_admin` mints it only for a row holder. Rows are kept on a cell, or, with no router, under the ClickHouse authority ([org admins](../guides/tokens-and-grants.md#org-admins)). |
+| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views.                                                                                                                                                                                                    | Conferred at login to the handles and verified emails in `LOOM_PLATFORM_ADMINS` and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, and to the tokens of a bot registered `--platform-admin`; minted only for a service account, with an expiry.                                                                               |
 
-Grants carry only `viewer`, `writer` or `admin`, and so do the tokens Loom mints, but for a
-`platform_admin` one: org-wide power is an operator decision in configuration, in the
-identity provider's platform-admin group or at bot registration, not something a token can
-carry away. Code namespaces have readers (`viewer`) and maintainers (`admin`) and no
-`writer`.
+Grants carry only `viewer`, `writer` or `admin`. A token Loom mints holds `org_admin` or
+`platform_admin` only from the sources the table names. Removing a row-held org admin
+(`org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`) ends the
+`org_admin` tokens issued to it before. One that holds the role through the admin group of
+its org's sign-in connection loses it when the identity provider drops it from the group,
+which every refresh reads again. Code namespaces have readers (`viewer`) and maintainers
+(`admin`) and no `writer`.
 
 ## Who may call what
 
@@ -172,7 +179,10 @@ sign-in (the dashboard, `loom login`) and an operator's or a platform-admin bot'
 wield the role. A third-party client's sign-in session, a scoped or delegated token and
 a subject a trusted caller acts for count it as `writer` at every check: they keep their
 claim and grants and nothing more
-([who wields the role](../architecture/security.md#who-wields-platform_admin)).
+([who wields the role](../architecture/security.md#who-wields-platform_admin)). An org admin
+reaches every namespace of its own org but restricted ones, repositories and collections,
+and only on a token of that org its principal uses itself
+([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)
   says which namespaces the caller reads, in priority order, and with what role. A
@@ -432,7 +442,8 @@ than `namespace`:
   ([runs linked to a PR](../features/code-index/history-and-prs.md#runs-linked-to-a-pr)).
   The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
-  belong to a principal, not to one user. So are `code.repo.remove` and
+  belong to a principal, not to one user. So are `session.receipt` and `session.list`, for
+  the same reason. So are `code.repo.remove` and
   `code.repo.remove_all`: retiring an index erases every user's rows in its namespace,
   and `code.draft_doc`, whose draft lists the trunk's team decisions to every reader of
   the namespace. So are `code.why` and `code.catch_up`, whose answers carry the linked
@@ -447,10 +458,11 @@ than `namespace`:
 ## Agent-written rows and the shared layer
 
 Inside a namespace, rows in `loom.memory` are keyed by the full tuple: the same
-`memory_key` written by two agents, or for two users, is two rows. That is the per-agent
-("private") layer, and it is what `memory.search` reads by default (`scope="private"`).
-"Private" here means _not promoted_, not _hidden_: every reader of the namespace can read
-these rows unless `read_scope` narrows it.
+`memory_key` written by two agents, or for two users, is two rows. These are the
+namespace's own rows, and they are what `memory.search` reads by default. The value that
+asks for them, `scope="private"`, is not about privacy: every reader of the namespace can
+read these rows unless `read_scope` narrows it. A note the team cannot read is a
+[private note](../features/namespaces-and-sharing.md#private-notes).
 
 The **shared layer**, `loom.shared`, holds one row per `(org, namespace, memory_key)`: a
 namespace-owned, canonical version of a fact that no longer belongs to the agent that
@@ -820,7 +832,8 @@ document source that follows its store's permissions, each shown only to a reade
 store admits ([document sources](../architecture/document-sources.md#the-mirror)). No
 token reaches one (only a platform admin's erasure names one), so `namespace.register`
 and `namespace.restore` refuse the form. A namespace named `crs-` and 24 hex digits is
-reserved the same way, for code stores.
+reserved the same way, for code stores, and so is any name that ends in `~derived`, for a
+namespace's derived rows ([labels](../architecture/labels.md)).
 
 On the op transports (`POST /v1/{op}` and MCP) and the routes the
 [security invariants](../architecture/security.md#invariants) list, a call names a

@@ -382,10 +382,29 @@ CODE_TEST_FACETS_COLS: dict[str, Any] = {
 # key, the per-file key-diff and the tombstones are the same.
 CODE_CONTRACT_FACETS_COLS: dict[str, Any] = dict(CODE_TEST_FACETS_COLS)
 
+CODE_REGISTRATIONS_COLS: dict[str, Any] = {
+    "org": "",
+    "namespace": "",
+    "key": "",
+    "role": "",
+    "path": "",
+    "line": 0,
+    "ordinal": 0,
+    "symbol": "",
+    "container": "",
+    "receiver": "",
+    "lang": "",
+    "facts_version": 0,
+    "indexed_commit": "",
+    "tombstoned_at": None,
+    "version": 0,
+}
+
 
 _TABLE_COLS: dict[str, dict[str, Any]] = {
     "code_test_facets": CODE_TEST_FACETS_COLS,
     "code_contract_facets": CODE_CONTRACT_FACETS_COLS,
+    "code_registrations": CODE_REGISTRATIONS_COLS,
     "code_files": CODE_FILE_COLS,
     "code_chunks": CODE_CHUNK_COLS,
     "code_symbols": CODE_SYMBOL_COLS,

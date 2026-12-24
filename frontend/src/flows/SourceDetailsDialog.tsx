@@ -8,11 +8,13 @@ import {
   excludeLabel,
   exclusionRefusal,
   hasExclusionList,
+  isRolling,
   LET_BACK_IN,
   letInConfirm,
   letInLabel,
   SIGN_IN_TO_EXCLUDE,
   waitingChannels,
+  type ExtractorListing,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
@@ -34,6 +36,7 @@ import { Jobs } from "./sourceDetail/Jobs";
 import { Overview } from "./sourceDetail/Overview";
 import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
 import { detailView } from "./sourceDetail/view";
+import { MINING_GROUP_ID } from "./sourceDetail/WaitingChannels";
 
 const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
 const SourcePrivacyDialog = lazy(() =>
@@ -46,12 +49,12 @@ function buttonKey(action: ExclusionAction, uri: string): string {
   return `${action}:${uri}`;
 }
 
-/** One of the details' fixed sections, under its heading. */
-function DetailSection({ section, children }: { section: SourceSection; children: ReactNode }) {
-  const id = useId();
+/** One of the details' fixed sections, under its heading `id`, which a control of the
+ *  section hands the focus to when the part that held it leaves. */
+function DetailSection({ id, section, children }: { id: string; section: SourceSection; children: ReactNode }) {
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <SectionHeading label={SECTION_TITLE[section]} level={3} id={id} />
+      <SectionHeading label={SECTION_TITLE[section]} level={3} id={id} focusable />
       {children}
     </section>
   );
@@ -61,7 +64,8 @@ function DetailSection({ section, children }: { section: SourceSection; children
  *  Every reader of its place sees Overview (its settings, last sync and the documents it
  *  wrote) and Coverage (how much of it Loom has read); the place's administrator also sees
  *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
- *  (the files a required regression suite holds, with the cases of their text) and Jobs.
+ *  (the files a required regression suite holds, with the cases of their text) and Jobs
+ *  (the backfill a profile change started, which it cancels and resumes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
  *  subject that assigned it, a platform administrator). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
@@ -80,15 +84,23 @@ export function SourceDetailsDialog({
   onShowDocuments,
   onClose,
   focusChannels = false,
+  focusWaiting = false,
   siblings = [],
+  listed,
 }: {
   org: string;
   namespace: string;
   name: string;
+  /** The page's list answer for the source's reference extractors; absent where the page
+   *  holds none, and Content reads it. */
+  listed?: ExtractorListing;
   /** The names of the place's other sources, offered as the source's replacements. */
   siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
   focusChannels?: boolean;
+  /** Opened from the mining switch's answer: the waiting list's group of channels waiting
+   *  for the mining notice takes the focus, else the Channels heading. */
+  focusWaiting?: boolean;
   /** What the copy calls the place the source lives on. */
   noun: PlaceNoun;
   /** Who looks at the source: decides which sections show and which exclusion buttons
@@ -97,7 +109,8 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention, its recording links or its card. */
+   *  retention, its recording links, its card, a data set's mode, its link profile or its
+   *  backfill. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -106,8 +119,8 @@ export function SourceDetailsDialog({
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
-  // Bumped when Privacy and retention… changed the source, or channels were confirmed: the
-  // details are read again.
+  // Bumped when a section or a dialog of the details changed the source: the details, and
+  // the Overview's card with its tier, are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
@@ -137,12 +150,16 @@ export function SourceDetailsDialog({
     const button = focusTo.key ? buttons.current.get(focusTo.key) : undefined;
     (button ?? document.getElementById(excludedId))?.focus();
   }, [focusTo, excludedId]);
+  // Each section's heading is `${sectionsId}-${section}`.
+  const sectionsId = useId();
   // A Slack source's channels: the one Read again opened for, the one whose removal is
   // in flight, and where the focus goes once the reloaded list renders (a channel's row,
   // else the Channels heading).
   const [readAgain, setReadAgain] = useState<KnowledgeSourceChannel | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
-  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(focusChannels ? { row: null } : null);
+  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(
+    focusChannels || focusWaiting ? { row: focusWaiting ? MINING_GROUP_ID : null } : null,
+  );
   const channelsId = useId();
   const channelRows = useRef(new Map<string, HTMLLIElement>());
   const channelRow = (id: string, el: HTMLLIElement | null) => {
@@ -152,22 +169,32 @@ export function SourceDetailsDialog({
   useEffect(() => {
     if (!channelFocus || !detail) return;
     const row = channelFocus.row ? channelRows.current.get(channelFocus.row) : undefined;
-    const target = row ?? document.getElementById(channelsId);
+    const group = channelFocus.row === MINING_GROUP_ID ? document.getElementById(MINING_GROUP_ID) : null;
+    const target = row ?? group ?? document.getElementById(channelsId);
     if (!target) return;
     target.focus();
     setChannelFocus(null);
   }, [channelFocus, channelsId, detail]);
   // The channels as the list answers them now: one list call, in place. The list leaves out
   // the channels waiting for their notice, which neither change touches: the details keep
-  // theirs.
+  // theirs. It holds the read ones waiting for the mining notice.
   const reloadChannels = async (focus: string | null) => {
     try {
       const listed = await listKnowledgeSources({ org, namespace });
       const fresh = listed.sources.find((src) => src.name === name);
-      if (fresh)
+      if (fresh) {
+        const answered = fresh.channels ?? [];
+        const ids = new Set(answered.map((c) => c.id));
         setDetail((d) =>
-          d ? { ...d, channels: [...(fresh.channels ?? []), ...waitingChannels(d)], items: fresh.items ?? d.items } : d,
+          d
+            ? {
+                ...d,
+                channels: [...answered, ...waitingChannels(d).filter((c) => !ids.has(c.id))],
+                items: fresh.items ?? d.items,
+              }
+            : d,
         );
+      }
     } catch (e) {
       setError(e);
       return;
@@ -275,13 +302,14 @@ export function SourceDetailsDialog({
       {detail && view && (
         <div className="space-y-6">
           {SECTION_ORDER.filter((section) => sectionShown(section, caller, changesExclusions)).map((section) => (
-            <DetailSection key={section} section={section}>
+            <DetailSection key={section} id={`${sectionsId}-${section}`} section={section}>
               {section === "overview" && (
                 <Overview
                   org={org}
                   namespace={namespace}
                   detail={detail}
                   view={view}
+                  version={nonce}
                   excludeButton={
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }
@@ -303,6 +331,7 @@ export function SourceDetailsDialog({
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
+                  waitingAtMining={focusWaiting}
                   onWaitingChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();
@@ -317,7 +346,19 @@ export function SourceDetailsDialog({
                   }}
                 />
               )}
-              {section === "contract" && <Contract />}
+              {section === "contract" && (
+                <Contract
+                  org={org}
+                  namespace={namespace}
+                  name={name}
+                  rolling={isRolling(detail)}
+                  headingId={`${sectionsId}-contract`}
+                  onChanged={() => {
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
+                />
+              )}
               {section === "access" && (
                 <Access
                   org={org}
@@ -333,10 +374,29 @@ export function SourceDetailsDialog({
                   onEditPrivacy={() => openPrivacy(undefined)}
                   onOpenRule={(rule) => openPrivacy({ rule })}
                   onOpenOptout={() => openPrivacy({ setting: "optout_reaction" })}
+                  onRecheckSaved={(recheck_after_s) => {
+                    setDetail((d) =>
+                      d?.access_rule ? { ...d, access_rule: { ...d.access_rule, recheck_after_s } } : d,
+                    );
+                    onChanged();
+                  }}
                 />
               )}
-              {section === "content" && <Content org={org} namespace={namespace} detail={detail} />}
-              {section === "jobs" && <Jobs />}
+              {section === "content" && (
+                <Content org={org} namespace={namespace} detail={detail} listed={listed} onChanged={onChanged} />
+              )}
+              {section === "jobs" && (
+                <Jobs
+                  org={org}
+                  namespace={namespace}
+                  name={name}
+                  derivation={detail.derivation}
+                  onChanged={(derivation) => {
+                    setDetail((d) => (d ? { ...d, derivation } : d));
+                    onChanged();
+                  }}
+                />
+              )}
             </DetailSection>
           ))}
         </div>

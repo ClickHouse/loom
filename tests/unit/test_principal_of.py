@@ -96,6 +96,11 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
             _viewer(token_id=ANSWER, session_protection=True, answer_mirrors=True),
             _viewer(token_id=ANSWER, answer_mirrors=True),
         ),
+        # only a bot's own answer reads mirrored documents through the bot's labels
+        (
+            _viewer(token_id=ANSWER, creator="sa:viewer", reads_as_bot=True),
+            _viewer(token_id=ANSWER, creator="sa:viewer"),
+        ),
         # a third-party client's session wields writer in place of platform_admin
         (
             _person("platform_admin", session_id="sid"),
@@ -112,6 +117,7 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
         "sign_in_session",
         "answer_token",
         "answer_mirrors",
+        "bot_answer",
         "unwielded_platform_admin",
         "own_reach",
     ],
@@ -232,3 +238,44 @@ def test_it_runs_no_query_and_awaits_nothing(monkeypatch: pytest.MonkeyPatch) ->
     principal_of(_viewer())
     assert ch.calls == []
     assert not inspect.iscoroutinefunction(principal_of)
+
+
+# ── who the answer reaches ────────────────────────────────────────────────
+
+
+def _audience(name: str) -> Any:
+    from server.auth import reach
+
+    return reach.Reach(
+        org="acme", audience=reach.Audience("group", name=name, sent=f"group:{name}")
+    )
+
+
+def test_one_token_under_two_audiences_gives_two_digests() -> None:
+    from server.auth import reach
+
+    auth = _viewer()
+    with reach.bound(_audience("g")):
+        under_g = principal_of(auth)
+    with reach.bound(_audience("h")):
+        under_h = principal_of(auth)
+    assert len({under_g, under_h, principal_of(auth)}) == 3
+
+
+def test_two_bots_and_two_consents_of_one_person_differ() -> None:
+    first = _person("viewer", creator=PERSON, act="sa:one", delegation_id="d-1")
+    other_bot = _person("viewer", creator=PERSON, act="sa:two", delegation_id="d-1")
+    other_consent = _person("viewer", creator=PERSON, act="sa:one", delegation_id="d-2")
+    assert len({principal_of(first), principal_of(other_bot), principal_of(other_consent)}) == 3
+
+
+def test_an_ordinary_token_hashes_as_before_bound_or_not() -> None:
+    """A token with no bot and no consent, for the caller alone, keeps the digest its pages
+    and handles were stored under: no party, no audience, its claim and its roles."""
+    from server.auth import reach
+
+    auth = _viewer()
+    want = "e5bf48a890ce6e24db0c41157f7ba83f"  # its digest before the audience was hashed
+    assert principal_of(auth) == want
+    with reach.bound(reach.Reach(org="acme")):
+        assert principal_of(auth) == want

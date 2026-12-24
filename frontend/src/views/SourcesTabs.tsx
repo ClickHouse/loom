@@ -33,6 +33,7 @@ export function SourcesTabs({
   namespace,
   admin,
   onTabChange,
+  onChanged,
 }: {
   list: ReactNode;
   org: string;
@@ -40,6 +41,9 @@ export function SourcesTabs({
   /** The caller administers the namespace: their cards carry spend, rate and lint. */
   admin: boolean;
   onTabChange?: (tab: SourcesTab) => void;
+  /** The Catalogue changed a source, by applying a move of its card's mode advice: the
+   *  Sources list reads again, so its Mode column shows the new mode. */
+  onChanged: () => void;
 }) {
   // `setViewParam` patches the address without drawing its readers again: the page draws
   // again itself, and an unknown value reads as Sources.
@@ -71,6 +75,7 @@ export function SourcesTabs({
               org={org}
               namespace={namespace}
               admin={admin}
+              onApplied={onChanged}
               onAbsent={() => {
                 setCatalogueAbsent(true);
                 select("sources");

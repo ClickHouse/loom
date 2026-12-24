@@ -68,6 +68,7 @@ _RETRY_S = 30
 _token = ""
 _expires_at = 0.0
 _renew_at = 0.0
+_token_warn_hidden = False
 _lock = asyncio.Lock()
 
 # The bearer mode's token, as last read from its file (time.monotonic), the token that
@@ -77,6 +78,7 @@ _file_token = ""
 _file_token_before = ""
 _file_read_at = 0.0
 _file_refused = False
+_file_warn_hidden = False
 
 # A call's identity, as the gateway judges it: each identity header's value.
 Identity = tuple[tuple[str, str], ...]
@@ -154,11 +156,16 @@ async def bearer(provider_key: str, url: str) -> str:
         return await _workload_bearer()
     if not exchanging():
         return provider_key
+    from server.core.diagnostics import public_diagnostics
+
     now = time.time()
-    if now < _renew_at and _token and now < _expires_at:  # a retry pause never outlasts it
+    warn_due = _token_warn_hidden and public_diagnostics()
+    # a retry pause never outlasts it
+    if now < _renew_at and _token and now < _expires_at and not warn_due:
         return _token
     async with _lock:
-        if time.time() >= _renew_at:  # 0 at first: the first call renews
+        # 0 at first: the first call renews
+        if time.time() >= _renew_at or (_token_warn_hidden and public_diagnostics()):
             await _renew()
     if not _token or time.time() >= _expires_at:
         raise GatewayUnavailable("the inference gateway's token could not be renewed")
@@ -166,8 +173,9 @@ async def bearer(provider_key: str, url: str) -> str:
 
 
 async def _renew() -> None:
-    global _token, _expires_at, _renew_at
+    global _token, _expires_at, _renew_at, _token_warn_hidden
     from server.clients._http import get_model_client as http
+    from server.core.diagnostics import public_diagnostics
 
     try:
         form = {
@@ -206,10 +214,12 @@ async def _renew() -> None:
     ) as e:
         # The gateway's status and error code, never a token.
         log.warning("inference gateway token exchange failed: %s", e)
+        _token_warn_hidden = not public_diagnostics()
         _renew_at = time.time() + _RETRY_S  # the token in hand serves until it runs out
         return
     now = time.time()
     _token, _expires_at = token, now + life
+    _token_warn_hidden = False
     _renew_at = _expires_at - min(_RENEW_BEFORE_S, life / 2)
 
 
@@ -218,11 +228,23 @@ async def _workload_bearer() -> str:
     passed or the gateway answered 401 to it. A failed read serves the token in
     hand, tried again a minute later; with none in hand the call is an outage,
     and the next call reads again."""
-    global _file_token, _file_token_before, _file_read_at, _file_refused
-    if _file_token and not _file_refused and time.monotonic() - _file_read_at < _REREAD_S:
+    global _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_hidden
+    from server.core.diagnostics import public_diagnostics
+
+    if (
+        _file_token
+        and not _file_refused
+        and time.monotonic() - _file_read_at < _REREAD_S
+        and not (_file_warn_hidden and public_diagnostics())
+    ):
         return _file_token
     async with _lock:
-        if not _file_token or _file_refused or time.monotonic() - _file_read_at >= _REREAD_S:
+        if (
+            not _file_token
+            or _file_refused
+            or time.monotonic() - _file_read_at >= _REREAD_S
+            or (_file_warn_hidden and public_diagnostics())
+        ):
             try:
                 text = await asyncio.to_thread(
                     Path(settings.inference_workload_token_file).read_text
@@ -234,6 +256,9 @@ async def _workload_bearer() -> str:
             except (OSError, ValueError) as e:
                 # Its error, never the token.
                 log.warning("inference workload token file could not be read: %s", e)
+                _file_warn_hidden = not public_diagnostics()
+            else:
+                _file_warn_hidden = False
             _file_read_at, _file_refused = time.monotonic(), False
     if not _file_token:
         raise GatewayUnavailable("the inference workload token file could not be read")
@@ -531,9 +556,15 @@ def _error_code(r: httpx.Response) -> str:
 
 
 def _reset_for_tests() -> None:
-    global _token, _expires_at, _renew_at
-    global _file_token, _file_token_before, _file_read_at, _file_refused
-    _token, _expires_at, _renew_at = "", 0.0, 0.0
-    _file_token, _file_token_before, _file_read_at, _file_refused = "", "", 0.0, False
+    global _token, _expires_at, _renew_at, _token_warn_hidden
+    global _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_hidden
+    _token, _expires_at, _renew_at, _token_warn_hidden = "", 0.0, 0.0, False
+    _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_hidden = (
+        "",
+        "",
+        0.0,
+        False,
+        False,
+    )
     _held.clear()
     _logged_at.clear()

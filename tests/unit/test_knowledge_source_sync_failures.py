@@ -22,8 +22,11 @@ from typing import Any
 
 import pytest
 
+from server.code.app.index.pass_budget import PassBudget
+from server.core import leases
 from server.knowledge.app import source_sync
 from server.knowledge.domain.sources import KnowledgeSource
+from server.settings import settings
 from server.workers import pass_context
 from tests.unit.test_knowledge_source_sync import (
     ATTESTED,
@@ -36,6 +39,7 @@ from tests.unit.test_knowledge_source_sync import (
 )
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_mirror import _mirrored
+from tests.unit.test_knowledge_source_sync_order import _POD, _as_pods, _TurnLeases
 
 
 def _mined_source(name: str) -> KnowledgeSource:
@@ -327,12 +331,13 @@ def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
     ran: list[str] = []
     sync_one = source_sync._sync_one
 
-    async def counted(src: KnowledgeSource, *args: Any) -> Any:
+    async def counted(src: KnowledgeSource, *args: Any, **kw: Any) -> Any:
         ran.append(src.name)
-        return await sync_one(src, *args)
+        return await sync_one(src, *args, **kw)
 
     monkeypatch.setattr(source_sync, "_sync_one", counted)
-    monkeypatch.setattr(source_sync.Pass, "cut_by", lambda self: "time" if len(ran) >= 2 else "")
+    # The pass's time runs out once two turns started.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: len(ran) >= 2)
 
     result, ctx = asyncio.run(_supervised())
 
@@ -367,8 +372,6 @@ def test_a_source_another_copy_holds_is_not_counted(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only the sources whose turn ran count: one another copy syncs is neither."""
-    from server.core import leases
-
     _sources(world, "a", "b", "c")
     _turns(monkeypatch, {"a"})
     held = leases.cluster_lease
@@ -385,6 +388,39 @@ def test_a_source_another_copy_holds_is_not_counted(
     _, ctx = asyncio.run(_supervised())
 
     assert ctx.failures == _noted("sync", "failed")
+
+
+def test_every_turn_failing_on_two_workers_pods_notes_a_failure_on_each(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two workers pods split eight orgs' sources, four turns each at once, and every turn
+    fails: each pod judges the orgs of the turns it ran, not those of the sources it left
+    to the other pod, so the outage reaches both pods' streaks."""
+    _as_pods(monkeypatch)
+    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 4)
+    world.sources = [dataclasses.replace(_source(f"s{i}"), org=f"o{i}") for i in range(8)]
+    monkeypatch.setattr(leases, "cluster_lease", _TurnLeases().lease)
+
+    async def _on(pod: str) -> tuple[source_sync.PassResult, pass_context.PassContext]:
+        _POD.set((pod, True))  # this task's own context
+        return await _supervised()
+
+    async def _both() -> list[tuple[source_sync.PassResult, pass_context.PassContext]]:
+        everyone = asyncio.Barrier(8)  # every turn ends once all eight run
+
+        async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+            async with asyncio.timeout(5):
+                await everyone.wait()
+            out = source_sync.TurnResult()
+            out.fail("failed", "ConnectionError")
+            return out
+
+        monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
+        return list(await asyncio.gather(_on("pod-a"), _on("pod-b")))
+
+    for result, ctx in asyncio.run(_both()):
+        assert result.failed == 4 and len(result.left_to_others) == 4
+        assert ctx.failures == _noted("sync", "failed", "4 of 4")
 
 
 def test_mirrored_failures_count_toward_the_pass_with_their_one_code(
@@ -843,3 +879,56 @@ def test_a_mining_note_names_the_kind_of_most_failed_documents() -> None:
         pass_context.clear()
 
     assert ctx.failures == _noted("mining", "not_run")
+
+
+@pytest.mark.parametrize("how", ["answered", "report", "raise"])
+def test_none_applied_while_a_document_is_mined_spends_no_try(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied while the leg mines a source's first document: the
+    document finishes with the model it had, or, refused as a report or by its client's
+    raise, waits with no try spent; no later document is mined, and the leg stops with
+    `no_model`, as at its start, so no later source is mined either."""
+    import time
+    from types import SimpleNamespace
+
+    from server.core.errors import LLMDisabledError
+    from server.memory.app.decision_extract import ExtractReport
+    from server.settings import settings
+
+    mined_uris: list[str] = []
+
+    async def mine(src: Any, uri: str, deadline: float, may_write: Any) -> ExtractReport:
+        mined_uris.append(uri)
+        monkeypatch.setattr(settings, "llm_provider", "none")
+        if how == "raise":
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        error = "LOOM_LLM_PROVIDER=none: no model" if how == "report" else ""
+        return ExtractReport(uri, False, error=error)
+
+    async def current(src: Any) -> Any:
+        return src
+
+    async def under(src: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(source_sync, "_mine", mine)
+    monkeypatch.setattr(source_sync, "require_current", current)
+    monkeypatch.setattr(source_sync, "mines", lambda src: True)
+    monkeypatch.setattr(source_sync, "_over_cap", under)
+    monkeypatch.setattr(source_sync, "_time_for_one", lambda run: True)
+    run = SimpleNamespace(left=10, budget=SimpleNamespace(started=time.monotonic()))
+    todo = [
+        {"source_uri": f"https://docs.example.com/a/{i}", "source_revision": "r1"} for i in range(3)
+    ]
+    mined = source_sync._Mined(waits={})
+
+    asyncio.run(
+        source_sync._extract_all(
+            _source("a"), todo, run, source_sync.PassResult(), mined, lambda: True
+        )
+    )
+
+    assert mined_uris == [todo[0]["source_uri"]]
+    assert (mined.deferred, mined.stop, mined.waits) == ("no_model", "no_model", {})
+    assert (mined.tries, mined.extracted) == ((1, 1) if how == "answered" else (0, 0))

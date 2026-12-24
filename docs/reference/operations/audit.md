@@ -25,17 +25,58 @@ Query the audit log (tamper-evident per-row hashes).
 | `event_type` | `str \| None` | `None` | exact match |
 | `actor` | `list[str] \| None` | `None` | Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. |
 | `since` | `datetime \| None` | `None` | only rows ts >= since |
+| `until` | `datetime \| None` | `None` | only rows ts < until |
 | `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
 | `cursor` | `str \| None` | `None` | opaque token from prior page |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 | `document` | `str \| None` | `None` | Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. |
 | `document_source` | `str \| None` | `None` | With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespace` and a namespace admin; not with `document`; default none. |
 | `document_day` | `date \| None` | `None` | The UTC day document_source's documents started on, YYYY-MM-DD; default none. |
+| `term_kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only ontology audit rows of terms of this kind; default every row. |
+| `term_name` | `str \| None` | `None` | Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. |
+| `mirror_purges` | `bool` | `False` | Also the `knowledge.document.purged` rows of the namespace's mirrors, under it with `mirror: true`; needs `namespace` and a platform admin; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[AuditListRow]` | The page of audit rows, newest first (ties broken by `request_id`). |
 | `next_cursor` | `str \| None` | Pass back as `cursor` for the next, older page; None when this page is the last. |
 | `document_sha256s` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the sha256 of each address the rows were matched on, so a client tells which list of an exclusion row (`address_sha256s` or `released_sha256s`) names the document; null otherwise. |
+
+## `audit.reads`
+
+List the read receipts of the namespaces the caller administers, a page at a time.
+
+`POST /v1/audit.reads` · not served over MCP · role `viewer` · read · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str \| None` | `None` | The one namespace to read; unset, every namespace the caller administers in the org. |
+| `actor` | `list[str] \| None` | `None` | Only receipts whose reader is exactly one of these principals, at most 20; unset: every reader. |
+| `bot` | `str \| None` | `None` | Only the reads behind this bot, by its name. |
+| `person` | `str \| None` | `None` | Only receipts naming this person as the reader, the person read for or a member of the audience: a subject or an email address, matched under every spelling the directory ties to it. |
+| `source_id` | `str \| None` | `None` | Only the items of this source. |
+| `item` | `ItemFilter \| None` | `None` | Only the receipts of one item. |
+| `request_id` | `str \| None` | `None` | Only the receipts of one request. |
+| `since` | `datetime \| None` | `None` | The window's start, inclusive; unset: 24 hours before `until`. |
+| `until` | `datetime \| None` | `None` | The window's end, exclusive; unset: now. |
+| `limit` | `int` | `50` | At most this many receipts a page, newest first; 1 to 500. |
+| `cursor` | `str \| None` | `None` | The continuation an earlier page's `next` names; send it with that call's arguments. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `rows` | `list[ReceiptRow]` | The page of receipts, newest first (ties broken by `receipt_id`). |
+| `since` | `datetime` | The window read, as resolved: every later page reads the same one. |
+| `until` | `datetime` | The window's end, exclusive, as resolved. |
+| `private_read` | `bool` | Whether the page read the org's private receipts. |
+| `next` | `NextCall \| None` | The call that reads the next, older page; None on the last page. |
 
 <!-- prettier-ignore-end -->

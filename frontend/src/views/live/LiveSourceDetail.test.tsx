@@ -1,5 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listCredentials } from "../../api/credentials";
 import { checkLiveSource, type LiveOperationRow, type LiveSourceRow } from "../../api/live";
 import { ApiError } from "../../lib/errors";
 import { CHECKING, MAY_HAVE_FINISHED } from "../../lib/liveSources";
@@ -12,8 +13,13 @@ vi.mock("../../api/live", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/live")>()),
   checkLiveSource: vi.fn(),
 }));
+vi.mock("../../api/credentials", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/credentials")>()),
+  listCredentials: vi.fn(),
+}));
 
 const check = vi.mocked(checkLiveSource);
+const credentials = vi.mocked(listCredentials);
 const ID = { org: "acme", namespace: "team" };
 const DIGEST = "cd".repeat(32);
 const ACTIVE = "ef".repeat(32);
@@ -45,6 +51,14 @@ function detail(row: LiveSourceRow, { admin = true, reload = vi.fn(async () => [
 // A hook that returns the mock would have it called as the test's teardown.
 beforeEach(() => {
   check.mockReset();
+  credentials.mockReset();
+  credentials.mockResolvedValue({
+    credentials: [],
+    next_cursor: null,
+    max_age_days: 0,
+    uses_note: "Uses are shown only within your view.",
+    as_of: "2026-01-03T00:00:00Z",
+  });
 });
 afterEach(() => cleanup());
 
@@ -157,6 +171,43 @@ describe("a live source's detail", () => {
     expect(items[2].querySelectorAll("div")).toHaveLength(0);
   });
 
+  // Fails when a PromQL source's checklist hides the matchers or the caps it judged.
+  it("shows a PromQL item's subject under its sentence", () => {
+    detail(
+      liveRow({
+        engine: "promql",
+        objects: [],
+        checks: [
+          {
+            item: 6,
+            code: "promql_matchers",
+            ok: true,
+            sentence: "Every enforced matcher is valid",
+            subject: 'tenant="a"',
+          },
+          {
+            item: 7,
+            code: "promql_caps",
+            ok: true,
+            sentence: "The range, step, point and series caps are in range",
+            subject: "range 7d, step at least 15s, 11000 points per series, 500 series",
+          },
+        ],
+      }),
+    );
+    const items = within(screen.getByRole("list", { name: "Checklist" })).getAllByRole("listitem");
+    // The subject is its own block right after the sentence.
+    const under = (item: HTMLElement, subject: string) => {
+      const block = within(item).getByText(subject);
+      return [block.tagName, block.previousSibling?.textContent];
+    };
+    expect(under(items[0], 'tenant="a"')).toEqual(["DIV", "Every enforced matcher is valid"]);
+    expect(under(items[1], "range 7d, step at least 15s, 11000 points per series, 500 series")).toEqual([
+      "DIV",
+      "The range, step, point and series caps are in range",
+    ]);
+  });
+
   // Fails when a spec an agent staged cannot be told from one an admin set, or Approve
   // names another digest than the pending one.
   it("shows who set a pending spec above its diff", () => {
@@ -229,5 +280,27 @@ describe("a live source's detail", () => {
     expect(health).toHaveTextContent("Opened at");
     expect(health).not.toHaveTextContent(orgCapLine(4));
     expect(health).not.toHaveTextContent(/in flight/i);
+  });
+});
+
+describe("a live source's stored credential", () => {
+  // Fails when the registration's row is not read for its admin, or is read past one call.
+  it("reads the registration's row for an admin, below Health", async () => {
+    detail(liveRow());
+    expect(await screen.findByRole("heading", { name: "Stored credential" })).toBeInTheDocument();
+    expect(credentials).toHaveBeenCalledTimes(1);
+    expect(credentials.mock.calls[0][0]).toBe("acme");
+    expect(credentials.mock.calls[0][1]).toMatchObject({
+      holders: [{ kind: "registration", namespace: "team", name: liveRow().name }],
+      kinds: ["live_registration"],
+    });
+  });
+
+  // Fails when a viewer's detail calls credentials.list.
+  it("makes no call for a reader below admin", async () => {
+    detail(liveRow(), { admin: false });
+    await act(async () => {});
+    expect(credentials).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: "Stored credential" })).toBeNull();
   });
 });

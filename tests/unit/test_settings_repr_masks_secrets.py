@@ -19,7 +19,8 @@ _SECRET = "s3cr3t-canary-value"
     [
         ("ch_password", _SECRET),
         ("jwt_secret", _SECRET),
-        ("jwt_secret_previous", _SECRET),
+        ("sealing_secret", _SECRET),
+        ("sealing_secret_previous", _SECRET),
         ("oidc_client_secret", _SECRET),
         ("scim_token", _SECRET),
         ("router_operator_token", "lco_" + "5" * 128),  # its form is fixed

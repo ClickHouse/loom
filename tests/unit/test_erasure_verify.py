@@ -5,6 +5,7 @@ CH-free — a stub client records the SQL and feeds back counts."""
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -143,13 +144,17 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # the spelling counts, the org's instance transfers, the lineage edges of mined
     # decisions, their review records and proposed versions, the turn maps of meeting and
     # chat documents, the close marks of workstream briefs, the suggestion jobs,
-    # suggestions and rejections, the sources' exclusion rules, the speaker suppression
+    # suggestions and rejections, what agents asked to change on memories, the stored code
+    # registrations, the sources' exclusion rules, the speaker suppression
     # entries, the live sources' approved operations, the pages of cut live results, the
     # catalogue's counts and clocks of each source, the links, aliases, facet values,
     # derivation records and audit samples derived from its items, the catalogue's index
     # lines, the vocabulary refs anchored in a code namespace, the staged shipments of an
-    # index another Loom instance built, and the records of its entity kinds
-    assert len(out) == 167 and sum(out.values()) == 0
+    # index another Loom instance built, the records of its entity kinds, the label sets and
+    # removal entries of the namespace and its derived shadow, the consents that let a bot
+    # read the namespace as a person, the centroids of its clustered copies, and the runs'
+    # reads of the namespace
+    assert len(out) == 177 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -239,6 +244,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.memory_suggestion_jobs",
         "loom.memory_suggestions",
         "loom.memory_suggestion_rejections",
+        # what agents asked to change on the user's memories, what the user asked for, and
+        # the requests the user decided
+        "loom.memory_change_requests",
         # the parse records, anchors and marks of documents the user wrote, by whole key
         "loom.document_parses",
         "loom.document_anchors",
@@ -273,17 +281,31 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.decision_reviews" in out and "loom.decision_proposals" in out
     # the close and reopen marks on the user's workstream briefs
     assert "loom.session_brief_marks" in out
-    # the links, aliases, facet values, derivation records and audit samples the user
-    # wrote or that name the user's person entity
-    assert {"loom.item_links", "loom.document_facet_items", "loom.link_audit_labels"} <= set(out)
-    # the memories of any writer, and their history, that name the user as their verifier
-    assert set(erasure_census.VERIFIER_RESIDUE) <= set(out)
-    assert len(out) == 109
+    # the links, their target checks, aliases, facet values, derivation records and audit
+    # samples the user wrote or that name the user's person entity
+    assert {
+        "loom.item_links",
+        "loom.link_target_checks",
+        "loom.document_facet_items",
+        "loom.link_audit_labels",
+    } <= set(out)
+    # the memories of any writer, and their history, that name the user as their verifier,
+    # the holder of their lock or the writer of a version of another writer's memory
+    assert set(erasure_census.PRINCIPAL_RESIDUE) <= set(out)
+    # the label sets that hold the user's person entry
+    assert "loom.label_sets" in out and "loom.label_removals" not in out
+    # the consents the user gave a bot, or revoked
+    assert "loom.delegation_consents" in out
+    # the runs' reads the user made or that were made for them
+    assert "loom.run_reads" in out
+    # the entity pair rows the user decided or revoked
+    assert "loom.entity_pairs" in out
+    assert len(out) == 122
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
-    # Each count is the user's, but the verifier's, which finds any writer's memories by the
+    # Each count is the user's, but the principals', which find any writer's memories by the
     # user's spellings.
     for sql, params in ch.query_one_calls:
         if "verified_by" in sql:
@@ -417,11 +439,69 @@ def test_every_saga_step_table_keeps_the_derived_substrates() -> None:
         } <= set(names)
 
 
+def _strip_subqueries(pred: str) -> str:
+    """Remove every `(SELECT …)` with its balanced parentheses (the user saga's predicates
+    nest a function call and a UNION inside theirs)."""
+    out: list[str] = []
+    i = 0
+    while i < len(pred):
+        if pred.startswith("(SELECT ", i):
+            depth = 0
+            while i < len(pred):
+                depth += {"(": 1, ")": -1}.get(pred[i], 0)
+                i += 1
+                if depth == 0:
+                    break
+            continue
+        out.append(pred[i])
+        i += 1
+    return "".join(out)
+
+
+_LAMBDA = re.compile(r"\b([a-z_]+)\s*->")
+
+
+def _strip_lambdas(pred: str) -> str:
+    """Blank each lambda's parameter inside its body, up to the `,` or `)` that ends the
+    body: the parameter names no column there (`CONSENT_NS` names its parameter
+    `namespace`, so a list scope's rewrite of `namespace = {ns:String}` reaches it), and
+    names a column again outside it. Every other name in the body is still read."""
+    while (found := _LAMBDA.search(pred)) is not None:
+        depth = 0
+        end = found.end()
+        while end < len(pred):
+            char = pred[end]
+            if depth == 0 and char in ",)":
+                break
+            depth += {"(": 1, "{": 1, "[": 1, ")": -1, "}": -1, "]": -1}.get(char, 0)
+            end += 1
+        body = re.sub(rf"\b{found.group(1)}\b", "0", pred[found.end() : end])
+        pred = pred[: found.start()] + body + pred[end:]
+    return pred
+
+
+def _compared_columns(pred: str) -> set[str]:
+    """The names a predicate compares with `=`, `IS` or `IN`, outside its subqueries,
+    leaving out a lambda's parameter inside its body."""
+    outer = _strip_lambdas(_strip_subqueries(pred))
+    return set(re.findall(r"\b([a-z_]+)\s*(?:=|IS|IN)", outer))
+
+
+def test_a_lambda_parameter_names_no_column_only_inside_its_body() -> None:
+    """Fails when the column check reads a lambda's parameter as a column, or skips the
+    name outside the lambda, where it is one, or a column the lambda's body compares."""
+    from server.erasure.store.predicates import CONSENT_NS
+
+    assert _compared_columns(CONSENT_NS) == set()
+    assert _compared_columns(f"{CONSENT_NS} OR namespace = {{ns:String}}") == {"namespace"}
+    assert _compared_columns("has(xs, x -> x = 1) AND x IN {v:Array(String)}") == {"x"}
+    assert _compared_columns("arrayExists(t -> bogus = t, tags)") == {"bogus"}
+
+
 def test_every_predicate_column_exists_on_its_table() -> None:
     """The census and the scoped steps are strings; a column that is not on the
     table (memory_record_conflicts has prior_/incoming_record_id, no record_id)
     fails every erasure at the verify step. Check them against schema.sql."""
-    import re
     from pathlib import Path
 
     schema = (Path(__file__).resolve().parents[2] / "schemas" / "schema.sql").read_text()
@@ -433,30 +513,11 @@ def test_every_predicate_column_exists_on_its_table() -> None:
         assert m, table
         return set(re.findall(r"^\s+`([a-z_0-9]+)`", m.group(1), re.M))
 
-    def strip_subqueries(pred: str) -> str:
-        """Remove every `(SELECT …)` with its balanced parentheses (the user
-        saga's predicates nest a function call and a UNION inside theirs)."""
-        out: list[str] = []
-        i = 0
-        while i < len(pred):
-            if pred.startswith("(SELECT ", i):
-                depth = 0
-                while i < len(pred):
-                    depth += {"(": 1, ")": -1}.get(pred[i], 0)
-                    i += 1
-                    if depth == 0:
-                        break
-                continue
-            out.append(pred[i])
-            i += 1
-        return "".join(out)
-
     for sub in erasure_census._CENSUS:
         table, user_pred = sub.table, sub.user_pred
         cols = columns(table)
         for pred in (sub.ns_pred or "namespace = {ns:String}", user_pred or ""):
-            outer = strip_subqueries(pred)
-            for ident in re.findall(r"\b([a-z_]+)\s*(?:=|IS|IN)", outer):
+            for ident in _compared_columns(pred):
                 assert ident in cols, (
                     f"{table}: predicate names {ident!r}, columns are {sorted(cols)}"
                 )

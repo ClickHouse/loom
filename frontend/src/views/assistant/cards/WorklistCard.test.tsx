@@ -1087,6 +1087,40 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails when a misleading memory opens Clean up without its row, or the arrival takes the
+  // focus to the page heading in place of the row.
+  it("opens a misleading memory in Memories → Clean up at its row", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("misleading_memory", 1, { settle_op: "memory.update_by_id", settle_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "misleading_memory",
+          target_kind: "memory",
+          target_key: "db/port",
+          agent: "claude",
+          ref: "id-1",
+          revision: null,
+          state: "open",
+          label: "db/port",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Misleading memories");
+    expect(row).toHaveTextContent("waiting since");
+    await userEvent.click(within(row).getByRole("button", { name: "Open db/port in Clean up" }));
+    expect(navigate).toHaveBeenLastCalledWith("clean-up", {
+      query: { clean_up_key: "db/port", clean_up_id: "id-1" },
+      arriveFocus: "clean-up:misleading:id-1",
+    });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails when a disputed name opens nothing, opens the tab unfiltered, or its link is
   // named as any other entry's.
   it("opens a dispute at its name on the Definitions tab", async () => {
@@ -1450,6 +1484,45 @@ describe("Assistant: the worklist card", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  // Fails when an extractor audit opens anything but the Link audits tab with its source
+  // and extractor picked, shows its state as the wire word, or a reference of another form
+  // links anywhere.
+  it("opens an extractor audit on the Link audits tab", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const due = (ref: string, state: string) =>
+      entry({
+        kind: "extractor_audit_due",
+        target_kind: "extractor",
+        target_key: ref,
+        agent: "-",
+        ref,
+        revision: 2,
+        state,
+        label: "tickets: error_codes v2: 73 more correct labels to promote",
+      });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("extractor_audit_due", 2, { settle_op: "knowledge.links.audit", listing_role: "admin" }),
+      ],
+      entries: [due("tickets/error_codes@2", "too_few_labels"), due("tickets", "below_floor")],
+    });
+    const [first, odd] = rowsOf(card, "Extractor audits");
+    expect(first).toHaveTextContent("tickets: error_codes v2: 73 more correct labels to promote");
+    expect(first).toHaveTextContent("Too few labels · waiting since");
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Audit error_codes of tickets in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "link_audits", audit_source: "tickets", audit_extractor: "error_codes" },
+    });
+    expect(odd).toHaveTextContent("Below the precision floor");
+    expect(within(odd).queryByRole("button")).toBeNull();
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails when a waiting channel opens anything but Document sources, or its row leaves
   // out the source that waits.
   it("opens Document sources for a channel waiting for its notice", async () => {
@@ -1465,11 +1538,16 @@ describe("Assistant: the worklist card", () => {
           listing_role: "admin",
         }),
       ],
-      entries: [waitingChannel("eng-slack", "C0000ENG1", "eng-api")],
+      entries: [
+        waitingChannel("eng-slack", "C0000ENG1", "eng-api"),
+        { ...waitingChannel("eng-slack", "C0000ENG2", "eng-web"), state: "mining_pending_notice" },
+      ],
     });
-    const [row] = rowsOf(card, "Channels waiting for their notice");
+    const [row, unmined] = rowsOf(card, "Channels waiting for their notice");
     expect(row).toHaveTextContent("Waiting for its notice");
     expect(row).toHaveTextContent("source eng-slack");
+    // A read channel that waits for the notice naming mining says so.
+    expect(unmined).toHaveTextContent("Waiting for the mining notice");
     await userEvent.click(
       within(row).getByRole("button", { name: "Open Document sources to confirm #eng-api of eng-slack" }),
     );

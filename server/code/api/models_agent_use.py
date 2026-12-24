@@ -26,6 +26,7 @@ from server.code.domain.agent_use import (
 from server.code.domain.clients import CLIENT_IDS, ID_RE
 from server.code.domain.session_timeline import CompareBlock, TimelineStep, TouchedSet
 from server.core.naming import SENTINEL, named
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
@@ -60,7 +61,7 @@ def client_filter(v: str) -> str:
     return v
 
 
-class CodeAgentUseInput(_KeepsNamedNamespace, ReplyResume, PerItemInput):
+class CodeAgentUseInput(_KeepsNamedNamespace, ReplyResume, PerItemInput, AudienceInput):
     """How coding agents used the code index, per repository, client and week.
 
     The scope is one repository (namespace, and branch for one of its branches), a
@@ -89,7 +90,7 @@ class CodeAgentUseInput(_KeepsNamedNamespace, ReplyResume, PerItemInput):
     _client = field_validator("client")(client_filter)
 
 
-class CodeAgentUseOutput(BaseModel):
+class CodeAgentUseOutput(AudienceEcho):
     summary: str = Field(description="One sentence on the report, or why it is empty.")
     scope: Literal["repository", "repo_group", "readable"] = Field(
         description="The form of the request's scope: one repository, a group, or all."
@@ -126,7 +127,8 @@ class CodeAgentUseOutput(BaseModel):
 class CodeAgentSessionsInput(_KeepsNamedNamespace, ReplyResume):
     """The coding-agent sessions of a scope the caller may see, latest activity first.
 
-    The caller sees everyone's sessions on the namespaces it maintains, its own elsewhere.
+    The caller sees everyone's sessions on the namespaces it maintains, its own elsewhere. A
+    session that used only memory is listed for 30 days, by the memory namespace it ran in.
 
     The scope is one repository (namespace, and branch for one of its branches), a
     repository group (repo_group), or every repository the caller reads (neither)."""
@@ -160,17 +162,38 @@ class CodeAgentSessionsInput(_KeepsNamedNamespace, ReplyResume):
 
 class SessionRow(BaseModel):
     session_id: str = Field(description="The coding agent's session id.")
-    client: str = Field(description="The client of the session's latest event or call.")
+    client: str = Field(
+        description=(
+            "The client of the session's latest event or call. For a session that used only "
+            "memory, the one its latest run named: any text, '' when it named none."
+        )
+    )
     actor: str = Field(description="Who ran the session: the principal of its latest row.")
     own: bool = Field(description="The session is the caller's own.")
-    first_ts: datetime = Field(description="The session's first activity in the window.")
+    first_ts: datetime = Field(
+        description=(
+            "The session's first activity in the window; for one that used only memory, when "
+            "the first of its runs active in the window began."
+        )
+    )
     last_ts: datetime = Field(description="The session's latest activity in the window.")
-    namespaces: list[str] = Field(description="The session's namespaces, the first 16 by name.")
+    namespaces: list[str] = Field(
+        description=(
+            "The session's code namespaces, the first 16 by name; empty when it used only memory."
+        )
+    )
     checked: int = Field(description="Local reads and searches a code hook checked.")
     answered: int = Field(description="Local reads and searches the index answered.")
     re_ran: int = Field(description="Calls the agent ran again after an answer.")
     worked_around: int = Field(description="Answered paths the agent read another way.")
     mcp_calls: int = Field(description="Code ops the agent called itself.")
+    memories_served: int = Field(
+        0,
+        description=(
+            "Memories Loom served in the session in the window, as far as you may see them; for "
+            "one that used only memory, from first_ts on when that is earlier."
+        ),
+    )
 
 
 class CodeAgentSessionsOutput(BaseModel):
@@ -180,13 +203,16 @@ class CodeAgentSessionsOutput(BaseModel):
         description=(
             "Whose sessions the list holds: everyone's to a maintainer of every repository "
             "in the scope, else the caller's own and everyone's on the namespaces it "
-            "maintains."
+            "maintains. A session that used only memory shows to its own person and to the "
+            "administrators of the memory namespace it ran in."
         )
     )
-    empty_reason: str = Field("", description="Why page 1 is empty; '' when it is not.")
+    empty_reason: str = Field(
+        "", description="Why page 1 is empty; '' when it is not, or when more pages follow."
+    )
 
 
-class CodeSessionTimelineInput(ReplyResume, PerItemInput):
+class CodeSessionTimelineInput(ReplyResume, PerItemInput, AudienceInput):
     """One coding-agent session's code calls and code hook decisions in order, across every
     code namespace you read: every session on a namespace you maintain, your own
     elsewhere. Name the session (session_id) or a run whose session it is (run_id)."""
@@ -247,7 +273,7 @@ class CodeSessionTimelineInput(ReplyResume, PerItemInput):
         return self
 
 
-class CodeSessionTimelineOutput(BaseModel):
+class CodeSessionTimelineOutput(AudienceEcho):
     session_id: str = Field(description="The session shown; '' when a run names none you see.")
     client: str = Field(description="The client of the session's last step.")
     actor: str = Field(description="Who ran the session: the principal of its last step.")

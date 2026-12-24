@@ -20,6 +20,7 @@ from server.auth.jwt import AuthInfo
 from server.clients import forgejo, github
 from server.code.workers.pr_history import pr_rows
 from server.core import ttl_cache
+from server.core.ascii_case import ascii_lower
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
@@ -62,8 +63,8 @@ def _run(
 
 
 def _head(sql: str) -> str:
-    """A rows read's statement up to where the read scope goes in."""
-    return sql.split("{scope}")[0]
+    """A rows read's statement up to where the label condition or the read scope goes in."""
+    return sql.split("/*label*/")[0].split("{scope}")[0]
 
 
 class World(NS):
@@ -96,7 +97,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             if inside:
                 newest = max(inside, key=lambda r: r["last_at"])
                 active = sum(r["active"] for r in inside)
-                out.append({"sid": fact_scope.ascii_lower(s), **newest, "active": active})
+                out.append({"sid": ascii_lower(s), **newest, "active": active})
         return out
 
     def merges(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -683,7 +684,7 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     assert memory_list.handler.__wrapped__ is query.handle_memory_list_op  # type: ignore[attr-defined]
     then = entry.model_copy(update={"verdict": "value"})
 
-    async def listed_by(_input: MemoryListInput) -> MemoryListOutput:
+    async def listed_by(_input: MemoryListInput, *, code_states: bool) -> MemoryListOutput:
         return MemoryListOutput(entries=[entry, then], truncated=False)
 
     monkeypatch.setattr(query, "handle_memory_list", listed_by)
@@ -696,7 +697,7 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     other = entry.model_copy(update={"memory_key": "other_session", "session_id": "s-other"})
     calls = len(world.ch.calls)
 
-    async def ended_only(_input: MemoryListInput) -> MemoryListOutput:
+    async def ended_only(_input: MemoryListInput, *, code_states: bool) -> MemoryListOutput:
         return MemoryListOutput(entries=[other], truncated=False)
 
     monkeypatch.setattr(query, "handle_memory_list", ended_only)
@@ -728,7 +729,7 @@ async def test_search_op_reader_block_says_ended(
         found = MemorySearchOutput(results=hits, embedding_model="fake")
         found._reader_rows = tuple(hits)
         found._settled_input = settled
-        found.reader_block = output._reader_block(hits, settled)
+        found.reader_block, _ = output._reader_block(hits, settled)
         assert "(branch feat/x only)" in found.reader_block
         return found
 

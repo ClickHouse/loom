@@ -39,10 +39,11 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
+from server.code.app.index.registration_fill import fill_registrations
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
-from server.core import governance_journal, leases, org_registry, pg, pg_registry
+from server.core import leases, org_registry, pg, pg_registry
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -62,7 +63,7 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     from server.code.domain.index.repos import derived_once
 
     result = CodeIngestResult()
-    with record_pass("code_ingest") as rec, governance_journal.not_journalled("code.reindex"):
+    with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
         # Only when the pass ran to its end: a cancelled pass may have lost its lease. In
@@ -109,6 +110,8 @@ def pass_outcome(result: CodeIngestResult) -> dict[str, Any]:
         "dependents": result.dependents_reingested,
         "closure_resolved": result.closure_resolved,
         "unit_risk_rows": result.unit_risk_rows,
+        "registration_files": result.registration_files,
+        "registration_rows": result.registration_rows,
         "namespaces_walked": result.namespaces_walked,
         "read_hits": result.read_hits,
         "read_misses": result.read_misses,
@@ -508,15 +511,17 @@ async def _without_indexed_elsewhere(repos: list[Any]) -> list[Any]:
 
 
 def _without_unsandboxed(repos: list[Any], result: CodeIngestResult) -> list[Any]:
-    """`repos` less the self-registered entries a host without the sandbox must
-    not clone or fetch (`compiler_tier.unsandboxed_skip`); each one skipped is
-    named on the pass note. The pass runs git and the parser on an entry, never
-    its build or a dependency install, so it asks as a `git_only` caller."""
+    """`repos` less the entries this host must not clone or fetch now: one whose stored
+    token has not opened (`repos.token_refusal`), and a self-registered one a host
+    without the sandbox must not reach (`compiler_tier.unsandboxed_skip`); each one
+    skipped is named on the pass note. The pass runs git and the parser on an entry,
+    never its build or a dependency install, so it asks as a `git_only` caller."""
     from server.code.app.index.compiler_tier import unsandboxed_skip
+    from server.code.domain.index.repos import token_refusal
 
     kept: list[Any] = []
     for cfg in repos:
-        if reason := unsandboxed_skip(cfg, "code_ingest", git_only=True):
+        if reason := token_refusal(cfg) or unsandboxed_skip(cfg, "code_ingest", git_only=True):
             result.note = f"{cfg.namespace}: {reason}"
         else:
             kept.append(cfg)
@@ -580,8 +585,9 @@ async def _run_repo(
 
         present, failed = await clone_in_background(cfg, repo)
         if failed:
-            result.errors.append(f"{cfg.label}: clone failed (retrying): {failed}")
-            result.tier_failed(cfg, "fetch", f"clone {cfg.git_remote}: {failed}")
+            remote, why = gitrepo.failed_read(cfg, failed)
+            result.errors.append(f"{cfg.label}: clone failed (retrying): {why}")
+            result.fetch_failed(cfg, "clone", remote, why)
         if not present:
             result.note = f"{cfg.label}: cloning into {git_dir}"
             return None
@@ -660,15 +666,17 @@ async def _steady_state(
 ) -> None:
     """The walk every pass owes an entry whose first index exists: retiring the
     paths its rules refuse, the queued dependents while reconciliation is off
-    (`_drain_pending_unscheduled`), the reconcile heal, then the extractor re-chunk,
-    each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
-    runs after the cursors, in `_post_steps`."""
+    (`_drain_pending_unscheduled`), the reconcile heal, the extractor re-chunk, then the
+    registration facts of the files whose facts were not read
+    (`registration_fill.fill_registrations`), each in rounds that stop starting at the pass
+    budget. The `embedding` → `ready` flip runs after the cursors, in `_post_steps`."""
     for step in (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
         await step(repo, cfg, head, result, budget=budget)
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
             return
     await _maybe_rechunk(repo, cfg, head, result, budget=budget)
+    await fill_registrations(repo, cfg, result, budget=budget)
 
 
 # (path, blob) pairs a backfill found unindexable, kept in the reconcile state so the

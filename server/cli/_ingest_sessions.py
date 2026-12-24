@@ -931,7 +931,10 @@ def _who(run: _Run) -> str:
     if not token:
         return f"who reads {ns} is not checked without a token"
     if run.policy is not None and run.policy.own:
-        return "your own namespace: only you read these sessions"
+        return (
+            "your own namespace: you, anyone you gave access to it and the organisation's "
+            "admins can read these sessions"
+        )
     if run.policy is None or run.who is None:
         return f"who reads {ns} could not be read"
     count = "500 or more" if run.who.truncated else str(run.who.count)

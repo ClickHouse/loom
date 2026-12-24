@@ -39,7 +39,7 @@ DIRECT = {
     ("code/app/grep.py", "_code_grep"): (
         "the answer for a path outside the indexed prefixes: it reads no index row"
     ),
-    ("code/app/search/handler.py", "_code_search"): (
+    ("code/app/search/handler.py", "_not_covered_answer"): (
         "the answer for a path outside the indexed prefixes: it reads no index row"
     ),
 }

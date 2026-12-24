@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, lease_writes, pg
+from server.core import governance_journal, label_scope, lease_writes, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -36,6 +36,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
+from server.memory.app import private_echo
 from server.memory.app.provenance import writer_actor
 from server.memory.app.scratchpad import run_rows
 from server.memory.store import pg_working_memory
@@ -70,17 +71,28 @@ def fill_ratio(value_length: int, char_limit: int) -> float:
 
 def _scope_where(alias: str = "") -> str:
     p = f"{alias}." if alias else ""
+    return _identity_where(f"{p}namespace = {{ns:String}}", alias)
+
+
+def _identity_where(names: str, alias: str = "") -> str:
+    """The block identity's predicates, `names` the namespace's."""
+    p = f"{alias}." if alias else ""
     return (
-        f"{p}org = {{org:String}} AND {p}namespace = {{ns:String}} "
+        f"{p}org = {{org:String}} AND {names} "
         f"AND {p}agent = {{agent:String}} AND {p}user_id = {{uid:String}} "
         f"AND {p}session_id = {{sid:String}} AND {p}run_id = {{run:String}}"
     )
 
 
 def _params(input: Any) -> dict[str, Any]:
+    """`_scope_where`'s values."""
+    return {**_identity_params(input), "ns": input.namespace}
+
+
+def _identity_params(input: Any) -> dict[str, Any]:
+    """`_identity_where`'s values but the namespace's, which its `names` binds."""
     return {
         "org": input.org,
-        "ns": input.namespace,
         "agent": input.agent,
         "uid": input.user_id,
         "sid": input.session_id,
@@ -110,14 +122,15 @@ async def _top_row(input: Any) -> dict[str, Any] | None:
     """The block's newest row, a tombstone included: a write stamps its version above
     it, so a tombstone from a writer whose clock runs ahead cannot hide the write. The
     read sees the caller's own last write. Under the Postgres authority, the block's row,
-    which no tombstone replaces."""
+    which no tombstone replaces, or None for one the request's label scope leaves out."""
     if pg.enabled():
         return await pg_working_memory.get(_row_identity(input), input.block_key)
     with own_write_reads():
         return await get_client().query_one(
             f"""
             SELECT block_key, content, char_limit, version, created_at, updated_at,
-                   tombstoned_at
+                   tombstoned_at, input_namespaces, label_set_id, reach_removed,
+                   derived_from_run
             FROM loom.working_memory FINAL
             WHERE {_scope_where()}
               AND block_key = {{key:String}}
@@ -138,6 +151,13 @@ async def handle_working_memory_get(
     if not _in_read_scope(input):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     row = _live(await _top_row(input))
+    # A block the request's label scope leaves out reads as missing. The ClickHouse read
+    # is the writes' and reads every row, so the check is made here; the Postgres read
+    # (`pg_working_memory.get`) has made it and returns no label column.
+    if row is not None and not pg.enabled():
+        label = await label_scope.scope(input.org, [input.namespace])
+        if not label_scope.admits({**row, "namespace": input.namespace}, label):
+            row = None
     if row is None:
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     content = str(row.get("content") or "")
@@ -215,6 +235,8 @@ async def _write_block(
                 "updated_at": now,
                 "tombstoned_at": now if tombstone else None,
                 "version": version_over(int(top["version"])) if top else next_version(),
+                # The label of the head it rewrites; a new block's is the default.
+                **label_scope.carried(head or {}),
             }
             uncertain(True)
             try:
@@ -274,24 +296,30 @@ def _char_limit(head: dict[str, Any]) -> int:
 async def handle_working_memory_set(
     input: WorkingMemorySetInput,
 ) -> WorkingMemoryMutationOutput:
-    """Write the block's content as given."""
+    """Write the block's content as given, less what repeats a private note of the caller's:
+    the team reads the block."""
     char_limit = int(input.char_limit or DEFAULT_CHAR_LIMIT)
+    kept = await private_echo.unechoed(input.org, input.namespace, input.content)
     # The size does not depend on the head, so it is checked before the lease.
-    _trim_to_limit(input.content, char_limit)
-    row = await _write_block(input, lambda head: (input.content, char_limit))
+    _trim_to_limit(kept, char_limit)
+    row = await _write_block(input, lambda head: (kept, char_limit))
     return _mutation_output(row)
 
 
 async def handle_working_memory_append(
     input: WorkingMemoryAppendInput,
 ) -> WorkingMemoryMutationOutput:
-    """Write head + separator + addition, or the addition alone to a missing block."""
+    """Write head + separator + addition, or the addition alone to a missing block, less what
+    the addition repeats of a private note of the caller's: the separator stands between two
+    texts only, and nothing may be left of one."""
+    kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
-            content, char_limit = input.addition, DEFAULT_CHAR_LIMIT
+            content, char_limit = kept, DEFAULT_CHAR_LIMIT
         else:
-            content = str(head.get("content") or "") + input.separator + input.addition
+            texts = str(head.get("content") or ""), kept
+            content = input.separator.join(t for t in texts if t)
             char_limit = _char_limit(head)
         _trim_to_limit(content, char_limit)
         return content, char_limit
@@ -303,7 +331,9 @@ async def handle_working_memory_append(
 async def handle_working_memory_replace(
     input: WorkingMemoryReplaceInput,
 ) -> WorkingMemoryMutationOutput:
-    """Replace `old` with `new` in the head."""
+    """Replace `old` with `new` in the head, less what `new` repeats of a private note of the
+    caller's."""
+    kept = await private_echo.unechoed(input.org, input.namespace, input.new)
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
@@ -323,7 +353,7 @@ async def handle_working_memory_replace(
                     "message": f"substring {input.old!r} not found in {input.block_key!r}",
                 },
             )
-        content = content.replace(input.old, input.new)
+        content = content.replace(input.old, kept)
         char_limit = _char_limit(head)
         _trim_to_limit(content, char_limit)
         return content, char_limit
@@ -360,13 +390,15 @@ async def handle_working_memory_delete(
 
 
 async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
-    """The identity's live blocks in `block_key` order, only `block_keys` when given."""
+    """The identity's live blocks in `block_key` order, only `block_keys` when given, those
+    the request's label scope admits (after FINAL, so a block's newest version decides)."""
     if pg.enabled():
         return await pg_working_memory.blocks(
             _row_identity(input), input.block_keys, int(input.limit)
         )
-    where = [_scope_where(), "tombstoned_at IS NULL"]
-    params = _params(input)
+    params = _identity_params(input)
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    where = [_identity_where(names), "tombstoned_at IS NULL"]
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")
         params["keys"] = list(input.block_keys)

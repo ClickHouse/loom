@@ -15,12 +15,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from server.auth import namespace_labels, reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.auth.reader_identity import reader_subject
+from server.core import label_scope
 from server.core.ch import set_quota_key
-from server.core.ch_params import chunks, none_of
+from server.core.ch_params import chunks, none_of, one_of
+from server.core.label_scope import LabelScope
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 from server.core.read_envelope import principal_set_digest
@@ -87,20 +90,23 @@ def principal_of(auth: AuthInfo | None) -> str:
     """The digest of the principal set a token asks as (`principal_set_digest`): its
     org, its subject, the parties acting for it (a delegated token's creator, the bearer
     acting on behalf of the subject, the agent an end-user token names, the bot a
-    delegation token reads as the subject for), its reach claim
+    delegation token reads for and the consent it reads under), the audience the request
+    reads for (`reach.current()`, '' for the caller alone), its reach claim
     (the per-namespace roles, or else the namespaces) and what else in the token changes
     which rows it reads: the roles it wields, whether its principal uses it itself, the
-    person it reads mirrored documents as, an answer token's mirror admission,
-    `read_scope` and `read_user_id`. A part the token leaves unset adds nothing. It reads
-    the token, the request's host and the auth setting, with no grant and no query, so a
-    stored continuation binds who asked and the content it serves is checked against the
-    caller's grants when served. Every value is empty with no caller.
+    person it reads mirrored documents as, an answer token's mirror admission and whether
+    it reads them as its bot (`reads_as_bot`), `read_scope` and `read_user_id`. A part the
+    token leaves unset adds nothing. It reads the token, the request's host and the auth
+    setting, with no grant and no query, so a stored continuation binds who asked and the
+    content it serves is checked against the caller's grants when served. Every value is
+    empty with no caller.
 
     The org is the token's: a `*` token, which may act in more than one org, hashes alike
     in each. A store that keeps content under the digest also keys it by the org the
     request acts in, as the identity tuple of every row does."""
     if auth is None:
         return principal_set_digest(org="", subject="", acting_party="", audience="", reach=())
+    bound = reach.current()
     return principal_set_digest(
         org=auth.org,
         subject=auth.subject,
@@ -109,8 +115,9 @@ def principal_of(auth: AuthInfo | None) -> str:
             impersonated_by=auth.impersonated_by,
             agent_principal=auth.agent_principal,
             act=auth.act,
+            delegation_id=auth.delegation_id,
         ),
-        audience="",
+        audience=bound.audience.wire() if bound is not None else "",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
         read_claims=_tagged(
             # what every check counts: a platform_admin the principal does not wield itself
@@ -119,6 +126,7 @@ def principal_of(auth: AuthInfo | None) -> str:
             # an org admin reaches past its claim only on a token its principal uses itself
             principal_own=auth.principal_own,
             reader=reader_subject(auth),
+            reads_as_bot=auth.reads_as_bot,
             answer_mirrors=_answer_mirrors(auth),
             read_scope=auth.read_scope,
             read_user_id=auth.read_user_id,
@@ -152,19 +160,21 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     current_auth_var.set(auth)
     fanout_memo.set(None)
     creator_grant_memo.set({} if getattr(auth, "creator", "") else None)
+    # Bound here, not on first use, so every task the request spawns shares one memo.
+    namespace_labels.scope_memo.set(None if auth is None else (auth, {}))
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 
 
-# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap
-# and kinds, kept for the rest of its request: MCP resolves one to address an
-# unaddressed search, and the search's plan and sections read it again beside the
-# knowledge fan-out.
+# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap,
+# kinds and the audience that narrows the request (None for the caller alone), kept
+# for the rest of its request: MCP resolves one to address an unaddressed search, and
+# the search's plan and sections read it again beside the knowledge fan-out.
 # Each read sets a new mapping, so a task's reads stay its own. Binding a
 # principal clears it.
-fanout_memo: ContextVar[Mapping[tuple[str, int, str | None], Fanout] | None] = ContextVar(
-    "loom_fanout", default=None
-)
+fanout_memo: ContextVar[
+    Mapping[tuple[str, int, str | None, reach.Audience | None], Fanout] | None
+] = ContextVar("loom_fanout", default=None)
 
 # A delegated token's creator grants, (org, namespace, creator) -> role, read
 # once per request by `authz._check_delegated`. Binding a principal resets it.
@@ -173,7 +183,9 @@ creator_grant_memo: ContextVar[dict[tuple[str, str, str], Role | None] | None] =
 )
 
 
-async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[str]:
+async def resolve_my_namespaces(
+    org: str, subject: str | None = None, *, shares: list[str] | None = None
+) -> list[str]:
     """Namespaces the caller may access in `org`.
 
     Two modes:
@@ -201,7 +213,9 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     read it too: the scoped and delegated lists keep it after its trunk, and the flat
     list stays sorted.
 
-    `subject` lets dev mode pass an explicit identity when no JWT is present.
+    `subject` lets dev mode pass an explicit identity when no JWT is present. `shares` are
+    the collections the request reads (`sharing.readable`), for a caller that read them
+    already and filters by them too: the list then holds those, never a second read's.
     """
     from server.auth import sharing
     from server.auth.authz import CachedGate, may_act_in_org
@@ -245,23 +259,31 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     if pg.enabled():
         # Collections first: their batch reads the subject's map beside the other
         # principals', so a cold map is one wait.
-        shared = await sharing.readable(auth, org)
+        shared = await sharing.readable(auth, org) if shares is None else shares
         if resolved_subject:
             grant_namespaces = await _mapped_grants(org, resolved_subject, gate)
     else:
         # ClickHouse-only keeps its grant read per request by design: a grant made or
-        # revoked in another process shows at the next request, not at a cache drop.
+        # revoked in another process shows at the next request, not at a cache drop. The
+        # spellings it reads come partly from the grant map, which `gate` then reuses.
         if resolved_subject:
-            spellings = await _grant_spellings(org, resolved_subject)
+            spellings = await _grant_spellings(org, resolved_subject, gate)
             grant_namespaces = await _granted_namespaces(org, spellings)
-        shared = await sharing.readable(auth, org)
+        shared = await sharing.readable(auth, org) if shares is None else shares
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
-        # No gate runs to refuse a mirror or a code store here, so its name is left out by hand.
-        return sorted(ns for ns in candidates if not is_reserved_name(ns))
+        # No gate runs here, so what it refuses is left out by hand: a reserved name and a
+        # namespace with a default label.
+        hidden = set(await namespace_labels.hidden_names(org))
+        return sorted(ns for ns in candidates if not is_reserved_name(ns) and ns not in hidden)
     others = sorted(ns for ns in candidates if not sharing.is_collection(ns))
     readable = await _gate_readable(auth, org, others, gate)
+    if shared:
+        # The collections' resolver takes no label step: one with a default label is left
+        # out here, as the gate leaves out the other namespaces.
+        hidden = set(await namespace_labels.hidden_names(org))
+        shared = [ns for ns in shared if ns not in hidden]
     return [*sorted(await _with_branches(auth, org, readable, gate)), *shared]
 
 
@@ -322,18 +344,29 @@ async def _mapped_grants(org: str, subject: str, gate: CachedGate | None) -> set
     return _granted_from(maps)
 
 
-async def _grant_spellings(org: str, subject: str) -> list[str]:
+async def _grant_spellings(org: str, subject: str, gate: CachedGate | None) -> list[str]:
     """The subjects whose grants count for `subject` in a ClickHouse-only read: the person's
     other spellings too, and a service account's creator's when its row says it inherits
     (the gate's rule, server/auth/service_accounts.py)."""
-    from server.auth.aliases import subject_aliases
     from server.auth.service_accounts import inheriting_creator
 
-    subjects = await subject_aliases(org, subject)
+    subjects = await _person_spellings(org, subject, gate)
     creator = await inheriting_creator(org, subject)
     if creator is not None:
-        subjects = [*subjects, *await subject_aliases(org, creator)]
+        subjects = [*subjects, *await _person_spellings(org, creator, gate)]
     return subjects
+
+
+async def _person_spellings(org: str, subject: str, gate: CachedGate | None) -> list[str]:
+    """`subject`'s spellings whose grants the gate counts, as `authz.grant_role_for` takes
+    them (`authz.gate_spellings`): the accounts' ties, then the others its grant map holds,
+    the verified aliases that tie the person among them. The map is read through `gate`,
+    whose checks then reuse it, or directly with auth off."""
+    from server.auth.authz import gate_spellings
+    from server.core import grant_cache
+
+    found = await (gate.grants(subject) if gate else grant_cache.grant_map(org, subject))
+    return await gate_spellings(org, subject, found)
 
 
 def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
@@ -364,7 +397,6 @@ async def _delegated_namespaces(auth: AuthInfo, org: str, gate: CachedGate) -> l
     now, inside the token's own claim (all of them under a flat `*` claim).
     Claim order is kept; nothing when the creator's account is disabled.
     Under Postgres the creator's grants are its map, read through `gate`."""
-    from server.auth.aliases import subject_aliases
     from server.auth.delegation import creator_account_active
     from server.core import pg
 
@@ -373,7 +405,7 @@ async def _delegated_namespaces(auth: AuthInfo, org: str, gate: CachedGate) -> l
     if pg.enabled():
         granted = _granted_from([await gate.grants(auth.creator)])
     else:
-        granted = await _granted_namespaces(org, await subject_aliases(org, auth.creator))
+        granted = await _granted_namespaces(org, await _person_spellings(org, auth.creator, gate))
     if "*" in auth.namespaces and not auth.has_ns_roles():
         return sorted(granted)
     return [ns for ns in auth.namespaces if ns in granted]
@@ -412,6 +444,24 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
     cannot be told. One whose grant could not be read is hidden and noted
     (`identity: restricted_unverified`), naming no namespace."""
     return (await restricted_hidden(org))[0]
+
+
+async def listing_hidden_from(org: str) -> list[str]:
+    """What a listing of `org`'s namespaces leaves out by name for the current caller: the
+    restricted namespaces hidden from it (`restricted_namespaces_hidden_from`) and the
+    namespaces the gate refuses for their label settings, sorted; `["*"]` when the
+    restricted set cannot be told. An erasure's own check takes the restricted set alone:
+    an org admin may erase a namespace with a default label."""
+    return await _and_label_hidden(org, await restricted_namespaces_hidden_from(org))
+
+
+async def _and_label_hidden(org: str, hidden: list[str]) -> list[str]:
+    """`hidden` and the namespaces the gate refuses for their label settings
+    (`namespace_labels.hidden_names`), sorted; `["*"]` as it is."""
+    if hidden == ["*"]:
+        return hidden
+    labelled = await namespace_labels.hidden_names(org)
+    return sorted({*hidden, *labelled}) if labelled else hidden
 
 
 async def restricted_hidden(org: str) -> tuple[list[str], bool]:
@@ -463,6 +513,11 @@ def _not_reserved_sql(column: str) -> str:
     return f" AND {not_reserved_sql(column)}"
 
 
+def _audience_sql(column: str, allowed: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
+    term, bound = one_of(column, allowed, "aud_ns")
+    return f" AND {term}", bound
+
+
 def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
     term, bound = none_of(column, hidden, "ns_hidden")
     return f" AND {term}", bound
@@ -510,23 +565,51 @@ class OrgScopeFilter:
     namespaces a member's scope lists, exactly those its filter admits, None for a
     scope that admits the org but for its exclusions. ``hidden`` are the namespaces an
     org-wide scope leaves out by name, the list its ``ns_hidden`` parameters bind.
+    ``audience`` are the namespaces the request's narrowed audience reads, the list an
+    org-wide scope's ``aud_ns`` parameters bind; None under no audience.
+
+    A filter for a labelled table (``labelled=True``) holds the label scope's condition
+    in place of its namespace term (`label_scope.namespaces_sql` of ``label``), and
+    ``key`` the same filter over the namespace names alone (`label_scope.key_sql`),
+    which reads no label column. ``key`` is None for an unlabelled filter, whose
+    ``names_where`` is ``where``.
     """
 
     accessible: bool
     where: str
-    params: dict[str, list[str]]
+    params: dict[str, Any]
     names: tuple[str, ...] | None = None
     hidden: tuple[str, ...] = ()
+    audience: tuple[str, ...] | None = None
+    label: LabelScope | None = None
+    key: str | None = None
+
+    def collections(self) -> list[str]:
+        """The collections the filter admits, as its collection term binds them
+        (`collections_where`). A ValueError for a filter with no such term, which admits
+        every collection (a platform admin, auth off) or none outside its member list."""
+        if "col_prefix" not in self.params:
+            raise ValueError("collections: the org scope has no collection term")
+        return list(self.params["col_readable"])
+
+    @property
+    def names_where(self) -> str:
+        """The filter over namespace names alone: ``key``, else ``where``."""
+        return self.where if self.key is None else self.key
 
     def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
         """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
         holds: `bind` binds a value and returns its placeholder. A ValueError unless
         `where` is exactly the ClickHouse filter of these terms over `namespace`
         (`resolve_org_scope`'s default column), so a term added to the filter, or a filter
-        over another column, refuses the read rather than widening it."""
+        over another column, refuses the read rather than widening it. A labelled filter's
+        namespace part is the label scope's Postgres condition over the head's `row`."""
         if "ns_list" in self.params:
             where = _member_sql("namespace")
             terms = [f"namespace = ANY({bind(self.params['ns_list'])}::text[])"]
+        elif self.label is not None and self.label.targets is not None:
+            where = " AND " + label_scope.namespaces_sql(self.label, {})
+            terms = [label_scope.pg_namespaces(self.label, bind)]
         else:
             where, terms = "", []
             if "col_prefix" in self.params:
@@ -539,22 +622,30 @@ class OrgScopeFilter:
                     f"(NOT starts_with(namespace, {prefix}::text) "
                     f"OR namespace = ANY({readable}::text[]))"
                 )
-            where += _not_reserved_sql("namespace")
-            terms.append(NOT_RESERVED_PG)
+            if self.label is None:
+                where += _not_reserved_sql("namespace")
+                terms.append(NOT_RESERVED_PG)
+            else:
+                where += " AND " + label_scope.namespaces_sql(self.label, {})
+                terms.append(label_scope.pg_namespaces(self.label, bind))
             if self.hidden:
                 where += _hidden_sql("namespace", self.hidden)[0]
                 terms.append(f"NOT (namespace = ANY({bind(list(self.hidden))}::text[]))")
+            if self.audience is not None:
+                where += _audience_sql("namespace", self.audience)[0]
+                terms.append(f"namespace = ANY({bind(list(self.audience))}::text[])")
         if where != self.where:
             raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
         return terms
 
 
-async def rollup_member_namespaces(org: str) -> list[str]:
-    """`resolve_my_namespaces`, sorted, for an org-wide rollup's scope. One that
-    comes back empty because a read failed is the request's answer refused, so
-    it marks the request the server's, as an admin's `*` scope does."""
+async def rollup_member_namespaces(org: str, *, shares: list[str] | None = None) -> list[str]:
+    """`resolve_my_namespaces`, sorted, for an org-wide rollup's scope, with the `shares`
+    the caller read already. One that comes back empty because a read failed is the
+    request's answer refused, so it marks the request the server's, as an admin's `*`
+    scope does."""
     reset()
-    ns_list = sorted(await resolve_my_namespaces(org))
+    ns_list = sorted(await resolve_my_namespaces(org, shares=shares))
     if not ns_list:
         refused_unverified()
     return ns_list
@@ -625,6 +716,15 @@ async def org_wide_read_hidden(org: str) -> list[str]:
     return ["*"] if repositories == ["*"] else sorted(set(hidden) | set(repositories))
 
 
+async def org_wide_hidden_names(org: str) -> list[str]:
+    """What an org-wide read of rows by the current caller leaves out by name:
+    `org_wide_read_hidden`'s names and the namespaces the gate refuses for their label
+    settings, auth off too, sorted; `["*"]` when the first cannot be told. An erasure's own
+    check keeps `org_wide_read_shows`: an org admin may erase a namespace with a default
+    label."""
+    return await _and_label_hidden(org, await org_wide_read_hidden(org))
+
+
 async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     """Whether an org-wide read by `gate.auth` shows `ns`, decided for that one name as
     `org_wide_read_hidden` decides the whole org: a restricted namespace only where the
@@ -650,14 +750,18 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     return await gate.admits_without_reach(ns, Role.VIEWER)
 
 
-async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
+async def every_namespace_scope(
+    org: str, *, column: str = "namespace", labelled: bool = False
+) -> OrgScopeFilter:
     """WHERE fragment for a caller that reads every namespace of `org`
     (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for and the repositories an org admin's reach
-    leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
-    gate refuses (a claim capped at a revoked grant), the collections it
-    cannot read, and every mirror and code store."""
-    hidden = await org_wide_read_hidden(org)
+    leaves out and the namespaces the gate refuses for their label settings
+    (`org_wide_hidden_names`), the namespaces its claim names that the gate refuses (a
+    claim capped at a revoked grant), the collections it cannot read, and every mirror,
+    code store and derived shadow. A read of a labelled table (`labelled`) takes the label
+    scope's org-wide condition for its namespace term."""
+    hidden = await org_wide_hidden_names(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
     auth = current_auth()
@@ -666,12 +770,40 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         refused = set(named) - set(await readable_named_claims(auth, org))
         hidden = sorted(set(hidden) | refused)
     where, params = await collection_clause(org, column)
-    where += _not_reserved_sql(column)
+    scope = await _org_wide(org, where, params, column, hidden, labelled=labelled)
+    return await _for_audience(org, scope, column)
+
+
+async def _org_wide(
+    org: str,
+    head: str,
+    params: dict[str, Any],
+    column: str,
+    hidden: Sequence[str],
+    *,
+    labelled: bool,
+) -> OrgScopeFilter:
+    """An org-wide filter: `head` (bound in `params`), its namespace term (the reserved
+    names left out, or for a labelled table the label scope's org-wide condition), and
+    the names `hidden` leaves out."""
+    label = await label_scope.scope(org, None) if labelled else None
+    if label is None:
+        where = key = head + _not_reserved_sql(column)
+    else:
+        where = f"{head} AND {label_scope.namespaces_sql(label, params, column=column)}"
+        key = f"{head} AND {label_scope.key_sql(label, params, column=column)}"
     if hidden:
         term, bound = _hidden_sql(column, hidden)
-        where += term
+        where, key = where + term, key + term
         params.update(bound)
-    return OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
+    return OrgScopeFilter(
+        accessible=True,
+        where=where,
+        params=params,
+        hidden=tuple(hidden),
+        label=label,
+        key=None if label is None else key,
+    )
 
 
 def flat_star_claim(auth: AuthInfo) -> bool:
@@ -720,41 +852,86 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     )
 
 
-async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
+async def resolve_org_scope(
+    org: str, *, column: str = "namespace", labelled: bool = False
+) -> OrgScopeFilter:
     """WHERE fragment scoping an org-wide read to the namespaces the caller
     may see. A caller that reads the org whole (`reads_every_namespace`) gets
-    `every_namespace_scope`'s exclusions, the auth-off path every namespace
-    but the mirrors and code stores; everyone else is constrained to `resolve_my_namespaces`,
+    `every_namespace_scope`'s exclusions, the auth-off path every namespace but the
+    reserved names and those with a default label (`namespace_labels.hidden_names`);
+    everyone else is constrained to `resolve_my_namespaces`,
     and a caller with no accessible namespaces yields ``accessible=False`` to
-    short-circuit.
+    short-circuit. A read of a labelled or dependent table passes `labelled`: its
+    namespace term is then the label scope's condition (`label_scope.namespaces_sql`), and
+    ``key`` the filter over names alone; any other table keeps the plain filter, since
+    the condition names label columns only such a table holds.
 
     Single source of truth for the privacy filter shared by the org-wide
     rollup ops — a bug here leaks one tenant's data to another. The
     exclusion (``ns_hidden``) and the inclusion (``ns_list``) bind different
-    param names, so equal lists never read as the same scope.
+    param names, so equal lists never read as the same scope. Under the request's
+    narrowed audience (`reach`) a member's list is the gate's, which keeps only what the
+    audience reads, and every other scope gains the audience's inclusion term
+    (``aud_ns``).
     """
     auth = current_auth()
-    # Unscoped only where no context is bound; a bound one takes the role or member branch below.
+    # Unscoped only where no context is bound; a bound one takes the role or member branch
+    # below. The gate refuses a namespace with a default label with auth off too, so the
+    # scope leaves it out by name, as `every_namespace_scope` leaves out its own.
     if auth is None:
-        return OrgScopeFilter(accessible=True, where=_not_reserved_sql(column), params={})
+        hidden = await namespace_labels.hidden_names(org)
+        unscoped = await _org_wide(org, "", {}, column, hidden, labelled=labelled)
+        return await _for_audience(org, unscoped, column)
     if reads_every_namespace(auth, org):
-        return await every_namespace_scope(org, column=column)
+        return await every_namespace_scope(org, column=column, labelled=labelled)
     ns_list = await rollup_member_namespaces(org)
     if not ns_list:
         return OrgScopeFilter(accessible=False, where="", params={})
+    if not labelled:
+        return OrgScopeFilter(
+            accessible=True,
+            where=_member_sql(column),
+            params={"ns_list": ns_list},
+            names=tuple(ns_list),
+        )
+    label = await label_scope.scope(org, ns_list)
+    params: dict[str, Any] = {}
+    where = " AND " + label_scope.namespaces_sql(label, params, column=column)
+    key = " AND " + label_scope.key_sql(label, params, column=column)
+    return OrgScopeFilter(
+        accessible=True, where=where, params=params, names=tuple(ns_list), label=label, key=key
+    )
+
+
+async def _for_audience(org: str, scope: OrgScopeFilter, column: str) -> OrgScopeFilter:
+    """`scope`, an org-wide filter, with the request's narrowed audience's inclusion term,
+    noted as a cut no one listed; inaccessible when the audience reads nothing. `scope`
+    as it is under no audience."""
+    bound = reach.current()
+    if not scope.accessible or bound is None or not bound.narrowed:
+        return scope
+    allowed = sorted(await reach.audience_namespaces(org, bound.audience))
+    reach.note_unlisted()
+    if not allowed:
+        return OrgScopeFilter(accessible=False, where="", params={})
+    term, params = _audience_sql(column, allowed)
     return OrgScopeFilter(
         accessible=True,
-        where=_member_sql(column),
-        params={"ns_list": ns_list},
-        names=tuple(ns_list),
+        where=scope.where + term,
+        params={**scope.params, **params},
+        hidden=scope.hidden,
+        audience=tuple(allowed),
+        label=scope.label,
+        key=None if scope.key is None else scope.key + term,
     )
 
 
 async def admitted(scope: OrgScopeFilter, names: Sequence[str]) -> list[str]:
     """Those of `names` that `scope` (a `resolve_org_scope` filter on the column
-    `namespace`) admits, sorted: the filter's one spelling applied to the names bound as
-    an array, one statement per parameter's worth of names, reading no table. For a
-    rollup whose rows a store other than ClickHouse holds."""
+    `namespace`) admits, sorted: the filter's one spelling over names alone
+    (`OrgScopeFilter.names_where`) applied to the names bound as an array, one statement
+    per parameter's worth of names, reading no table. For a rollup whose rows a store
+    other than ClickHouse holds."""
     from server.core.ch import get_client
 
     if not scope.accessible:
@@ -763,7 +940,7 @@ async def admitted(scope: OrgScopeFilter, names: Sequence[str]) -> list[str]:
     for part in chunks(sorted(set(names))):
         rows = await get_client().query_all(
             "SELECT namespace FROM (SELECT arrayJoin({admit_names:Array(String)}) AS namespace) "
-            f"WHERE 1 = 1{scope.where} ORDER BY namespace",
+            f"WHERE 1 = 1{scope.names_where} ORDER BY namespace",
             params={**scope.params, "admit_names": part},
         )
         kept += [str(r["namespace"]) for r in rows]
@@ -778,7 +955,9 @@ __all__ = [
     "delegated_candidates",
     "every_namespace_scope",
     "flat_star_claim",
+    "listing_hidden_from",
     "named_claims",
+    "org_wide_hidden_names",
     "org_wide_read_hidden",
     "org_wide_read_shows",
     "readable_collections",

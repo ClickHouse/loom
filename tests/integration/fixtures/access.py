@@ -38,11 +38,13 @@ SOURCE = "notes"
 @dataclass(frozen=True)
 class Principal:
     """A person with `roles` on the probe's namespace and the verified email
-    `<name>@example.com`; `foreign` holds the roles in another org instead."""
+    `<name>@example.com`; `foreign` holds the roles in another org instead. With `bot`,
+    the registered bot `sa:<name>` reading on its own token, which no email names."""
 
     name: str
     roles: tuple[str, ...] = ("viewer",)
     foreign: bool = False
+    bot: bool = False
 
     @property
     def email(self) -> str:
@@ -153,6 +155,14 @@ class Probe:
         the reader's directory finds it, and its role as a grant, which the assistant
         reads before it answers for the person."""
         org = self.foreign if principal.foreign else org or self.org
+        if principal.bot:
+            return self.mint(
+                org=org,
+                namespaces=[self.namespace],
+                roles=list(principal.roles),
+                subject=f"sa:{principal.name}",
+                ttl_seconds=1800,
+            )
         if (org, principal.name) not in self._seeded:
             seed_namespaces(
                 self.ch_client,

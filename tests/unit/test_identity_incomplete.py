@@ -93,12 +93,16 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
     # group, or every repository): their handlers read only the repositories the caller
     # reads, and on a group only when the caller reads every member. A session's timeline
     # names none: its handler reads the session's rows on the repositories the caller reads.
+    # A session's receipt and the session list span every namespace a session worked in:
+    # their handlers read those the caller reads.
     # A copy names two namespaces, and the registration and membership ops one the caller
     # may not hold yet: each handler acts for a scoped token only where its role map
     # reaches (tests/unit/test_scoped_token_cross_namespace_ops.py).
     # A bot asks for a consent link with its own token, which holds namespace roles alone,
     # and names no namespace; the handler answers only that token, and the approval only a
     # person's own session (tests/unit/test_authz_org_level_ops.py).
+    # A membership check names no namespace: its handler answers only a bot's own token,
+    # whose namespace roles are all it holds, and only for the groups the bot's row names.
     assert scoped == [
         "code.agent_sessions",
         "code.agent_use",
@@ -114,6 +118,7 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
         "grants.pending_for_me",
         "help.get",
         "help.search",
+        "identity.members_in",
         "memory.copy_to",
         "memory.cross_promote",
         "mentor.guide",
@@ -128,6 +133,8 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
         "namespace.restore",
         "ops.capabilities",
         "ops.incidents",
+        "session.list",
+        "session.receipt",
         "tracker.contract",
         "tracker.source.check",
         "tracker.source.list",

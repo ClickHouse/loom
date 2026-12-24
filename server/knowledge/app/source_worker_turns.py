@@ -50,7 +50,8 @@ exchange that sends no budget field reads nothing of the budget, but for the tur
 commit, which releases the turn's share with one read of the budget whether or not the
 worker paces: the claim may hold one the worker never renewed. Every claim answers the
 protocol words this server serves (`server_features`), so a worker sends a field only to
-a server that reads it.
+a server that reads it; `upstream_disabled`, the commit's error code for an API the
+upstream's admin turned off, only once every live process takes it.
 
 The copies of a source assigned with `access: mirrored` live in its namespace's mirror,
 the turn's `home` (`mirrors.assigned_home`), each with the access list its upload
@@ -156,6 +157,7 @@ from server.knowledge.app import (
     leak_probe,
     mirrors,
     private_sync,
+    revocation_purge,
     screening,
     source_claims,
     source_controls,
@@ -230,6 +232,9 @@ DISCOVERABILITY_FEATURE = "discoverability"
 # The attention status of a mirrored source whose per-document permissions wait for a
 # person: a worker that puts the access probe, or a fix after a probe that failed.
 QUALIFICATION_REQUIRED = "qualification_required"
+# The word a claim adds once every live process takes a commit's error code
+# `upstream_disabled` and its `disabled_action`: an older build refuses the code.
+UPSTREAM_DISABLED_FEATURE = domain.UPSTREAM_DISABLED
 
 # A turn's secret policy, by source and holder: its puts read the source's controls and
 # compile its allow patterns once, and screen under a policy at most 30 s old.
@@ -412,6 +417,8 @@ async def handle_knowledge_source_worker_claim(
     features = [ACCESS_LISTS_FEATURE] if lists_stored else []
     if features and await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
         features.append(DISCOVERABILITY_FEATURE)
+    if await machines.fleet_at_cached(domain.UPSTREAM_DISABLED_MIGRATION):
+        features.append(UPSTREAM_DISABLED_FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -1065,6 +1072,8 @@ async def _commit(
                 # A `selected` source's listing names each document it holds.
                 absence_checked=checked or turn.config.selection != "listed",
                 absent_held=absent.held > 0,
+                disabled_action=observations.clean_text(input.disabled_action)
+                or domain.DISABLED_ACTION,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -1550,14 +1559,18 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
 
 
 async def _queue_revoked(turn: Turn) -> int:
-    """Queue the retirement of the copies of a source whose access was revoked, and
-    answer how many it holds. Queued before the state says `revoked` and before the
-    copies go, so whatever the commit leaves, and an upload still in flight, is the
-    retirement worker's. The turn is proved again first: a lost claim queues nothing.
+    """Queue the retirement of the copies of a source whose access was revoked, and for a
+    rolling source their purge, and answer how many it holds. Queued before the state
+    says `revoked` and before the copies go, so whatever the commit leaves, and an upload
+    still in flight, is the retirement worker's. The turn is proved again first: a lost
+    claim queues nothing.
     The caller holds the sources lease."""
     src = turn.src
     await _still_current(turn)
     await source_ops._queue_retirement(src, reason=retirement_queue.REVOKED)
+    # A rolling source's copies are purged for good within the bound, the retirement
+    # below hiding them first.
+    await revocation_purge.queue(src, cause="access_revoked", learned_at=utc_now())
     if not turn.home:
         return 0
     return await source_retirements.copies_left(_retirement(turn, retirement_queue.REVOKED))

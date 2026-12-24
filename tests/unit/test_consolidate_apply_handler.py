@@ -18,6 +18,7 @@ import pytest
 from loom.cli_memory import CLAIM_HELD
 
 from server.core import org_quota
+from server.core.ch import class_timeout_s
 from server.core.ch_params import FIELD_BYTES, fits
 from server.core.errors import OverloadedError
 from server.core.hashing import sha256_value
@@ -33,7 +34,8 @@ from server.memory.app.consolidate_apply import (
 )
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.delete_marks import set_aside_trace
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, protection_gate
+from server.observability import degradations
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_memory_consolidate_handler import (
     _CH,
@@ -99,8 +101,8 @@ class _World:
         patch = self.monkeypatch
         _wire(patch, self.ch, llm, guard=guard)
         patch.setattr(embmod, "get_embedder", lambda: self.embedder)
-        patch.setattr("server.memory.store.get_by_key", self._get_by_key)
-        patch.setattr("server.memory.store.heads_by_ids", self._heads_by_ids)
+        patch.setattr("server.memory.store.get_by_key_for_write", self._get_by_key)
+        patch.setattr("server.memory.store.heads_by_ids_for_write", self._heads_by_ids)
         patch.setattr("server.memory.store.tombstone_embeddings_for_key", _no_search_rows)
         patch.setattr(consolidate_apply.leases, "holding", self._holding)
 
@@ -295,6 +297,54 @@ async def test_a_member_that_left_the_candidates_skips_the_cluster_and_writes_no
     assert _outcomes(out) == [("skipped", "changed")]
     assert (out.clusters[0].canonical_key, out.clusters[0].retired_keys) == ("", [])
     assert world.ch.inserts == [] and world.embedder.calls == 0
+
+
+async def _people(org: str, namespace: str, **_: Any) -> frozenset[tuple[str, str]]:
+    """The namespace's rule, on."""
+    return frozenset({(org, namespace)})
+
+
+@pytest.mark.asyncio
+async def test_a_member_only_a_person_may_change_is_counted_and_skips_the_cluster(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    counted: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_one(sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        counted.append((sql, params))
+        return {"n": 1}
+
+    monkeypatch.setattr(protection_gate, "of", _people)
+    monkeypatch.setattr(world.ch, "query_one", query_one, raising=False)
+    world.ch.rows[:] = world.ch.rows[1:]  # the statement leaves the verified member out
+    out = await _apply([cluster])
+    assert (_outcomes(out), out.skipped_protected) == ([("skipped", "changed")], 1)
+    assert world.ch.inserts == []
+    ((sql, params),) = counted
+    assert sql.startswith("SELECT count()") and set(params["ids"]) == {_NAME_ID, _FOOD_ID}
+
+
+@pytest.mark.asyncio
+async def test_a_count_of_protected_rows_that_fails_ends_no_merge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch, _two_row_cluster())
+    bounds: list[float] = []
+
+    async def query_one(*_: Any, **__: Any) -> dict[str, Any]:
+        bounds.append(class_timeout_s("read"))
+        raise TimeoutError
+
+    monkeypatch.setattr(protection_gate, "of", _people)
+    monkeypatch.setattr(world.ch, "query_one", query_one, raising=False)
+    degradations.begin()
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    out = await _apply([cluster])
+    assert (_outcomes(out), out.skipped_protected) == ([("applied", "")], 0)
+    assert bounds == [2.0, 2.0]
+    assert "memory.consolidate: protected_uncounted (TimeoutError)" in degradations.current()
 
 
 @pytest.mark.asyncio

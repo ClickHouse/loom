@@ -23,7 +23,7 @@ from server.operations.registry import OPERATIONS_BY_NAME, index_by_name
 from tests.unit.tracked_files import ROOT
 
 FRONT = "---\nname: deploy-notes\ndescription: Use when deploying.\n---\n"
-MOVED = ("known_fields", "_alias_names", "TRANSPORT_KEYS", "IDENTITY_KEYS")
+MOVED = ("known_fields", "TRANSPORT_KEYS", "IDENTITY_KEYS")
 
 
 class _In(BaseModel):

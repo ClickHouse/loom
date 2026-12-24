@@ -6,13 +6,15 @@ scrub overtook leaves the stamp for the purge; a keep under a privacy cause empt
 the quotes and marks the earlier edges; a judge records the version judged; a drop names
 own edges only and leaves a PR's edge after another hand's delete; a PR's address reads
 live; a privacy delete's first phase stamps and tombstones with no audit row,
-its second purges by the record's deadline and leaves an unconfirmed key; the public
-counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
+its second purges by the record's deadline and leaves an unconfirmed key; a tombstoned
+head that holds a procedure loses its run ledger inside the cascade's journal path; the
+public counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
 
 import itertools
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -20,6 +22,8 @@ from typing import Any
 
 import pytest
 
+import server.memory.store as memory_repo
+from server.core import governance_journal
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.removals import Removal
@@ -31,8 +35,10 @@ from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, Lineage
 from server.memory.domain.provenance import pipeline_actor_var
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.upstream import Edge
+from server.memory.store import rows
 from server.memory.store.decision_purge import Held
 from server.workers.status import PUBLIC_COUNTS
+from tests.unit.ch_fake import RecordingCH
 
 NS = "eng"
 KEY = "decision:k1"
@@ -354,6 +360,75 @@ async def test_privacy_phase_one_stamps_every_unmarked_edge_and_tombstones_witho
     assert fake.named("tombstone")[0]["trace"] == "decision_cascade:privacy:retention"
     assert fake.named("tombstone")[0]["refuse_value"] is False
     assert batch.subjects == [] and batch.counts == Counter(privacy_retired=1)
+
+
+@pytest.mark.parametrize("route", ["retire", "privacy delete"])
+@pytest.mark.asyncio
+async def test_a_tombstoned_procedure_loses_its_run_ledger_inside_the_cascades_journal_path(
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], route: str
+) -> None:
+    """A head of the cascade can hold a procedure: `memory.set` under the extractor's
+    identity keeps the key's memory id, so its edges stay the row's own, and stores the
+    caller's type, and the cascade reads heads by identity with no type filter. Either
+    tombstone of such a head, a retire's or a privacy delete's first phase, deletes the
+    procedure's run ledger inside the cascade's journal path."""
+    from server.memory.app import handlers
+
+    store = RecordingCH(strict=False).on("FROM loom.procedure_runs", [{"n": 3}])
+    store.install(monkeypatch, "server.memory.app.handlers")
+    at_delete: list[frozenset[str]] = []
+    send = store.execute
+
+    async def execute(sql: str, *args: Any, **kw: Any) -> None:
+        if "loom.procedure_runs" in sql:
+            at_delete.append(governance_journal.scope_tables())
+        await send(sql, *args, **kw)
+
+    monkeypatch.setattr(store, "execute", execute)
+    census_guard(store)
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def every_edge(edges: Any, **_: Any) -> int:
+        return len(edges)
+
+    monkeypatch.setattr(handlers, "_write_tombstone_row", nothing)
+    monkeypatch.setattr(acts.webhooks, "announce", nothing)
+    monkeypatch.setattr(acts.store, "set_edge_state", every_edge)
+    monkeypatch.setattr(acts, "memory_change", lambda head, version: {})
+    monkeypatch.setattr(acts, "version_over", lambda head: int(head.version) + 1)
+    procedure = rows.MemoryRow(
+        org="acme",
+        namespace=NS,
+        agent=EXTRACTOR_AGENT,
+        user_id="-",
+        session_id="-",
+        memory_key=KEY,
+        memory_type="procedural",
+        value="{}",
+        confidence=1.0,
+        version=9,
+        created_at=T0.replace(tzinfo=None),
+        memory_id=M2,
+        pinned=False,
+        expires_at=None,
+    )
+    batch = _batch(procedure, [_edge("a.md")], gone={"a.md"})
+    if route == "retire":
+        assert await acts.act(batch, KEY, Verdict("retire", "deleted"))
+    else:
+        assert await acts.retire_for_privacy(batch, [(KEY, Verdict("delete", "retention"))]) == {
+            KEY
+        }
+
+    assert governance_journal.bypasses() == []
+    assert at_delete == [governance_journal.REMOVAL_PATHS["decision.cascade"].tables]
+    (sent,) = store.statements("ALTER TABLE loom.procedure_runs DELETE", kind="execute")
+    assert sent.params == {"org": "acme", "ns": NS, "key": KEY}
+    # Outside the cascade's path the guard refuses the same delete.
+    with pytest.raises(governance_journal.GovernanceBypass, match="loom.procedure_runs"):
+        await memory_repo.delete_procedure_runs_by_key("acme", NS, KEY)
 
 
 @pytest.mark.asyncio

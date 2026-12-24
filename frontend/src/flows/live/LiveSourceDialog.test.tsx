@@ -10,6 +10,7 @@ import {
   KEEP_CREDENTIAL,
   LIMIT_DEFAULTS,
   LIMIT_LABELS,
+  MATCHERS_LINE,
   MAY_HAVE_FINISHED,
   NOTHING_REGISTERED,
   OLD_CREDENTIAL_KEPT,
@@ -62,6 +63,36 @@ function dialog(props: Partial<LiveSourceDialogProps> = {}) {
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const submit = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const body = (mock: typeof add | typeof rotate) => mock.mock.calls.at(-1)?.[0];
+
+// Click UI's Select: its label names the trigger; its items carry no option role and are
+// addressed by value.
+async function choose(label: string, value: string) {
+  await userEvent.click(screen.getByLabelText(label));
+  const item = () => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+  await waitFor(() => expect(item()).not.toBeNull());
+  await userEvent.click(item() as HTMLElement);
+}
+
+const PROMQL = {
+  path_prefix: "/prometheus",
+  auth: "bearer" as const,
+  tenant_header: "X-Scope-OrgID",
+  tenant_value: "acme",
+  enforced_matchers: [{ label: "tenant", op: "=" as const, value: "a" }],
+};
+
+const promqlRow = (over: Partial<LiveSourceRow> = {}) =>
+  liveRow({
+    name: "metrics",
+    engine: "promql",
+    objects: [],
+    host: "metrics.example.com",
+    login: "",
+    port: 443,
+    database: null,
+    promql: PROMQL,
+    ...over,
+  });
 
 function fillAdd() {
   type("Name", "events");
@@ -177,6 +208,57 @@ describe("adding a live source", () => {
     const said = await screen.findByText(/required on a first add/);
     expect(screen.getByLabelText("Credential")).toHaveAttribute("aria-describedby", said.id);
     expect(body(add)).not.toHaveProperty("credential");
+  });
+
+  // Fails when a Postgres add sends a field the server refuses for it, or hides how to fix
+  // a role that can write.
+  it("adds a Postgres database and shows a refused role's privilege and its fix", async () => {
+    add.mockRejectedValue(
+      refusal("checklist", "The role can write.", {
+        checks: [
+          { item: 3, code: "login", ok: true, sentence: "The target accepts the login" },
+          {
+            item: 7,
+            code: "pg_write_privileges",
+            ok: false,
+            sentence: "The role can write.",
+            subject: "INSERT on public.orders",
+            statement: 'REVOKE INSERT ON "public"."orders" FROM "loom_reader";',
+          },
+        ],
+      }),
+    );
+    dialog();
+    await userEvent.click(screen.getByLabelText("Engine"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(await within(options).findByText("Postgres"));
+    expect(screen.getByLabelText("Port")).toHaveAttribute("placeholder", "5432");
+    expect(screen.getByLabelText("Table 1")).toHaveAttribute("placeholder", "schema.table");
+    expect(screen.queryByRole("checkbox", { name: ATTEST_LABEL })).toBeNull();
+    expect(screen.queryByLabelText("Replica hosts (one per line)")).toBeNull();
+    type("Name", "orders");
+    type("Host", "pg.example.com");
+    type("Database", "app");
+    type("Login", "loom_reader");
+    type("Credential", "s3cret-value");
+    type("Table 1", "public.orders");
+    submit("Add");
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOTHING_REGISTERED);
+    expect(body(add)).toEqual({
+      ...ID,
+      name: "orders",
+      engine: "postgres",
+      host: "pg.example.com",
+      database: "app",
+      secure: true,
+      login: "loom_reader",
+      credential: "s3cret-value",
+      objects: ["public.orders"],
+    });
+    const items = within(screen.getByRole("list", { name: "Checklist" })).getAllByRole("listitem");
+    expect(items[1]).toHaveTextContent("The role can write.");
+    expect(within(items[1]).getByText("INSERT on public.orders")).toBeInTheDocument();
+    expect(within(items[1]).getByText('REVOKE INSERT ON "public"."orders" FROM "loom_reader";')).toBeInTheDocument();
   });
 
   it("shows a checklist that timed out in the server's words", async () => {
@@ -311,6 +393,131 @@ describe("editing a live source", () => {
       replica_hosts: ["r1.example.com", "r2.example.com"],
       required_filters: { "analytics.events": "day" },
       value_columns: ["analytics.events.level"],
+    });
+  });
+});
+
+describe("a PromQL live source", () => {
+  // Fails when the form offers a mode control or a table field the server refuses for
+  // PromQL, or sends either; the server derives the mode from Auth.
+  it("adds with Auth, a path prefix, a tenant header and matchers, and no tables", async () => {
+    add.mockResolvedValue(promqlRow());
+    const { onSaved } = dialog();
+    await choose("Engine", "promql");
+    expect(screen.queryByLabelText("Database")).toBeNull();
+    expect(screen.queryByLabelText("Table 1")).toBeNull();
+    expect(screen.queryByLabelText("Login")).toBeNull();
+    expect(screen.queryByLabelText("Replica hosts (one per line)")).toBeNull();
+    expect(screen.queryByLabelText("Credential mode")).toBeNull();
+    expect(screen.getByLabelText("Port")).toHaveAttribute("placeholder", "443");
+    expect(screen.getByText(MATCHERS_LINE)).toBeInTheDocument();
+    for (const cap of ["max_range_s", "min_step_s", "max_points_per_series", "max_series"] as const)
+      expect(screen.getByLabelText(LIMIT_LABELS[cap])).toBeInTheDocument();
+    expect(screen.queryByLabelText(LIMIT_LABELS.estimate_max_rows)).toBeNull();
+    type("Name", "metrics");
+    type("Host", "metrics.example.com");
+    type("Credential", "token-value");
+    type("Path prefix", "/prometheus");
+    type("Tenant header", "X-Scope-OrgID");
+    type("Tenant value", "acme");
+    await userEvent.click(screen.getByRole("button", { name: "Add matcher" }));
+    type("Matcher 1 label", "tenant");
+    type("Matcher 1 value", "a");
+    await userEvent.click(screen.getByRole("button", { name: "Add matcher" }));
+    type("Matcher 2 label", "env");
+    await choose("Matcher 2 operator", "=~");
+    type("Matcher 2 value", "prod|stage");
+    type(LIMIT_LABELS.max_series, "100");
+    submit("Add");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("metrics"));
+    expect(body(add)).toEqual({
+      ...ID,
+      name: "metrics",
+      engine: "promql",
+      host: "metrics.example.com",
+      secure: true,
+      credential: "token-value",
+      promql: {
+        ...PROMQL,
+        enforced_matchers: [
+          { label: "tenant", op: "=", value: "a" },
+          { label: "env", op: "=~", value: "prod|stage" },
+        ],
+      },
+      limits: { ...LIMIT_DEFAULTS, max_series: 100 },
+    });
+  });
+
+  // Fails when basic auth sends no login, or auth none still asks for a credential.
+  it("asks for a login with basic auth and for no credential with none", async () => {
+    add.mockResolvedValue(promqlRow());
+    dialog();
+    await choose("Engine", "promql");
+    await choose("Auth", "basic");
+    type("Name", "metrics");
+    type("Host", "metrics.example.com");
+    type("Login", "reader");
+    type("Credential", "pw");
+    submit("Add");
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    expect(body(add)).toMatchObject({
+      login: "reader",
+      credential: "pw",
+      promql: { auth: "basic" },
+    });
+    await choose("Auth", "none");
+    expect(screen.queryByLabelText("Credential")).toBeNull();
+    expect(screen.queryByLabelText("Login")).toBeNull();
+    submit("Add");
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(2));
+    expect(body(add)).not.toHaveProperty("credential");
+    expect(body(add)).not.toHaveProperty("login");
+  });
+
+  // Fails when a matcher the server refuses is sent.
+  it("shows a bad matcher label at its field and sends nothing", async () => {
+    dialog();
+    await choose("Engine", "promql");
+    type("Name", "metrics");
+    type("Host", "metrics.example.com");
+    type("Credential", "token-value");
+    await userEvent.click(screen.getByRole("button", { name: "Add matcher" }));
+    type("Matcher 1 label", "__name__");
+    submit("Add");
+    expect(await screen.findByText("A matcher cannot name __name__")).toBeInTheDocument();
+    type("Matcher 1 label", "1tenant");
+    expect(await screen.findByText("Use a label name")).toBeInTheDocument();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  // Fails when Edit loses the stored options, or a change to the limits alone re-sends
+  // `promql` or a table field.
+  it("pre-fills its matchers and tenant header, and a limits change sends no promql", async () => {
+    add.mockResolvedValue(promqlRow());
+    dialog({ mode: "edit", row: promqlRow() });
+    expect(screen.getByLabelText("Tenant header")).toHaveValue("X-Scope-OrgID");
+    expect(screen.getByLabelText("Tenant value")).toHaveValue("acme");
+    expect(screen.getByLabelText("Path prefix")).toHaveValue("/prometheus");
+    expect(screen.getByLabelText("Matcher 1 label")).toHaveValue("tenant");
+    expect(screen.getByLabelText("Matcher 1 value")).toHaveValue("a");
+    expect(screen.getByRole("checkbox", { name: "Ad hoc PromQL" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    type(LIMIT_LABELS.min_step_s, "30");
+    submit("Save");
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    expect(body(add)).toEqual({
+      ...ID,
+      name: "metrics",
+      limits: { ...LIMIT_DEFAULTS, min_step_s: 30 },
+    });
+    type("Matcher 1 value", "b");
+    submit("Save");
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(2));
+    expect(body(add)).toEqual({
+      ...ID,
+      name: "metrics",
+      limits: { ...LIMIT_DEFAULTS, min_step_s: 30 },
+      promql: { ...PROMQL, enforced_matchers: [{ label: "tenant", op: "=", value: "b" }] },
     });
   });
 });

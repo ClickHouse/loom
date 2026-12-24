@@ -351,10 +351,10 @@ def test_a_template_member_and_a_file_local_name_join_across_the_tiers_spellings
 
 
 def test_the_spaceship_operator_is_a_name_not_a_template_argument_list():
-    from server.code.app.symbol.resolve import _definition_key
+    from server.code.app.symbol.resolve import definition_key
 
-    assert _definition_key({"qualified_name": "app::Map<K, V<int>>::find"}) == "app::Map::find"
-    assert _definition_key({"qualified_name": "app::Key::operator<=>"}) == "app::Key::operator<=>"
+    assert definition_key({"qualified_name": "app::Map<K, V<int>>::find"}) == "app::Map::find"
+    assert definition_key({"qualified_name": "app::Key::operator<=>"}) == "app::Key::operator<=>"
 
 
 def test_a_file_local_call_operator_joins_across_the_tiers_spellings():

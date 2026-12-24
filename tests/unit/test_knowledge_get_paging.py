@@ -19,8 +19,9 @@ import pytest
 
 from server.code.domain import units
 from server.core import request_work
-from server.core.errors import ReplyBudgetTooSmallError
+from server.core.errors import ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import Coverage, ReplyBudget, bind_budget
+from server.knowledge.api.models_anchors import ReplacedByOut
 from server.knowledge.api.models_knowledge import (
     CharRange,
     DocumentPassage,
@@ -32,6 +33,7 @@ from server.knowledge.api.ops_knowledge import knowledge_get
 from server.knowledge.app import document_reads, source_access
 from server.knowledge.store import documents
 from server.observability import metrics
+from server.operations import read_projection
 from server.transport.reply_budget import Measure, fit_answer, fit_reply
 
 URI = "docs/handbook.md"
@@ -181,7 +183,7 @@ async def test_a_budget_too_small_for_any_text_names_the_least_that_serves(
     with pytest.raises(ReplyBudgetTooSmallError) as raised:
         await _read(400, reply_chars=400)
     detail = raised.value.extra
-    assert (detail["bound_by"], detail["narrow"]) == ("call", ["chars", "lines"])
+    assert (detail["bound_by"], detail["narrow"]) == ("call", ["chars", "lines", "fields"])
     least = detail["min_reply_chars"]
     page = await _read(least, reply_chars=least)
     assert page.content and page.cut is not None and _measure(page) <= least
@@ -202,6 +204,68 @@ async def test_ten_thousand_lines_are_served_a_page_at_a_time(reads: dict[str, A
 async def test_with_no_budget_a_read_is_never_cut(reads: dict[str, Any]) -> None:
     out = await _read(None)
     assert (out.content, out.truncated, out.cut, out.complete) == (TEXT, False, None, True)
+
+
+async def test_fields_keep_the_named_fields_and_the_span(reads: dict[str, Any]) -> None:
+    out = (await _read(None, fields=["title"])).model_dump(mode="json")
+    assert {"found", "source_uri", "namespace", "title", "range", "complete"} <= set(out)
+    assert set(out) <= read_projection.FETCH_ALWAYS | {"title"}
+    assert out["title"] == "Handbook" and out["complete"] is True
+
+
+async def test_fields_without_content_cover_the_whole_span_in_one_answer(
+    reads: dict[str, Any],
+) -> None:
+    out = await _read(BUDGET, reply_chars=BUDGET, fields=["title", "line_count"])
+    assert out.cut is None and out.complete is True
+    assert out.range is not None and out.range.char_end == len(TEXT)
+    assert "content" not in out.model_dump(mode="json")
+
+
+async def test_a_projected_page_carries_its_fields_on(reads: dict[str, Any]) -> None:
+    pages = await _chain(BUDGET, fields=["content"])
+    assert len(pages) >= 2 and "".join(p.content or "" for p in pages) == TEXT
+    assert all(p.cut.next.arguments["fields"] == ["content"] for p in pages[:-1] if p.cut)
+    assert all("title" not in p.model_dump(mode="json") for p in pages)
+
+
+def test_a_projection_keeps_what_says_which_answer_it_is() -> None:
+    """Fails when `fields` drops the rename a missing address answers with, which the SDK
+    reads to tell it from a miss, or what says how to read an answer at another time."""
+    keep = read_projection.resolve(
+        KnowledgeGetOutput, ["content"], always=read_projection.FETCH_ALWAYS
+    )
+    renamed = KnowledgeGetOutput(
+        found=False,
+        source_uri=URI,
+        replaced_by=ReplacedByOut(readable=True, namespace="team", source_uri="docs/new.md"),
+    )
+    then = KnowledgeGetOutput(
+        found=True,
+        source_uri=URI,
+        content="the rota",
+        as_recorded="exact",
+        since="changed",
+        history_coverage=Coverage(complete=True, summary="the text recorded then"),
+    )
+    now = KnowledgeGetOutput(found=True, source_uri=URI, content="the rota")
+    for answer in (renamed, then, now):
+        answer._projection = keep
+    assert renamed.model_dump(mode="json")["replaced_by"]["source_uri"] == "docs/new.md"
+    dumped = then.model_dump(mode="json")
+    assert (dumped["as_recorded"], dumped["since"]) == ("exact", "changed")
+    assert dumped["history_coverage"]["complete"] is True and "doc_version" not in dumped
+    assert not {"as_recorded", "since", "history_coverage"} & set(now.model_dump(mode="json"))
+
+
+async def test_an_unknown_field_is_refused_before_any_read(reads: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError) as refused:
+        await _read(None, fields=["title", "nope"])
+    assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+        "unknown_field",
+        "nope",
+    )
+    documents.get_one.assert_not_awaited()  # type: ignore[attr-defined]
 
 
 # Fields the transport adds to a reply after the page was fitted, past the room it left.
@@ -377,6 +441,22 @@ async def test_a_past_read_held_as_passages_that_is_not_cut_is_not_digested(
     whole = await _read(budget, revision=2, reply_chars=budget)
     assert [p.chunk_idx for p in whole.passages or []] == list(range(30))
     assert whole.cut is None and not whole.truncated and not whole.set_changed
+
+
+@pytest.mark.parametrize("held", ["text", "passages"])
+async def test_a_past_read_without_its_text_is_served_in_one_answer(
+    past: dict[str, Any], held: str
+) -> None:
+    """`fields` that leave out what a read at a past time pages, the `content` of its text
+    or its `passages`, serve the answer in one page: none is cut for text it does not
+    hold."""
+    at: dict[str, Any] = {"known_as_of": datetime(2025, 6, 1, tzinfo=UTC).isoformat()}
+    if held == "passages":
+        past["passages"], at = _passages(), {"revision": 2}
+    out = await _read(48_000, reply_chars=48_000, fields=["title"], **at)
+    assert out.cut is None and not out.truncated
+    dumped = out.model_dump(mode="json")
+    assert dumped["title"] == "Handbook" and not {"content", "passages"} & dumped.keys()
 
 
 @pytest.mark.parametrize("unit", ["chars", "passages"])

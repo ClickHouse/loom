@@ -70,26 +70,29 @@ def test_auth_off_has_no_reader_even_with_a_primary_session(
     assert reader_subject(_caller(session_id="sid")) == ""
 
 
-@pytest.mark.parametrize("personal", [False, True])
-def test_signed_reader_claim_roundtrip(personal: bool) -> None:
-    token = tokens.mint_token(
-        "sa:personal", "o", ["a"], ["viewer"], creator="alice", reads_as_creator=personal
-    )
-    assert tokens.verify_token(token).reads_as_creator is personal
+READER_CLAIMS = ("reads_as_creator", "reads_as_bot")
+
+
+@pytest.mark.parametrize("claim", READER_CLAIMS)
+@pytest.mark.parametrize("on", [False, True])
+def test_signed_reader_claim_roundtrip(claim: str, on: bool) -> None:
+    token = tokens.mint_token("sa:personal", "o", ["a"], ["viewer"], creator="alice", **{claim: on})
+    assert getattr(tokens.verify_token(token), claim) is on
     decoded = jwt.decode(token, options={"verify_signature": False})
-    assert ("reads_as_creator" in decoded) is personal
+    assert (claim in decoded) is on
 
 
+@pytest.mark.parametrize("claim", READER_CLAIMS)
 @pytest.mark.parametrize("value", ["true", "false", 0, 1, None, [], {}])
-def test_malformed_reader_claim_is_refused(value: Any) -> None:
+def test_malformed_reader_claim_is_refused(claim: str, value: Any) -> None:
     token = tokens.mint_token("alice", "o", ["a"], ["viewer"])
     decoded = jwt.decode(token, options={"verify_signature": False})
-    decoded["reads_as_creator"] = value
+    decoded[claim] = value
     from server.auth import keyring
 
     key = keyring.signing_key()
     forged = jwt.encode(decoded, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
-    with pytest.raises(tokens.TokenError, match="reads_as_creator"):
+    with pytest.raises(tokens.TokenError, match=claim):
         tokens.verify_token(forged)
 
 

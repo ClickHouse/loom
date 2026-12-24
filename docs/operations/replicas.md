@@ -25,15 +25,17 @@ LOOM_CH_HOST=...                 # the one ClickHouse service
 LOOM_CH_PORT=8443
 LOOM_CH_USER=...
 LOOM_CH_PASSWORD=...
-LOOM_JWT_SECRET=...              # the same root secret on every replica
+LOOM_JWT_SECRET=...              # the same signing root on every replica
+LOOM_SEALING_SECRET=...          # the same sealing root on every replica
 LOOM_EMBEDDING_MODEL=...         # the same model and width on every replica
 LOOM_EMBEDDING_DIM=...
 OPENAI_API_KEY=...               # each replica makes its own provider calls
 LOOM_TRUSTED_PROXIES=...         # the load balancer, so per-client limits see the client
 ```
 
-`LOOM_JWT_SECRET` signs as kid `default` and seals every other signing key and
-every stored credential, so with one value every token works on every replica.
+`LOOM_JWT_SECRET` signs as kid `default`, so with one value every token works on every
+replica, and `LOOM_SEALING_SECRET` seals every other signing key and every stored
+credential, so with one value every replica opens them.
 Signing keys, revocations, grants and service accounts are rows in the shared
 service; a rotation or a revoke reaches every replica within
 `LOOM_JWT_KEYRING_REFRESH_SECONDS` and `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`.
@@ -53,14 +55,20 @@ compares itself with that snapshot at boot and on every heartbeat. A different r
 secret (its tokens and stored credentials would not open elsewhere) or a
 different MUST_MATCH value (its vectors would be in another space) is drift:
 the process is not ready, so the load balancer sends it nothing, and
-`/v1/health` reports the `config_drift` problem with what differs. Not-ready
+`/v1/health` reports the `config_drift` problem with what differs. A
+`LOOM_EMBEDDING_BASE_URL` value names a host, so only a platform admin's answer carries
+it; anyone else's, the readiness reason in `/v1/health/ready` and the workers lease's
+reason name the setting alone. `loom deployment publish --check`, run with a replica's env,
+prints every value that differs, and the server log carries them too. Not-ready
 only stops new connections, so the process also answers every API, MCP and
 sign-in call with `503 CONFIG_DRIFT` and closes the connection: a client's
 retry lands on a replica that agrees. The values
 compared are the env's: a model switch from the dashboard is the deployment's
 (every replica reads it from ClickHouse), so it is no drift, and a replica
 started with the same env after it is ready.
-`/v1/health` `deployment_config` shows the last check and the live hosts.
+`/v1/health` `deployment_config` shows the last check and how many live hosts serve, and,
+in a platform admin's answer, who published the snapshot (`loom deployment publish`
+stamps its host name).
 
 The lease holder never publishes over a snapshot it drifts from: a replica
 with the wrong root secret or embedding model that wins the lease stays not
@@ -108,6 +116,12 @@ A bot's daily request bucket divides its capacity too, never under one token: it
 capacity is the whole day's requests, so copies that each kept it would admit that many
 requests a copy. A client pinned to one replica is refused after that copy's share
 ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+
+The `identity.members_in` bucket, one per caller in an org, divides its capacity too,
+never under one token. It makes probing for groups cost something, so the setting bounds
+the burst across the copies rather than at each: a caller whose calls all reach one copy,
+over a kept-alive connection, is refused once that copy's share is spent, and a setting
+below the number of copies still gives each copy one token.
 
 ## Code repositories
 
@@ -174,3 +188,7 @@ reconfiguration; see
 For an inaccessible host holding unknown legacy identities, positively terminate
 or fence the exact runtime before the documented
 [quiescent lifecycle recovery](../architecture/cells.md#participant-lifecycle-baseline).
+
+A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse replica stops,
+`LoomReplicaDown` fires after 2 minutes, and its runbook covers the loss of the live replica
+before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)).

@@ -6,7 +6,16 @@ kind's namespaces and keys apart; only namespaces of the kind the caller may rea
 bound into the reads, one whose grant cannot be checked is left out and noted, none with
 sign-in on and no caller bound; an address's alias rows are bounded per address and a cut
 is noted; and a record describes itself with the records of its namespace joined to it by
-a verified key, however many hold another record's keys, in one read per kind."""
+a verified key, however many hold another record's keys, in one read per kind.
+
+A mention resolves as a decision alias answers alone, holders of one verified key from
+distinct origins join strongly and others stay leads, a `same` decision keeps one record,
+a tie within one namespace is broken by the kind's tie rule (the mentioning item's facet,
+then recency) and never across namespaces, a name-only mention is `suggested` only where
+the caller reads an open suggestion, no decision or suggestion is read before the fleet
+runs their migration, each link counts once, a recent identity write makes the alias
+and decision reads sequential, the decision, suggestion and facet reads cut their lists
+to a form field, and the decision read pages on so no decision is cut."""
 
 from __future__ import annotations
 
@@ -18,12 +27,16 @@ from typing import Any
 import pytest
 
 from server.auth import authz
+from server.core import ch as ch_mod
+from server.core import keyed_hash
 from server.knowledge.app import entity_link_reads
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import AliasReason
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_read
-from server.memory.domain.entity_kinds import EntityRecord
+from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, TieRule, pair_ends
+from server.memory.domain.entity_suggest import PairEvidence, PairRow
+from server.memory.store import entity_pairs as pairs_store
 from server.memory.store import entity_records as store
 from server.observability import degradations
 from server.settings import settings
@@ -34,19 +47,31 @@ T0 = datetime(2026, 5, 1, 12, 0, 0)
 STORED_BY_KEYS = store.by_keys
 
 
-def _record(ns: str, k: str, *, match: Sequence[str] = (), seen: int = 0) -> EntityRecord:
+SERVICE = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}")
+
+
+def _record(
+    ns: str,
+    k: str,
+    *,
+    match: Sequence[str] = (),
+    seen: int = 0,
+    origin: str = "catalog:repos/list",
+    kind: str = "service",
+    attributes: dict[str, str] | None = None,
+) -> EntityRecord:
     t = T0 + timedelta(seconds=seen)
     return EntityRecord(
         namespace=ns,
-        kind="service",
+        kind=kind,
         key=k,
-        origin="catalog:repos/list",
+        origin=origin,
         partition="",
         names=(k.title(),),
         name_keys=(),
         aliases=(),
         match_keys=tuple(match),
-        attributes={},
+        attributes=attributes or {},
         state="live",
         retired_at=None,
         first_seen=t,
@@ -68,6 +93,20 @@ class World:
         self.key_reads: list[tuple[list[str], str, list[str]]] = []
         self.match_reads: list[list[str]] = []
         self.windows: list[int] = []
+        self.specs: dict[str, dict[str, EntitySpec]] = {}
+        # unrevoked decisions, as `decisions_among` serves them
+        self.decisions: list[PairRow] = []
+        # (namespace, kind, name-only address) of each open suggestion
+        self.open: list[tuple[str, str, str]] = []
+        # (namespace, source_uri) -> the mentioning item's facets
+        self.facets: dict[tuple[str, str], dict[str, str]] = {}
+        self.fleet = True
+        self.marked: frozenset[str] = frozenset()
+        # (kind, groups) of each decisions read
+        self.decision_reads: list[tuple[str, list[tuple[str, list[str]]]]] = []
+        self.form_reads: list[tuple[list[str], list[str], list[str]]] = []
+        self.facet_reads: list[tuple[list[tuple[str, str]], list[str]]] = []
+        self.sequential: list[str] = []
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
             return self.reach.get(ns, False)
@@ -107,16 +146,81 @@ class World:
             }
             return {at: rs for at, rs in out.items() if rs}
 
+        async def fleet_at_cached(migration: int) -> bool:
+            return self.fleet
+
+        async def load_entity_kinds(org: str, ns: str) -> dict[str, EntitySpec]:
+            return self.specs.get(ns, {"service": SERVICE})
+
+        async def decisions_among(
+            org: str, kind: str, groups: Sequence[tuple[str, Sequence[str]]], **kw: Any
+        ) -> list[PairRow]:
+            self.decision_reads.append((kind, [(ns, list(ends)) for ns, ends in groups]))
+            if ch_mod.sequential_reads_active():
+                self.sequential.append("decisions")
+            return [
+                d
+                for d in self.decisions
+                if d.kind == kind
+                and any(
+                    d.namespace == ns and d.left in ends and d.right in ends for ns, ends in groups
+                )
+            ]
+
+        async def open_suggestion_forms(
+            org: str, nss: Sequence[str], kinds: Sequence[str], forms: Sequence[str], **kw: Any
+        ) -> dict[str, list[str]]:
+            self.form_reads.append((list(nss), list(kinds), list(forms)))
+            out: dict[str, list[str]] = {}
+            for ns, kind, form in self.open:
+                if ns in nss and kind in kinds and form in forms:
+                    out.setdefault(form, []).append(ns)
+            return out
+
+        async def context_facets(
+            org: str, owners: Sequence[tuple[str, str]], fields: Sequence[str]
+        ) -> dict[tuple[str, str], dict[str, str]]:
+            self.facet_reads.append((list(owners), list(fields)))
+            return {
+                o: {f: v for f, v in self.facets[o].items() if f in fields}
+                for o in owners
+                if o in self.facets
+            }
+
+        async def identity_keys_within(org: str, nss: list[str], window: float) -> frozenset[str]:
+            return self.marked & set(nss)
+
+        async def ensure() -> None:
+            return None
+
+        async def sequenced_alias_rows(
+            org: str, keys: Sequence[int], readable: Sequence[str]
+        ) -> list[entity_link_reads.AliasRow]:
+            if ch_mod.sequential_reads_active():
+                self.sequential.append("aliases")
+            return await alias_rows(org, keys, readable)
+
         monkeypatch.setattr(authz, "row_reach", row_reach)
+        monkeypatch.setattr(entity_read, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(entity_read, "load_entity_kinds", load_entity_kinds)
+        monkeypatch.setattr(entity_read, "context_facets", context_facets)
+        monkeypatch.setattr(entity_read.entity_key, "ensure", ensure)
+        monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)
+        monkeypatch.setattr(pairs_store, "open_suggestion_forms", open_suggestion_forms)
+        monkeypatch.setattr(
+            entity_read.namespace_write_marks, "identity_keys_within", identity_keys_within
+        )
+        monkeypatch.setattr(keyed_hash, "_label_keys", {})
+        keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
         monkeypatch.setattr(entity_read, "kind_namespaces", kind_namespaces)
-        monkeypatch.setattr(entity_read, "entity_alias_rows", alias_rows)
+        monkeypatch.setattr(entity_read, "entity_alias_rows", sequenced_alias_rows)
         monkeypatch.setattr(store, "by_keys", by_keys)
         monkeypatch.setattr(store, "by_match_keys", by_match_keys)
 
-    def alias(self, ns: str, alias: str, target: str, reason: str) -> None:
+    def alias(self, ns: str, alias: str, target: str, reason: str, *, owner: str = "") -> None:
         a = canonical(alias)
         self.aliases.append(
-            entity_link_reads.AliasRow(key("acme", a), ns, a, target, target, reason)
+            entity_link_reads.AliasRow(key("acme", a), ns, a, target, owner or target, reason)
         )
 
 
@@ -156,6 +260,31 @@ async def test_an_address_resolves_by_its_key_a_declared_alias_or_a_lookup_alias
             ("entity:service/search",), "strong", "verified"
         ),
         "entity:service/nothing": entity_read.UNRESOLVED,
+    }
+
+
+async def test_the_holders_of_an_address_are_the_namespaces_of_its_live_records(
+    world: World,
+) -> None:
+    """With no reach filter: the link target check asks with no caller."""
+    retired = dataclasses.replace(_record("ops", "search"), state="retired")
+    world.records += [_record("secret", "billing"), _record("eng", "billing"), retired]
+    world.alias(
+        "ops", "entity:service/payments", "entity:service/billing", AliasReason.EXTERNAL_KEY
+    )
+    world.records += [_record("ops", "billing")]
+    got = await entity_read.holders(
+        "acme",
+        [
+            "entity:service/billing",
+            "entity:service/payments",
+            "entity:service/search",
+            "https://example.com/not-an-entity",
+        ],
+    )
+    assert got == {
+        "entity:service/billing": ("eng", "ops", "secret"),
+        "entity:service/payments": ("ops",),
     }
 
 
@@ -406,3 +535,415 @@ async def test_a_record_is_served_within_the_history_window_the_setting_names(
     await entity_read.resolve("acme", ["entity:service/billing"])
     await entity_read.describe("acme", "entity:service/billing")
     assert world.windows == [45, 45]
+
+
+# ---- the full resolution order ----
+
+
+def _mk(name: str, value: str) -> str:
+    return keyed_hash.match_key("acme", name, value)
+
+
+def _decision(ns: str, a: str, b: str, state: str, *, keep: str = "", id: str = "d1") -> PairRow:
+    left, right = pair_ends(a, b)
+    return PairRow(
+        namespace=ns,
+        kind="service",
+        left=left,
+        right=right,
+        decision_id=id,
+        pair_kind="record_record",
+        state=state,
+        name_score=0.0,
+        shared_keys=(),
+        co_mentions=0,
+        person_keys=(),
+        keep=keep,
+        reason="",
+        opened_at=T0,
+        decided_at=T0,
+        revoked_at=None,
+        version=1,
+    )
+
+
+def _holders(world: World, value: str, origins: Sequence[str], *, name: str = "ticket") -> None:
+    """One record per origin in eng, each holding `value` under match key `name`, each
+    reached by the lookup alias `entity:service/<value>`."""
+    for i, origin in enumerate(origins):
+        k = f"holder-{i}"
+        world.records.append(_record("eng", k, match=[_mk(name, value)], origin=origin))
+        world.alias("eng", f"entity:service/{value}", f"entity:service/{k}", LOOKUP)
+
+
+LOOKUP = AliasReason.LOOKUP_FORM
+CHAT, CODE, THIRD = "stream:chat", "stream:code-host", "catalog:people/list"
+
+
+async def test_a_decision_alias_answers_exactly_and_names_its_decision(world: World) -> None:
+    world.records += [_record("eng", "billing"), _record("eng", "billing-v2")]
+    world.alias("eng", "entity:service/pay", "entity:service/billing-v2", LOOKUP)
+    world.alias(
+        "eng",
+        "entity:service/pay",
+        "entity:service/billing",
+        LOOKUP,
+        owner="decision:d7",
+    )
+    got = await entity_read.resolve("acme", ["entity:service/pay"])
+    assert got["entity:service/pay"] == entity_read.Resolution(
+        ("entity:service/billing",), "strong", "exact", "decision:d7"
+    )
+
+
+async def test_holders_of_one_verified_key_from_distinct_origins_are_one_identity(
+    world: World,
+) -> None:
+    _holders(world, "t-100", [CHAT, CODE])
+    got = await entity_read.resolve("acme", ["entity:service/t-100"])
+    assert got["entity:service/t-100"] == entity_read.Resolution(
+        ("entity:service/holder-0", "entity:service/holder-1"), "strong", "verified"
+    )
+    world.records.clear()
+    world.aliases.clear()
+    _holders(world, "t-100", [CHAT, CODE, THIRD])
+    got = await entity_read.resolve("acme", ["entity:service/t-100"])
+    assert got["entity:service/t-100"].targets == tuple(
+        f"entity:service/holder-{i}" for i in range(3)
+    )
+    assert got["entity:service/t-100"].outcome == "verified"
+    assert got["entity:service/t-100"].strength == "strong"
+
+
+async def test_a_person_value_folds_before_it_is_matched(world: World) -> None:
+    world.kinds["person"] = ("eng",)
+    for k, origin in (("ada-chat", CHAT), ("ada-code", CODE)):
+        world.records.append(
+            _record("eng", k, kind="person", origin=origin, match=[_mk("handle", "Straße")])
+        )
+        world.alias("eng", "entity:person/strasse", f"entity:person/{k}", LOOKUP)
+    got = await entity_read.resolve("acme", ["entity:person/Straße"])
+    assert got["entity:person/Straße"] == entity_read.Resolution(
+        ("entity:person/ada-chat", "entity:person/ada-code"), "strong", "verified"
+    )
+
+
+async def test_holders_that_are_not_one_identity_stay_leads(world: World) -> None:
+    """One origin twice is a reused key, two keys are two values, and a `different`
+    keeps two records apart: each leaves the holders a tie."""
+    tied = entity_read.Resolution(
+        ("entity:service/holder-0", "entity:service/holder-1"), "lead", "tied"
+    )
+    _holders(world, "t-1", [CHAT, CHAT])
+    assert (await entity_read.resolve("acme", ["entity:service/t-1"]))["entity:service/t-1"] == tied
+    world.records.clear()
+    world.aliases.clear()
+    _holders(world, "t-1", [CHAT])
+    world.records.append(_record("eng", "holder-1", match=[_mk("handle", "t-1")], origin=CODE))
+    world.alias("eng", "entity:service/t-1", "entity:service/holder-1", LOOKUP)
+    assert (await entity_read.resolve("acme", ["entity:service/t-1"]))["entity:service/t-1"] == tied
+    world.records.clear()
+    world.aliases.clear()
+    _holders(world, "t-1", [CHAT, CODE])
+    world.decisions.append(
+        _decision("eng", "entity:service/holder-0", "entity:service/holder-1", "different")
+    )
+    assert (await entity_read.resolve("acme", ["entity:service/t-1"]))["entity:service/t-1"] == tied
+
+
+async def test_a_same_decision_keeps_one_record_of_two(world: World) -> None:
+    world.records += [_record("eng", "billing"), _record("eng", "billing-v2")]
+    for target in ("billing", "billing-v2"):
+        world.alias(
+            "eng", "entity:service/pay", f"entity:service/{target}", AliasReason.EXTERNAL_KEY
+        )
+    world.decisions.append(
+        _decision(
+            "eng",
+            "entity:service/billing",
+            "entity:service/billing-v2",
+            "same",
+            keep="entity:service/billing-v2",
+            id="d3",
+        )
+    )
+    got = await entity_read.resolve("acme", ["entity:service/pay"])
+    assert got["entity:service/pay"] == entity_read.Resolution(
+        ("entity:service/billing-v2",), "strong", "exact", "decision:d3"
+    )
+    assert world.decision_reads == [
+        ("service", [("eng", ["entity:service/billing", "entity:service/billing-v2"])])
+    ]
+
+
+def _partitioned(world: World, *, window_s: int = 0) -> None:
+    world.specs["eng"] = {
+        "service": EntitySpec(
+            key_pattern="[a-z-]+",
+            context=["partition"],
+            tie_rule=TieRule(context="partition", window_s=window_s),
+        )
+    }
+    for k, part, seen in (("billing-eu", "eu", 0), ("billing-us", "us", 120)):
+        world.records.append(_record("eng", k, attributes={"partition": part}, seen=seen))
+        world.alias(
+            "eng", "entity:service/billing", f"entity:service/{k}", AliasReason.EXTERNAL_KEY
+        )
+
+
+async def test_a_tie_rule_picks_by_the_mentioning_items_facet(world: World) -> None:
+    _partitioned(world)
+    world.facets = {("docs", "eu.md"): {"partition": "eu"}, ("docs", "us.md"): {"partition": "us"}}
+    links = [
+        entity_read.MentionRef("entity:service/billing", "docs", "eu.md"),
+        entity_read.MentionRef("entity:service/billing", "docs", "us.md"),
+        entity_read.MentionRef("entity:service/billing", "docs", "none.md"),
+    ]
+    got = await entity_read.resolve_links("acme", links)
+    assert got[0] == entity_read.Resolution(
+        ("entity:service/billing-eu",), "strong", "exact", "context:partition"
+    )
+    assert got[1] == entity_read.Resolution(
+        ("entity:service/billing-us",), "strong", "exact", "context:partition"
+    )
+    assert got[2] == entity_read.Resolution(
+        ("entity:service/billing-eu", "entity:service/billing-us"), "lead", "tied"
+    )
+    assert world.facet_reads == [
+        ([("docs", "eu.md"), ("docs", "none.md"), ("docs", "us.md")], ["partition"])
+    ]
+
+
+async def test_no_context_read_when_nothing_ties(world: World) -> None:
+    world.records.append(_record("eng", "billing"))
+    links = [entity_read.MentionRef("entity:service/billing", "docs", "a.md")]
+    assert (await entity_read.resolve_links("acme", links))[0].strength == "strong"
+    assert world.facet_reads == []
+
+
+async def test_a_context_miss_falls_to_recency(world: World) -> None:
+    _partitioned(world, window_s=60)
+    world.facets = {("docs", "eu.md"): {"partition": "ap"}}
+    got = await entity_read.resolve_links(
+        "acme", [entity_read.MentionRef("entity:service/billing", "docs", "eu.md")]
+    )
+    assert got == [
+        entity_read.Resolution(("entity:service/billing-us",), "strong", "exact", "recency:60")
+    ]
+
+
+async def test_records_in_two_namespaces_are_never_tie_broken(world: World) -> None:
+    _partitioned(world, window_s=60)
+    world.records.append(_record("ops", "billing", seen=900))
+    got = await entity_read.resolve("acme", ["entity:service/billing"])
+    assert got["entity:service/billing"] == entity_read.Resolution(
+        ("entity:service/billing-eu", "entity:service/billing-us", "entity:service/billing"),
+        "lead",
+        "tied",
+    )
+    assert world.facet_reads == []
+
+
+async def test_a_name_only_mention_is_suggested_only_where_the_caller_reads(
+    world: World,
+) -> None:
+    world.open += [("eng", "service", "entity:service/ledger")]
+    world.open += [("secret", "service", "entity:service/vault")]
+    got = await entity_read.resolve(
+        "acme", ["entity:service/ledger", "entity:service/vault", "entity:service/other"]
+    )
+    assert got == {
+        "entity:service/ledger": entity_read.SUGGESTED,
+        "entity:service/vault": entity_read.UNRESOLVED,
+        "entity:service/other": entity_read.UNRESOLVED,
+    }
+    assert [nss for nss, _kinds, _forms in world.form_reads] == [["eng", "ops"]]
+
+
+async def test_name_only_mentions_take_one_suggestion_read(world: World) -> None:
+    addresses = [f"entity:service/name-{i:02}" for i in range(20)]
+    await entity_read.resolve("acme", addresses)
+    assert len(world.form_reads) == 1
+    assert sorted(world.form_reads[0][2]) == addresses
+
+
+async def test_before_the_fleet_holds_pairs_no_decision_or_suggestion_is_read(
+    world: World,
+) -> None:
+    world.fleet = False
+    world.records += [_record("eng", "a"), _record("eng", "b")]
+    for t in ("a", "b"):
+        world.alias("eng", "entity:service/x", f"entity:service/{t}", AliasReason.EXTERNAL_KEY)
+    world.open += [("eng", "service", "entity:service/y")]
+    got = await entity_read.resolve("acme", ["entity:service/x", "entity:service/y"])
+    assert got["entity:service/x"].outcome == "tied"
+    assert got["entity:service/y"] == entity_read.UNRESOLVED
+    assert world.decision_reads == [] and world.form_reads == []
+
+
+def _fits_a_field(calls: Sequence[Any]) -> bool:
+    from server.core.ch_params import FIELD_BYTES, rendered_width
+
+    return all(
+        sum(map(rendered_width, value)) <= FIELD_BYTES
+        for stmt in calls
+        for value in stmt.params.values()
+        if isinstance(value, list)
+    )
+
+
+async def test_the_decision_read_binds_whole_groups_a_form_field_at_a_time() -> None:
+    """Records with long keys outgrow one form field: the decisions read binds the records
+    one address reached whole, a field's worth of addresses a read, so no decision between
+    two of them is lost, and serves a decision two reads find once."""
+    long = "entity:service/" + "x" * 500
+    groups = [("eng", [f"{long}-{i:03}a", f"{long}-{i:03}b"]) for i in range(150)]
+    groups.append(groups[0])  # an address read again with another read's records
+    stored = [
+        pairs_store.pair_row(
+            "acme",
+            ns,
+            PairEvidence("service", left, right, "record_record", 0.0),
+            co_mentions=0,
+            opened_at=T0,
+            version=1,
+            actor="human:dana@example.com",
+            source_class="direct",
+            state="different",
+        )
+        | {"decision_id": f"d{i:03}"}
+        for i, (ns, (left, right)) in enumerate(groups[:-1])
+    ]
+
+    def among(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            d
+            for d in stored
+            if d["namespace"] in params["nss"]
+            and {d["left_address"], d["right_address"]} <= set(params["ends"])
+        ]
+
+    ch = RecordingCH().on("decision_id != ''", among)
+    got = await pairs_store.decisions_among("acme", "service", groups, ch=ch)  # type: ignore[arg-type]
+    assert len(ch.calls) > 2 and _fits_a_field(ch.calls)
+    assert sorted(d.decision_id for d in got) == [d["decision_id"] for d in stored]
+
+
+async def test_the_decision_read_pages_past_a_full_page_and_cuts_none() -> None:
+    """More decisions among the records one read binds than a page serves are read page
+    by page in sort key order, each read on from the last decision the one before
+    served, so a `different` past the first page still keeps its records apart."""
+    ends = [f"entity:service/s{i:02}" for i in range(50)]
+    stored = [
+        pairs_store.pair_row(
+            "acme",
+            "eng",
+            PairEvidence("service", left, right, "record_record", 0.0),
+            co_mentions=0,
+            opened_at=T0,
+            version=1,
+            actor="human:dana@example.com",
+            source_class="direct",
+            state="different",
+        )
+        | {"decision_id": f"d{i:02}{j:02}"}
+        for i, left in enumerate(ends)
+        for j, right in enumerate(ends[i + 1 :])
+    ]
+
+    def at(d: dict[str, Any]) -> tuple[str, str, str, str]:
+        return (d["namespace"], d["left_address"], d["right_address"], d["decision_id"])
+
+    def among(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        past = (params["dn"], params["dl"], params["dr"], params["dd"])
+        return sorted((d for d in stored if at(d) > past), key=at)[: params["n"]]
+
+    ch = RecordingCH().on("decision_id != ''", among)
+    got = await pairs_store.decisions_among("acme", "service", [("eng", ends)], ch=ch)  # type: ignore[arg-type]
+    assert len(stored) > pairs_store.DECISIONS_READ_MAX
+    assert {(d.namespace, d.left, d.right, d.decision_id) for d in got} == set(map(at, stored))
+    last = at(sorted(stored, key=at)[pairs_store.DECISIONS_READ_MAX - 1])
+    assert [tuple(c.params[k] for k in ("dn", "dl", "dr", "dd")) for c in ch.calls] == [
+        ("", "", "", ""),
+        last,
+    ]
+    flat = " ".join(pairs_store.DECISIONS_AMONG.split())
+    assert flat.endswith(
+        "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
+    )
+
+
+async def test_the_suggestion_and_facet_reads_cut_their_lists_to_a_form_field() -> None:
+    """Long addresses and item URIs outgrow one form field: the open suggestion read and
+    the mentioning items' facet read cut them, and each one is answered."""
+    from server.knowledge.store import document_facets
+
+    forms = [f"entity:service/{'y' * 500}-{i:04}" for i in range(1_200)]
+    ch = RecordingCH().on(
+        "groupUniqArray", lambda sql, p: [{"a": f, "nss": ["eng"]} for f in p["forms"]]
+    )
+    got = await pairs_store.open_suggestion_forms("acme", ["eng"], ["service"], forms, ch=ch)  # type: ignore[arg-type]
+    assert sorted(got) == forms and len(ch.calls) > 2 and _fits_a_field(ch.calls)
+    assert max(len(c.params["forms"]) for c in ch.calls) <= pairs_store.FORMS_READ_MAX
+
+    owners = [("docs", f"https://example.com/{'p' * 500}/{i:03}.md") for i in range(300)]
+    ch = RecordingCH().on(
+        "uniqExact(value) = 1",
+        lambda sql, p: [
+            {"namespace": ns, "source_uri": uri, "field": "partition", "only": "eu"}
+            for ns, uri in p["owners"]
+        ],
+    )
+    facets = await document_facets.context_facets("acme", owners, ["partition"], ch=ch)  # type: ignore[arg-type]
+    assert facets == {o: {"partition": "eu"} for o in owners}
+    assert len(ch.calls) > 1 and _fits_a_field(ch.calls)
+
+
+async def test_an_unreadable_alias_resolves_as_if_it_did_not_exist(world: World) -> None:
+    world.records += [_record("secret", "vault"), _record("eng", "vault-eng")]
+    world.alias("secret", "entity:service/v", "entity:service/vault", AliasReason.EXTERNAL_KEY)
+    with_row = await entity_read.resolve("acme", ["entity:service/v", "entity:service/vault"])
+    world.aliases.clear()
+    without = await entity_read.resolve("acme", ["entity:service/v", "entity:service/vault"])
+    assert (
+        with_row
+        == without
+        == {
+            "entity:service/v": entity_read.UNRESOLVED,
+            "entity:service/vault": entity_read.UNRESOLVED,
+        }
+    )
+
+
+async def test_each_link_counts_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    counted: list[str] = []
+    monkeypatch.setattr(entity_read.metrics, "record_entity_resolution", counted.append)
+    world.records.append(_record("eng", "billing"))
+    links = [
+        entity_read.MentionRef("entity:service/billing", "docs", "a.md"),
+        entity_read.MentionRef("entity:service/billing", "docs", "b.md"),
+        entity_read.MentionRef("entity:service/nothing", "docs", "a.md"),
+    ]
+    await entity_read.resolve_links("acme", links)
+    assert counted == ["exact", "exact", "unresolved"]
+
+
+async def test_a_recent_identity_key_reads_aliases_and_decisions_sequentially(
+    world: World,
+) -> None:
+    world.records += [_record("eng", "a"), _record("eng", "b")]
+    for t in ("a", "b"):
+        world.alias("eng", "entity:service/x", f"entity:service/{t}", AliasReason.EXTERNAL_KEY)
+    await entity_read.resolve("acme", ["entity:service/x"])
+    assert world.sequential == []
+    world.marked = frozenset({"eng"})
+    await entity_read.resolve("acme", ["entity:service/x"])
+    assert world.sequential == ["aliases", "decisions"]
+
+
+def test_an_entity_node_is_live_only_when_resolved_strongly() -> None:
+    strong = entity_read.Resolution(("entity:service/a",), "strong", "exact")
+    lead = entity_read.Resolution(("entity:service/a",), "lead", "tied")
+    assert entity_read.node_state(strong) == "live"
+    assert entity_read.node_state(lead) == "unresolved"
+    assert entity_read.node_state(entity_read.SUGGESTED) == "unresolved"

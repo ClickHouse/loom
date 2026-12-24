@@ -1,4 +1,6 @@
-"""Deletion refuses later intake while preserving unrelated identities and values."""
+"""Deletion refuses later intake while preserving unrelated identities and values. A
+withdrawal (`memory.delete_version` with `withdraw_version`) removes a version and refuses
+nothing."""
 
 from __future__ import annotations
 
@@ -133,6 +135,68 @@ async def test_deleted_content_cannot_return_through_another_intake(
         ]
         [kept] = again.json()["written"]
         assert kept["version"] > 0 and kept["memory_key"] != stated["memory_key"]
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_version_refuses_no_text_and_comes_back(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A withdrawn version leaves no refusal: `memory.restore` brings it back, and the
+    same text is written again under the same key and by another agent. The same op
+    without the field still refuses the text it removes."""
+    org = unique_org("withdraw")
+    ns = "facts"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    identity = {"org": org, "namespace": ns, "agent": "mirror"}
+    mark = uuid.uuid4().hex
+    copied = f"The harbour pilot boards at the outer buoy {mark}"
+    deleted = f"The night ferry leaves from the east pier {mark}"
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=120
+    ) as client:
+
+        async def call(op: str, expect: int = 200, **fields):
+            answer = await client.post(f"/v1/{op}", json={**identity, **fields})
+            assert answer.status_code == expect, answer.text
+            return answer.json()
+
+        async def head(key: str) -> dict:
+            return await call("memory.get", memory_key=key)
+
+        async def withdraw(key: str) -> None:
+            version = (await head(key))["version"]
+            out = await call(
+                "memory.delete_version", memory_key=key, version=version, withdraw_version=True
+            )
+            assert out["tombstoned"] is True and "ignored_args" not in out, out
+            assert (await head(key))["found"] is False
+
+        await call("memory.set", memory_key="copy", value=copied, memory_type="episodic")
+        await withdraw("copy")
+        restored = await call("memory.restore", memory_key="copy")
+        assert restored["restored"] is True, restored
+        assert (await head("copy"))["value"] == copied
+
+        await withdraw("copy")
+        again = await call("memory.set", memory_key="copy", value=copied, memory_type="episodic")
+        assert again["memory_key"] == "copy", again
+        assert (await head("copy"))["value"] == copied
+        other = await call(
+            "memory.set", agent="local", memory_key="copy", value=copied, memory_type="episodic"
+        )
+        assert other["memory_key"] == "copy", other
+
+        await call("memory.set", memory_key="plain", value=deleted, memory_type="episodic")
+        version = (await head("plain"))["version"]
+        out = await call("memory.delete_version", memory_key="plain", version=version)
+        assert out["tombstoned"] is True, out
+        for refused in (
+            await call(
+                "memory.set", 422, memory_key="plain", value=deleted, memory_type="episodic"
+            ),
+            await call("memory.restore", 422, memory_key="plain"),
+        ):
+            assert refused["detail"]["reason"] == "forgotten", refused
 
 
 @pytest.mark.asyncio

@@ -11,8 +11,9 @@ Paste the block below into `AGENTS.md` or `CLAUDE.md`. It tells a coding agent w
 
 A short block in an agent's instruction file tells it when to load Loom's context, save
 a fact and use the code index instead of grepping or reading files. This page gives that
-block once and the file each client reads it from; paste it, fill in its two namespaces
-from `code.repos` (below), and commit it with the repository.
+block once, a shorter one for [read-only sessions](#the-read-only-block) and the file each
+client reads it from; paste it, fill in its two namespaces from `code.repos` (below), and
+commit it with the repository.
 
 The Claude Code and Codex plugins load memory through their hooks and, where prompts get
 no code pointers, print their own shorter block, for the code index, with the
@@ -98,6 +99,49 @@ the same. A repository with no row (not indexed, or `code.repos` answers that co
 intelligence is off), or whose row says `readable: false` (a repository this token
 cannot read, listed so you can request access or adopt it), takes the block without
 `extra_namespaces`, the team-rule line and the Code section.
+
+## The read-only block
+
+For a session that reads Loom and never saves, connected on `?toolset=context`, such as a
+CI reviewer ([read-only runners](../../guides/headless-bots.md#read-only-and-token-budgeted-runners)).
+That listing has no write tool and no code tool, so the block above would ask for calls it
+refuses. Fill in the two namespaces as above. For a repository with no readable row,
+`<team-namespace>` is the namespace that holds the team's memories; leave out
+`extra_namespaces` and the line on code.
+
+```markdown
+## Loom: read-only memory and code index
+
+You are connected to Loom read-only. Do not try to save anything.
+
+- Run operations through `loom_op`: `{"op": "<name>", "arguments": {...}}`.
+- First, once: `context.pack` with the task as `query` and `namespace: "<team-namespace>"`.
+- Before you judge a file: `memory.for_file` with its `path`, `namespace: "<team-namespace>"`
+  and `extra_namespaces: ["<code-namespace>"]`.
+- For decisions, documents and tickets: `loom_search`, then `loom_fetch` for the one you need.
+- For code, before local grep: `code.symbol`, `code.callers`, `code.search`, `code.grep` with
+  `namespace: "<code-namespace>"`. Paths and lines are of the indexed commit.
+- Use local grep for files changed in this checkout, and when an answer says `abstain: true`.
+```
+
+The first call it asks for, in the team namespace `acme-api`:
+
+<!-- example: tool=loom_op toolset=context -->
+
+```json
+{
+  "op": "context.pack",
+  "arguments": { "query": "Review the change to the retry budget", "namespace": "acme-api" }
+}
+```
+
+From a clone of the repository, this writes the block to a file for
+`--append-system-prompt-file`:
+
+````bash
+awk '/^## Loom: read-only memory and code index$/{f=1} f&&/^```$/{exit} f' \
+  docs/features/integrations/agent-instructions.md > loom-instructions.md
+````
 
 ## Where each client reads it
 
@@ -400,8 +444,8 @@ namespace and on a connection that routes writes:
    it read in `inspected`. Loom reads each under the agent's token and keeps the revision
    read.
 3. `knowledge.corrections.close` ends the correction with a `result`. The result
-   `awaiting_review` carries the `plan`: each item revises one row at the version the
-   agent read, or adds a row under a key that holds none.
+   `awaiting_review` carries the `plan`: each item revises one row that holds the
+   content the agent read, or adds a row under a key that holds none.
 
 An item needs evidence of what is right: a quote the
 [citation check](../knowledge.md#checking-a-quote) finds in a shared document of the
@@ -421,7 +465,7 @@ shared memory waits for a person or is refused:
 
 - `memory.set` under a key that holds no accepted fact is stored as a proposal. The
   answer has `status: "proposed"` and its `advisories` begin with a line whose code is
-  `review_required`. The fact is recalled once an admin accepts it, and a second write
+  `review_required`. The fact is served once an admin accepts it, and a second write
   of the key revises the same proposal, so the agent does not write it again under
   another key.
 - `memory.set` under a key that holds an accepted fact answers 409 `KEY_HOLDS_FACT` and

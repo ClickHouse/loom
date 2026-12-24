@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.codegen.common import GeneratedFile, generator_main, write_atomic
+from scripts.codegen.common import GeneratedFile, generator_main, prose, write_atomic
 
 
 def _target(path: Path) -> GeneratedFile:
@@ -181,3 +181,12 @@ def test_every_op_continued_by_its_position_has_its_continuation_checked() -> No
     assert not [op.name for op in hooked if "reply_offset" in table.get(op.name, {})]
     resumed = {op.name for op in ALL_OPERATIONS if issubclass(op.input_model, ReplyResume)}
     assert {name for name, fields in table.items() if "reply_offset" in fields} == resumed
+
+
+def test_prose_escapes_an_angle_bracket_outside_a_code_span() -> None:
+    text = "At <root>/<org>, `--org\n<org>` or ``a ` <b>``, an open `` <c>` run, 1 < 2, depth<=3."
+    assert prose(text) == (
+        "At &lt;root>/&lt;org>, `--org\n<org>` or ``a ` <b>``, an open `` &lt;c>` run, 1 < 2, "
+        "depth&lt;=3."
+    )
+    assert prose("`a `` <b>`") == "`a `` <b>`"

@@ -120,7 +120,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _none_hidden(org: str) -> list[str]:
         return []
 
-    async def _mine(org: str, subject: str | None = None) -> list[str]:
+    async def _mine(org: str, subject: str | None = None, **_: Any) -> list[str]:
         from server.auth.context import current_auth
 
         auth = current_auth()
@@ -743,59 +743,6 @@ def _speaker(namespaces: list[str]) -> str:
             "preview_turns": {ns: {} for ns in namespaces},
         }
     )
-
-
-async def test_a_speaker_erasure_waits_for_every_replica_to_know_the_scope(
-    world: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _fleet_behind(*a: Any) -> bool:
-        return False
-
-    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_behind)
-    set_current_auth(PRINCIPALS["admin"])
-    with pytest.raises(LoomServerError) as refused:
-        await handlers.handle_erasure_request(
-            ErasureRequestInput(
-                org="o",
-                scope_type="speaker",
-                scope_value=_speaker(["A"]),
-                requester="r",
-                preview_sha256="a" * 64,
-            )
-        )
-    assert refused.value.status_code == 503
-    assert refused.value.code == "OVERLOADED"
-
-
-async def test_a_speaker_erasure_waits_for_every_replica_to_erase_both_receipt_stores(
-    world: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An older replica resuming the saga would skip `speaker.receipts`, and its census
-    would pass with the receipts left: the request waits for the receipts' migration."""
-    from server.memory.app import read_receipts
-
-    asked: list[int] = []
-
-    async def _fleet_at(_ch: Any, migration: int) -> bool:
-        asked.append(migration)
-        return migration < read_receipts.MIGRATION_V2
-
-    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_at)
-    set_current_auth(PRINCIPALS["admin"])
-    with pytest.raises(LoomServerError) as refused:
-        await handlers.handle_erasure_request(
-            ErasureRequestInput(
-                org="o",
-                scope_type="speaker",
-                scope_value=_speaker(["A"]),
-                requester="r",
-                preview_sha256="a" * 64,
-            )
-        )
-    assert refused.value.status_code == 503 and refused.value.code == "OVERLOADED"
-    assert refused.value.extra["reason"] == "rollout_incomplete"
-    assert str(refused.value) == handlers.machines.ROLLOUT_INCOMPLETE
-    assert read_receipts.MIGRATION_V2 in asked
 
 
 async def test_a_reference_waits_for_every_replica_to_store_it(

@@ -92,6 +92,7 @@ def _check(org: str, key: str, **over: Any) -> dict[str, Any]:
         "checked": 10,
         "tombstone": 20,
         "checked_state_sha256": "c" * 64,
+        "refuse_value": True,
     }
     return {**check, **over}
 
@@ -117,7 +118,9 @@ async def _head(check: dict[str, Any]) -> None:
         },
         now=datetime.now(UTC),
     )
-    await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
+    await pg_memory.commit_versions(
+        [row], [{}], writer="human:test", rules={}, protection=frozenset()
+    )
 
 
 async def _jobs(org: str) -> list[Any]:
@@ -138,7 +141,8 @@ async def _record() -> Any:
 async def test_the_first_boot_carries_each_owed_check_and_a_second_boot_reads_nothing(
     org: str,
 ) -> None:
-    carried = [_check(org, f"k{n}", user_id=f"u{n % 2}") for n in range(1, 6)]
+    # The check of k3 is a withdrawal's: it is carried with its choice.
+    carried = [_check(org, f"k{n}", user_id=f"u{n % 2}", refuse_value=n != 3) for n in range(1, 6)]
     finished, erased = _check(org, "finished"), _check(org, "erased")
     for check in [*carried, finished, erased]:
         await _head(check)
@@ -160,6 +164,8 @@ async def test_the_first_boot_carries_each_owed_check_and_a_second_boot_reads_no
     for check in carried:
         payload = by_key[pg_delete_checks.dedup_key(check)]["payload"]
         assert pg_delete_checks.check_of(org, "ns", payload) == {**check, "done": 0}
+        # A boolean in the job, as a delete under this authority writes it.
+        assert payload["users"][check["user_id"]]["refuse_value"] is check["refuse_value"]
     assert {name for name, _ in reads.calls} == {"query_all"}
     assert {tag for _, tag in reads.calls} == {f"boot.{STEP}"}
     record = await _record()

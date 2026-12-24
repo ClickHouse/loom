@@ -74,8 +74,9 @@ class Definition:
     # what the judge reads of it: every declaration its fingerprint covers, each under the
     # conditions that select it (`Prints.shown`)
     shown: str = ""
-    # the prints of its heads, of its text but docstrings, and of its own statements with
-    # each member as a placeholder ('' for a leaf): `Prints.signature`, `doc_blind`, `own`
+    # the prints of its heads, of its text with each first-statement docstring's text left
+    # empty, and of its own statements with each member as a placeholder ('' for a leaf):
+    # `Prints.signature`, `doc_blind`, `own`
     sig_hash: str = ""
     doc_blind_hash: str = ""
     own_hash: str = ""
@@ -89,6 +90,10 @@ class Definition:
     # the print of its heads as a vocabulary ref compares them (`Prints.head`): `sig_hash`
     # but for a Go type, whose `sig_hash` covers the fields or methods it lists
     head_hash: str = ""
+    # the print of its own statements as a vocabulary ref compares them
+    # (`Prints.docless_own`): `own_hash` with a Python class's string statements (such as
+    # its docstring, an attribute docstring or a string after a method) left out
+    docless_own_hash: str = ""
 
 
 @dataclass(frozen=True)
@@ -367,7 +372,7 @@ def language(path: str) -> str:
     return lang_for_path(path) or detect_by_extension(path)
 
 
-def _pathless(path: str) -> bool:
+def pathless(path: str) -> bool:
     """A C or C++ file: its names never carry the path, so a namespace named like its file
     is still a namespace."""
     return language(path) == "cpp"
@@ -378,7 +383,7 @@ def local_name(qualified_name: str, path: str) -> str:
     Go the package (its directory and name: a file has one package clause, and a move
     may rename it); for Rust the crate and module path; whole for C and C++."""
     file, ext = path.rsplit("/", 1)[-1], extension(path)
-    if _pathless(path):
+    if pathless(path):
         return qualified_name.replace("::", ".")
     if ext == ".go":
         scope = go_dir_scope(path.rsplit("/", 1)[0] if "/" in path else "") + "."
@@ -454,7 +459,7 @@ def locate(
     if renamed is not None:
         return renamed
     paths = {d.path: d for d in elsewhere if d.qualified_name == link.qualified_name}
-    if len(paths) == 1 and not _pathless(link.read_path):
+    if len(paths) == 1 and not pathless(link.read_path):
         return next(iter(paths.values()))
     # moved, unchanged, into another module: the one with its name and its text
     texts = {link.body_hash, link.checked_hash} - {""}
@@ -478,6 +483,7 @@ def recheck(
     carried: bool = False,
     cited: str = "",
     head: str,
+    since: str = "",
 ) -> Link:
     """The link once its code is read at `head`, where its file is `path_now` ('' when
     deleted) defining `here`: found (`locate`), or `unresolved` when `uncertain`, else
@@ -485,16 +491,18 @@ def recheck(
     it again. A file link's code is the lines its memory cites, `cited` their
     fingerprint at `head` (`cited_fingerprint`): it reads `changed` while they are not
     the ones it was written against, and one written against none takes the first it
-    finds as its baseline."""
+    finds as its baseline. `since` is the commit that changed or removed the code, '' for
+    `head`."""
+    since = since or head
     if not link.qualified_name:
         if not path_now:
-            return _in_state(link, "missing", head)
+            return _in_state(link, "missing", since)
         if link.body_hash and cited != link.body_hash:
             state = "changed"
         else:
             state = "moved" if link.moved_from_anchor(path_now, "") else "fresh"
         return replace(
-            _in_state(link, state, head),
+            _in_state(link, state, since),
             path=path_now,
             body_hash=link.body_hash or cited,
             checked_hash=cited,
@@ -502,7 +510,7 @@ def recheck(
         )
     d = locate(link, path_now, here, renamed=renamed, elsewhere=elsewhere)
     if d is None:
-        lost = _in_state(link, "unresolved" if uncertain else "missing", head)
+        lost = _in_state(link, "unresolved" if uncertain else "missing", since)
         path = path_now or link.path
         return replace(
             lost,
@@ -522,7 +530,7 @@ def recheck(
         carried=link.carried,
     )
     return replace(
-        _in_state(link, state, head),
+        _in_state(link, state, since),
         path=d.path,
         checked_path="",
         qualified_name=d.qualified_name,
@@ -546,9 +554,11 @@ _UNPRINTED: dict[str, Any] = {
 }
 
 
-def _in_state(link: Link, state: str, head: str) -> Link:
-    """`link` in `state`; `changed_since` is the commit it entered that state at."""
+def _in_state(link: Link, state: str, since: str) -> Link:
+    """`link` in `state`; `changed_since` is the commit it entered that state at: `since`,
+    unless it is in that state already."""
     if state in ("fresh", "moved"):
         return replace(link, state=state, changed_since="")
-    since = link.changed_since if link.state == state else head
+    if link.state == state:
+        since = link.changed_since
     return replace(link, state=state, changed_since=since)

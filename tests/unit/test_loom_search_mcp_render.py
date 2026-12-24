@@ -14,6 +14,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -249,33 +250,33 @@ def _payload(kind: str) -> dict[str, Any]:
     if kind == "tracker":
         return {"tracker": copy.deepcopy(_TRACKER), **base}
     if kind == "stale_code":
-        from server.memory.app.ask.reader_render import render_reader_block
+        from server.memory.app.ask.reader_render import reader_block
 
         hits = _code_hits()
         base["memory"] = {
             "results": [h.model_dump() for h in hits],
-            "reader_block": render_reader_block(hits, "q"),
+            "reader_block": reader_block(hits, "q")[0],
         }
         return base
     if kind in ("moved_code", "moved_code_no_block"):
-        from server.memory.app.ask.reader_render import render_reader_block
+        from server.memory.app.ask.reader_render import reader_block
 
         hits = _moved_hits()
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind == "moved_code":
-            base["memory"]["reader_block"] = render_reader_block(hits, "q")
+            base["memory"]["reader_block"] = reader_block(hits, "q")[0]
         return base
     if kind in ("summaries", "summaries_no_block", "summaries_by_claude_code"):
-        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, reader_block
         from server.memory.domain.cut_mark import marked
 
         hits = _summary_hits("claude-code" if kind == "summaries_by_claude_code" else "pr-bot")
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind != "summaries_no_block":
             # as `search_sections` renders it
-            base["memory"]["reader_block"] = render_reader_block(
+            base["memory"]["reader_block"] = reader_block(
                 [marked(h, READER_EXCERPT_CHARS) for h in hits], "q"
-            )
+            )[0]
         return base
     if kind == "no_block":
         base["memory"].pop("reader_block")
@@ -685,6 +686,47 @@ def test_bodies_none_keeps_a_knowledge_hit_to_its_source() -> None:
     assert _knowledge_text("none").splitlines()[-1] == "  - [docs/retention.md]"
 
 
+def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None:
+    """Fails when a client that reads the text alone gets no facet counts, or a value the
+    text does not list is left out of its `other`."""
+    from server.transport.mcp_tools import search_answer
+
+    many = [{"value": f"part-{i}", "count": 20 - i} for i in range(12)]
+    counted = {
+        "component": {"values": many, "other_count": 5, "distinct_values": 14, "missing": 2},
+        "severity": {
+            "values": [{"value": "high", "count": 3}],
+            "other_count": 0,
+            "distinct_values": 1,
+            "missing": 0,
+        },
+        "owner": {"values": [], "other_count": 0, "distinct_values": 0, "missing": 0},
+    }
+    payload = {
+        **{name: {"results": []} for name in ("memory", "knowledge", "profile", "conversations")},
+        "facet_counts": counted,
+    }
+    out = search_answer(payload, {"query": "q"}, "team")
+    text = str(out["content"][0]["text"]).splitlines()
+    at = text.index("Facet counts (every readable item that passes the filters):")
+    shown = ", ".join(f"part-{i} {20 - i}" for i in range(10))
+    # Each field's values are fenced as data on its line (`test_untrusted_fence.py`); the
+    # two values past the first ten (10 and 9) join the answer's own other_count.
+    unfenced = [
+        re.sub(r"<<data content [0-9a-f]{8}>> (.*) <</data [0-9a-f]{8}>>", r"\1", line)
+        for line in text[at + 1 : at + 4]
+    ]
+    assert unfenced == [
+        f"  - component: {shown}; other 24; no value 2",
+        "  - severity: high 3",
+        "  - owner: none",
+    ]
+    assert out["structuredContent"]["facet_counts"]["component"] == counted["component"]
+    # An answer without counts prints no block.
+    plain = search_answer({**payload, "facet_counts": None}, {"query": "q"}, "team")
+    assert "Facet counts" not in plain["content"][0]["text"]
+
+
 @pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
 @pytest.mark.parametrize(
     "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]
@@ -778,7 +820,7 @@ def _disputed_payload(
     `incomplete` is what each dispute object reads, `claim_class` the `source_class` of
     each other claim."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
-    from server.memory.app.ask.reader_render import render_reader_block
+    from server.memory.app.ask.reader_render import reader_block
     from server.memory.domain.use_guidance import (
         DefinitionDisputeDetail,
         OtherClaim,
@@ -826,7 +868,7 @@ def _disputed_payload(
         hits.append(hit("definition/b", "ninety days", "definition/a", "thirty days"))
     memory = MemorySearchOutput(results=hits, embedding_model="test").model_dump()
     if block:
-        memory["reader_block"] = render_reader_block(hits, "q", namespace="team")
+        memory["reader_block"] = reader_block(hits, "q", namespace="team")[0]
     return {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
 
 
@@ -1131,6 +1173,7 @@ def _rendered(
         request_id=request_id,
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     result = SimpleNamespace(model_dump=lambda: copy.deepcopy(payload))
     return asyncio.run(_search_answer(call, result))  # type: ignore[arg-type]

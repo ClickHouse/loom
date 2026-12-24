@@ -401,6 +401,7 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
         mcp_session_id="",
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     D.begin()
     clean = asyncio.run(_search_answer(call, result))  # type: ignore[arg-type]

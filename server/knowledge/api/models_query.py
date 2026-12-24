@@ -8,6 +8,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.knowledge.api.models_facets import FacetField
 from server.knowledge.domain.extract.artifact import MAX_COLUMN_CHARS
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
@@ -53,6 +55,7 @@ MAX_SELECTED = 32  # not a setting: the wire contract's bound
 MAX_FILTER_VALUES = 1000  # not a setting: the wire contract's bound
 MAX_ROWS = 1000  # not a setting: the wire contract's bound
 MAX_ORDER = 4  # not a setting: the wire contract's bound
+FACET_DATASET_SOURCES_MAX = 32  # not a setting: the wire contract's bound
 
 _NAME = r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"
 
@@ -70,16 +73,45 @@ FilterOp = Literal[
     "contains",
     "starts_with",
 ]
-AggregateFn = Literal["count", "count_distinct", "sum", "avg", "min", "max"]
+AggregateFn = Literal["count", "count_distinct", "sum", "avg", "min", "max", "p50", "p95"]
 
 
 class QueryDataset(BaseModel):
     # The name column references use for this dataset (default d); each dataset needs its own.
     alias: str = Field(default="d", pattern=r"^[a-z][a-z0-9_]{0,31}$")
-    # The ingested source the dataset belongs to.
-    source_uri: str = Field(min_length=1)
-    # The dataset, as knowledge.dataset_get names it; its live snapshot is read.
-    dataset_id: str = Field(min_length=1)
+    # `dataset`: an ingested source's table, named by `source_uri` and `dataset_id`.
+    # `facets`: the namespace's live readable items, one row per item and a column per
+    # named facet field, read alone with group_by and aggregates.
+    kind: Literal["dataset", "facets"] = "dataset"
+    # The ingested source the dataset belongs to; a `dataset` names it.
+    source_uri: str | None = Field(default=None, min_length=1)
+    # The dataset, as knowledge.dataset_get names it; its live snapshot is read. A
+    # `dataset` names it.
+    dataset_id: str | None = Field(default=None, min_length=1)
+    # A `facets` dataset only: the sources and kinds whose items are rows; unset reads
+    # every source.
+    sources: list[Annotated[str, Field(min_length=1, max_length=256)]] | None = Field(
+        default=None, max_length=FACET_DATASET_SOURCES_MAX, fail_fast=True
+    )
+    kinds: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
+        default=None, max_length=FACET_DATASET_SOURCES_MAX, fail_fast=True
+    )
+    # A `facets` dataset only: the facet fields the plan names as columns.
+    fields: list[FacetField] | None = Field(
+        default=None, min_length=1, max_length=MAX_SELECTED, fail_fast=True
+    )
+
+    @model_validator(mode="after")
+    def _kind_fields(self) -> QueryDataset:
+        if self.kind == "dataset" and (not self.source_uri or not self.dataset_id):
+            raise ValueError("a dataset names source_uri and dataset_id")
+        if self.kind == "dataset" and (self.sources or self.kinds or self.fields):
+            raise ValueError("sources, kinds and fields apply to a facets dataset")
+        if self.kind == "facets" and (self.source_uri or self.dataset_id):
+            raise ValueError("a facets dataset takes sources, kinds and fields, not source_uri")
+        if self.kind == "facets" and not self.fields:
+            raise ValueError("a facets dataset names its fields")
+        return self
 
 
 class QueryColumn(BaseModel):
@@ -134,7 +166,8 @@ class QueryGroup(BaseModel):
 
 
 class QueryAggregate(BaseModel):
-    # The calculation: count (rows, or a column's values), count_distinct, sum, avg, min or max.
+    # The calculation: count (rows, or a column's values), count_distinct, sum, avg, min or
+    # max; p50 and p95 (the median and 95th percentile) on a facets dataset alone.
     fn: AggregateFn
     # The column calculated over; omitted for count, which then counts rows.
     column: QueryColumn | None = None
@@ -150,11 +183,14 @@ class QueryOrder(BaseModel):
     desc: bool = False
 
 
-class KnowledgeQueryInput(ReplyResume, PerItemInput):
+class KnowledgeQueryInput(ReplyResume, PerItemInput, AudienceInput):
     """Calculate over the live snapshots of ingested datasets with a typed
     plan: filters, inner joins, groups and aggregates, or the rows themselves.
     Every row of the datasets is read, never a sample, and the receipt names
-    the snapshots."""
+    the snapshots. A facets dataset ({kind: "facets", fields}) reads one row per
+    live readable item, with group_by over facet values, count and count_distinct
+    over any field, sum over number and duration, and avg, min, max, p50 or p95
+    over number, duration and datetime facets."""
 
     org: str
     namespace: str
@@ -213,7 +249,7 @@ class QuerySnapshot(BaseModel):
 
 
 class QueryReceipt(BaseModel):
-    # The snapshots read, one per dataset of the plan.
+    # The snapshots read, one per dataset of the plan; empty for a facets dataset.
     snapshots: list[QuerySnapshot]
     # The plan as validated, without org and namespace.
     plan: Annotated[dict[str, Any], CONTENT]
@@ -221,9 +257,13 @@ class QueryReceipt(BaseModel):
     sql: Annotated[str, CONTENT]
     # The statement's parameters, as text.
     params: Annotated[dict[str, str], CONTENT]
+    # A facets dataset: the share of the items read holding each named field, 0 to 1.
+    coverage: dict[str, float] | None = None
+    # A facets dataset: the live readable items read, the rows before any group.
+    items: int | None = None
 
 
-class KnowledgeQueryOutput(BaseModel):
+class KnowledgeQueryOutput(AudienceEcho):
     # The result's columns, in order.
     columns: list[QueryResultColumn]
     # The result's rows; a decimal or an integer JSON cannot hold exactly is its text.
@@ -232,7 +272,8 @@ class KnowledgeQueryOutput(BaseModel):
     row_ids: list[list[int]] = Field(default_factory=list)
     # True when more rows matched than `limit` returned.
     truncated: bool = False
-    # False when a dataset read is incomplete or rejected rows: the result may not cover the source.
+    # False when a dataset read is incomplete or rejected rows, or a facets dataset's count
+    # set left readable items out: the result may not cover the source.
     complete: bool
     # Why the result is not complete, one reason per dataset.
     incomplete: list[str] = Field(default_factory=list)

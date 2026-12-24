@@ -33,7 +33,11 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import connected_sources, source_access, source_titles, sources
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE
-from server.knowledge.domain.sources import GDRIVE_FORMATS_MIGRATION, KnowledgeSource
+from server.knowledge.domain.sources import (
+    DISABLED_ACTION,
+    GDRIVE_FORMATS_MIGRATION,
+    KnowledgeSource,
+)
 from server.knowledge.store import mirrors, source_push, source_retirements
 from server.knowledge.store import sources as source_store
 from server.operations.base import Role, grant_rank
@@ -79,6 +83,10 @@ class _World(_AuthorityWorld):
         self.pause_native = False
         self.native_entered = asyncio.Event()
         self.native_release = asyncio.Event()
+        # The source's stored sync state, by name, and what the provider answers a read
+        # with in place of the file.
+        self.states: dict[str, dict[str, str]] = {}
+        self.native_answer: httpx.Response | None = None
         # The module binds the client at its import, so patching `ch.get_client` reaches it
         # only when a test is the first to import it.
         monkeypatch.setattr(connected_sources, "get_client", lambda: self)
@@ -164,7 +172,7 @@ class _World(_AuthorityWorld):
 
     async def read_states(self, org: str, namespace: str, names: dict[str, str], **_kw: Any):
         assert (org, namespace, list(names)) == ("team", "shared-space", ["documents"])
-        return {}
+        return dict(self.states)
 
     async def write_state(self, org: str, namespace: str, name: str, **kw: Any) -> None:
         assert (org, namespace, name) == ("team", "shared-space", "documents")
@@ -197,6 +205,8 @@ class _World(_AuthorityWorld):
         self.native_entered.set()
         if self.pause_native:
             await self.native_release.wait()
+        if self.native_answer is not None:
+            return self.native_answer
         return httpx.Response(
             200,
             json={
@@ -268,6 +278,42 @@ async def test_owner_update_probes_and_commits_only_the_selected_connected_sourc
     assert len(state.refresh_requests) == len(state.native_requests) == 1
     assert state.native_callers == ["person@example.com"]
     assert answer["probe"]["documents"] == 0
+
+
+async def test_a_pause_stored_while_a_connected_update_probes_is_kept(world) -> None:
+    """An administrator pauses the source, and sets its recheck age and budget, while its
+    owner's item update probes. Fails when the update writes over the row it read before
+    the probe: that resumes the source, a widening `sync_paused` change, and drops the
+    age and the budget."""
+    state, bag = world
+    assert state.source is not None
+    state.pause_native = True
+    with request_work.bind(bag), acting_as(_auth()):
+        work = asyncio.create_task(
+            sources.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(**_SCOPE, add_items=[{"type": "file", "id": _ADDED}])
+            )
+        )
+        try:
+            await state.await_stage(state.native_entered, work)
+            paused = replace(
+                state.source, paused=True, recheck_after_s=900, rate_budget={"per_minute": 30}
+            )
+            state.source = paused
+        finally:
+            state.native_release.set()
+        result = await work
+    [saved] = state.source_writes
+    assert saved == replace(
+        paused,
+        items=[{"type": "file", "id": _FILE}, {"type": "file", "id": _ADDED}],
+        config=saved.config,
+    )
+    assert saved.config["include"] == ["pdf"]
+    assert result.added == [{"type": "file", "id": _ADDED}]
+    # The update's own request waits in the sync state, as one to a paused source does.
+    [written] = state.state_writes
+    assert written["detail"]["requested_at"] and written["detail"]["full"] is True
 
 
 async def test_a_connected_update_naming_only_the_mining_switch_is_not_told_to_name_it(
@@ -458,6 +504,61 @@ async def test_owner_check_withholds_provider_counts_titles_and_marks_the_respon
     assert state.source_writes == [] and state.state_writes == []
 
 
+def _turned_off(state: _World) -> None:
+    """The source's last turn met the provider's answer that its API is turned off."""
+    off = {"reason": "accessnotconfigured", "action": DISABLED_ACTION, "at": "2020-01-01"}
+    detail = {"status": "upstream_disabled", "error": "off", "disabled": off}
+    state.states["documents"] = {"state_value": "", "detail": json.dumps(detail)}
+
+
+async def test_a_check_names_an_api_the_provider_turned_off_not_the_connection(world) -> None:
+    """Fails when the owner's check of a connected source whose provider API is turned
+    off says the connection was refused, or writes the source's state."""
+    state, bag = world
+    _turned_off(state)
+    body = {"error": {"errors": [{"reason": "accessNotConfigured"}]}}
+    state.native_answer = httpx.Response(403, json=body)
+    with request_work.bind(bag), acting_as(_auth()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+    assert not result.reachable
+    assert result.summary == (
+        "upstream_disabled: the upstream API is turned off (accessnotconfigured). "
+        + DISABLED_ACTION
+    )
+    assert state.state_writes == []
+
+
+async def test_an_admin_check_of_the_connection_releases_no_source_and_says_so(world) -> None:
+    """Fails when an administrator's check, which tries the connection and not the API
+    the turns call, releases a source whose provider API was turned off, or does not say
+    how to release it."""
+    state, bag = world
+    _turned_off(state)
+    with request_work.bind(bag), acting_as(_operator()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+    assert result.reachable
+    assert result.summary.startswith("the connected credential was accepted")
+    assert result.summary.endswith("sync the source now to try it again")
+    assert state.state_writes == []
+
+
+async def test_the_owners_passing_probe_releases_a_source_whose_api_was_turned_off(
+    world,
+) -> None:
+    """Fails when the owner's passing probe, which reads the API the turns call, leaves
+    the source skipped, keeps the disabled words, or records no probe or request."""
+    state, bag = world
+    _turned_off(state)
+    with request_work.bind(bag), acting_as(_auth()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+    assert result.reachable and result.summary == "the connected source was reached"
+    [written] = state.state_writes
+    detail = written["detail"]
+    assert (detail["status"], detail["error"]) == ("", "") and "disabled" not in detail
+    assert detail["probe"] == {"status": "ok", "at": result.checked_at, "failures": 0, "reason": ""}
+    assert detail["requested_at"] and detail["full"] is False
+
+
 @pytest.mark.parametrize("stage", ("refresh", "native"))
 async def test_admin_probe_keeps_its_actual_role_across_external_waits(world, stage: str) -> None:
     state, bag = world
@@ -581,6 +682,7 @@ _CHECKED = {
     "limits": ["groups_not_expanded", "link_shares_not_read"],
     "permission_lag_bound_s": None,
     "capped": False,
+    "recheck_after_s": 0,
 }
 
 

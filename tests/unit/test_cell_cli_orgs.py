@@ -237,9 +237,15 @@ def test_an_org_free_write_or_revocation_checks_its_clickhouse_against_its_postg
 # A command whose kind depends on its flags: the picker, the flags of its read-only mode,
 # and the kind each mode gets.
 _MODE_PICKED = [
-    ("secrets", "_reseal_org_free", {"dry_run": True, "check": False}, "read"),
-    ("secrets", "_reseal_org_free", {"dry_run": False, "check": True}, "read"),
-    ("secrets", "_reseal_org_free", {"dry_run": False, "check": False}, "write"),
+    ("secrets", "_reseal_org_free", {"dry_run": True, "check": False, "check_open": False}, "read"),
+    ("secrets", "_reseal_org_free", {"dry_run": False, "check": True, "check_open": False}, "read"),
+    ("secrets", "_reseal_org_free", {"dry_run": False, "check": False, "check_open": True}, "read"),
+    (
+        "secrets",
+        "_reseal_org_free",
+        {"dry_run": False, "check": False, "check_open": False},
+        "write",
+    ),
     ("restore", "_reconcile_org_free", {"dry_run": True}, "read"),
     ("restore", "_reconcile_org_free", {"dry_run": False}, "write"),
     ("restore", "_restore_cleanup_org_free", {"dry_run": True}, "read"),
@@ -993,6 +999,7 @@ def test_a_cli_process_reads_the_cells_mode_before_it_checks(
 
     monkeypatch.setattr(pg, "fetchrow_reset", _fetchrow)
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
     if recorded:
@@ -1022,6 +1029,7 @@ def test_a_cli_recording_insert_that_finds_enforced_refuses_and_places_nothing(
 
     monkeypatch.setattr(pg, "fetchrow_reset", _fetchrow)
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
     monkeypatch.setattr(tenancy, "_place", AsyncMock(side_effect=AssertionError("placed")))
@@ -1181,6 +1189,7 @@ def test_a_code_command_for_an_unconfigured_entry_records_nothing(
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: configured)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda *_a: None)
     monkeypatch.setattr("server.code.domain.index.repos.page_namespaces", lambda: set())
+    monkeypatch.setattr("server.code.domain.index.repos.config_errors_for", lambda _ns: [])
     args = argparse.Namespace(org="acmee", namespace="code-x", phase="index")
     run = code_scip._scip_full if command == "scip_full" else code_backfill._backfill
     with pytest.raises(SystemExit, match=refusal):
@@ -1210,6 +1219,7 @@ def test_an_org_with_no_entry_at_its_default_namespace_is_told_its_own_entries(
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: configured)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda *_a: None)
     monkeypatch.setattr("server.code.domain.index.repos.page_namespaces", lambda: set())
+    monkeypatch.setattr("server.code.domain.index.repos.config_errors_for", lambda _ns: [])
     with pytest.raises(SystemExit, match=remedy):
         code_run._repo_cfg(argparse.Namespace(org="acme", namespace=None))
 
@@ -1353,6 +1363,7 @@ def test_reconcile_records_its_org_on_a_recording_cell_only_when_it_heals(
     row = {"first": None, "mode": "recording", "own": None, "tenancy": False, "marked": True}
     monkeypatch.setattr(pg, "fetchrow_reset", AsyncMock(return_value=row))
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
@@ -1435,6 +1446,7 @@ def _cli_cell(monkeypatch: pytest.MonkeyPatch, mode: str, statements: list[str])
     row = {"first": None, "mode": mode, "own": None, "tenancy": False, "marked": True}
     monkeypatch.setattr(pg, "fetchrow_reset", AsyncMock(return_value=row))
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
 

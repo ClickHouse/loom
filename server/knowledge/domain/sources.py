@@ -11,22 +11,26 @@ A `gdrive`, `notion` or `linear` source reads a list of items (`parse_items`);
 items (`items_from_config`) and written alongside them while every item fits in
 it (`config_from_items`). A `recording` source keeps its config and has no items. A
 `slack` source reads channel items, each stamped with the time reading started
-(`read_from`), and at most one follow item, whose patterns name the joined channels it
-reads once each one's notice is confirmed; it keeps `backfill_days` and the workspace's
-`team_id` in its config.
+(`read_from`), at most one follow item, whose patterns name the joined channels it
+reads once each one's notice is confirmed, and at most one propose item, whose patterns
+name the public channels it offers an admin to confirm; it keeps `backfill_days` and the
+workspace's `team_id` in its config. A `linear` source reads either project items, or
+team items and at most one workspace item, each with the data sets it reads (`include`).
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
+from server.core import github_values
 from server.core.errors import BadConfigError, ValidationError
-from server.knowledge.domain import failures, recording_scope
+from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
+from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
@@ -35,7 +39,14 @@ from server.tracker.domain.sources import SOURCE_NAME_RE
 
 # The kinds a source may be. Each has a config parser here and a probe in
 # `server.knowledge.app.source_probes`.
-KINDS = ("gdrive", "linear", "notion", "recording", "slack")
+KINDS = ("gdrive", "github", "linear", "notion", "recording", "slack")
+# The kind a worker source's row and listings carry (`wire_kind`).
+WORKER_KIND = "mcp"
+# Every kind a source row carries and a search's `kinds` selects sources by: a key kind
+# may take none of them.
+ROW_KINDS: frozenset[str] = frozenset((*KINDS, WORKER_KIND))
+# The kind whose items are chat channels, each a container of its own copies.
+CHAT_KIND = "slack"
 
 # The shared-folder store's type of a folder: a folder, never a file the sync reads.
 _FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -67,11 +78,25 @@ GDRIVE_FORMATS = frozenset({"sheets", "xlsx", "md", "txt", "csv", "html"})
 # A folder id goes into the store's query string, so only its own alphabet passes.
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,128}")
 MAX_FOLDERS = 20  # not a setting: the add op's wire contract (1 to 20 folders)
-# A tracker project id is a UUID; it travels as a GraphQL variable.
-_PROJECT_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# A tracker project's or team's id is a UUID, lower-cased; it travels as a GraphQL variable.
+TRACKER_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects)
+MAX_TEAMS = 100  # not a setting: the add and update ops' wire contract
+MAX_WORKSPACES = 1  # not a setting: the add and update ops' wire contract
+# A tracker source's items of each type, at most: projects, or teams and the workspace.
+LINEAR_ITEM_BOUNDS = {"project": MAX_PROJECTS, "team": MAX_TEAMS, "workspace": MAX_WORKSPACES}
+# A tracker team's key, as its issues' identifiers carry it (ENG in ENG-12), upper-cased.
+_TEAM_KEY_RE = re.compile(r"[A-Z0-9_-]{1,16}")
+# The data sets a tracker team or workspace item reads, in the order an answer lists them,
+# and those it reads when it names none: customer requests only when named.
+LINEAR_DATA_SETS = ("issues", "projects", "project_updates", "documents", "customer_requests")
+LINEAR_DEFAULT_INCLUDE = LINEAR_DATA_SETS[:-1]
 # A page store's page and database ids, together, at most.
 MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough to probe each
+# A page store source's exclusion items (`exclude_data_source`, `exclude_creator`), at most.
+MAX_NOTION_EXCLUSIONS = 100  # not a setting: the add and update ops' wire contract
+# A page store's item types that keep pages out of a workspace item's reading.
+NOTION_EXCLUSIONS = ("exclude_data_source", "exclude_creator")
 
 # The title a recording turn gives a transcript from its listing (source_sync_recording),
 # which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
@@ -141,11 +166,58 @@ SLACK_PRIVATE_MIGRATION = 320
 # purges the versions below them, only once every live process runs it, since an older
 # build reads neither option and cannot answer the removal cause `rolling_expired`.
 GDRIVE_ROLLING_MIGRATION = 328
+# The migration whose build first takes a worker commit's error code `upstream_disabled`:
+# a claim lists the word only once every live process runs it, since an older build
+# refuses the commit, and the turn's ending is lost until its claim lapses.
+UPSTREAM_DISABLED_MIGRATION = 343
+# The migration whose build first knows the `github` kind: its `repository` items, its
+# App credential and its `private_repositories_attested` option. A `github` source is
+# added or changed only once every live process runs it, since an older build would list
+# the row with a kind it does not know and drop its items on an update.
+GITHUB_SOURCE_MIGRATION = 345
+# The migration whose build first reads a tracker source's `team` and `workspace` items
+# and the data sets each one names (`include`). Such a source is added or changed only once
+# every live process runs it: an older build's turn would read it as a list of projects and
+# find none.
+LINEAR_ISSUES_MIGRATION = 346
+# The migration whose build first reads a tracker source credential that holds an app's
+# client credentials (`server.clients.linear.client_credentials`). Such a credential is
+# added or rotated in only once every live process runs it: an older build would send the
+# JSON object to the tracker as an API key.
+LINEAR_APP_CREDENTIAL_MIGRATION = 348
+# The migration whose build first reads a Slack source's `propose` item and the entries of
+# the channels it offers. An older build's sync drops the offers, takes the channels read
+# from one as followed ones or retires their copies, and clears `follow_confirmed` on a
+# source that holds a propose item but no follow item.
+SLACK_NAME_RULES_MIGRATION = 352
+# The migration whose build first keeps a source's recheck age (RECHECK_AFTER_S) in its
+# options: a source stores one only once every live process runs it, since an older
+# build rewrites a native row's options from the keys it knows and would drop it.
+RECHECK_AGE_MIGRATION = 356
+# The migration whose build first keeps a native source's pause (PAUSED) in its options and
+# honours it: a source is paused only once every live process runs it, since an older
+# build syncs a paused source and rewrites a native row's options from the keys it knows,
+# which would drop the pause.
+SOURCE_PAUSE_MIGRATION = 365
+# The migration whose build first holds a Slack channel's documents back from mining until
+# its members were told that a model reads them (`slack.mining_hold`). A source's mining
+# is turned on only once every live process runs it: an older build's mining leg would
+# mine every read channel at once, whatever its notice said.
+SLACK_MINING_NOTICE_MIGRATION = 359
+# The migration whose build first reads a page store source's `workspace` item and its
+# exclusions (`NOTION_EXCLUSIONS`). Such a source is added or changed only once every live
+# process runs it: an older build would read it as a source with no page or database, and
+# a full turn of it would retire every copy the source holds.
+NOTION_WORKSPACE_MIGRATION = 378
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
 MAX_CONFIRM_CHANNELS = 100  # not a setting: the update op's wire contract
 _GLOB_RE = re.compile(rf"[a-z0-9_*?-]{{1,{MAX_GLOB_CHARS}}}")
+# A GitHub repository item's ignore lists: labels and logins, each matched without case.
+MAX_IGNORE_ENTRIES = 50  # not a setting: the add and update ops' wire contract
+MAX_IGNORE_CHARS = 256  # not a setting: the add and update ops' wire contract
+IGNORE_LISTS = ("ignore_labels", "ignore_issue_authors", "ignore_comment_authors")
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -165,12 +237,26 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "shared_drive": frozenset({"id"}),
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
-    "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
-    "linear": {"project": frozenset({"id", "slug_id"})},
+    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
+    "notion": {
+        "page": frozenset({"id"}),
+        "database": frozenset({"id"}),
+        "workspace": frozenset(),
+        # A data source's id, or a page-store link to it, stored as its dashed id.
+        "exclude_data_source": frozenset({"id"}),
+        # A person's or an integration's id (a dashed UUID).
+        "exclude_creator": frozenset({"id"}),
+    },
+    "linear": {
+        "project": frozenset({"id", "slug_id"}),
+        "team": frozenset({"id", "key", "include"}),
+        "workspace": frozenset({"include"}),
+    },
     # `read_from` is accepted as list answers it and dropped: the server stamps it.
     "slack": {
         "channel": frozenset({"id", "read_from"}),
         "follow": frozenset({"include", "exclude"}),
+        "propose": frozenset({"include", "exclude"}),
     },
 }
 # A filter's fields go into a store query (escaped by the client), so each has a
@@ -253,11 +339,15 @@ DOCUMENT_MAPS = frozenset(
         "file_waits",
         "pictures_checked",
         "child_pages",
+        "data_sources",
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
     }
 )
+# The sync state's end of a source's first full listing that completed, set once: a source
+# without it is still backfilling (mode advice demotes none such).
+FIRST_FULL_KEY = "first_full_at"
 
 
 # `KnowledgeSource.access`: who a source's documents are shown to.
@@ -335,6 +425,31 @@ class KnowledgeSource:
     # namespace administrator; stored under DISCOVER_ORG_WIDE in the row's options only
     # when on, by every kind and mode.
     discover_org_wide: bool = False
+    # A namespace administrator's mapping, on a mirrored source, of bot identity labels to
+    # principals its lists name (`parse_reads_as`): a bot reading on its own token reads a
+    # copy whose list names a principal mapped to one of its labels. Stored under READS_AS
+    # in the row's options only when it maps a label, a worker row's in its history bytes.
+    reads_as: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Whether the row's stored mapping does not read, so `reads_as` maps nothing; never
+    # stored. A mapping written over it replaces it, `{}` included.
+    reads_as_unread: bool = False
+    # Seconds after its source's listing past which one of the source's mirror copies
+    # is rechecked live before it is served (`takes_recheck`), set by a namespace
+    # administrator; 0 is off. Stored under RECHECK_AFTER_S in a native row's options
+    # only when set.
+    recheck_after_s: int = 0
+    # Whether a namespace administrator paused the source's sync (`paused_option`): Loom
+    # starts no turn, probe, backfill or live read of it. A turn already running, a pass
+    # that read the registry before the pause, an act that names the source (an item
+    # update's or rotation's probe, `check`, `push_configure`) and a speaker erasure's
+    # preview, which looks up a person's chat member ids with a Slack source's token,
+    # still call its upstream. Its copies follow their clocks meanwhile: a mirrored
+    # source's are withheld once its last listing is older than
+    # `knowledge_source_acl_stale_seconds`, and a namespace source's follow its card's
+    # `deletion_lag_action` once its last complete listing passes the deletion bound.
+    # Stored under PAUSED in a native row's options only when on; a worker row keeps its
+    # own pause in its registration or assignment, and reads False here.
+    paused: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -416,18 +531,25 @@ def same_address_copies(source_uris: Iterable[str], registrations: Iterable[str]
     return sorted({mirror_uri(address, sid) for address in addresses for sid in ids} - own)
 
 
+def copy_tag(src: KnowledgeSource) -> str:
+    """The tag that marks the source's documents its own: `source-id:<id>` for a mirrored
+    source, `source:<name>` for any other."""
+    if src.access == MIRRORED_ACCESS:
+        return source_id_tag(src.source_id)
+    return source_tag(src.name)
+
+
 def home(src: KnowledgeSource) -> tuple[str, str]:
-    """Where the source's documents live and the tag that marks them its own: the
-    namespace and `source:<name>`, or for a mirrored source its mirror and
-    `source-id:<id>`. ValueError for an `access` this build does not know, or a
-    mirrored source whose mirror is not known."""
+    """Where the source's documents live and the tag that marks them its own
+    (`copy_tag`): the namespace, or for a mirrored source its mirror. ValueError for an
+    `access` this build does not know, or a mirrored source whose mirror is not known."""
     if src.access == NAMESPACE_ACCESS:
-        return src.namespace, source_tag(src.name)
+        return src.namespace, copy_tag(src)
     if src.access != MIRRORED_ACCESS:
         raise ValueError("a source's access is not one this build knows")
     if not src.mirror:
         raise ValueError("a mirrored source's mirror is not known")
-    return src.mirror, source_id_tag(src.source_id)
+    return src.mirror, copy_tag(src)
 
 
 def has_home(src: KnowledgeSource) -> bool:
@@ -458,6 +580,26 @@ def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
     return namespace, BACKFILL_KEY_PREFIX + who
 
 
+# The re-derivation's state of a source, which its turn lease holder writes, and the
+# cancel or resume a namespace admin writes beside it (`item_derive_keys`).
+DERIVE_KEY_PREFIX = "item_derive:"
+DERIVE_CONTROL_PREFIX = "item_derive_control:"
+# The key of the alias catch-up's row of a namespace, and of its org row (namespace '').
+DERIVE_ALIASES_KEY = "item_derive_aliases"
+# The key of the alias repair's row of the namespace a check cut short stopped in: the
+# last address it reached there, under that namespace, so the namespace's erasure
+# deletes it.
+DERIVE_ALIAS_REPAIR_KEY = "item_derive_alias_repair"
+
+
+def item_derive_keys(src: KnowledgeSource) -> tuple[str, str]:
+    """The `loom.code_index_state` keys of the re-derivation's state and control rows for
+    `src`, which live where its copies do (`home`): by name, or for a mirrored source,
+    whose addresses are its mirror's, by id, as its turn backfill's."""
+    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return DERIVE_KEY_PREFIX + who, DERIVE_CONTROL_PREFIX + who
+
+
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
     return {t for t in tags if t.startswith(SOURCE_TAG_PREFIX)}
@@ -486,6 +628,8 @@ def parse_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
             "a slack source takes channel items or links, not config; backfill_days is its "
             "own field"
         )
+    if kind == "github":
+        raise BadConfigError("a github source takes repository items, not config")
     raise BadConfigError(f"no config rule for kind {shown(kind)}")
 
 
@@ -536,7 +680,7 @@ def _linear_config(config: dict[str, Any]) -> dict[str, Any]:
         # Lower-cased: a document's project is compared with these ids as the API
         # reports them.
         value = project.strip().lower() if isinstance(project, str) else project
-        if not isinstance(value, str) or not _PROJECT_ID_RE.fullmatch(value):
+        if not isinstance(value, str) or not TRACKER_ID_RE.fullmatch(value):
             raise BadConfigError(
                 f"config.project_ids: {shown(project)} is not a project id (a UUID)"
             )
@@ -553,7 +697,7 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
         raise BadConfigError(f"config.{key}: a list of ids")
     ids: list[str] = []
     for value in raw:
-        normal = _page_store_id(value) if isinstance(value, str) else ""
+        normal = page_store_id(value) if isinstance(value, str) else ""
         if not normal:
             raise BadConfigError(f"config.{key}: {shown(value)} is not an id (32 hex digits)")
         if normal not in ids:
@@ -561,7 +705,7 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
     return ids
 
 
-def _page_store_id(value: str) -> str:
+def page_store_id(value: str) -> str:
     """The dashed lower-case form of an id given with or without dashes, or ""."""
     hexes = value.strip().lower().replace("-", "")
     if not re.fullmatch(r"[0-9a-f]{32}", hexes):
@@ -592,13 +736,14 @@ def parse_items(
     """The stored form of `items` for `kind`, duplicates dropped (a later item of the
     same type and id replaces the earlier one); BadConfigError when unusable, naming
     the field the caller sent them in (`where`). It does not count them: the op does, once
-    short ids are resolved. A Slack source takes one follow item at most; one that reads
-    private channels (`private`) takes their G ids too."""
+    short ids are resolved. A Slack source takes one follow item and one propose item at
+    most; one that reads private channels (`private`) takes their G ids too."""
     parsed = unique_items(
         [_item(kind, raw, f"{where}[{n}]", private=private) for n, raw in enumerate(items)]
     )
-    if sum(i["type"] == "follow" for i in parsed) > 1:
-        raise BadConfigError(f"{where}: one follow item per source")
+    for single in ("follow", "propose"):
+        if sum(i["type"] == single for i in parsed) > 1:
+            raise BadConfigError(f"{where}: one {single} item per source")
     return parsed
 
 
@@ -630,12 +775,105 @@ def max_items(kind: str) -> int:
     return limits.get(kind, MAX_ITEMS)
 
 
-def item_key(item: dict[str, Any]) -> str:
-    """What makes two items the same: type and id, or a filter's every field."""
+def item_bounds(kind: str) -> str:
+    """How many items a source of `kind` takes, as a refusal of none names it."""
+    if kind == "linear":
+        return (
+            f"1 to {MAX_PROJECTS} project items, 1 to {MAX_TEAMS} team items or one workspace item"
+        )
+    if kind == "notion":
+        return (
+            f"1 to {MAX_PAGE_STORE_IDS} page and database items, or one workspace item with up "
+            f"to {MAX_NOTION_EXCLUSIONS} exclusion items"
+        )
+    return f"1 to {max_items(kind)} items"
+
+
+def named_count(items: Sequence[Mapping[str, Any]]) -> int:
+    """How many things `items` (each once) name at least: a short id and an id may name
+    the same project."""
+    slugs = sum(1 for i in items if "slug_id" in i)
+    return max(len(items) - slugs, slugs)
+
+
+def check_item_counts(kind: str, items: Sequence[Mapping[str, Any]], where: str) -> None:
+    """BadConfigError naming `where` when `items` name more than a source of `kind` holds:
+    a tracker source's projects, teams and workspace each up to their own bound
+    (`LINEAR_ITEM_BOUNDS`), any other kind's items up to `max_items` in all. Before short
+    ids resolve the count is a lower bound (`named_count`)."""
+    if kind == "notion":
+        # Exclusions count against their own bound (`notion_item_rules`).
+        items = [i for i in items if i.get("type") not in NOTION_EXCLUSIONS]
+    if kind != "linear":
+        if named_count(items) > max_items(kind):
+            raise BadConfigError(f"{where}: at most {max_items(kind)} items for a {kind} source")
+        return
+    for item_type, bound in LINEAR_ITEM_BOUNDS.items():
+        if named_count([i for i in items if i.get("type") == item_type]) > bound:
+            noun = "item" if bound == 1 else "items"
+            raise BadConfigError(f"{where}: at most {bound} {item_type} {noun} for a linear source")
+
+
+def check_tracker_items(items: Sequence[Mapping[str, Any]], *, credential_mode: str) -> None:
+    """BadConfigError for tracker items no source reads together: a team or the workspace
+    on a source that does not hold its own credential, either beside projects, or the
+    workspace beside teams."""
+    types = {i.get("type") for i in items}
+    if not types & {"team", "workspace"}:
+        return
+    if credential_mode != "shared":
+        raise BadConfigError(
+            "team and workspace items need a shared source; a connected source reads projects"
+        )
+    if "project" in types:
+        raise BadConfigError(
+            "a source reads projects or teams, not both; a team or workspace source reads "
+            "project documents with include documents"
+        )
+    if {"team", "workspace"} <= types:
+        raise BadConfigError(
+            "a workspace item reads every team the credential sees; remove the team items"
+        )
+
+
+def notion_item_rules(items: Sequence[Mapping[str, Any]], *, credential_mode: str) -> None:
+    """BadConfigError for page store items no source reads together: more than one
+    workspace item, a workspace item beside pages or databases, an exclusion with no
+    workspace item, more than MAX_NOTION_EXCLUSIONS exclusions, no item that reads pages,
+    or a workspace item or an exclusion on a source that does not hold its own token."""
+    types = [str(i.get("type") or "") for i in items]
+    workspaces = types.count("workspace")
+    exclusions = sum(t in NOTION_EXCLUSIONS for t in types)
+    if workspaces > 1:
+        raise BadConfigError("items: one workspace item at most")
+    if workspaces and {"page", "database"} & set(types):
+        raise BadConfigError(
+            "items: a workspace item reads every shared page; remove the page and database items"
+        )
+    if exclusions and not workspaces:
+        raise BadConfigError("items: exclusions apply to a workspace item")
+    if exclusions > MAX_NOTION_EXCLUSIONS:
+        raise BadConfigError(f"items: at most {MAX_NOTION_EXCLUSIONS} exclusion items")
+    if not {"page", "database", "workspace"} & set(types):
+        raise BadConfigError("items: a page, a database or a workspace")
+    if (workspaces or exclusions) and credential_mode != "shared":
+        raise BadConfigError(
+            "items: a workspace item reads with a shared integration token; a connected "
+            "account reads its own pages"
+        )
+
+
+def item_key(item: Mapping[str, Any]) -> str:
+    """What makes two items the same: type and id, a tracker team's key before it is
+    resolved, the one workspace item by its type, or a filter's every field."""
     if "id" in item:
         return f"{item['type']}:{item['id']}"
     if "slug_id" in item:
         return f"{item['type']}:slug:{item['slug_id']}"
+    if item.get("type") == "team" and "key" in item:
+        return f"team:key:{item['key']}"
+    if item.get("type") == "workspace":
+        return "workspace"  # a source holds one: sent again, it replaces the held one
     return json.dumps(item, sort_keys=True)
 
 
@@ -657,9 +895,29 @@ def _item(kind: str, raw: Any, where: str, *, private: bool = False) -> dict[str
         return _channel_item(raw, where, private=private)
     if item_type == "follow":
         return _follow_item(raw, where)
+    if item_type == "repository":
+        return _repository_item(raw, where)
+    if item_type == "team":
+        return _team_item(raw, where)
+    if item_type == "workspace" and kind == "linear":
+        return {"type": "workspace"} | _include_field(raw, where)
+    if item_type == "propose":
+        return _propose_item(raw, where, private=private)
     item_id = raw.get("id")
-    if item_type in ("page", "database"):
-        normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
+    if kind == "notion" and item_type == "workspace":
+        return {"type": "workspace"}
+    if item_type == "exclude_data_source":
+        from server.knowledge.domain.source_links import notion_id  # it imports this module
+
+        normal = notion_id(item_id) if isinstance(item_id, str) else ""
+        if not normal:
+            raise BadConfigError(
+                f"{where}.id: exclude_data_source: a data source id or a link to it, not "
+                f"{shown(item_id)}"
+            )
+        return {"type": item_type, "id": normal}
+    if item_type in ("page", "database", "exclude_creator"):
+        normal = page_store_id(item_id) if isinstance(item_id, str) else ""
         if not normal:
             raise BadConfigError(f"{where}.id: {shown(item_id)} is not an id (32 hex digits)")
         return {"type": item_type, "id": normal}
@@ -686,9 +944,77 @@ def _project_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
         return {"type": "project", "slug_id": value}
     project = raw["id"]
     value = project.strip().lower() if isinstance(project, str) else ""
-    if not _PROJECT_ID_RE.fullmatch(value):
+    if not TRACKER_ID_RE.fullmatch(value):
         raise BadConfigError(f"{where}.id: {shown(project)} is not a project id (a UUID)")
     return {"type": "project", "id": value}
+
+
+def _team_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A tracker team by its id (a UUID, lower-cased) or its key (upper-cased), which
+    `source_probes.resolve` turns into its id before it is stored."""
+    if ("id" in raw) == ("key" in raw):
+        raise BadConfigError(f"{where}: a team's `id` (a UUID) or its `key`, not both")
+    if "key" in raw:
+        key = raw["key"]
+        value = key.strip().upper() if isinstance(key, str) else ""
+        if not _TEAM_KEY_RE.fullmatch(value):
+            raise BadConfigError(
+                f"{where}.key: {shown(key)} is not a team key (1 to 16 letters, digits, - or _)"
+            )
+        return {"type": "team", "key": value} | _include_field(raw, where)
+    team = raw["id"]
+    value = team.strip().lower() if isinstance(team, str) else ""
+    if not TRACKER_ID_RE.fullmatch(value):
+        raise BadConfigError(f"{where}.id: {shown(team)} is not a team id (a UUID)")
+    return {"type": "team", "id": value} | _include_field(raw, where)
+
+
+def parse_data_sets(raw: Any, where: str) -> list[str]:
+    """A tracker item's `include`: a non-empty list of distinct LINEAR_DATA_SETS, stored in
+    their order; BadConfigError naming `where` and the values it takes."""
+    if (
+        not isinstance(raw, list)
+        or not raw
+        or not all(isinstance(d, str) and d in LINEAR_DATA_SETS for d in raw)
+        or len(set(raw)) != len(raw)
+    ):
+        raise BadConfigError(
+            f"{where}: a list of distinct data sets, each one of " + ", ".join(LINEAR_DATA_SETS)
+        )
+    return [d for d in LINEAR_DATA_SETS if d in raw]
+
+
+def _include_field(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A tracker item's `include` as stored: left out when it names the default data sets,
+    so an item sent with them and one sent without are the same item."""
+    if "include" not in raw:
+        return {}
+    include = parse_data_sets(raw["include"], f"{where}.include")
+    return {} if tuple(include) == LINEAR_DEFAULT_INCLUDE else {"include": include}
+
+
+def item_data_sets(item: Mapping[str, Any]) -> tuple[str, ...]:
+    """The data sets a tracker team or workspace item reads: its `include`, else the
+    default ones."""
+    include = item.get("include")
+    return tuple(include) if isinstance(include, list) else LINEAR_DEFAULT_INCLUDE
+
+
+def data_sets(src: KnowledgeSource) -> tuple[str, ...]:
+    """The data sets a tracker source's team and workspace items read between them, in
+    LINEAR_DATA_SETS order; none for a source of project items or of another kind."""
+    if src.kind != "linear":
+        return ()
+    named = {
+        d for i in src.items if i.get("type") in ("team", "workspace") for d in item_data_sets(i)
+    }
+    return tuple(d for d in LINEAR_DATA_SETS if d in named)
+
+
+def reads_issues(src: KnowledgeSource) -> bool:
+    """Whether `src` is a tracker source of team or workspace items, whose turn reads its
+    teams' issues and the other data sets they name, rather than projects' documents."""
+    return src.kind == "linear" and any(i.get("type") in ("team", "workspace") for i in src.items)
 
 
 def channel_ids(values: Iterable[str]) -> list[str]:
@@ -734,14 +1060,97 @@ def _follow_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     return item
 
 
+def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A GitHub repository by its owner and name, its `id` the two lower-cased as
+    `<owner>/<name>`; an item that names neither takes them from its `id`. A sent `id`
+    must name the same repository. Each ignore list is stripped, each entry once whatever
+    its case, and stored lower-cased: GitHub compares labels and logins without case."""
+    owner, name, sent = raw.get("owner"), raw.get("name"), raw.get("id")
+    if owner is None and name is None and isinstance(sent, str) and sent.count("/") == 1:
+        owner, name = sent.split("/")
+    full = f"{owner}/{name}" if isinstance(owner, str) and isinstance(name, str) else ""
+    try:
+        github_values.repository(full)
+    except github_values.FeedInputError:
+        raise BadConfigError(f"{where}: owner and name of a GitHub repository") from None
+    key = full.lower()
+    if sent is not None and (not isinstance(sent, str) or sent.lower() != key):
+        raise BadConfigError(f"{where}.id: {shown(sent)} is not {owner}/{name}")
+    item: dict[str, Any] = {"type": "repository", "id": key, "owner": owner, "name": name}
+    for listed in IGNORE_LISTS:
+        if listed in raw:
+            item[listed] = _ignore_list(raw[listed], f"{where}.{listed}")
+    return item
+
+
+def _ignore_list(raw: Any, where: str) -> list[str]:
+    """An ignore list as stored: stripped, lower-cased, each entry once, in the order
+    given."""
+    if not isinstance(raw, list) or len(raw) > MAX_IGNORE_ENTRIES:
+        raise BadConfigError(f"{where}: a list of at most {MAX_IGNORE_ENTRIES} entries")
+    if not all(isinstance(e, str) for e in raw):
+        raise BadConfigError(f"{where}: each entry a string of 1 to {MAX_IGNORE_CHARS} characters")
+    entries = [e.strip().lower() for e in raw]
+    if not all(0 < len(e) <= MAX_IGNORE_CHARS for e in entries):
+        raise BadConfigError(f"{where}: each entry 1 to {MAX_IGNORE_CHARS} characters")
+    return list(dict.fromkeys(entries))
+
+
+def _propose_item(raw: dict[str, Any], where: str, *, private: bool) -> dict[str, Any]:
+    """A Slack propose item: the public channels whose names an `include` pattern matches
+    and no `exclude` pattern does, checked as a follow item's patterns are. A source of
+    private channels takes none: it offers public channels. A removal names the item by
+    its type alone, so the include pattern an add or update needs is checked there
+    (`require_propose_patterns`)."""
+    if private:
+        raise BadConfigError(
+            f"{where}: a propose item offers public channels, which a source of private "
+            "channels does not read"
+        )
+    return {**_follow_item(raw, where), "type": "propose"}
+
+
+def require_propose_patterns(items: Iterable[Mapping[str, Any]], where: str) -> None:
+    """Refuse a propose item an add or update sets without an include pattern: a rule
+    that names no channel would offer every public channel of the workspace. The refusal
+    names the field (`where`) without an index, as the items are checked once parsed and
+    de-duplicated (`parse_items`), which can move one."""
+    if any(item.get("type") == "propose" and not item.get("include") for item in items):
+        raise BadConfigError(f"{where}: a propose item's include names at least one pattern")
+
+
 def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """A Slack source's channel items, in order: every item but its follow item."""
+    """A Slack source's channel items, in order: neither its follow nor its propose item."""
     return [dict(i) for i in items if i.get("type") == "channel"]
+
+
+def probed_items(kind: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items a probe of a source of `kind` samples from: a slack source's channel
+    items, since its follow item's channels are checked by each sync turn; a page store
+    source's items but its exclusions, which are no readable thing and are checked on an
+    add or update alone (one whose data source is gone since keeps nothing out); every
+    item of any other kind."""
+    if kind == "slack":
+        return channel_items(items)
+    if kind == "notion":
+        return [i for i in items if i.get("type") not in NOTION_EXCLUSIONS]
+    return items
+
+
+def single_item(items: Iterable[Mapping[str, Any]], kind: str) -> dict[str, Any] | None:
+    """A Slack source's one item of type `kind` (`follow` or `propose`), None when it
+    holds none."""
+    return next((dict(i) for i in items if i.get("type") == kind), None)
 
 
 def follow_item(items: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
     """A Slack source's follow item, None when it holds none."""
-    return next((dict(i) for i in items if i.get("type") == "follow"), None)
+    return single_item(items, "follow")
+
+
+def propose_item(items: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """A Slack source's propose item, None when it holds none."""
+    return single_item(items, "propose")
 
 
 def _filter_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
@@ -823,14 +1232,18 @@ def config_from_items(
 
 def fits_id_list(kind: str, items: list[dict[str, Any]]) -> bool:
     """Whether the id-list config form holds `items`: not when an item is a gdrive item
-    other than a plain folder, there are more folders than the form holds, or a project
-    is named only by its short id."""
+    other than a plain folder, there are more folders than the form holds, a project is
+    named only by its short id, a tracker item is a team or the workspace, whose ids an
+    older build would read as projects, or a page store item is neither a page nor a
+    database."""
     if not items or not all(item.get("id") for item in items):
         return False
     if kind == "gdrive":
         plain = all(i["type"] == "folder" and not i.get("recursive") for i in items)
         return plain and len(items) <= MAX_FOLDERS
-    return kind in ("notion", "linear")
+    if kind == "linear":
+        return all(i["type"] == "project" for i in items)
+    return kind == "notion" and all(i["type"] in ("page", "database") for i in items)
 
 
 def item_ids(items: list[dict[str, Any]], item_type: str) -> list[str]:
@@ -876,7 +1289,7 @@ def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
 def worker_source_marker(source_kind: str, legacy_kind: str, mode: str) -> bool:
     """Recognize any marker on the raw columns, as `WORKER_HISTORY` does; a partially
     written worker row is never native."""
-    return "mcp" in (source_kind, legacy_kind) or mode == "worker"
+    return WORKER_KIND in (source_kind, legacy_kind) or mode == "worker"
 
 
 def is_worker_source(src: KnowledgeSource) -> bool:
@@ -896,7 +1309,7 @@ def always_withholds(src: KnowledgeSource) -> bool:
 def wire_kind(src: KnowledgeSource) -> str:
     """The kind a source's listings answer: any worker marker reads as `mcp`, so a client
     can tell every worker row apart."""
-    return "mcp" if is_worker_source(src) else src.kind
+    return WORKER_KIND if is_worker_source(src) else src.kind
 
 
 # The migration that adds `worker_subject`: an assigned source is written only once
@@ -905,11 +1318,22 @@ ASSIGNED_SOURCE_MIGRATION = 124
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
-    """The inactive row a retired source leaves. It holds no credential, and a crawl's
-    selected addresses, approval and registrant go with it: retirement needs none."""
+    """The inactive row a retired source leaves. It holds no credential and no `reads_as`
+    mapping, whose principals name people, and a crawl's selected addresses, approval and
+    registrant go with it: retirement needs none."""
     row = replace(
-        src, active=False, credential_enc="", secret_enc="", pending_delete=pending_delete
+        src,
+        active=False,
+        credential_enc="",
+        secret_enc="",
+        pending_delete=pending_delete,
+        reads_as={},
+        reads_as_unread=False,
     )
+    history = src.worker_history
+    if history is not None and READS_AS in json_object(history.options_json):
+        options = with_option(history.options_json, READS_AS, {})
+        row = replace(row, worker_history=replace(history, options_json=options))
     if src.credential_mode == "crawl":
         row = replace(row, crawl_options={}, approval_enc="", registrant_subject="")
     return row
@@ -1017,11 +1441,12 @@ def turn_mapped(src: KnowledgeSource) -> bool:
     """Whether `src`'s meeting and chat documents get turn maps, from its sync
     (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
     the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
-    exports and a Slack source's threads and channel-days. A recording source of a
-    removed provider keeps transcripts that never get one."""
+    exports, a Slack source's threads and channel-days and a Notion source's meeting
+    pages. A recording source of a removed provider keeps transcripts that never get
+    one."""
     if src.kind == "recording":
         return src.config.get("provider") == "zoom"
-    return src.kind in {"gdrive", "slack"}
+    return src.kind in {"gdrive", "slack", "notion"}
 
 
 # `AccessRule.reader_policy`: who reads the copies a source stores
@@ -1149,12 +1574,22 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     return config_from_items(src.kind, src.items, include_in(src.config))
 
 
-def stale_walk_keys(src: KnowledgeSource) -> tuple[str, ...]:
+def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None) -> tuple[str, ...]:
     """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
     walks no windows, so the keys of a walk by scope it ran before go
-    (`recording_scope.WALK_KEYS`); () for every other source."""
+    (`recording_scope.WALK_KEYS`), and a page store source without a workspace item
+    traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the source as it stood
+    before, read its workspace, its `child_pages` go too: the traversal's map holds every
+    page it knew, which a page turn would read as children of its own pages. () for every
+    other source."""
     if src.kind == "recording" and recording_scope.is_id_list(src.config):
         return recording_scope.WALK_KEYS
+    if src.kind == "notion":
+        # It imports this module.
+        from server.knowledge.domain.kinds.notion import CHILD_PAGES, WALK_KEYS, reads_workspace
+
+        if not reads_workspace(src.items):
+            return (*WALK_KEYS, CHILD_PAGES) if was and reads_workspace(was.items) else WALK_KEYS
     return ()
 
 
@@ -1193,11 +1628,10 @@ class RemovalMark(NamedTuple):
     done: bool  # the link repair left the source holding no item
 
 
-def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
-    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
-    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
-    source's, or a time it cannot read."""
-    mark = json_object(detail).get(REMOVAL_MARK)
+def removal_mark(mark: object, source_id: str) -> RemovalMark | None:
+    """The mark `mark`, a sync state's `REMOVAL_MARK` member, that `knowledge.source.remove`
+    retired the source `source_id`; None when it names no removal, another source's, or
+    a time it cannot read."""
     if not isinstance(mark, dict) or mark.get("source_id") != source_id:
         return None
     try:
@@ -1215,15 +1649,173 @@ def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
 DISCOVER_ORG_WIDE = "discover_org_wide"
 
 
-def discovers_org_wide(options_json: str) -> bool:
-    """Whether a row's stored options turn `discover_org_wide` on: true alone does, so a
-    row an older build rewrote, or one that does not read, hides what it would hide."""
-    return json_object(options_json).get(DISCOVER_ORG_WIDE) is True
+def discovers_org_wide(options: Mapping[str, Any]) -> bool:
+    """Whether a row's stored options (`json_object` of the column) turn
+    `discover_org_wide` on: true alone does, so a row an older build rewrote, or one that
+    does not read, hides what it would hide."""
+    return options.get(DISCOVER_ORG_WIDE) is True
+
+
+def with_option(options_json: str, key: str, value: Any) -> str:
+    """Stored options with `key` set to `value`, or left out when `value` is empty or
+    false, every other key kept as stored, as canonical JSON."""
+    options = json_object(options_json)
+    if value:
+        options[key] = value
+    else:
+        options.pop(key, None)
+    return json.dumps(options, sort_keys=True, separators=(",", ":"))
+
+
+# The key of a source's stored options that holds its `reads_as` mapping, written only
+# when it maps a label. A build that does not know it reads the source as mapping nothing,
+# and its rewrite of a native row drops it: either way no bot reads more.
+READS_AS = "reads_as"
+READS_AS_MAX_PRINCIPALS = 32  # not a setting: the update op's wire contract, per label
+READS_AS_MAX_CHARS = 256  # not a setting: the update op's wire contract, per principal
+# What a mapping names: a user by the email a source's lists name, or one of its groups.
+_USER, _GROUP = "user:", "group:"
+
+
+def parse_reads_as(value: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, ...]]:
+    """`{label: (principal, ...)}`: each label a bot identity label
+    (`principals.READS_AS_LABEL`), mapped to 1 to READS_AS_MAX_PRINCIPALS principals, each
+    `user:<email>` or `group:<name>` of at most READS_AS_MAX_CHARS characters, lower-cased
+    and trimmed as `access_list._names` keeps a list's entries. Labels and principals come
+    back distinct and sorted; {} maps nothing. BadConfigError names the first label or
+    principal it refuses."""
+    if not isinstance(value, Mapping):
+        raise BadConfigError("reads_as: an object of identity labels, each to its principals")
+    if len(value) > READS_AS_MAX_LABELS:
+        raise BadConfigError(f"reads_as: at most {READS_AS_MAX_LABELS} labels")
+    mapping: dict[str, tuple[str, ...]] = {}
+    for label, named in value.items():
+        if not isinstance(label, str) or not READS_AS_LABEL.fullmatch(label):
+            raise BadConfigError(f"reads_as: label {shown(label)}: {READS_AS_LABEL_RULE}")
+        if (
+            isinstance(named, str)
+            or not isinstance(named, Sequence)
+            or not 1 <= len(named) <= READS_AS_MAX_PRINCIPALS
+        ):
+            raise BadConfigError(
+                f"reads_as: label {label!r} maps 1 to {READS_AS_MAX_PRINCIPALS} principals"
+            )
+        mapping[label] = tuple(sorted({_reads_as_principal(label, p) for p in named}))
+    return dict(sorted(mapping.items()))
+
+
+def _reads_as_principal(label: str, value: object) -> str:
+    principal = value.strip().lower() if isinstance(value, str) else ""
+    name = principal.partition(":")[2]
+    if (
+        len(principal) > READS_AS_MAX_CHARS
+        or not principal.startswith((_USER, _GROUP))
+        or not name
+        or (principal.startswith(_USER) and "@" not in name)
+        or any(c.isspace() or not c.isprintable() for c in name)
+    ):
+        raise BadConfigError(
+            f"reads_as: label {label!r}: principal {shown(value)} is user:<email> or "
+            f"group:<name>, at most {READS_AS_MAX_CHARS} characters"
+        )
+    return principal
+
+
+def user_of(principal: str) -> str:
+    """The email a mapping's `user:<email>` principal names; '' for a group."""
+    return principal.removeprefix(_USER) if principal.startswith(_USER) else ""
+
+
+def group_of(principal: str) -> str:
+    """The group a mapping's `group:<name>` principal names; '' for a user."""
+    return principal.removeprefix(_GROUP) if principal.startswith(_GROUP) else ""
+
+
+def mapped_users(mapping: Mapping[Any, Iterable[str]]) -> frozenset[str]:
+    """The emails the `user:` principals of `mapping` name, over all its keys."""
+    return frozenset(e for named in mapping.values() for p in named if (e := user_of(p)))
+
+
+def mapped_groups(mapping: Mapping[Any, Iterable[str]]) -> frozenset[str]:
+    """The groups the `group:` principals of `mapping` name, over all its keys."""
+    return frozenset(g for named in mapping.values() for p in named if (g := group_of(p)))
+
+
+def reads_as_added(
+    mapping: Mapping[str, Sequence[str]], held: Mapping[str, Sequence[str]]
+) -> dict[str, tuple[str, ...]]:
+    """The principals `mapping` maps each label to that `held` does not: what storing it
+    widens. {} for a mapping that only keeps or removes principals."""
+    added = {
+        label: tuple(p for p in named if p not in held.get(label, ()))
+        for label, named in mapping.items()
+    }
+    return {label: named for label, named in added.items() if named}
+
+
+def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | None:
+    """The `reads_as` mapping a row's stored options hold (`json_object` of the column),
+    {} for none; None when the stored value does not parse, which a reader takes as
+    mapping nothing."""
+    stored = options.get(READS_AS)
+    if stored is None:
+        return {}
+    try:
+        return parse_reads_as(stored)
+    except BadConfigError:
+        return None
+
+
+class MappedSource(NamedTuple):
+    """An active source whose stored `reads_as` names a label: where it is, its id, the
+    labels its mapping names, and its mapping as a reader takes it (`stored_reads_as`), {}
+    for one that does not read and for a row read without its principals."""
+
+    namespace: str
+    name: str
+    source_id: str
+    labels: tuple[str, ...]
+    reads_as: dict[str, tuple[str, ...]]
+
+
+# The key of a source's stored options that holds its recheck age, in whole seconds;
+# written only when set, and only once every live process reads it
+# (RECHECK_AGE_MIGRATION).
+RECHECK_AFTER_S = "recheck_after_s"
+
+
+def recheck_after(options: Mapping[str, Any]) -> int:
+    """A row's stored recheck age, from its parsed options: a positive whole number of
+    seconds, else 0 (off)."""
+    value = options.get(RECHECK_AFTER_S)
+    return value if type(value) is int and value > 0 else 0
+
+
+# The key of a native source's stored options that pauses its sync; written only as true,
+# and only once every live process honours it (SOURCE_PAUSE_MIGRATION).
+PAUSED = "paused"
+# A row's stored options as a read's coverage reduces them, when they pause the source:
+# its pause alone, the form `paused_option` reads.
+PAUSED_ONLY = json.dumps({PAUSED: True}, separators=(",", ":"))
+
+
+def paused_option(options: Mapping[str, Any]) -> bool:
+    """Whether a native row's stored options pause its sync: true alone does, so options
+    that do not read pause nothing."""
+    return options.get(PAUSED) is True
+
+
+def takes_recheck(src: KnowledgeSource) -> bool:
+    """Whether `src` takes a recheck age: a source the sync writes into its namespace's
+    mirror, whose copies are read per item (`mirror_synced`), through a shared or
+    connected credential, the two a live re-read reads with. A crawl's copies are never
+    re-read live, and a worker's are judged by their own list's bound instead."""
+    return mirror_synced(src) and src.credential_mode in {"shared", "connected"}
 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
-CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
+CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
 CUT_TIME = "time"  # the pass's time budget was spent
 CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 # The source's own reader stopped before the end of its listing: a listing the store
@@ -1237,12 +1829,33 @@ CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_
 # A turn's status when the upstream budget store did not answer: nothing more was sent,
 # no item is charged a pass for it, and the next pass tries again.
 BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
+# A turn's status while the deployment's sealing root is not available (its key manager has
+# not answered): the stored credential may be under it, so nothing was read or sent, and the
+# next pass tries again.
+CREDENTIAL_UNAVAILABLE = "credential_unavailable"
+SEALING_UNAVAILABLE = (
+    "the sealing root is not available; the source resumes when the key manager answers"
+)
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
 # only a meet recording source's turn, which the sync does not count as failed, and
 # `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
 # answer, which the next pass tries again; `dependency_hold` a turn a dependency outage
 # stopped, which charged no item and tries again once the hold ends.
 PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE, "dependency_hold")
+# A turn's status when the upstream answered that its admin turned the API off: no turn
+# runs until an admin updates the source or asks for a sync, or a check or probe of the
+# API the turns call passes (`clear_disabled`). The state's `disabled` names the reason
+# and what an admin does.
+UPSTREAM_DISABLED = "upstream_disabled"
+# What an admin does about it, when the upstream's mapping names nothing else. A sync
+# request releases a source of every credential mode; a check releases only one whose
+# probe reads the API the turns call.
+DISABLED_ACTION = (
+    "Ask an admin of the upstream account to turn the API back on, then sync the source now."
+)
+# The sync-state key holding when a turn last ended ok, which dates a source's freshness:
+# every turn stamps `last_synced_at`, a failed one too.
+LAST_OK_AT = "last_ok_at"
 
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
@@ -1252,11 +1865,12 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 
 # The parts of a stored sync state a reader sees, with their types. The rest (`full`,
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
-# `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`, and a
-# page store's `child_pages`) is the worker's own bookkeeping, a removed source's
-# `removal` the governance pass's (`REMOVAL_MARK`), and an assigned source's
-# `rate_budget` its admin's declared rate, which inspect answers to an admin.
-# `checks_held` and `checks_held_total` are derived from the stored record of held files
+# `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`,
+# `LAST_OK_AT`, and a page store's `child_pages`, `data_sources`, `changes` and `queue`)
+# is the worker's own bookkeeping, a removed source's `removal` the governance pass's
+# (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate, which
+# inspect answers to an admin. `checks_held` and `checks_held_total` are derived from the
+# stored record of held files, and a page store's `traversal` from its traversal's state
 # (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
@@ -1291,6 +1905,8 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A page store's: the blocks the pages the last turn wrote left out, by type.
+    "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
     "secrets_masked": int,
     "secrets_held": int,
@@ -1305,6 +1921,11 @@ SYNC_FIELDS: dict[str, type] = {
     "links_invalid": int,
     "links_capped": int,
     "links_refused": dict,
+    # The facet rows the last turn's writes stored, the facet values its rules dropped,
+    # and each facet rule's counts.
+    "facets_written": int,
+    "facets_dropped": int,
+    "facet_rules": dict,
     # A rolling source's: the copies derived again since it began rolling, and when its
     # window began to apply ('' while it is not rolling); the age of its oldest live copy
     # and the copies the governance pass removed at their window's end, none derived again.
@@ -1324,7 +1945,36 @@ SYNC_FIELDS: dict[str, type] = {
     "window_advanced_at": str,
     "page_token_expired": int,
     "users_not_found": int,
+    # With `UPSTREAM_DISABLED`: {reason, action, at}; and the last probe's record: a
+    # passing check that released the source from `UPSTREAM_DISABLED`, or a scheduled
+    # probe while it failed (`source_probe_state`).
+    "disabled": dict,
+    "probe": dict,
+    # The last machine blocks the last turn's derives ignored, each {address, block,
+    # reason}.
+    "block_issues": list,
 }
+
+
+def disabled_error(reason: str) -> str:
+    """The error a sync state records, and every answer repeats, for an upstream that
+    answered with the reason code `reason` that its API is turned off."""
+    return f"the upstream API is turned off ({reason})"
+
+
+def clear_disabled(detail: dict[str, Any]) -> bool:
+    """Leave `UPSTREAM_DISABLED` in the sync state `detail`: `disabled` popped and
+    `status` and `error` set to '', so no surface keeps the disabled words and the next
+    turn writes the real status. True when the status was `UPSTREAM_DISABLED`; False,
+    changing nothing, for any other."""
+    if detail.get("status") != UPSTREAM_DISABLED:
+        return False
+    detail.pop("disabled", None)
+    detail["status"] = detail["error"] = ""
+    return True
+
+
+_BLOCK_ISSUE_KEYS: Final = ("address", "block", "reason")
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
@@ -1342,10 +1992,12 @@ def sync_of(detail: str) -> dict[str, Any]:
     """The parts of a stored sync state a reader sees, each of its type; {} before
     any request or pass. The cut reason is the last turn's alone: a turn that stamps
     `last_synced_at` and leaves `cut_at` (a build without the field wrote it) shows none,
-    and neither does a stored word outside `CUT_REASONS`. The files a required
-    regression suite holds are listed by address, at most `CHECKS_HELD_SHOWN`, each
-    with the hash results are recorded under; `checks_held_total` counts every one, the
-    ones past the record's bound included."""
+    and neither does a stored word outside `CUT_REASONS`. The probe is shown as
+    `source_probe_state.record_of` reads it, its failures as they stand
+    (`source_probe_state.standing`): none for a record it cannot read, and an unknown
+    reason as ''. The files a required regression suite holds are listed by address, at
+    most `CHECKS_HELD_SHOWN`, each with the hash results are recorded under;
+    `checks_held_total` counts every one, the ones past the record's bound included."""
     return sync_of_state(json_object(detail))
 
 
@@ -1364,11 +2016,33 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
         shown.pop("cut_reason", None)
     shown.update(checks_held_shown(state))
+    if repositories := repositories_shown(state):
+        shown["repositories"] = repositories
+    from server.knowledge.domain.kinds.notion import traversal_shown  # it imports this module
+
+    if (traversal := traversal_shown(state)) is not None:
+        shown["traversal"] = traversal
+    if isinstance(issues := shown.get("block_issues"), list):
+        shown["block_issues"] = [
+            {k: i[k] for k in _BLOCK_ISSUE_KEYS}
+            for i in issues
+            if isinstance(i, dict) and all(isinstance(i.get(k), str) for k in _BLOCK_ISSUE_KEYS)
+        ]
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")
     if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
         shown["status"], shown["reason"] = "blocked", reasons[0]
+    shown.pop("disabled", None)
+    if shown.get("status") == UPSTREAM_DISABLED and (off := disabled_record(state)) is not None:
+        shown["disabled"] = off
+    # A malformed probe record reads as none (`source_probe_state.record_of`), and a turn
+    # that ended ok since it ends its failures in a row, as the next probe counts them.
+    probed = source_probe_state.standing(
+        source_probe_state.record_of(shown.pop("probe", None)), state.get(LAST_OK_AT)
+    )
+    if probed is not None:
+        shown["probe"] = source_probe_state.as_detail(probed)
     return shown
 
 
@@ -1381,6 +2055,70 @@ def dependency_hold_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
     if not isinstance(held, dict) or state.get("status") != "dependency_hold":
         return None
     return held
+
+
+def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
+    """A sync state's `disabled` record as every surface shows it: its reason, action and
+    time as text within their bounds; None when it holds none."""
+    off = state.get("disabled")
+    if not isinstance(off, dict):
+        return None
+    return {
+        "reason": str(off.get("reason") or "")[:64],
+        "action": str(off.get("action") or "")[:200],
+        "at": str(off.get("at") or ""),
+    }
+
+
+# A github repository's status in its source's sync state: read, not readable (a refusal,
+# a private repository with no attestation, a rename), paused by a rate limit, or left out
+# of the installation (its issues are retired after the second complete list that lacks it).
+REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
+
+
+def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A github source's repositories as its sync block serves them, by name: each one's
+    status and why, since when a page of its listing has been stuck and at which size
+    while that is why it is `no_access` (the `stuck` record names the reason it set), when
+    a rate limit lets its reads go on, when its last listing that reached its end started,
+    the stamp its next listing starts from and its stored copies. Ids, times and counts
+    only; [] for any other source."""
+    found = state.get("github_repositories")
+    if not isinstance(found, Mapping):
+        return []
+
+    def text(entry: Mapping[str, Any], key: str) -> str:
+        value = entry.get(key)
+        return value if isinstance(value, str) else ""
+
+    def count(entry: Mapping[str, Any], key: str) -> int:
+        value = entry.get(key)
+        return value if type(value) is int else 0
+
+    out = []
+    for name, entry in sorted(found.items()):
+        if not isinstance(entry, Mapping):
+            continue
+        status, reason = text(entry, "status"), text(entry, "status_reason")
+        stuck = entry.get("stuck")
+        if not (
+            isinstance(stuck, Mapping) and status == "no_access" and stuck.get("reason") == reason
+        ):
+            stuck = {}  # none, or one an older build kept past a status it set otherwise
+        out.append(
+            {
+                "repository": name,
+                "status": status if status in REPOSITORY_STATUSES else "",
+                "reason": reason,
+                "stuck_since": text(stuck, "at"),
+                "stuck_size": count(stuck, "size"),
+                "reset_at": text(entry, "reset_at"),
+                "last_synced_at": text(entry, "listed_at"),
+                "stamp": text(entry, "stamp"),
+                "documents": count(entry, "documents"),
+            }
+        )
+    return out
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1502,7 +2240,12 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     """The sync state the namespace's readers are shown for `src` (`sync_of`), with when a
     revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
     setting as it is now and never stored."""
-    shown = sync_of(detail)
+    return sync_shown_state(src, json_object(detail))
+
+
+def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, Any]:
+    """`sync_shown` of a stored sync state already decoded."""
+    shown = sync_of_state(state)
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
     days = settings.knowledge_source_revoked_purge_days
@@ -1520,6 +2263,7 @@ __all__ = [
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
     "BUDGET_UNAVAILABLE",
+    "CHAT_KIND",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
     "CUT_ABSENCE_CHECK",
@@ -1529,33 +2273,55 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DERIVE_ALIASES_KEY",
+    "DERIVE_ALIAS_REPAIR_KEY",
+    "DERIVE_CONTROL_PREFIX",
+    "DERIVE_KEY_PREFIX",
+    "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
+    "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
+    "GITHUB_SOURCE_MIGRATION",
+    "IGNORE_LISTS",
     "ITEM_FIELDS",
     "KINDS",
     "KIND_OPTIONS_MIGRATION",
+    "LAST_OK_AT",
     "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
+    "LINEAR_APP_CREDENTIAL_MIGRATION",
+    "LINEAR_DATA_SETS",
+    "LINEAR_DEFAULT_INCLUDE",
+    "LINEAR_ISSUES_MIGRATION",
+    "LINEAR_ITEM_BOUNDS",
     "MAX_DEPTH",
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
     "MAX_BACKFILL_DAYS",
+    "MAX_IGNORE_CHARS",
+    "MAX_IGNORE_ENTRIES",
     "MAX_ITEMS",
+    "MAX_NOTION_EXCLUSIONS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
     "MAX_SLACK_CHANNELS",
+    "MAX_TEAMS",
     "MAX_WALK_FOLDERS",
+    "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "NOTION_EXCLUSIONS",
+    "NOTION_WORKSPACE_MIGRATION",
     "PASSED_STATUSES",
+    "PAUSED",
     "POLICY_COLLECTION_WIDE",
     "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
@@ -1563,36 +2329,58 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "READS_AS",
+    "READS_AS_MAX_CHARS",
+    "READS_AS_MAX_PRINCIPALS",
     "REASON_AUTH_OFF",
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
+    "RECHECK_AFTER_S",
+    "RECHECK_AGE_MIGRATION",
+    "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
+    "ROW_KINDS",
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
+    "SLACK_MINING_NOTICE_MIGRATION",
+    "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",
+    "SOURCE_PAUSE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "TRACKER_ID_RE",
+    "UPSTREAM_DISABLED",
+    "UPSTREAM_DISABLED_MIGRATION",
+    "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
+    "MappedSource",
     "WorkerSourceHistory",
     "access_rule",
     "backfill_state_at",
     "channel_ids",
     "check_filters",
+    "check_item_counts",
+    "check_tracker_items",
+    "clear_disabled",
     "config_from_items",
+    "data_sets",
     "dependency_hold_of",
+    "disabled_error",
+    "disabled_record",
     "discovers_org_wide",
     "fits_id_list",
     "full_request_waits",
     "governed",
+    "group_of",
     "has_home",
     "home",
     "id_list_config",
@@ -1600,30 +2388,49 @@ __all__ = [
     "include_mime_types",
     "is_assigned",
     "is_worker_source",
+    "item_bounds",
+    "item_data_sets",
+    "item_derive_keys",
     "item_ids",
     "item_key",
     "items_from_config",
     "json_object",
+    "mapped_groups",
+    "mapped_users",
     "meeting_id_of",
     "max_items",
     "mines",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",
+    "named_count",
     "normalize_name",
+    "notion_item_rules",
     "options_in",
     "owner_only",
+    "page_store_id",
     "parse_config",
+    "parse_data_sets",
     "parse_include",
     "parse_items",
+    "parse_reads_as",
+    "paused_option",
     "private_access",
     "private_slack",
+    "probed_items",
     "prompt_not_before",
+    "propose_item",
+    "reads_as_added",
+    "reads_issues",
+    "recheck_after",
+    "repositories_shown",
+    "require_propose_patterns",
     "revoked_clock_cleared",
     "revoked_purge_at",
     "same_address_copies",
     "served",
     "shown",
+    "single_item",
     "slack_mirrored",
     "source_id_tag",
     "source_metadata",
@@ -1632,17 +2439,22 @@ __all__ = [
     "stale_walk_keys",
     "state_key",
     "stored_config",
+    "stored_reads_as",
     "stored_uri",
     "sync_of",
     "sync_of_state",
     "sync_shown",
+    "sync_shown_state",
     "takes_later_matches",
+    "takes_recheck",
     "turn_mapped",
     "unique_items",
     "unknown_keys",
     "unread_file_note",
+    "user_of",
     "valid_name",
     "wire_kind",
+    "with_option",
     "worker_source_marker",
     "write_home",
 ]

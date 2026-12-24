@@ -113,7 +113,7 @@ async function fillPages() {
   fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
   const user = userEvent.setup();
   await user.click(screen.getByRole("textbox", { name: /^Pages/ }));
-  await user.paste(`https://pages.example/team/Home-${PAGE}`);
+  await user.paste(`https://www.notion.so/team/Home-${PAGE}`);
   fireEvent.change(screen.getByLabelText(/^Integration token/), { target: { value: SECRET } });
 }
 
@@ -779,7 +779,7 @@ describe("AddSourceDialog's kinds", () => {
     const kinds = within(screen.getByRole("radiogroup", { name: "Kind" }))
       .getAllByRole("radio")
       .map((r) => r.getAttribute("aria-label"));
-    expect(kinds).toEqual(["Google Drive", "Linear", "Notion", "Zoom transcripts", "Slack channels"]);
+    expect(kinds).toEqual(["Google Drive", "GitHub issues", "Linear", "Notion", "Zoom transcripts", "Slack channels"]);
     expect(screen.getByRole("radio", { name: "Google Drive" })).toHaveAttribute("aria-checked", "true");
   });
 
@@ -792,7 +792,7 @@ describe("AddSourceDialog's kinds", () => {
     const key = screen.getByLabelText(/^Read-only API key/);
     expect(key).toHaveAttribute("type", "password");
     fireEvent.change(key, { target: { value: SECRET } });
-    await checkAndAdd(/The key reads the projects: roadmap lists 12 documents/);
+    await checkAndAdd(/The credential reads the projects: roadmap lists 12 documents/);
     expect(sentBody(0)).toEqual({
       org: "o",
       namespace: "code-x",
@@ -811,7 +811,7 @@ describe("AddSourceDialog's kinds", () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
-    await typeInto(/^Pages/, `https://pages.example/team/Home-${PAGE}`);
+    await typeInto(/^Pages/, `https://www.notion.so/team/Home-${PAGE}`);
     await typeInto(/^Databases/, DATABASE);
     const token = screen.getByLabelText(/^Integration token/);
     expect(token).toHaveAttribute("type", "password");

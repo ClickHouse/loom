@@ -288,10 +288,10 @@ class KnowledgeSourceWorkerAttention(BaseModel):
 
     namespace: str
     name: str
-    # `needs_reconnect`, `blocked` or `revoked`; on a `none` answer also
-    # `qualification_required`: a mirrored source whose per-document permissions are not
-    # proven, by a worker that does not put the access probe or after a probe that failed.
-    # Its turns go on, each copy read through its own access list.
+    # `needs_reconnect`, `blocked`, `revoked` or `upstream_disabled`; on a `none` answer
+    # also `qualification_required`: a mirrored source whose per-document permissions are
+    # not proven, by a worker that does not put the access probe or after a probe that
+    # failed. Its turns go on, each copy read through its own access list.
     status: str
     # The error code a `blocked` source ended on; '' for another status.
     reason: str = ""
@@ -319,7 +319,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
     # takes `created_at` and `source_author` and stores them. `contract_declared`: a done
     # commit's `contract` is stored. `link_patterns`: a done commit's `link_pattern` and
-    # `link_pattern_check` are stored.
+    # `link_pattern_check` are stored. `upstream_disabled`: a commit takes that error code
+    # and `disabled_action`.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -563,7 +564,15 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         max_length=32,
         description="With `done`: why the turn failed, one of reconnect_required, "
         "tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, "
-        "timeout, protocol, internal, access_revoked; '' when it did not.",
+        "timeout, protocol, internal, access_revoked, upstream_disabled; '' when it did not.",
+    )
+    disabled_action: str = Field(
+        "",
+        max_length=200,
+        description="With `error: upstream_disabled` (the upstream's admin turned its API "
+        "off, so no turn is offered until a person asks for a sync): what an admin of the "
+        "upstream does to turn it back on, as the reader's mapping names it; '' gives the "
+        "default.",
     )
     observations: list[KnowledgeSourceWorkerObservation] = Field(
         default_factory=list,

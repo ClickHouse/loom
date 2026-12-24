@@ -60,7 +60,7 @@ async def test_no_reader_agrees_with_member_count(ch: LocalCH) -> None:
     for namespace in names:
         read = _GRANTS.get(namespace, ("", "", False, False))[3]
         assert bool(counts.get(namespace)) is read, namespace
-        members = await grants.member_count(ORG, [namespace], ch=ch)
+        members = await grants.member_count(ORG, [namespace], held={}, ch=ch)
         assert (members == (0, 0)) is not read, (namespace, members)
 
 
@@ -73,7 +73,9 @@ async def test_a_lineage_is_read_when_any_of_its_names_is(ch: LocalCH) -> None:
     ):
         counts = await grants.reader_counts(ORG, lineage, ch=ch)
         assert (sum(counts.values()) > 0) is read, lineage
-        assert (await grants.member_count(ORG, lineage, ch=ch) == (0, 0)) is not read, lineage
+        assert (await grants.member_count(ORG, lineage, held={}, ch=ch) == (0, 0)) is not read, (
+            lineage
+        )
 
 
 @pytest.mark.asyncio

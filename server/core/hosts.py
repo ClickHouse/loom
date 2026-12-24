@@ -36,9 +36,10 @@ import os
 import re
 import socket
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import dns.asyncresolver
 import dns.exception
@@ -66,6 +67,8 @@ EGRESS_MIGRATION = 274
 # does `enforce` beside it (`egress_gate_migration`): an older one keeps listing the hosts
 # of the endpoint settings.
 EGRESS_IMPLICIT_MIGRATION = 322
+# The `reason` of an op's refusal of a host the allowlist does not admit under enforce.
+EGRESS_REFUSED: Final = "egress_refused"
 
 # not a setting: how long a changed endpoint setting's host may go unseen by the check
 _ALLOW_TTL_S = 5.0
@@ -76,6 +79,8 @@ _COMPONENTS = {"server": "web", "worker": "workers"}
 
 RefusalObserver = Callable[[str, str, EgressMode], None]
 _observers: list[RefusalObserver] = []
+# Set while the hosts checked are ones the caller sent to be refused (`expected_refusals`).
+_expected: ContextVar[bool] = ContextVar("loom_egress_expected", default=False)
 
 
 def add_refusal_observer(fn: RefusalObserver) -> None:
@@ -83,6 +88,17 @@ def add_refusal_observer(fn: RefusalObserver) -> None:
     enforce mode; a second registration of the same function is a no-op."""
     if fn not in _observers:
         _observers.append(fn)
+
+
+@contextlib.contextmanager
+def expected_refusals() -> Iterator[None]:
+    """Inside it, a host is checked as ever but tells no refusal observer: the security
+    canary's probes, sent to be refused, leave no host for an operator to list."""
+    token = _expected.set(True)
+    try:
+        yield
+    finally:
+        _expected.reset(token)
 
 
 def _ip_or_none(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -283,21 +299,23 @@ _LIVE_REFUSAL = (
 def egress_check(host: str, *, component: str = "", live_org: str = "") -> str:
     """ "" when a call to `host` may go; in enforce mode, the refusal sentence for a host
     the allowlist does not admit. In report and enforce mode an unlisted host is told to
-    the refusal observers, with `component` (this process's, by default). `live_org`: the
-    org a live source's call is for, whose approved live source hosts are listed for it
-    and for no other call, while `outbound_hosts_implicit` is true."""
+    the refusal observers, with `component` (this process's, by default), outside
+    `expected_refusals`. `live_org`: the org a live source's call is for, whose approved
+    live source hosts are listed for it and for no other call, while
+    `outbound_hosts_implicit` is true."""
     mode: EgressMode = settings.outbound_hosts_mode
     if mode == "off":
         return ""
     h = _normal(host)
     if not h or _listed(h, live_org):
         return ""
-    who = component or process_component()
-    for fn in tuple(_observers):
-        try:
-            fn(h, who, mode)
-        except Exception as e:  # noqa: BLE001 — telemetry must never decide a send
-            log.warning("egress: a refusal observer failed: %s", type(e).__name__)
+    if not _expected.get():
+        who = component or process_component()
+        for fn in tuple(_observers):
+            try:
+                fn(h, who, mode)
+            except Exception as e:  # noqa: BLE001 — telemetry must never decide a send
+                log.warning("egress: a refusal observer failed: %s", type(e).__name__)
     if mode == "report":
         return ""
     refused = f"{h} is not on the outbound host allowlist (outbound_hosts_mode=enforce)"
@@ -307,7 +325,8 @@ def egress_check(host: str, *, component: str = "", live_org: str = "") -> str:
 async def egress_hook(request: httpx.Request) -> None:
     """An httpx request hook: `EgressRefused` for a request `egress_check` refuses, before
     any byte is sent. A pinned send (the `sni_hostname` extension) is not checked again:
-    `vet_host` checked its name before the address was pinned."""
+    `vet_host_addresses` (or `vet_host`, which calls it) checked its name before the address
+    was pinned."""
     if request.extensions.get("sni_hostname"):
         return
     refused = egress_check(request.url.raw_host.decode("ascii"))
@@ -470,51 +489,71 @@ async def vet_host(
     private_listed: bool = False,
     live_org: str = "",
 ) -> tuple[str, str]:
-    """(refusal, address): refusal is "" when the host is acceptable, else one
-    sentence saying why not; address is the validated one to connect to ("" when
-    refused, or when `allow_private` (a dev stack) uses the name as given).
-    `name_address=False` keeps the resolved address out of the refusal, for a
-    caller whose refusal reaches someone who should not learn it. The host is looked
-    up on the event loop (`_resolve_in_loop`), not in a thread: the names are a
-    caller's, and a lookup cut by the caller's deadline holds nothing after it. An
-    `allow_private` host is looked up by the system's resolver, /etc/hosts and
-    search domains included: the operator listed it. A `private_listed` host (an operator
+    """(refusal, address): `vet_host_addresses`'s refusal and the first of its addresses,
+    which the caller pins ("" when refused, or when `allow_private` uses the name as
+    given)."""
+    refusal, addresses = await vet_host_addresses(
+        host,
+        allow_private=allow_private,
+        name_address=name_address,
+        private_listed=private_listed,
+        live_org=live_org,
+    )
+    return refusal, addresses[0] if addresses else ""
+
+
+async def vet_host_addresses(
+    host: str,
+    *,
+    allow_private: bool = False,
+    name_address: bool = True,
+    private_listed: bool = False,
+    live_org: str = "",
+) -> tuple[str, tuple[str, ...]]:
+    """(refusal, addresses): refusal is "" when the host is acceptable, else one
+    sentence saying why not; addresses are every one the host resolves to, each
+    validated, in the resolver's order (none when refused, or when `allow_private` (a
+    dev stack) uses the name as given). `name_address=False` keeps the resolved address
+    out of the refusal, for a caller whose refusal reaches someone who should not learn
+    it. The host is looked up on the event loop (`_resolve_in_loop`), not in a thread:
+    the names are a caller's, and a lookup cut by the caller's deadline holds nothing
+    after it. An `allow_private` host is looked up by the system's resolver, /etc/hosts
+    and search domains included: the operator listed it. A `private_listed` host (an operator
     listed it too) is looked up on the event loop like a public one, and every address
     may also be loopback or of an RFC 1918 or unique local range, never link-local or an
     instance-metadata address, which its refusal says. Every host passes `egress_check`
     first, before any lookup: the private-host list is not the outbound host allowlist.
-    `live_org` is `egress_check`'s, for a live source's host. The first address is
-    returned, so the caller pins it."""
+    `live_org` is `egress_check`'s, for a live source's host."""
     h = (host or "").strip()
     if not h:
-        return "host is required", ""
+        return "host is required", ()
     refused = egress_check(h, live_org=live_org)
     if refused:
-        return refused, ""
+        return refused, ()
     try:
         if allow_private:
             addrs = await asyncio.to_thread(_resolve, h)
         else:
             addrs = await _resolve_in_loop(h)
     except Exception as e:  # noqa: BLE001 — a name that does not resolve
-        return f"{h} does not resolve ({type(e).__name__})", ""
+        return f"{h} does not resolve ({type(e).__name__})", ()
     if not addrs:
-        return f"{h} does not resolve", ""
+        return f"{h} does not resolve", ()
     if allow_private:
-        return "", ""
+        return "", ()
     for a in addrs:
         try:
             never = private_listed and _never(a)
             public = _is_public(a) or (private_listed and _is_listed_private(a))
         except ValueError:
             if name_address:
-                return f"{h} resolved to {a!r}, not an address", ""
-            return f"{h} did not resolve to an IP address", ""
+                return f"{h} resolved to {a!r}, not an address", ()
+            return f"{h} did not resolve to an IP address", ()
         if never:
-            return f"{h} resolves to a link-local or metadata address; Loom never reaches it", ""
+            return f"{h} resolves to a link-local or metadata address; Loom never reaches it", ()
         if not public:
             named = f" to {a}," if name_address else " to"
             return (
                 f"{h} resolves{named} a private or local address; loom reaches only public hosts"
-            ), ""
-    return "", addrs[0]
+            ), ()
+    return "", tuple(addrs)

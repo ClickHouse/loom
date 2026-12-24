@@ -29,6 +29,7 @@ module and registers its own subcommands:
   doctor         doctor, report
   doctor_client  the `doctor --client` checks of this machine as a client
   native_memory  the native memory beside Loom that `doctor --client` reports
+  evaluate       evaluate
   hygiene        drops, namespaces-gc, namespaces-adopt, erasure-re-verify
   import_*       import-clickgap, import-recall, import-brain, import-native-memory
                  (one module each)

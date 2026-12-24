@@ -11,7 +11,7 @@ Manual, not CI: it embeds 200 short texts with the configured embedder.
 `calibration.get` answers for the namespace, or its `conflict_threshold` when that is 0
 (no calibration, or one published before the cut existed).
 
-Exits 0 when at least 80% are close, 1 below it, 2 with no embedder configured.
+Exits 0 when at least 80% are close, 1 below it, 2 where no embedder embeds by meaning.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from server.embedding.embedder import embedder_is_fake, get_embedder
+from server.embedding.embedder import get_embedder, no_semantic_embedder
 from server.memory.domain.instruction_lines import parse, rule_lines, rule_text
 
 FIXTURE = (
@@ -33,8 +33,8 @@ GATE = 0.8
 
 
 async def main(threshold: float) -> int:
-    if embedder_is_fake():
-        print("the server has no embedder; set LOOM_EMBEDDING_MODEL")
+    if no_semantic_embedder():
+        print("no embedder that embeds by meaning here; `loom doctor` names the cause and fix")
         return 2
     rows = json.loads(FIXTURE.read_text())
     rows = [r for r in rows if r["kind"] in ("paraphrase", "contradiction")]

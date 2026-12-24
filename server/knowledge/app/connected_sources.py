@@ -199,7 +199,9 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
             return KnowledgeSourceCheckOutput(
                 name=source.name,
                 reachable=True,
-                summary="the connected credential was accepted",
+                summary=await source_ops.standing_summary(
+                    source, "the connected credential was accepted"
+                ),
                 checked_at=source_ops._now_iso(),
             )
 
@@ -223,6 +225,8 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
                 summary="the connected source is unavailable",
                 checked_at=checked_at,
             )
+        # The owner's probe reads the API the source's turns call.
+        await source_ops.release_disabled(source, checked_at)
         return KnowledgeSourceCheckOutput(
             name=source.name,
             reachable=True,
@@ -260,11 +264,13 @@ async def update(
                 include=source_ops._answered_include(source),
                 config=domain.answered_config(source),
             )
-        change = source_ops._updated(source, plan.added, plan.removed, plan.include)
-        async with accounts.publication_guard(source):
+        async with accounts.publication_guard(source) as current:
             # The guard retains exactly the registration used by the probe, including
             # its items and config; a replacement cannot inherit that result.
             await authority.validate()
+            # Written over the row as it is now, so a pause, a switch or a budget another
+            # write stored during the probe is carried, as a native update carries it.
+            change = source_ops._updated(current, plan.added, plan.removed, plan.include)
             from server.knowledge.app.source_push import retire
 
             await retire(source)

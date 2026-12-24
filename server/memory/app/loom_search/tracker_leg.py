@@ -11,9 +11,11 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from server.core.errors import BackendUnavailableError
+from server.llm import endpoint_posture
+from server.memory.api.models_loom_search import TRACKER_HIT_FIELDS
 from server.observability import degradations
 from server.tracker.app.handlers import search_record
 
@@ -61,24 +63,6 @@ _INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# fields of a duplicate-check item the reader acts on; the rest is the fit's bookkeeping
-_ITEM_KEEP = (
-    "namespace",
-    "kind",
-    "number",
-    "title",
-    "state",
-    "url",
-    "confidence",
-    "relation",
-    "why",
-    # The linked fix / in-progress PR and the release
-    "links",
-    "fixed_in",
-    "fixed_in_source",
-    "backported_to",
-)
-
 
 def defect_report_shape(query: str) -> dict[str, Any] | None:
     """{title, body, frames, signals} when `query` reads like a defect report
@@ -113,16 +97,40 @@ def defect_report_shape(query: str) -> dict[str, Any] | None:
     return {"title": title, "body": rest.strip()[:8000], "frames": frames[:60], "signals": signals}
 
 
-def lean_tracker_section(out: Any, shape: dict[str, Any]) -> dict[str, Any]:
+class TrackerSection(TypedDict, total=False):
+    """The `tracker` section of a search answer: a scoped defect report's duplicate-check
+    verdict and its records (`lean_tracker_section`), or a general search's records
+    (`mode: "search"`, `_similar_section`), less the rows a knowledge hit names
+    (`duplicate_dropped`); `error` or `cut_off` for a leg that failed or ran out."""
+
+    mode: Literal["search"]
+    verdict: str
+    epistemic: str
+    undecided: bool
+    answer: str
+    note: str
+    namespaces: list[str]
+    namespace_limit: int
+    signals: list[str]
+    results: list[dict[str, Any]]
+    closest: list[dict[str, Any]]
+    nearest: list[dict[str, Any]]
+    nearest_note: str
+    duplicate_dropped: int
+    error: str
+    cut_off: str
+
+
+def lean_tracker_section(out: Any, shape: dict[str, Any]) -> TrackerSection:
     """The `qa` section of a loom_search answer: the verdict, the records
     read, and the items a reader acts on."""
     dump = out.model_dump() if hasattr(out, "model_dump") else dict(out or {})
     items = [
-        {k: it.get(k) for k in _ITEM_KEEP if it.get(k) not in (None, "", [], {})}
+        {k: it.get(k) for k in TRACKER_HIT_FIELDS if it.get(k) not in (None, "", [], {})}
         for it in (dump.get("items") or [])
         if isinstance(it, dict)
     ]
-    section: dict[str, Any] = {
+    section: TrackerSection = {
         "verdict": str(dump.get("verdict") or "none"),
         "epistemic": str(dump.get("epistemic") or ""),
         "undecided": bool(dump.get("undecided")),
@@ -135,7 +143,7 @@ def lean_tracker_section(out: Any, shape: dict[str, Any]) -> dict[str, Any]:
         section["answer"] = str(dump["answer"])
     # A same-titled record the fit scored out, and what to pass
     closest = [
-        {k: it.get(k) for k in _ITEM_KEEP if it.get(k) not in (None, "", [], {})}
+        {k: it.get(k) for k in TRACKER_HIT_FIELDS if it.get(k) not in (None, "", [], {})}
         for it in (dump.get("closest") or [])
         if isinstance(it, dict)
     ]
@@ -208,7 +216,7 @@ async def prepare_tracker_search(
 
 async def tracker_leg(
     query: str, *, plan: TrackerSearchPlan | None, top_k: int = TRACKER_LEG_TOP_K
-) -> dict[str, Any] | None:
+) -> TrackerSection | None:
     """Search the prepared targets within the original discovery-and-read deadline: the
     section, or None when a general search found nothing. Past the deadline it raises
     `TimeoutError`, an unavailable tracker raises `BackendUnavailableError`, and any
@@ -226,22 +234,27 @@ async def tracker_leg(
     return _noted(plan, lean_tracker_section(out, defect_report_shape(query) or {}))
 
 
-def _noted(plan: TrackerSearchPlan, section: dict[str, Any] | None) -> dict[str, Any] | None:
+def _noted(plan: TrackerSearchPlan, section: TrackerSection | None) -> TrackerSection | None:
     """`section`, each of its records noted where a reply budget cut parks it: under the
     org the plan read, which a record does not name, and, for the records of a duplicate
-    check of one tracker, which name none, in that tracker (`parked.note_records`)."""
+    check of one tracker, which name none, in that tracker (`parked.note_records`). Each
+    tracker the plan read is noted for a caller that hands the answer to a model
+    (`endpoint_posture.note_quoted`): the leg reads trackers the caller may read, up to
+    the fan-out cap (`prepare_tracker_search`), whatever namespace the search addresses."""
     # Imported here: `parked` imports the plan module, which imports this one.
     from server.memory.app.loom_search import parked
 
     if section is not None:
         only = plan.namespaces[0] if len(plan.namespaces) == 1 else ""
         parked.note_records(plan.org, section, only)
+        for namespace in plan.namespaces:
+            endpoint_posture.note_quoted(plan.org, namespace, records="tracker")
     return section
 
 
 async def _similar_section(
     plan: TrackerSearchPlan, query: str, top_k: int
-) -> dict[str, Any] | None:
+) -> TrackerSection | None:
     from server.tracker.api.models import TrackerSimilarInput
     from server.tracker.app.similar import similar_in_namespace
 

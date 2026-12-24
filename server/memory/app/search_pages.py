@@ -38,10 +38,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
 from server.core import pg
 from server.core.ch import get_client, sequential_reads
@@ -68,10 +68,16 @@ PAGE_PREFIX = "page/"
 PAGE_VERSION = 2
 # A parked page as `read_page` reads it: (blob key, offset, page).
 ParkedPage = tuple[str, int, dict[str, Any]]
-# Why a page answers empty with `abstain_code` `page_expired`.
+# Why a page answers empty with `abstain_code` `page_expired`, and the reason of the
+# `<op>: page_expired` note an op's empty page writes in `degraded` (`note_page_expired`).
 PAGE_EXPIRED_REASON = (
     "page handle is unknown, not yet flushed, or has expired; run the search again"
 )
+# What an op's page notes in `degraded` for the parked hits it does not serve
+# (`read_op_page`), and what an op's page that is unknown, not yet stored or expired notes
+# or abstains with.
+CHANGED_SINCE_PAGE = "changed_since_page"
+PAGE_EXPIRED = "page_expired"
 
 
 def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
@@ -103,6 +109,10 @@ _DERIVED = frozenset(
         "fact_branch",
         "fact_scope_label",
         "fact_scope_ended",
+        "private",
+        "private_to",
+        "names_replaced",
+        "names_replaced_more",
     }
 )
 
@@ -113,7 +123,8 @@ def parked_row(hit: Any) -> dict[str, Any]:
     kind, and under the Postgres authority what its check reads (`row_chunk`,
     `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
     serves the page may not know another value. What a later page derives again (the use
-    guidance, `said_by`, `stage` and the scope) is not stored."""
+    guidance, `said_by`, `stage`, the scope, whether it is a private note and what it names
+    of a replaced decision) is not stored."""
     if not hasattr(hit, "model_dump"):
         return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
     out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))
@@ -188,6 +199,9 @@ def encode_page(
     date_window: list[str | None] | None = None,
     tag_filter: list[Any] | None = None,
     reply_cut: bool = False,
+    counted_notes: Sequence[str] = (),
+    op: str = "",
+    extra: Mapping[str, Any] | None = None,
 ) -> str:
     """`degraded`: the notes of the ranking and of the read that recorded the tail's
     heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
@@ -197,7 +211,11 @@ def encode_page(
     `[tags, match, exclude]`, null without one; the key is on every page, so a page
     without it was parked by a build that stored no filter. `reply_cut`: the tail is the
     hits a reply budget cut from an answer whose call recorded them as served
-    (`served_reads.search_keys`); the key is written only then."""
+    (`served_reads.search_keys`); the key is written only then. `counted_notes`: the
+    private notes `candidates_total` counts (`MemorySearchOutput._counted_notes`), written
+    only when there are any. `op`: the op other than `memory.search` whose answer the hits
+    were cut from, which alone serves the page (`read_op_page`); written only then.
+    `extra`: what that op keeps beside the hits, each under its own key."""
     hits = [parked_row(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -224,6 +242,12 @@ def encode_page(
     page["tag_filter"] = tag_filter
     if reply_cut:
         page["reply_cut"] = True
+    if counted_notes:
+        page["counted_notes"] = list(counted_notes)
+    if op:
+        page["op"] = op
+    for key, value in (extra or {}).items():
+        page.setdefault(key, value)
     return json.dumps(
         page,
         ensure_ascii=False,
@@ -241,6 +265,7 @@ async def park_cut_hits(
     namespaces_skipped: list[str],
     filters: PageFilters,
     degraded: Sequence[str],
+    counted_notes: Sequence[str],
 ) -> NextCall:
     """Park the hits a reply budget's cut dropped from a `memory.search` answer to `input`,
     after the `first_page` it kept, as a page of their own under the input's identity, with
@@ -264,6 +289,7 @@ async def park_cut_hits(
         date_window=filters.date_window,
         tag_filter=filters.tag_filter,
         reply_cut=True,
+        counted_notes=counted_notes,
     )
     key = await store_page(
         get_client(),
@@ -310,9 +336,143 @@ def memory_search_parker(
             namespaces_skipped=result.namespaces_skipped,
             filters=filters,
             degraded=degradations.current(),
+            counted_notes=result._counted_notes,
         )
 
     return park
+
+
+# What an op that answers from a memory search keeps beside the hits a cut parks, read
+# from the answer and the items it kept: (answer, kept) -> the page's extra keys.
+ExtraOf = Callable[[Any, int], Mapping[str, Any]]
+# (dropped items as sent, items kept) -> the call that reads the dropped ones
+HitParker = Callable[[list[Any], int], Awaitable[NextCall | None]]
+
+
+def hit_list_parker(
+    op: str, items: str, query_field: str, extra_of: ExtraOf | None = None
+) -> Callable[[Any, AuthInfo | None, BaseModel], HitParker]:
+    """The transport's parker factory (`reply_budget.PARKERS`) for `op`, an op that builds
+    each item of its answer's list `items` from a memory search hit, which the answer keeps
+    in its private `_hits`, one per item and in the same order. Its parker parks the hits
+    of the items a cut drops as a page of this version (`park_op_hits`), under the query
+    `query_field` of the call's input names, with what `extra_of` reads from the answer
+    beside them, and for an answer that is itself a page, the notes its page carried
+    (the answer's `_page_notes`). It names no page with nothing dropped, or for items that
+    are not the answer cut."""
+
+    def factory(result: Any, auth: AuthInfo | None, input: BaseModel) -> HitParker:
+        async def park(dropped: list[Any], kept: int) -> NextCall | None:
+            listed = getattr(result, items, None)
+            hits = list(getattr(result, "_hits", None) or [])
+            if not dropped or listed is None or len(hits) != len(listed):
+                return None
+            if kept + len(dropped) != len(listed):
+                return None
+            return await park_op_hits(
+                op=op,
+                input=input,
+                query=str(getattr(input, query_field, "") or ""),
+                dropped=hits[kept:],
+                first_page=hits[:kept],
+                extra=extra_of(result, kept) if extra_of is not None else None,
+                degraded=getattr(result, "_page_notes", None),
+            )
+
+        return park
+
+    return factory
+
+
+async def park_op_hits(
+    *,
+    op: str,
+    input: BaseModel,
+    query: str,
+    dropped: Sequence[Any],
+    first_page: Sequence[Any],
+    extra: Mapping[str, Any] | None = None,
+    degraded: Sequence[str] | None = None,
+) -> NextCall:
+    """Park the hits a reply budget's cut dropped from `op`'s answer to `input`, after the
+    `first_page` it kept, as a page of this version under the input's identity, marked as
+    `op`'s (`read_op_page`) and as a cut's (`reply_cut`), whose call recorded them as
+    served; the call that reads it: `input` as sent, with the page's handle in its `page`.
+    The page carries `degraded`, the notes of the answer the hits were ranked in: the
+    request's own for a first answer (None), the ones its page carried for a page. A page
+    that cannot be stored raises: the fit cuts the reply with no `next`, saying so in
+    `degraded` (`reply_budget.CUT_NEXT_DROPPED`)."""
+    named = sorted({str(getattr(hit, "namespace", "") or "") for hit in dropped} - {""})
+    content = encode_page(
+        query=query,
+        top_k=len(dropped),
+        candidates_total=len(first_page) + len(dropped),
+        tail=list(dropped),
+        first_page=first_page,
+        namespaces_searched=named,
+        namespaces_skipped=[],
+        degraded=list(degraded) if degraded is not None else degradations.current(),
+        reply_cut=True,
+        op=op,
+        extra=extra,
+    )
+    key = await store_page(
+        get_client(), **page_owner(input), content=content, summary=f"{op} reply budget cut"
+    )
+    sent = input.model_dump(mode="json", exclude_unset=True)
+    arguments = {k: v for k, v in sent.items() if k != "page"}
+    return NextCall(op=op, arguments={**arguments, "page": make_handle(key, 0)})
+
+
+class OpPage(NamedTuple):
+    """The hits of a page an op's cut parked (`park_op_hits`) that the caller reads now,
+    in parked order and shaped as a `memory.search` page shapes its rows, the page as
+    stored (the op's extra keys among it), and the notes it carried from the answer its
+    hits were ranked in, which a cut of the page parks again."""
+
+    hits: list[_MemorySearchHit]
+    page: dict[str, Any]
+    notes: list[str]
+
+
+async def read_op_page(
+    op: str, org: str, namespace: str, handle: str, search: MemorySearchInput
+) -> OpPage | None:
+    """The page `handle` names, parked by a cut of `op`'s answer, served as `search` (the
+    memory search the op ran, its query and filters) serves a parked page's rows: no
+    retrieval runs, and each row passes the checks a `memory.search` page makes now
+    (`output.serve_parked_rows`): a row of a namespace the caller no longer reads, outside
+    the caller's read scope, or written again since it was parked is not served, and
+    `degraded` counts them (`<op>: changed_since_page`). None when the handle is unknown,
+    not yet flushed or expired, or names no page of `op`'s: the op answers no items and
+    says so (`note_page_expired`)."""
+    from server.memory.app.search.output import serve_parked_rows
+
+    found = await read_page(get_client(), org, namespace, handle, version=PAGE_VERSION, op=op)
+    if found is None:
+        return None
+    _, offset, payload = found
+    if payload.get("op") != op or not payload.get("reply_cut"):
+        return None
+    # The ranking's notes, and the note of a failed head read for the hits.
+    stored = payload.get("degraded")
+    notes = [str(note) for note in stored] if isinstance(stored, list) else []
+    degradations.restore(notes)
+    rows = list(payload.get("hits") or [])[offset:]
+    served, withheld = await serve_parked_rows(search, rows, read_scope=payload.get(READ_SCOPE_KEY))
+    if withheld:
+        said = f"{withheld} parked item{'s' if withheld > 1 else ''} not served"
+        degradations.partial(
+            op, CHANGED_SINCE_PAGE, f"{said}: written again since the cut, or no longer readable"
+        )
+    return OpPage([hit for _, hit in served], payload, notes)
+
+
+def note_page_expired(op: str) -> None:
+    """Say in `degraded` that `op`'s page answers no items because the page is unknown,
+    not yet stored or expired (`<op>: page_expired`), so the caller runs the call again
+    without it rather than reading an empty page as the end of the list."""
+    degradations.partial(op, PAGE_EXPIRED, PAGE_EXPIRED_REASON)
 
 
 def page_blob_key(content: str) -> str:
@@ -422,8 +582,10 @@ async def store_page(
 
 
 async def read_parked(ch: Any, org: str, namespace: str, handle: str) -> ParkedPage | None:
-    """The `memory.search` page `handle` names (`read_page` at `PAGE_VERSION`)."""
-    return await read_page(ch, org, namespace, handle, version=PAGE_VERSION, op="memory.search")
+    """The `memory.search` page `handle` names (`read_page` at `PAGE_VERSION`); None for
+    a page another op's cut parked (`park_op_hits`), which that op alone serves."""
+    found = await read_page(ch, org, namespace, handle, version=PAGE_VERSION, op="memory.search")
+    return None if found is None or found[2].get("op") else found
 
 
 async def read_page(

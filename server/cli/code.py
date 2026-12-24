@@ -214,7 +214,7 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
     p_bf.add_argument(
         "--allow-fake-embedder",
         action="store_true",
-        help="dev only: permit --embed with the fake n-gram fallback embedder",
+        help="dev only: permit --embed and --phase embed with a fake-ngram-* embedder",
     )
     p_bf.add_argument(
         "--no-fetch",
@@ -268,7 +268,8 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         help="--phase index: processes that index the cursor batches and run the edge "
         "pass, each with its own connection and --concurrency (1: this process; "
         "default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free "
-        "memory and from the number of files, for a run that runs the edge pass anyway)",
+        "memory and from the number of files, for a run that runs the edge pass anyway; "
+        "a LOOM_STORAGE=chdb run always uses one process)",
     )
     _add_backfill_pass_flags(p_bf)
     p_bf.set_defaults(func=_cmd_backfill)

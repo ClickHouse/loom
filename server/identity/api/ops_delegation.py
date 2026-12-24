@@ -1,10 +1,19 @@
 """The `delegation.*` operations: a bot asks for a person's consent link, and the person
 approves it; the person lists and revokes their consents, and an org admin every person's.
-Wire models are in models_delegation.py."""
+An org admin sets, revokes and lists the group consents that let a bot read as a group's
+members. Wire models are in models_delegation.py."""
 
 from __future__ import annotations
 
+from typing import Any
+
 from server.identity.api.models_delegation import (
+    AdminConsentListInput,
+    AdminConsentListOutput,
+    AdminConsentRevokeInput,
+    AdminConsentRevokeOutput,
+    AdminConsentSetInput,
+    AdminConsentSetOutput,
     DelegationConsentLinkInput,
     DelegationConsentLinkOutput,
     DelegationGrantInput,
@@ -16,6 +25,24 @@ from server.identity.api.models_delegation import (
 )
 from server.identity.app import delegation as h
 from server.operations.base import Operation, Role
+
+
+def _admin_op(name: str, inp: Any, out: Any, handler: Any, **kw: Any) -> Operation:
+    # The admin of the org the input names, never a namespace's admin. The store writes
+    # each change's own audit row, with ids only.
+    return Operation(
+        name=name,
+        input_model=inp,
+        output_model=out,
+        handler=handler,
+        required_role=Role.ORG_ADMIN,
+        skip_namespace_authz=True,
+        maturity="experimental",
+        idempotent=True,
+        audit=False,
+        **kw,
+    )
+
 
 OPERATIONS: list[Operation] = [
     # Any member of the org reaches the handler, which answers only a bot's own token. That
@@ -82,5 +109,24 @@ OPERATIONS: list[Operation] = [
         audit=True,
         destructive=True,
         audit_subject=h.revoke_audit_subject,
+    ),
+    _admin_op(
+        "delegation.admin_consent.set",
+        AdminConsentSetInput,
+        AdminConsentSetOutput,
+        h.handle_admin_consent_set,
+    ),
+    _admin_op(
+        "delegation.admin_consent.revoke",
+        AdminConsentRevokeInput,
+        AdminConsentRevokeOutput,
+        h.handle_admin_consent_revoke,
+        destructive=True,
+    ),
+    _admin_op(
+        "delegation.admin_consent.list",
+        AdminConsentListInput,
+        AdminConsentListOutput,
+        h.handle_admin_consent_list,
     ),
 ]

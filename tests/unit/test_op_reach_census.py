@@ -27,6 +27,7 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
     _MCP_ATOMIC_OPS,
     _MCP_CODE_CORE_OPS,
+    _MCP_CONTEXT_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
     MCP_ASSISTANT_OPS,
@@ -377,6 +378,7 @@ def test_catalogue_facets_are_additive_and_json_shaped():
             "assistant",
             "atomic",
             "coding",
+            "context",
             "core",
             "tracker",
             "tasks",
@@ -386,6 +388,7 @@ def test_catalogue_facets_are_additive_and_json_shaped():
         assert ("all" in f["toolsets"]) == listed_under_all(op)
         assert ("core" in f["toolsets"]) == ("mcp_core" in op.reach)
         assert ("atomic" in f["toolsets"]) == ("mcp_atomic" in op.reach)
+        assert ("context" in f["toolsets"]) == (op.name in _MCP_CONTEXT_OPS)
         json.dumps(f)
 
 

@@ -26,10 +26,12 @@ that org, as `customer.require` judges the switch.
 A refused call raises `ModelEndpointInsecure`, a `ModelCallRefused`: a request answers
 503 MODEL_ENDPOINT_INSECURE, a background job leaves the scope's work for `HOLD_S` with
 no attempt spent, and a call the answer can do without, such as a reranker, a
-classifier, the duplicate check's judge, or a tracker search's or the bisect fusion's
-vector leg, falls back as for any failure of that call, named in `degraded`. Each host
-called over plain HTTP or with no key in the last hour is kept for the
-`model_endpoint_insecure` Health problem and the batch rule (`observed`).
+classifier, the duplicate check's judge, code.ask's question embedding, or the vector leg
+of a code search, a tracker search or the bisect fusion, falls back as for any failure of
+that call, named in `degraded`. Without its synthesis, code.ask abstains with the cited
+evidence, as when the synthesis fails. Each host called over plain HTTP or with no key in
+the last hour is kept for the `model_endpoint_insecure` Health problem and the batch rule
+(`observed`).
 """
 
 from __future__ import annotations
@@ -192,8 +194,8 @@ async def _restricted_scope(scopes: Iterable[tuple[str, str]]) -> tuple[str, str
     """The first of the (org, namespace) `scopes` a call carries text of that may hold
     restricted content (also where the directory cannot say), None for none."""
     scopes = list(dict.fromkeys(scopes))
-    for org, ns in scopes:  # no directory read for these
-        if ns in NAMES_NONE or naming.is_mirror_name(ns):
+    for org, ns in scopes:  # no directory read for these; a shadow holds derived rows
+        if ns in NAMES_NONE or naming.is_mirror_name(ns) or naming.is_shadow(ns):
             return org, ns
     from server.auth import authz  # it imports the op modules
 

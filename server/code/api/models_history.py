@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -27,7 +28,9 @@ from server.code.domain import pr_reviews
 from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
+from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.tasks.api.models_run import LinkedRun
 
@@ -35,7 +38,7 @@ from server.tasks.api.models_run import LinkedRun
 _WIDENERS = frozenset({"patterns", "component", "fix_candidate"})
 
 
-class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, AudienceInput):
     """Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 
     This is candidate prioritization, not automated reproduction or `git bisect`:
@@ -130,6 +133,11 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput):
     # whitespace / rename-only, touches_symbol, named); false returns the
     # ranked candidate dicts unmarked
     marks: bool = True
+    # A page an earlier answer's `cut.next` names: the candidates a reply budget left out
+    # of it, each read again by its PR number under the caller's access now, with no scan,
+    # rerank or model call. Empty runs the bisect. An unknown or expired page answers
+    # `unknown` with the cause `page_expired`.
+    page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # "name at least one of symbols, paths, issue_number" is the handler's
     # check, raised after the namespace gate
 
@@ -152,7 +160,7 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput):
         return _git_sha(v)
 
 
-class CodeBisectCandidatesOutput(BaseModel):
+class CodeBisectCandidatesOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_absent_candidate(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # fix_candidate is off the wire without a link candidate, and the
@@ -183,7 +191,9 @@ class CodeBisectCandidatesOutput(BaseModel):
     # no changed files), or `none`
     candidates_from: str = "tracker"
     # Why the answer is thin or empty: tracker_unbound | tracker_unavailable |
-    # no_failing_version | no_resolved_paths | introduced_commit_known | caused_by_edge.
+    # no_failing_version | no_resolved_paths | introduced_commit_known | caused_by_edge; on
+    # a page, page_expired (the page is gone: run the bisect again) | changed_since_page (a
+    # candidate's PR is no longer read where the bisect read it, and is left out).
     causes: list[str] = Field(default_factory=list)
     # always lower_bound: the upstream file list and the diff text are what
     # was searched; an empty answer excludes nothing
@@ -278,9 +288,15 @@ class CodeBisectCandidatesOutput(BaseModel):
     # The window's lower bound (ISO-8601 UTC); "" when releases bounded the scan or no
     # lower bound was given.
     after: str = ""
+    # The tracker namespace each candidate's PR was read from, by PR number, "" for the
+    # repository's own PR ledger: where a page reads a candidate a reply budget cut
+    # (`code.app.parked_reads`). Private, never on the wire.
+    _read_in: dict[int, str] = PrivateAttr(default_factory=dict)
+    # Where a reply budget's cut of a page continues in its parked list (`parked.park`).
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
 
-class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Which release branches still carry the bug this fix removed, and the exact PR to
     cherry-pick there? Name the merged fix (`pr_number`) or the issue it closes
     (`issue_number`: the tracker graph's `fixes` edges name the PR). Per release-branch
@@ -330,7 +346,7 @@ class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput):
     # refusal as everyone.
 
 
-class CodeBackportGapOutput(BaseModel):
+class CodeBackportGapOutput(AudienceEcho):
     # Configured release branches this caller cannot read,
     # skipped (never silently): [{namespace, reason}]. Empty when branches were named.
     skipped_branches: list[dict[str, str]] = Field(default_factory=list)
@@ -389,7 +405,7 @@ class CodeBackportGapOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The set-wide backport report: which merged fixes labelled for
     backport does a release branch still owe? Rows come from
     loom.code_backport_gaps, written nightly by the `code_backport_gaps`
@@ -414,7 +430,7 @@ class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput):
     limit: int = Field(default=500, ge=1, le=5000)
 
 
-class CodeBackportGapsOutput(BaseModel):
+class CodeBackportGapsOutput(AudienceEcho):
     # Configured release branches this caller cannot read,
     # skipped (never silently): [{namespace, reason}]. Empty when branches were named.
     skipped_branches: list[dict[str, str]] = Field(default_factory=list)
@@ -448,7 +464,7 @@ class CodeBackportGapsOutput(BaseModel):
     ms: int = 0
 
 
-class CodeBlameRangeInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeBlameRangeInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Which merged PRs last touched these lines, between release A and B?
     `path` and a line range (at the upper end of the window, at most 400
     lines), the window as release versions (`26.3` → the release-branch
@@ -529,7 +545,7 @@ class CodeBlameRangeInput(_CodeIdentity, ReplyResume, PerItemInput):
         return self
 
 
-class CodeBlameRangeOutput(BaseModel):
+class CodeBlameRangeOutput(AudienceEcho):
     # candidates | no_candidates | unknown | introduced_unknown (stage introduced:
     # blame saw no in-window line; the list is the file-touching fallback)
     verdict: str = "unknown"
@@ -589,7 +605,7 @@ class CodeBlameRangeOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeWhyInput(_NamedNamespace, ReplyResume, PerItemInput):
+class CodeWhyInput(_NamedNamespace, ReplyResume, PerItemInput, AudienceInput):
     """Why these lines exist: the merged pull requests that last changed them, the runs that
     made each one, with their goal, summary, decisions, checks and requirement coverage,
     and the decisions linked to the file. Needs PR history; `verdict` says what is missing.
@@ -646,7 +662,7 @@ class WhyPr(BaseModel):
     merge_sha: str = ""
 
 
-class CodeWhyOutput(BaseModel):
+class CodeWhyOutput(AudienceEcho):
     # `found` (a run the caller reads or sees as presence is linked), `no_readable_run`
     # (no such run is linked: none exists, or none is one the caller sees; the answer does
     # not say which) or `unknown` (`causes` says why).
@@ -683,7 +699,7 @@ class CodeWhyOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeCatchUpInput(_NamedNamespace, ReplyResume, PerItemInput):
+class CodeCatchUpInput(_NamedNamespace, ReplyResume, PerItemInput, AudienceInput):
     """What merged in an area since you last caught up there: the merged pull requests,
     oldest first and grouped by module, each with its stored review brief's headline, the
     changed definitions others call most, the runs you can read or see as presence
@@ -813,7 +829,7 @@ class CatchUpGroup(BaseModel):
     prs: list[CatchUpPr]
 
 
-class CodeCatchUpOutput(BaseModel):
+class CodeCatchUpOutput(AudienceEcho):
     # Where the list started: `receipt` (your position here), `date` (a date, a time or a
     # `next_since` token), `commit`, or `default` (the last 30 days: no position of yours
     # here within the days receipts are kept, `retention_read_receipts_days`, or receipts
@@ -836,7 +852,8 @@ class CodeCatchUpOutput(BaseModel):
     # Why it is not: `not_requested` (no `remember`), `receipts_off`, `replicas_behind`
     # (a replica one release behind cannot erase it yet; run again later),
     # `nothing_returned` (no pull request listed), `already_past` (your position here is
-    # past it and stays) or `write_failed` (the list is served all the same).
+    # past it and stays) or `write_failed` (the position could not be confirmed and may
+    # have been kept; the list is served all the same).
     remember_cause: Literal[
         "",
         "not_requested",
@@ -856,9 +873,14 @@ class CodeCatchUpOutput(BaseModel):
     namespace: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
+    # Off the wire: each run decision the listed pull requests list, by the (run id,
+    # namespace, key) its `via: run` ref names, as (the namespace that holds the row, the
+    # version of the head its record was read with), kept as it is listed, for the refs'
+    # read receipts: a pull request's runs are listed without their decisions.
+    _run_decisions: dict[tuple[str, str, str], tuple[str, int]] = PrivateAttr(default_factory=dict)
 
 
-class CodeSymbolHistoryInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeSymbolHistoryInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The regression history of one function: the merged PRs that touched it (with
     linked issues, reverts, inline review comments inside its span), and — through the
     tracker namespace bound to this code namespace — which of those diffs name the
@@ -880,7 +902,7 @@ class CodeSymbolHistoryInput(_CodeIdentity, ReplyResume, PerItemInput):
     # the namespace gate
 
 
-class CodeSymbolHistoryOutput(BaseModel):
+class CodeSymbolHistoryOutput(AudienceEcho):
     # history | no_history | unknown
     verdict: str = "unknown"
     # symbol_unresolved | symbol_ambiguous | tracker_unavailable | issue_times_unread (with
@@ -923,7 +945,7 @@ class CodeSymbolHistoryOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeFirstBuildInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeFirstBuildInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Which CI build first carried this commit? One subject — a commit sha (7–40 hex)
     or a merged PR's number (the ledger supplies its merge commit and time). The tracker
     namespace bound to this code namespace supplies `version_history`: runs naming the
@@ -942,7 +964,7 @@ class CodeFirstBuildInput(_CodeIdentity, ReplyResume, PerItemInput):
     # (403/404) before any shape complaint, as the other code reads do.
 
 
-class CodeFirstBuildOutput(BaseModel):
+class CodeFirstBuildOutput(AudienceEcho):
     # built | not_yet_built | unknown
     verdict: str = "unknown"
     # tracker_unbound | tracker_unavailable | sha_unknown | candidates_exhausted | pr_not_merged
@@ -993,7 +1015,7 @@ class CodeFirstBuildOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeHistoryInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeHistoryInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # A symbol name or `path:line`; the PRs over its definitions' files are returned.
     name: str = ""
     # An index symbol id; wins over `name`.
@@ -1035,7 +1057,7 @@ class CodeHistoryInput(_CodeIdentity, ReplyResume, PerItemInput):
         return self
 
 
-class CodeHistoryOutput(BaseModel):
+class CodeHistoryOutput(AudienceEcho):
     # Merged PRs, newest first: {pr_number, title, author, merged_at, labels, body_excerpt}
     # plus `reviews` / `review_count` when asked; number lookups return the history rows.
     # Each row has `runs`: up to 5 runs linked to the PR in namespaces the caller reads,

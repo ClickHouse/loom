@@ -92,6 +92,27 @@ def test_it_is_renewed_before_its_end_and_the_old_one_serves_while_the_gateway_i
         asyncio.run(gateway.bearer("", _GW))
 
 
+def test_a_suppressed_exchange_warning_retries_once_on_the_next_public_read(
+    gw: _Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.diagnostics import private_work
+
+    now = [1000.0]
+    monkeypatch.setattr(gateway.time, "time", lambda: now[0])
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    now[0] += 601
+    gw.down = True
+    with private_work():
+        assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert gateway._token_warn_hidden
+    assert len(gw.sent) == 2
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert not gateway._token_warn_hidden
+    assert len(gw.sent) == 3
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert len(gw.sent) == 3
+
+
 def test_an_unreadable_workload_token_is_an_outage_not_a_crash(
     gw: _Gateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -927,6 +948,26 @@ def test_an_exchange_needs_its_token_endpoint_at_the_gateways_hosts(
         ValueError, match="does not list idp.example, the host of LOOM_INFERENCE_TOKEN_URL"
     ):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_a_refusal_without_hosts_names_the_setting_and_not_the_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`/v1/health` words a refused saved configuration for a caller who is not a platform
+    admin as `gateway_refusal(hosts=False)` does: the setting, and not the host found."""
+    for name, value in {**_AT_GATEWAY, "LOOM_INFERENCE_GATEWAY_REQUIRED": "true"}.items():
+        monkeypatch.setenv(name, value)
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    saved = {"embedding_provider": "compatible", "embedding_base_url": "https://mirror.example/v1"}
+    named = s.gateway_refusal(saved)
+    assert named.endswith("at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not mirror.example")
+    assert s.gateway_refusal(saved, hosts=False) == named.removesuffix(", not mirror.example")
+    s.inference_token_url = "https://idp.example/oauth/token"
+    assert "does not list idp.example, the host of" in s.gateway_refusal()
+    assert s.gateway_refusal(hosts=False) == (
+        "LOOM_INFERENCE_GATEWAY_HOSTS does not list the host of LOOM_INFERENCE_TOKEN_URL: "
+        "the token exchange goes to the gateway too"
+    )
 
 
 def test_an_exchange_requires_the_gateway_and_refuses_the_gemini_embedder(

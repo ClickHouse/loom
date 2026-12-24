@@ -337,18 +337,20 @@ def _attach_log_handler(resource: Any, log_exporter: Any) -> None:
     try:
         import logging as stdlogging
 
-        from opentelemetry._logs import set_logger_provider
-        from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-        from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+        from opentelemetry.instrumentation.logging.handler import LoggingHandler
+        from opentelemetry.logs import set_logger_provider
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 
         logger_provider = LoggerProvider(resource=resource)
         logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
         set_logger_provider(logger_provider)
 
-        # Attach LoggingHandler to the root logger so everything is captured.
         from server.core.diagnostics import public_log
 
-        handler = LoggingHandler(level=stdlogging.INFO, logger_provider=logger_provider)
+        handler = LoggingHandler(
+            level=stdlogging.INFO, logger_provider=logger_provider, log_code_attributes=True
+        )
         handler.addFilter(public_log)
         stdlogging.getLogger().addHandler(handler)
         _logger_provider = logger_provider
@@ -377,9 +379,9 @@ def _instrument_http(app: Any | None, exporter_mode: str, endpoint: str) -> None
     try:
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 
-        HTTPXClientInstrumentor().instrument(
-            request_hook=_span_url, async_request_hook=_async_span_url
-        )
+        # BaseInstrumentor.__new__ has no type annotations.
+        instrumentor = HTTPXClientInstrumentor()  # type: ignore[no-untyped-call]
+        instrumentor.instrument(request_hook=_span_url, async_request_hook=_async_span_url)
     except Exception as e:  # noqa: BLE001 — httpx spans are optional
         log.warning("HTTPXClientInstrumentor failed: %s", e)
 
@@ -816,6 +818,19 @@ def set_search_attributes(
         pass
 
 
+def set_session_attributes(*, results: int, truncated: bool = False) -> None:
+    """Put the size of a session read's answer (`session.receipt`, `session.list`) on the
+    active span. Counts alone: a memory key or a recall's cause can name a file."""
+    try:
+        from opentelemetry import trace
+
+        span = trace.get_current_span()
+        span.set_attribute("loom.session.results", results)
+        span.set_attribute("loom.session.truncated", truncated)
+    except Exception:  # noqa: BLE001 — span attrs must never fail a read
+        pass
+
+
 __all__ = [
     "init_otel",
     "init_request_instruments",
@@ -823,6 +838,7 @@ __all__ = [
     "langfuse_processor_status",
     "set_loom_attributes",
     "set_search_attributes",
+    "set_session_attributes",
     "shutdown",
     "traced",
     "worker_pass_span",

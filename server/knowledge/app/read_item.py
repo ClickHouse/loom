@@ -1,12 +1,12 @@
 """The one-item readers a fresh read re-reads a cited copy with, one per source kind.
 
-A kind registers its reader with `register(kind, reader, binds=..., stored=...)` when its
-module is imported; `reader_for` imports every module of `_READER_MODULES` once, so a
-process that never imported one still finds its readers. A reader takes the source, the
-copy's address and `ReadOptions`, and answers the item's current state (`ItemRead`) or
-why it read none (`ReadUnavailable`). It runs under the credential `read_once` checked out
-of the source, a shared source's own or the owner's connected account, and never writes
-the copy.
+A kind registers its reader with `register(kind, reader, binds=..., stored=...,
+reads_access=...)` when its module is imported; `reader_for` imports every module of
+`_READER_MODULES` once, so a process that never imported one still finds its readers. A
+reader takes the source, the copy's address and `ReadOptions`, and answers the item's
+current state (`ItemRead`) or why it read none (`ReadUnavailable`). It runs under the
+credential `read_once` checked out of the source, a shared source's own or the owner's
+connected account, and never writes the copy.
 
 The live plane calls these through `server.live.app.fresh`, which runs each read as one
 leg of the live broker and imports the knowledge app inside its functions. It reads no
@@ -99,10 +99,17 @@ class ReaderEntry:
     # Takes from a copy's metadata the fields the reader compares to tell that the item
     # changed when its revision does not show it.
     stored: Stored = _nothing_stored
+    # Whether the reader reads the item's current access list (`ItemRead.access`) for a
+    # source whose copies sit in a mirror. Without it, a shared source's mirrored copy has
+    # no fresh read: no list is read that could admit the caller.
+    reads_access: bool = False
 
 
 READERS: dict[str, ReaderEntry] = {}
-_READER_MODULES: tuple[str, ...] = ("server.knowledge.app.read_item_native",)
+_READER_MODULES: tuple[str, ...] = (
+    "server.knowledge.app.read_item_native",
+    "server.knowledge.app.read_item_github",
+)
 
 
 def register(
@@ -111,13 +118,17 @@ def register(
     *,
     binds: Callable[[str], bool] | None = None,
     stored: Stored | None = None,
+    reads_access: bool = False,
 ) -> None:
     """Register `kind`'s reader; `binds` (every address by default) says which copies it
-    can re-read, and `stored` (nothing by default) what of a copy's metadata it reads in
-    `ReadOptions.stored`. A second registration of one kind raises RuntimeError."""
+    can re-read, `stored` (nothing by default) what of a copy's metadata it reads in
+    `ReadOptions.stored`, and `reads_access` whether it reads a mirrored item's access
+    list. A second registration of one kind raises RuntimeError."""
     if kind in READERS:
         raise RuntimeError(f"a reader for {kind} is registered already")
-    READERS[kind] = ReaderEntry(reader, binds or _every_address, stored or _nothing_stored)
+    READERS[kind] = ReaderEntry(
+        reader, binds or _every_address, stored or _nothing_stored, reads_access
+    )
 
 
 @functools.cache

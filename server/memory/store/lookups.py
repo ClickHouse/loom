@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 
 # --- The cosine-ordered fact read reaches the vector through a keyed re-read ---
@@ -111,23 +112,18 @@ async def find_by_identifier(
         )
         for i, v in enumerate(ids)
     )
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "lim": int(limit),
-        "scope": scope,
-    }
+    params: dict[str, Any] = {"org": org, "lim": int(limit), "scope": scope}
     for i, v in enumerate(ids):
         params[f"id{i}"] = v
     # Identity eligibility MUST match the main vector leg (_build_where): this
     # feeds memory.ask synthesis at rank 1.0, so a missing scope/agent/user
-    # predicate would inject another agent's or user's private memories into a
-    # grounded answer on a shared namespace. Private is per-agent (agent '*'/'-'
-    # = cross-agent read); shared rows carry the sentinel agent, so the scope
+    # predicate would inject another agent's or user's own memories into a
+    # grounded answer on a shared namespace. Scope `private` is per-agent (agent
+    # '*'/'-' = cross-agent read); shared rows carry the sentinel agent, so the scope
     # predicate alone is right there. TTL drop mirrors the main leg too.
     ident_where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -198,7 +194,7 @@ async def find_chunks_by_identifier(
     The fact rows of an agent-operational namespace are one-line summaries;
     the root cause, file:line and fix PR sit in the chunk the fact was cut
     from. Same exact-substring predicate, same identity eligibility as the
-    chunk leg (org, namespace, agent when the read is private and agent-bound,
+    chunk leg (org, namespace, agent under scope `private` with an agent named,
     user when one is named — a chunk stamped '-' is then excluded; chunks carry
     no scope column), ordered by cosine relevance to
     the question when a vector is given, else longest first. Rows come back in
@@ -219,12 +215,12 @@ async def find_chunks_by_identifier(
         )
         for i, v in enumerate(ids)
     )
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
     for i, v in enumerate(ids):
         params[f"id{i}"] = v
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
     ]
@@ -293,7 +289,7 @@ async def find_chunks_by_session_date(
     A fact row carries the EVENT date its anchor pass resolved ("baked a cake
     last weekend" -> the weekend); a question about what was MENTIONED on a
     day needs the transcript clock instead. Same identity eligibility as the
-    chunk leg (agent when the read is private and agent-bound, user when one
+    chunk leg (agent under scope `private` with an agent named, user when one
     is named). Rows come back
     in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`."""
     ch = ch or _default_client()
@@ -301,14 +297,17 @@ async def find_chunks_by_session_date(
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "lim": int(limit),
         "d0": str(start_date)[:10],
         "d1": str(end_date)[:10],
     }
+    label = await label_scope.scope(org, [namespace])
+    # The session digests hold no label column: they take the namespace names alone, and
+    # the chunks they date take the whole condition.
+    digests = f"org = {{org:String}} AND {label_scope.key_sql(label, params)}"
     where = [
         "c.org = {org:String}",
-        "c.namespace = {ns:String}",
+        label_scope.namespaces_sql(label, params, alias="c"),
         "c.tombstoned_at IS NULL",
         "c.embedding_dim > 0",
         "toDate(ss.session_date) BETWEEN toDate({d0:String}) AND toDate({d1:String})",
@@ -340,8 +339,7 @@ async def find_chunks_by_session_date(
         INNER JOIN (
             SELECT session_id AS ss_session_id, max(valid_at) AS session_date
             FROM loom.session_summaries FINAL
-            WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
+            WHERE {digests}
               AND tombstoned_at IS NULL
               AND valid_at IS NOT NULL
             GROUP BY session_id
@@ -352,7 +350,7 @@ async def find_chunks_by_session_date(
               WHERE {" AND ".join(chunk_where)}
                 AND c.session_id IN (
                     SELECT session_id FROM loom.session_summaries
-                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    WHERE {digests}
                       AND toDate(valid_at) BETWEEN toDate({{d0:String}}) AND toDate({{d1:String}})
                 )
           )
@@ -393,7 +391,7 @@ async def find_by_key_facet(
 
     Identity eligibility mirrors `find_by_identifier` and the main vector leg
     (scope / agent / user_id / TTL / status): these rows reach synthesis, so a
-    missing predicate would leak another agent's or user's private facts on a
+    missing predicate would leak another agent's or user's own facts on a
     shared namespace. Ordered by key so one entity's facts sit together and a
     truncated list is deterministic.
     """
@@ -415,17 +413,12 @@ async def find_by_key_facet(
                 suffixes.append(alt)
     suffixes = suffixes[:12]
     conds = " OR ".join(f"endsWith(memory_key, {{fx{i}:String}})" for i in range(len(suffixes)))
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "lim": int(limit),
-        "scope": scope,
-    }
+    params: dict[str, Any] = {"org": org, "lim": int(limit), "scope": scope}
     for i, f in enumerate(suffixes):
         params[f"fx{i}"] = f"_{f}"
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -515,17 +508,12 @@ async def find_by_key_prefix(
     # `user_serve_and_connect_duration` and `serve_connect_locat_in_location`
     # — so both sides are compared with the connective segments removed.
     conds = " OR ".join(f"startsWith({_KEY_NORM_SQL}, {{px{i}:String}})" for i in range(len(ps)))
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "lim": int(limit),
-        "scope": scope,
-    }
+    params: dict[str, Any] = {"org": org, "lim": int(limit), "scope": scope}
     for i, pf in enumerate(ps):
         params[f"px{i}"] = f"{normalize_key_prefix(pf)}_"
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -609,7 +597,6 @@ async def find_by_content_terms(
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "lim": int(limit),
         "per": max(1, int(per_term)),
         "scope": scope,
@@ -629,7 +616,7 @@ async def find_by_content_terms(
     )
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",

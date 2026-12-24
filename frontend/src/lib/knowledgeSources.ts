@@ -13,6 +13,8 @@ import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
+import type { SourceProfile } from "./sourceProfile";
+import type { SourceDerivation } from "./sourceDerivation";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -31,6 +33,28 @@ export interface HeldDocument {
   content_sha256: string;
 }
 
+/** The purge of a rolling source's copies after its credential was revoked. The counts are
+ *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
+ *  namespace admin). */
+export interface KnowledgeSourceRevocation {
+  state: "pending" | "done" | "not_rolling" | "cancelled";
+  learned_at: string;
+  due_by: string;
+  done_at?: string;
+  removed?: number;
+  purged?: number;
+  deferred?: number;
+  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  hold_ids?: string[] | null;
+}
+
+/** A source the list no longer shows (a connected source whose account was disconnected)
+ *  whose copies are being purged after a revocation of its credential. */
+export interface KnowledgeSourceRevoked {
+  name: string;
+  revocation: KnowledgeSourceRevocation;
+}
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -38,8 +62,9 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable · dependency_hold; "" = never run. A source assigned to a worker subject also
-   *  answers importing · needs_reconnect · blocked · revoked. */
+   *  upstream_budget_unavailable · dependency_hold · upstream_disabled · credential_unavailable;
+   *  "" = never run, or released by a passing check or probe and not synced since. A source
+   *  assigned to a worker subject also answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
   reason?: string;
@@ -123,6 +148,9 @@ export interface KnowledgeSourceSync {
    *  at their window's end, a day before it, with none derived again, since the source
    *  began rolling. Absent from an older server. */
   purged_unrederived?: number;
+  /** The purge a revocation of a rolling source's credential started; null or absent when
+   *  none was started, and from an older server. */
+  revocation?: KnowledgeSourceRevocation | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -167,6 +195,63 @@ export interface KnowledgeSourceSync {
   links_capped?: number;
   /** Links the relation registry refused in the last turn, by reason. */
   links_refused?: Record<string, number>;
+  /** `notion` only: the blocks the pages the last turn wrote left out of their copies, by
+   *  block type. Empty for other kinds; absent from an older server. */
+  skipped_blocks?: Record<string, number>;
+  /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
+   *  and when Loom recorded it; null or absent otherwise. */
+  disabled?: UpstreamDisabled | null;
+  /** The source's last probe; null before one and for a source not shown to every reader of
+   *  its namespace, absent from an older server. */
+  probe?: SyncProbe | null;
+  /** How current its copies are, by the rule a read's coverage and the catalogue card use:
+   *  current · behind · not_syncing · paused · unknown. Only the namespace's source list
+   *  sends it, for a source shown to every reader of its namespace: null or absent
+   *  otherwise and from an older server. */
+  health?: string | null;
+  /** Seconds since its last successful pass, or since it was registered when none has
+   *  succeeded; null when no time is known. Only the namespace's source list sends it. */
+  last_success_age_s?: number | null;
+  /** The age its copies may reach before it stops reading current; null with none. Only
+   *  the namespace's source list sends it. */
+  lag_bound_s?: number | null;
+  /** A github source's repositories as its sync turns left them; absent for another kind. */
+  repositories?: KnowledgeSourceRepositoryState[];
+  /** The machine blocks the last turn's derives ignored, the last 20. Absent from an older
+   *  server and empty for a source whose copies are in a mirror: read as none. */
+  block_issues?: BlockIssue[];
+}
+
+/** How a source's last probe ended. A later server may send another. */
+export type ProbeStatus = "ok" | "failed" | "timeout" | "unconfigured" | "skipped";
+
+/** A source's last probe: a passing check that released it, or a scheduled probe while its
+ *  last pass failed or its upstream API is turned off. */
+export interface SyncProbe {
+  /** A `ProbeStatus`, or a status a later server sends. */
+  status: string;
+  /** When it ended, ISO UTC. */
+  at: string;
+  /** The probes in a row that failed or timed out; a passing one resets it. */
+  failures: number;
+  /** A fixed code: credential_invalid, credential_refused, unreachable, rate_limited,
+   *  budget_unavailable and the others; "" for none. Never upstream text. */
+  reason: string;
+}
+
+/** An upstream whose admin turned its API off: no sync runs until an admin acts. */
+export interface UpstreamDisabled {
+  reason: string;
+  action: string;
+  at: string;
+}
+
+/** A machine block a derive ignored: the item that holds it, its block rule and why. */
+export interface BlockIssue {
+  address: string;
+  block: string;
+  /** block_malformed, block_missing_required, block_invalid_enum or block_untrusted. */
+  reason: string;
 }
 
 /** The link counts of a source's last turn as Coverage lists them, the registry's
@@ -189,6 +274,14 @@ export function linkCounts(
       .filter(([, n]) => n > 0)
       .sort(([a], [b]) => a.localeCompare(b)),
   };
+}
+
+/** The blocks a source's last turn left out of the copies it wrote, by type in name order;
+ *  none when it left none out, and for an answer without them. */
+export function skippedBlocks(sync: Pick<KnowledgeSourceSync, "skipped_blocks">): [type: string, n: number][] {
+  return Object.entries(sync.skipped_blocks ?? {})
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
 }
 
 /** A dependency outage holding a source's sync: the next try is at `until`. */
@@ -229,6 +322,102 @@ export interface AccessRule {
   permission_lag_bound_s?: number | null;
   /** The source's own bound is above the deployment's cap, which reads apply instead. */
   capped?: boolean;
+  /** The age of a copy's access list, in seconds, past which a read asks the source before
+   *  serving it; 0 when off. Null or absent for a source that takes none, which is offered
+   *  no age. */
+  recheck_after_s?: number | null;
+}
+
+/** One team of a tracker source of team or workspace items, as its sync turns left it. */
+export interface KnowledgeSourceTeam {
+  id: string;
+  key: string;
+  name: string;
+  /** ok, private_withheld, not_visible or archived. */
+  status: string;
+  /** Whether its copies go to the privacy removal: a private team, or a not_visible one
+   *  taken as private. */
+  private: boolean;
+  /** A private team's issues left out at its last full listing; null before one. */
+  withheld?: number | null;
+  /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
+  documents?: number | null;
+}
+
+/** One repository of a github source, as its sync turns left it. */
+export interface KnowledgeSourceRepositoryState {
+  /** owner/name, lower-cased. */
+  repository: string;
+  /** ok, no_access, rate_limited or withdrawn_pending; "" before a turn read it. */
+  status: string;
+  /** Why it is no_access (http_<status>, unreachable, too_large, bad_answer,
+   *  private_unattested, `renamed: <owner/name>`), or withdrawn. */
+  reason: string;
+  /** With no_access: since when the next page of its listing has kept failing, ISO UTC; ""
+   *  while it is not stuck, and absent from an older server. */
+  stuck_since?: string;
+  /** With `stuck_since`: the size that page failed at last. */
+  stuck_size?: number;
+  /** With rate_limited: when its reads go on, ISO UTC. */
+  reset_at: string;
+  /** Its issues the source stores. */
+  documents: number;
+}
+
+/** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
+export const STUCK_HINT =
+  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size.";
+
+const REPOSITORY_STATUS_WORDS: Record<string, string> = {
+  ok: "Read",
+  no_access: "No access",
+  rate_limited: "Rate limited",
+  withdrawn_pending: "No longer in the installation",
+  "": "Not read yet",
+};
+
+/** A repository's status in words: "Stuck" for one whose listing is stuck at a page, which
+ *  the wire answers no_access, since the cause is the code host's outage, not access. */
+export function repositoryStatusWords(r: KnowledgeSourceRepositoryState): string {
+  if (r.stuck_since) return "Stuck";
+  return REPOSITORY_STATUS_WORDS[r.status] ?? r.status;
+}
+
+/** Since when a repository's listing is stuck, and the size its next page fails at; "" when
+ *  it is not. */
+export function stuckLine(r: KnowledgeSourceRepositoryState): string {
+  if (!r.stuck_since) return "";
+  const since = listTimeTitle(r.stuck_since) || r.stuck_since;
+  return `Stuck since ${since}: its next page fails at size ${r.stuck_size ?? 0}`;
+}
+
+/** One repository's line in a source's details: its status in words, why, and its copies. */
+export function repositoryLine(r: KnowledgeSourceRepositoryState): string {
+  const parts = [repositoryStatusWords(r)];
+  if (r.reason) parts.push(r.reason);
+  if (r.status === "rate_limited" && r.reset_at) parts.push(`until ${listTimeTitle(r.reset_at) || r.reset_at}`);
+  parts.push(`${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`);
+  return parts.join("; ");
+}
+
+const TEAM_STATUS_WORDS: Record<string, string> = {
+  ok: "Read",
+  archived: "Archived; its issues are still read",
+  private_withheld: "Private: its issues are left out",
+  not_visible: "Not visible to the key: its copies stay",
+};
+
+/** One team's line in a source's details: its status in words, then its counts. A team the
+ *  key no longer sees is taken as private when `private` says so, and its copies go. */
+export function teamLine(t: KnowledgeSourceTeam): string {
+  const words =
+    t.status === "not_visible" && t.private
+      ? "Not visible to the key: taken as private; its copies are removed"
+      : (TEAM_STATUS_WORDS[t.status] ?? t.status);
+  const parts = [words];
+  if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
+  if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
+  return parts.join("; ");
 }
 
 /** One channel of a slack source, as list, inspect, a check and a probe answer it. */
@@ -237,8 +426,10 @@ export interface KnowledgeSourceChannel {
   id: string;
   /** Its name without '#'; "" before a probe or a sync read it. */
   name: string;
-  /** ok, channel_private, channel_external, archived, not_in_channel or channel_not_found;
-   *  a later build may answer another. */
+  /** ok, channel_private, channel_external, archived, not_in_channel or channel_not_found,
+   *  or mining_pending_notice for a channel read and not mined until an admin confirms a
+   *  notice that says a model reads it (`MINING_PENDING_NOTICE`); a later build may answer
+   *  another. */
   status: string;
   /** When reading started, ISO UTC; "" in a probe's answer. */
   read_from: string;
@@ -251,14 +442,35 @@ export interface KnowledgeSourceChannel {
   oldest_seen?: string;
   /** Stored copies older than what Slack still returns, kept, as that walk counted them. */
   beyond_api_window?: number;
-  /** A channel the follow item found: pending_notice, reading, stopped, follow_capped or
-   *  overlap; "" or absent for a channel the source names. */
+  /** A channel the follow or propose item holds: pending_notice, reading, stopped,
+   *  follow_capped or overlap, or one the propose item offered that waits for an admin's
+   *  confirmation (proposed) or, confirmed, for a person to add the app (awaiting_member);
+   *  "" or absent for a channel the source names. */
   follow?: string;
-  /** With `follow`: when the follow item first matched the channel, when it began to wait
-   *  for its notice and when its notice was confirmed, ISO UTC; "" when not. */
+  /** With `follow`: the item that holds the channel, follow or propose; absent from an
+   *  older server. */
+  origin?: string;
+  /** With `follow`: when the item first matched the channel, when it began to wait for its
+   *  notice, when its notice was confirmed and when the propose item offered it, ISO UTC;
+   *  "" when not. */
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+  proposed_since?: string;
+  /** The step left before a confirmed offer is read: add the app to the channel, or, the
+   *  app in it, the next sync pass, or a place under the follow limit once a pass found
+   *  none. */
+  hint?: string;
+  /** The channel's copies the caller may read, as last counted; null or absent when not
+   *  counted, and for an admin shown a private channel by name alone. */
+  documents?: number | null;
+  /** A source of private channels kept for their members: fresh, stale or unknown
+   *  (`containerStateWords`); "" or absent for any other source. */
+  listing_state?: string;
+  /** The same source's read of the channel's members, to a caller shown the channel in
+   *  full: ok, unread or members_over_limit (`containerStateWords`); "" or absent before
+   *  the first read, for any other source and for anyone else. */
+  acl_state?: string;
 }
 
 /** A Slack source's follow item and how its last resolution went, as list and inspect
@@ -274,6 +486,24 @@ export interface KnowledgeSourceFollow {
   skipped_count: number;
   skipped: string[];
   overlap: string[];
+}
+
+/** A Slack source's propose item and its last listing of the workspace's public channels,
+ *  as list and inspect answer it; null without a propose item. The counts are an admin's:
+ *  0 for any other reader. */
+export interface KnowledgeSourcePropose {
+  include: string[];
+  exclude: string[];
+  listed_at: string;
+  read: string;
+  /** The offers waiting for a confirmation, the confirmed ones waiting for the app, and
+   *  the confirmed ones the app is in that a sync pass left waiting for a place under the
+   *  follow limit (absent from an older server). */
+  proposed: number;
+  awaiting: number;
+  awaiting_place?: number;
+  /** The matching channels the follow limit left no place to offer. */
+  skipped_count: number;
 }
 
 /** Documents by item type, as a retention preview and a pending change count them. */
@@ -484,8 +714,8 @@ export interface KnowledgeSource {
   /** The caller is the verified owner of a connected source or of a source worker's
    *  registration; false for a source assigned to a worker subject. */
   owned_by_caller?: boolean;
-  /** Whether a worker source is paused, as every reader of the place is answered; false
-   *  for any other source. Absent from a server that pauses none. */
+  /** Whether the source's sync is paused, as every reader of the place is answered.
+   *  Absent from a server that pauses none. */
   paused?: boolean;
   /** "namespace" or "mirrored"; a later build may write another. */
   access: string;
@@ -504,13 +734,20 @@ export interface KnowledgeSource {
   /** What the source reads, one object per item with its `type`; absent from an older
    *  server. */
   items?: Record<string, unknown>[];
-  /** The file kinds a gdrive source reads; absent from an older server. */
+  /** The file kinds a gdrive source reads, or the data sets a tracker source's teams read
+   *  between them; absent from an older server. */
   include?: string[];
   /** A slack source's channels, its days of earlier threads and the notice to post in
    *  them; absent on any other source and from an older server. */
   channels?: KnowledgeSourceChannel[];
   /** A slack source's follow item; null without one, absent from an older server. */
   follow?: KnowledgeSourceFollow | null;
+  /** A tracker source's teams, in name order, as far as the caller is shown them, and how
+   *  many in all; absent on any other source. */
+  teams?: KnowledgeSourceTeam[];
+  teams_total?: number;
+  /** A slack source's propose item; null without one, absent from an older server. */
+  propose?: KnowledgeSourcePropose | null;
   backfill_days?: number | null;
   /** The backfill window in days, or the source retention when shorter, which counts back
    *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
@@ -597,6 +834,58 @@ export interface KnowledgeSource {
   /** Its upstream budget, answered to a namespace admin alone; absent for anyone else,
    *  when the budget store did not answer and from an older server. */
   rate?: KnowledgeSourceRate | null;
+  /** The reference extractors its link profile runs, on list alone; absent from an older
+   *  server. */
+  extractors?: SourceExtractor[];
+  /** The re-derivation of its stored items after a change of its link profile. */
+  derivation?: SourceDerivation | null;
+}
+
+/** One reference extractor a source's link profile runs, with what it did since this
+ *  version first ran. */
+export interface SourceExtractor {
+  id: string;
+  version: number;
+  /** default: a rule Loom ships; deployment: one the profile holds inline. A later server
+   *  may answer another. */
+  origin: string;
+  matched: number;
+  linked: number;
+  /** What it did not assert, by reason. */
+  dropped: Record<string, number>;
+  /** The items its scan stopped short in, so the rest of each went unread; absent from an
+   *  older server. */
+  read_in_part?: number;
+  /** Its audit, to a namespace admin: how its links are read (strong or lead), its
+   *  correct and incorrect labels, the lower bound of their interval (null with no label)
+   *  and the further correct labels that would promote it (null when it passes or none
+   *  would). Absent for anyone else, from an older server, or while the audit is unread. */
+  serving?: string | null;
+  labels?: number | null;
+  lower_bound?: number | null;
+  labels_to_pass?: number | null;
+}
+
+/** A reference extractor Loom ships, which a profile names as `{default: id}`. */
+export interface ExtractorDefault {
+  id: string;
+  version: number;
+}
+
+/** What a namespace's list answer says of one source's reference extractors and of the
+ *  ones the server ships; null for what an older server answers none of. */
+export interface ExtractorListing {
+  extractors: SourceExtractor[] | null;
+  defaults: ExtractorDefault[] | null;
+}
+
+/** The list answer's listing of the source `name`'s extractors. */
+export function extractorListing(
+  list: Pick<KnowledgeSourceList, "sources" | "extractor_defaults">,
+  name: string,
+): ExtractorListing {
+  const entry = list.sources.find((s) => s.name === name);
+  return { extractors: entry?.extractors ?? null, defaults: list.extractor_defaults ?? null };
 }
 
 /** The mining switch's label, on the add form and the item editor. */
@@ -620,6 +909,9 @@ export interface KnowledgeSourceKindOptions {
   private_channels?: { access: PrivateAccess } | null;
   /** slack: a person stated that the namespace's readers are its private channels' audience. */
   audience_attested?: boolean | null;
+  /** github: a person stated that the namespace's readers are its private repositories'
+   *  audience; an entry answers it `true` once stored. */
+  private_repositories_attested?: boolean | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -630,18 +922,27 @@ export type PrivateAccess = "members" | "namespace";
  *  the kind's default applies. */
 export type AuthorTagsChoice = "default" | "on" | "off";
 export const AUTHOR_TAGS_LABEL = "Author tags";
-export const AUTHOR_TAGS_HELP =
-  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged. Kind default: no author tag.";
-const AUTHOR_TAGS_CHOICES: readonly { value: AuthorTagsChoice; label: string }[] = [
-  { value: "default", label: "Kind default" },
+const AUTHOR_TAGS_ON =
+  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged.";
+const AUTHOR_TAGS_SET: readonly { value: AuthorTagsChoice; label: string }[] = [
   { value: "on", label: "On" },
   { value: "off", label: "Off" },
 ];
 
+/** The kind default's label and help: a github source's issue threads are tagged unless set
+ *  off, any other kind's documents only when set on. */
+export function authorTagsDefault(kind: string): { label: string; help: string } {
+  return kind === "github"
+    ? { label: "Kind default (on for issues)", help: `${AUTHOR_TAGS_ON} Kind default: on for issues.` }
+    : { label: "Kind default", help: `${AUTHOR_TAGS_ON} Kind default: no author tag.` };
+}
+
 /** The choices offered: a stored value cannot be set back to the kind's default (an
  *  update keeps what it does not send), so only a source with none offers it. */
-export function authorTagsChoices(stored: AuthorTagsChoice = "default") {
-  return AUTHOR_TAGS_CHOICES.filter((c) => c.value !== "default" || stored === "default");
+export function authorTagsChoices(kind: string, stored: AuthorTagsChoice = "default") {
+  return stored === "default"
+    ? [{ value: "default" as const, label: authorTagsDefault(kind).label }, ...AUTHOR_TAGS_SET]
+    : [...AUTHOR_TAGS_SET];
 }
 
 export function authorTagsChoice(options: KnowledgeSourceKindOptions | null | undefined): AuthorTagsChoice {
@@ -876,6 +1177,25 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
    *  anyone else and from an older server. */
   retirements?: SourceRetirements | null;
+  /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
+   *  `group:<name>`) a bot declaring it reads the copies as. Answered to the namespace's
+   *  admins alone; null or absent for a source that maps none and to anyone else. */
+  reads_as?: Record<string, string[]> | null;
+  /** The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot;
+   *  answered with `reads_as`. */
+  reads_as_person?: string[] | null;
+  /** The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup
+   *  answers; answered with `reads_as`, absent from an older server. */
+  reads_as_unchecked?: string[] | null;
+  /** Its stored link profile with this server's defaults, answered for every source the
+   *  server syncs; absent for a worker source, when the stored profile could not be read
+   *  (`degraded` names `profile_unread`) and from an older server. */
+  profile?: SourceProfile;
+  /** The stored profile's version, 0 while none is stored; absent as `profile` is. */
+  profile_version?: number;
+  /** What the server could not read for this answer, each `<op>: <effect> (<reason>)`.
+   *  Absent when it read everything, and from an older server. */
+  degraded?: string[];
 }
 
 export interface KnowledgeSourceList {
@@ -894,6 +1214,16 @@ export interface KnowledgeSourceList {
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
   copy_counts?: CopyCounts;
+  /** The purges of sources `sources` no longer lists, while they run; absent from an
+   *  older server. */
+  revoked_sources?: KnowledgeSourceRevoked[];
+  /** The reference extractors Loom ships, sorted by id; absent from an older server. */
+  extractor_defaults?: ExtractorDefault[] | null;
+  /** The facet fields the namespace's active sources declare, by name, each with its
+   *  declared value types; null when they could not be read, absent from an older server. */
+  facet_fields?: { field: string; types: string[] }[] | null;
+  /** The most fields one search counts; absent from a server that counts none. */
+  facet_count_fields_max?: number | null;
 }
 
 export interface CopyCounts {
@@ -944,6 +1274,33 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
   return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
 }
 
+/** What a source's row says of the purge a credential revocation started: when it is
+ *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
+ *  admin is shown. "" when none was started, for a source that was not rolling, whose
+ *  copies are retired as any revoked source's are, and for a purge cancelled because the
+ *  source read its upstream again. */
+export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
+  const r = sync.revocation;
+  if (!r) return "";
+  if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
+  if (r.state !== "done") return "";
+  const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  const deferred = r.deferred ?? 0;
+  if (deferred <= 0) return purged;
+  const ids = r.hold_ids ?? [];
+  const holds = ids.length ? `${ids.length === 1 ? "hold" : "holds"} ${ids.join(", ")}` : "legal holds";
+  return `${purged}; ${deferred} ${deferred === 1 ? "copy" : "copies"} deferred by ${holds}`;
+}
+
+/** What the list says of each source it no longer shows whose copies a revocation purges:
+ *  "<name>: Purging after revocation, due <time>"; [] for none and from an older server. */
+export function revokedSourceLines(revoked: KnowledgeSourceRevoked[] | null | undefined): string[] {
+  return (revoked ?? []).flatMap((r) => {
+    const line = revocationLine(r);
+    return line ? [`${r.name}: ${line}`] : [];
+  });
+}
+
 /** What an assigned source's access counts say to a namespace admin, as `loom knowledge
  *  source list` words them: each part only when its count is above zero; "" when every
  *  count is zero or the server answered none (any other caller). */
@@ -975,6 +1332,88 @@ export interface KnowledgeSourceProbe {
   /** A recording source read by scope: the people whose meetings it reads; `documents`
    *  then counts the newest month of the first of them. Null otherwise. */
   users?: number | null;
+  /** A github source's repositories as probed. */
+  repositories?: KnowledgeSourceRepository[];
+  /** A github probe's checklist, one line a step in the order it ran; absent for another
+   *  kind and from an older server. */
+  checks?: KnowledgeSourceCheckLine[];
+}
+
+/** A github source's repository as its probe found it: GitHub's id, whether it is private,
+ *  and whether the installation lists it. */
+export interface KnowledgeSourceRepository {
+  repository: string;
+  id: number;
+  private: boolean;
+  installed: boolean;
+}
+
+/** One line of a probe's checklist: its step, how it ended and what it found. */
+export interface KnowledgeSourceCheckLine {
+  name: string;
+  outcome: "passed" | "refused" | "attention";
+  detail: string;
+}
+
+/** Each checklist step as the dashboard names it; a step this build does not know keeps
+ *  its own name. */
+export const CHECK_STEPS: Record<string, string> = {
+  credential: "Credential",
+  permissions: "Permissions",
+  repositories: "Repositories",
+  private_repositories: "Private repositories",
+  issues: "Issues",
+  mode: "Mode",
+};
+
+/** Each outcome's status word, which the line's text holds beside its icon. */
+export const CHECK_OUTCOMES: Record<KnowledgeSourceCheckLine["outcome"], string> = {
+  passed: "Passed",
+  refused: "Refused",
+  attention: "Needs attention",
+};
+
+function checkLine(value: unknown): KnowledgeSourceCheckLine | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { name, outcome, detail } = value as Record<string, unknown>;
+  if (typeof name !== "string" || !(typeof outcome === "string" && Object.hasOwn(CHECK_OUTCOMES, outcome))) return null;
+  return {
+    name,
+    outcome: outcome as KnowledgeSourceCheckLine["outcome"],
+    detail: typeof detail === "string" ? detail : "",
+  };
+}
+
+/** The checklist lines of a probe, or of a refused check or add (its `detail.checks`);
+ *  null for anything else or a checklist with no line this build can read. */
+export function checkLines(from: unknown): KnowledgeSourceCheckLine[] | null {
+  const raw =
+    from instanceof ApiError
+      ? from.detail.checks
+      : typeof from === "object" && from !== null
+        ? (from as { checks?: unknown }).checks
+        : undefined;
+  if (!Array.isArray(raw)) return null;
+  const lines = raw.map(checkLine).filter((l): l is KnowledgeSourceCheckLine => l !== null);
+  return lines.length ? lines : null;
+}
+
+/** The private repositories a github probe found, by name. */
+export function privateRepositories(probe: KnowledgeSourceProbe | null | undefined): string[] {
+  return (probe?.repositories ?? []).filter((r) => r.private).map((r) => r.repository);
+}
+
+/** The statement a person gives for a github source's private repositories. */
+export function privateRepositoriesLabel(names: readonly string[]): string {
+  return `I confirm this namespace's readers are the intended audience of these private repositories: ${names.join(", ")}`;
+}
+
+/** The private repositories a refused github update names (`private_not_attested`); null
+ *  for any other error. */
+export function unattestedRepositories(e: unknown): string[] | null {
+  if (!(e instanceof ApiError) || e.detail.reason !== "private_not_attested") return null;
+  const named = e.detail.repositories;
+  return Array.isArray(named) ? named.map(String) : [];
 }
 
 export interface KnowledgeSourceAddResult {
@@ -1144,6 +1583,8 @@ export interface AccessRuleWords {
   /** How long each copy's access list is trusted, and whether the deployment's cap cuts
    *  the source's own bound; "" unless the server answers a bound. */
   bound: string;
+  /** When a copy is rechecked with the source before it is shown; "" with no recheck age. */
+  recheck: string;
   /** Whether Loom keeps a copy; "" when the server does not say. */
   copy: string;
   /** Whether later matches are imported; "" when the server does not say. */
@@ -1218,6 +1659,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       limits: [],
       token: "",
       bound: "",
+      recheck: "",
       copy: "",
       later: "",
     };
@@ -1251,6 +1693,9 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
         ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
         : "",
     bound: boundWords(rule),
+    recheck: rule.recheck_after_s
+      ? `A copy whose access list is older than ${intervalWords(rule.recheck_after_s)} is checked with the source before it is shown, and held back when the source does not answer.`
+      : "",
     copy:
       rule.stores_copy === true
         ? "Loom keeps a copy of each document."
@@ -1369,6 +1814,7 @@ export function evidenceWords(
  *  label, since stored ones may predate the Zoom-only provider. */
 const KIND_LABEL: Record<string, string> = {
   ...PROVIDER_LABELS,
+  github: "GitHub issues",
   recording: "meeting transcripts",
   slack: "Slack channels",
   mcp: "worker source",
@@ -1387,6 +1833,10 @@ export const ITEM_LABELS: Record<string, string> = {
   page: "Page",
   database: "Database",
   project: "Project",
+  team: "Team",
+  workspace: "Whole workspace",
+  exclude_data_source: "Excluded data source",
+  exclude_creator: "Excluded creator",
   channel: "Channel",
   name_contains: "name contains",
   kinds: "file types",
@@ -1415,6 +1865,7 @@ export function sourceItemText(item: Record<string, unknown>): string {
 /** The credential field's label for a kind, in the add and rotate forms. */
 const CREDENTIAL_LABEL: Record<string, string> = {
   gdrive: "Service account key (JSON; stored encrypted, never shown again)",
+  github: "GitHub App credential (JSON: app_id, installation_id, private_key; stored encrypted, never shown again)",
   linear: "Read-only API key (stored encrypted, never shown again)",
   notion: "Integration token (stored encrypted, never shown again)",
   recording: "Read-only credential (JSON; stored encrypted, never shown again)",
@@ -1423,6 +1874,13 @@ const CREDENTIAL_LABEL: Record<string, string> = {
 
 export function credentialLabel(kind: string): string {
   return CREDENTIAL_LABEL[kind] ?? "Credential (stored encrypted, never shown again)";
+}
+
+/** The rotate form's credential label: its one field takes a tracker source's either form. */
+export function rotateCredentialLabel(kind: string): string {
+  return kind === "linear"
+    ? 'Read-only API key, or an app\'s {"client_id", "client_secret"} as JSON (stored encrypted, never shown again)'
+    : credentialLabel(kind);
 }
 
 export type SyncTone = "ok" | "warn" | "danger" | "muted";
@@ -1544,10 +2002,11 @@ export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
 /** The kinds whose sync checks every listed item against retention before it is fetched,
  *  as the server's `source_controls.RETENTION_KINDS` says (tests/unit/test_source_retention_words.py
  *  keeps the two equal): the server refuses retention on another kind (`kind_not_ready`). */
-export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack"];
+export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack", "github"];
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
+  github: "GitHub",
   recording: "Zoom",
   slack: "Slack",
   gdrive: "Google Drive",
@@ -1578,6 +2037,7 @@ export const PRIVACY_AND_RETENTION = "Privacy and retention…";
 /** How long a source with no retention of its own keeps its documents, after "kept",
  *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
 export const KEPT_WHILE: Record<string, string> = {
+  github: "while GitHub has them",
   recording: "until someone deletes them in Loom",
   gdrive: "while Drive has them",
   slack: "while Slack has them",
@@ -1638,7 +2098,7 @@ export function startedStoreCheck(out: {
  *  recording source, which has a switch, and for a kind that names none. */
 export function storeAlwaysLine(kind: string): string {
   if (kind === "slack") return "Messages deleted in Slack are removed from Loom. Always on.";
-  if (kind === "gdrive" || kind === "notion" || kind === "linear")
+  if (kind === "gdrive" || kind === "notion" || kind === "linear" || kind === "github")
     return "Documents deleted at the store are removed from Loom. Always on.";
   return "";
 }
@@ -1717,7 +2177,7 @@ export type RetentionScope = "" | "discussions" | "all";
 /** Whether a kind's retention scope is fixed to every document: it holds no meeting
  *  transcripts, and the server takes retention there only with `all` named. */
 export function allDocumentsOnly(kind: string): boolean {
-  return kind === "notion" || kind === "linear";
+  return kind === "notion" || kind === "linear" || kind === "github";
 }
 
 /** The days field's words, around the number: "Delete meeting transcripts [30] days after
@@ -1725,6 +2185,7 @@ export function allDocumentsOnly(kind: string): boolean {
 export function retentionSentence(kind: string, scope: RetentionScope): { lead: string; tail: string } {
   if (kind === "recording") return { lead: "Delete meeting transcripts", tail: "days after the meeting" };
   if (kind === "slack") return { lead: "Delete threads", tail: "days after their last message" };
+  if (kind === "github") return { lead: "Delete issues", tail: "days after the issue's last change" };
   return {
     lead: kind === "gdrive" && scope !== "all" ? "Delete meeting transcripts" : "Delete documents",
     tail: "days after the document's last change",
@@ -1754,6 +2215,7 @@ export function retentionClause(days: number, scope: string, kind: string): stri
   const span = plural(days, "day");
   if (kind === "recording") return `${span} after the meeting`;
   if (kind === "slack") return `${span} after the conversation`;
+  if (kind === "github") return `${span} after the issue's last change`;
   if (scope === "discussions") return `${span} after each document's last change, for meeting transcripts`;
   return `${span} after each document's last change`;
 }
@@ -1972,7 +2434,7 @@ export function noticeChangedLead(names: readonly string[]): string {
  *  followed channel it does not read. */
 export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | undefined): string[] {
   return (channels ?? [])
-    .filter((c) => (!c.status || c.status === "ok") && (!c.follow || c.follow === "reading"))
+    .filter((c) => (!c.status || c.status === "ok" || miningPending(c)) && (!c.follow || c.follow === "reading"))
     .map((c) => c.name || c.id);
 }
 
@@ -2195,7 +2657,16 @@ export function syncBadge(
   const cut = cutLine(sync, credentialMode);
   switch (sync.status) {
     case "":
-      return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
+      // A source a passing check released from a turned-off API has synced before.
+      return sync.last_synced_at
+        ? { text: "Sync requested", tone: "muted", tip: "The next sync writes the source's state." }
+        : { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
+    case "upstream_disabled":
+      return {
+        text: "Upstream API turned off",
+        tone: "danger",
+        tip: sync.disabled?.action || "An admin of the upstream account must turn the API back on.",
+      };
     case "importing":
       return { text: "Importing", tone: "muted", tip: cut || "First import in progress." };
     case "needs_reconnect":
@@ -2258,6 +2729,12 @@ export function syncBadge(
         tone: "warn",
         tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
       };
+    case "credential_unavailable":
+      return {
+        text: "Waiting to sync",
+        tone: "warn",
+        tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
+      };
     case "credential_revoked": {
       // Both times come with the status: the deletion date is derived from the first.
       const since = listTimeTitle(sync.revoked_since);
@@ -2304,6 +2781,34 @@ export function syncBadge(
   }
 }
 
+/** A sync block no turn has written: what `statusBadge` fills in around a status. */
+export const BLANK_SYNC: KnowledgeSourceSync = {
+  requested_at: "",
+  last_synced_at: "",
+  status: "",
+  documents_seen: 0,
+  changed: 0,
+  removed: 0,
+  unconverted: 0,
+  unconverted_reasons: {},
+  skipped: 0,
+  error: "",
+};
+
+/** `syncBadge` for a caller that holds a status and a few of the block's fields, not a
+ *  whole sync block. */
+export function statusBadge(status: string, extra: Partial<KnowledgeSourceSync> = {}): SyncBadge {
+  return syncBadge({ ...BLANK_SYNC, ...extra, status });
+}
+
+/** The statuses whose badge tip says what to do or when the next try is: a row shows the
+ *  tip in place of the raw error, which is a code or the upstream's words. */
+export const TIP_LINE_STATUSES: ReadonlySet<string> = new Set([
+  "upstream_disabled",
+  "dependency_hold",
+  "upstream_budget_unavailable",
+]);
+
 /** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
  *  suite"; "" before a first turn. The source's details list the held files. */
 export function syncCounts(sync: KnowledgeSourceSync): string {
@@ -2344,13 +2849,13 @@ export function unconvertedDetail(reasons: Record<string, number>): string {
 // ---------------------------------------------------------------------------
 
 /** The kinds the add form serves, in the order the form offers them. */
-const SOURCE_KINDS = ["gdrive", "linear", "notion", "recording", "slack"] as const;
+const SOURCE_KINDS = ["gdrive", "github", "linear", "notion", "recording", "slack"] as const;
 type SourceKind = (typeof SOURCE_KINDS)[number];
 
 /** The kinds only a shared credential reads, which the place's admins alone add: no
  *  account choice and no links-or-ids choice. */
 export function sharedOnlyKind(kind: string): boolean {
-  return kind === "recording" || kind === "slack";
+  return kind === "github" || kind === "recording" || kind === "slack";
 }
 
 /** What the form says about each kind: the dialog's description, what a passed check
@@ -2362,15 +2867,21 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
     reads: "The key reads the folders",
     noCredential: "Paste the service account's key.",
   },
+  github: {
+    about:
+      "The issues of GitHub repositories, with their comments, read through an installation of a GitHub App with read-only access to issues and metadata. Loom checks the installation and every repository before anything is stored, and refuses an installation that can write. A private repository needs your statement that this namespace's readers are its intended audience.",
+    reads: "The App reads the repositories",
+    noCredential: "Paste the App's private key.",
+  },
   linear: {
     about:
-      "The documents of a project tracker's projects. Paste a read-only API key of an account that sees the projects; Loom checks the key and the projects before anything is stored.",
-    reads: "The key reads the projects",
+      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out.",
+    reads: "The credential reads the projects",
     noCredential: "Paste the read-only API key.",
   },
   notion: {
     about:
-      "A page store's pages and databases. Share them with an integration that has read content access and paste its token; Loom checks the token and every page and database before anything is stored.",
+      "A page store's pages and databases, or everything shared with its integration. Share them with an integration that has read content access and paste its token; Loom checks the token and every page and database before anything is stored.",
     reads: "The token reads the pages and databases",
     noCredential: "Paste the integration token.",
   },
@@ -2387,6 +2898,10 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
     noCredential: "Paste the app's bot token.",
   },
 };
+
+/** What a github add says under the App's fields. */
+export const GITHUB_INSTALLATION_HELP =
+  "An installation with read-only access to issues and metadata, and nothing more. Loom mints a short-lived token from the key when it reads and keeps it only in memory.";
 
 /** A private slack source's description, in place of `KIND_FORM.slack.about`. */
 export const SLACK_PRIVATE_ABOUT =
@@ -2413,7 +2928,7 @@ export const SLACK_PRIVATE_WORDS = {
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   value: k,
-  label: k === "recording" ? "Zoom transcripts" : k === "slack" ? KIND_LABEL.slack : PROVIDER_LABELS[k],
+  label: k === "recording" ? "Zoom transcripts" : k === "slack" || k === "github" ? KIND_LABEL[k] : PROVIDER_LABELS[k],
 }));
 
 /** A file type a Drive source's `include` takes: its key, the pattern the form shows for
@@ -2526,6 +3041,40 @@ export function addFileType(text: string, value: string): string {
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
 }
 
+/** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
+export const LINEAR_SCOPE_OPTIONS = [
+  { value: "projects", label: "Projects", hint: "The documents of each project named" },
+  { value: "teams", label: "Teams", hint: "The issues of each team named, and what it names beside them" },
+  { value: "workspace", label: "Whole workspace", hint: "Every team the key sees" },
+] as const;
+export type LinearScope = (typeof LINEAR_SCOPE_OPTIONS)[number]["value"];
+
+/** How a shared tracker source signs in: an API key, or an app's client credentials, whose
+ *  read-only token the server mints and never stores. */
+export const LINEAR_CREDENTIAL_OPTIONS = [
+  { value: "key", label: "API key" },
+  { value: "app", label: "App client credentials" },
+] as const;
+export type LinearCredential = (typeof LINEAR_CREDENTIAL_OPTIONS)[number]["value"];
+
+/** The data sets a tracker team or workspace item takes (the server's LINEAR_DATA_SETS),
+ *  with the words the form shows. Customer requests are offered on a restricted namespace
+ *  alone. */
+export const LINEAR_DATA_SETS = [
+  { value: "issues", label: "Issues and their comments" },
+  { value: "projects", label: "Projects" },
+  { value: "project_updates", label: "Project updates" },
+  { value: "documents", label: "Project documents" },
+  { value: "customer_requests", label: "Customer requests" },
+] as const;
+
+/** The data sets a team or workspace item reads unless its form says otherwise: the server's
+ *  LINEAR_DEFAULT_INCLUDE, every one but customer requests. */
+export const LINEAR_DEFAULT_INCLUDE = ["issues", "projects", "project_updates", "documents"] as const;
+
+/** A tracker source's team items, at most: the server's MAX_TEAMS. */
+export const MAX_TEAMS = 100;
+
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
  *  chosen kind's are sent, and the credential is cleared. `credentialMode` is the account:
  *  `worker` is a worker subject's connection, whose fields are an `AssignmentDraft` and
@@ -2543,9 +3092,21 @@ export interface SourceForm {
   fileTypes: string;
   /** linear: project ids (UUIDs). */
   projects: string;
+  /** linear, shared credential: what the source reads (projects, teams or the workspace). */
+  linearScope: LinearScope;
+  /** linear, teams: team keys (ENG) or team ids, one per line or comma-separated. */
+  teams: string;
+  /** linear, teams or workspace: the data sets each item reads, in LINEAR_DATA_SETS order. */
+  linearInclude: string[];
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
+  /** notion, shared credential: read everything shared with the integration instead. */
+  notionWorkspace: boolean;
+  /** notion, workspace: the data sources (ids or links) and creators (ids) kept out, one
+   *  per line. */
+  excludedDataSources: string;
+  excludedCreators: string;
   /** recording: Zoom meeting ids. */
   meetings: string;
   /** slack: channel links or ids, one per line. */
@@ -2564,8 +3125,30 @@ export interface SourceForm {
   follow: boolean;
   followInclude: string;
   followExclude: string;
+  /** slack: Propose channels by name, and its patterns as typed, one a line. */
+  propose: boolean;
+  proposeInclude: string;
+  proposeExclude: string;
+  /** github: the App's id (or client id) and the installation's id; the App's private key
+   *  is `credential`. */
+  githubAppId: string;
+  githubInstallationId: string;
+  /** github: repositories as `owner/name` or their links, one per line. */
+  repositories: string;
+  /** github: the ignore lists every repository named takes, comma-separated as typed. */
+  ignoreLabels: string;
+  ignoreIssueAuthors: string;
+  ignoreCommentAuthors: string;
+  /** github: the person stated this namespace's readers are the audience of the private
+   *  repositories the check found; cleared by `githubFormChange`. */
+  privateAttested: boolean;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
+  /** linear, shared credential: an API key in `credential`, or an app's client id and
+   *  secret, sent as one JSON credential and held as `credential` is. */
+  linearCredential: LinearCredential;
+  clientId: string;
+  clientSecret: string;
   /** Shared credential only: whether decisions are mined from the documents. */
   mineDecisions: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
@@ -2586,6 +3169,111 @@ export interface SourceForm {
   followStore: boolean;
 }
 
+/** Whether the form adds a tracker source of team or workspace items: a shared one. */
+export function linearTeams(f: SourceForm): boolean {
+  return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
+}
+
+/** Whether the form sends an app's client credentials: a shared tracker source whose
+ *  credential is the app's. */
+export function linearApp(f: SourceForm): boolean {
+  return f.kind === "linear" && f.credentialMode === "shared" && f.linearCredential === "app";
+}
+
+/** The credential an add sends: the one typed, or an app's client id and secret as the JSON
+ *  object the server reads. */
+export function sourceCredential(f: SourceForm): string {
+  if (f.kind === "github") return githubCredential(f);
+  return linearApp(f)
+    ? JSON.stringify({ client_id: f.clientId.trim(), client_secret: f.clientSecret.trim() })
+    : f.credential.trim();
+}
+
+/** Every credential field of the form, empty: what a switch of kind or account clears. */
+export const CLEARED_CREDENTIAL = { credential: "", clientId: "", clientSecret: "" } as const;
+
+/** A tracker form's data sets with `set` ticked or unticked, in LINEAR_DATA_SETS order. */
+export function toggleLinearInclude(include: readonly string[], set: string): string[] {
+  const next = include.includes(set) ? include.filter((d) => d !== set) : [...include, set];
+  return LINEAR_DATA_SETS.map((o) => o.value).filter((v) => next.includes(v));
+}
+
+/** The team keys and ids typed: an id lower-cased, a key upper-cased, as the server stores
+ *  them; duplicates dropped. */
+export function teamRefs(text: string): string[] {
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p.toUpperCase()));
+}
+
+/** The team or workspace items a tracker form sends, each with its data sets unless they
+ *  are the default ones. */
+export function linearItems(f: SourceForm): Record<string, unknown>[] {
+  const include =
+    f.linearInclude.join(",") === LINEAR_DEFAULT_INCLUDE.join(",") ? {} : { include: [...f.linearInclude] };
+  if (f.linearScope === "workspace") return [{ type: "workspace", ...include }];
+  return teamRefs(f.teams).map((ref) =>
+    TRACKER_ID_RE.test(ref) ? { type: "team", id: ref, ...include } : { type: "team", key: ref, ...include },
+  );
+}
+
+/** Whether a source's item is a tracker team or the workspace, whose data sets the edit
+ *  dialog changes in place. */
+export function isTrackerItem(item: Record<string, unknown>): boolean {
+  return item.type === "team" || item.type === "workspace";
+}
+
+/** A tracker source's data sets by the names the form shows them, in the order given; a
+ *  value this build does not know is shown as it is. */
+export function linearDataSetNames(sets: readonly string[]): string {
+  return sets.map((d) => LINEAR_DATA_SETS.find((o) => o.value === d)?.label ?? d).join(", ");
+}
+
+/** A tracker item's data sets as the server reads them: its `include`, else the default. */
+export function trackerItemSets(item: Record<string, unknown>): string[] {
+  const raw = item.include;
+  return Array.isArray(raw) ? raw.filter((d): d is string => typeof d === "string") : [...LINEAR_DEFAULT_INCLUDE];
+}
+
+/** A tracker item's row in the edit dialog: the team's name and key as the source's teams
+ *  answer them, else the stored item without its data sets. */
+export function trackerItemText(item: Record<string, unknown>, teams: readonly KnowledgeSourceTeam[] = []): string {
+  if (item.type === "workspace") return "Whole workspace";
+  const team = teams.find((t) => t.id === item.id);
+  if (team) return `Team ${team.name} (${team.key})`;
+  const { include: _, ...rest } = item;
+  return sourceItemText(rest);
+}
+
+/** The tracker items whose data sets `sets` (by row) changes, as an update's `add_items`
+ *  sends them: each with its whole `include`, which replaces the held one. A row selected
+ *  for removal is left out, and so are customer requests on a place read as `standard`,
+ *  where the server refuses them; while the place is unread, a held set stays. */
+export function trackerSetChanges(
+  items: readonly Record<string, unknown>[],
+  sets: Readonly<Record<number, readonly string[]>>,
+  removed: readonly number[],
+  standard: boolean,
+): Record<string, unknown>[] {
+  return items.flatMap((item, index) => {
+    const next = sets[index];
+    if (!isTrackerItem(item) || removed.includes(index) || next === undefined) return [];
+    if (next.join(",") === trackerItemSets(item).join(",")) return [];
+    return [{ ...item, include: next.filter((d) => !standard || d !== "customer_requests") }];
+  });
+}
+
+function linearTeamProblems(f: SourceForm): string[] {
+  const problems: string[] = [];
+  if (f.linearScope === "teams") {
+    const refs = teamRefs(f.teams);
+    if (refs.length === 0) problems.push("Add at least one team.");
+    if (refs.length > MAX_TEAMS) problems.push(`At most ${MAX_TEAMS} teams.`);
+    const bad = refs.filter((r) => !TRACKER_ID_RE.test(r) && !TEAM_KEY_RE.test(r));
+    if (bad.length > 0) problems.push(`Not a team key or id: ${bad.join(", ")}.`);
+  }
+  if (f.linearInclude.length === 0) problems.push("Pick at least one data set.");
+  return problems;
+}
+
 export function emptySourceForm(): SourceForm {
   return {
     name: "",
@@ -2596,8 +3284,14 @@ export function emptySourceForm(): SourceForm {
     folders: "",
     fileTypes: DEFAULT_FILE_TYPES,
     projects: "",
+    linearScope: "projects",
+    teams: "",
+    linearInclude: [...LINEAR_DEFAULT_INCLUDE],
     pages: "",
     databases: "",
+    notionWorkspace: false,
+    excludedDataSources: "",
+    excludedCreators: "",
     meetings: "",
     channels: "",
     backfillDays: "30",
@@ -2608,7 +3302,20 @@ export function emptySourceForm(): SourceForm {
     follow: false,
     followInclude: "",
     followExclude: "",
+    propose: false,
+    proposeInclude: "",
+    proposeExclude: "",
+    githubAppId: "",
+    githubInstallationId: "",
+    repositories: "",
+    ignoreLabels: "",
+    ignoreIssueAuthors: "",
+    ignoreCommentAuthors: "",
+    privateAttested: false,
     credential: "",
+    linearCredential: "key",
+    clientId: "",
+    clientSecret: "",
     mineDecisions: true,
     repo: "",
     authorTags: "default",
@@ -2625,7 +3332,9 @@ export function emptySourceForm(): SourceForm {
 // off until the server would read the config; the server checks them again.
 const NAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
-const PROJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A tracker project's or team's id (the server's TRACKER_ID_RE).
+const TRACKER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const TEAM_KEY_RE = /^[A-Z0-9_-]{1,16}$/;
 const PAGE_ID_RE = /^[0-9a-f]{32}$/;
 const MEETING_ID_RE = /^[0-9]{9,12}$/;
 // Each kind takes 1 to 20 ids; a page store's pages and databases count together.
@@ -2648,6 +3357,108 @@ function pieces(text: string, separators: RegExp, normal: (piece: string) => str
   return out;
 }
 
+/** A github source's repositories, at most: the server's MAX_ITEMS. */
+export const MAX_REPOSITORIES = 300;
+/** A github ignore list's entries, at most, and each entry's characters: the server's
+ *  MAX_IGNORE_ENTRIES and MAX_IGNORE_CHARS. */
+const MAX_IGNORE_ENTRIES = 50;
+const MAX_IGNORE_CHARS = 256;
+const GITHUB_APP_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const GITHUB_REPOSITORY_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_.-]{1,100}$/;
+const GITHUB_LINK_RE = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s?#]+?)(?:\.git)?(?:[/?#].*)?$/i;
+
+/** The repositories typed, each `owner/name`: one per line or comma-separated, or a link to
+ *  the repository on github.com. Anything else is kept as typed so `githubProblems` names
+ *  it; duplicates in any case are dropped, the order kept. */
+export function githubRepositories(text: string): string[] {
+  const seen = new Set<string>();
+  return pieces(text, ANY_SPACE, (p) => {
+    const linked = GITHUB_LINK_RE.exec(p);
+    return linked ? `${linked[1]}/${linked[2]}` : p;
+  }).filter((name) => {
+    const key = name.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** An ignore list as typed: its entries, comma-separated or one per line. */
+export function ignoreEntries(text: string): string[] {
+  return pieces(text, LINES, (p) => p.trim());
+}
+
+/** The repository items a github add sends, each with the ignore lists the form names. */
+export function githubItems(f: SourceForm): Record<string, unknown>[] {
+  const lists = {
+    ...(ignoreEntries(f.ignoreLabels).length ? { ignore_labels: ignoreEntries(f.ignoreLabels) } : {}),
+    ...(ignoreEntries(f.ignoreIssueAuthors).length
+      ? { ignore_issue_authors: ignoreEntries(f.ignoreIssueAuthors) }
+      : {}),
+    ...(ignoreEntries(f.ignoreCommentAuthors).length
+      ? { ignore_comment_authors: ignoreEntries(f.ignoreCommentAuthors) }
+      : {}),
+  };
+  return githubRepositories(f.repositories).map((full) => {
+    const [owner, name] = full.split("/");
+    return { type: "repository", owner, name, ...lists };
+  });
+}
+
+/** What keeps a github form from being checked: the repositories, the App's id and the
+ *  installation's id, and the ignore lists. */
+function githubProblems(f: SourceForm): string[] {
+  const names = githubRepositories(f.repositories);
+  const problems = names.length ? [] : ["Add at least one repository."];
+  problems.push(...repositoryProblems(names));
+  if (!GITHUB_APP_ID_RE.test(f.githubAppId.trim())) problems.push("App ID: the GitHub App's id or client id.");
+  if (!/^[1-9][0-9]{0,18}$/.test(f.githubInstallationId.trim()))
+    problems.push("Installation ID: the number in the installation's settings address.");
+  const lists = [f.ignoreLabels, f.ignoreIssueAuthors, f.ignoreCommentAuthors].map(ignoreEntries);
+  if (lists.some((l) => l.length > MAX_IGNORE_ENTRIES))
+    problems.push(`An ignore list holds at most ${MAX_IGNORE_ENTRIES} entries.`);
+  if (lists.some((l) => l.some((e) => e.length > MAX_IGNORE_CHARS)))
+    problems.push(`An ignore list's entry holds at most ${MAX_IGNORE_CHARS} characters.`);
+  return problems;
+}
+
+/** What is wrong with the repositories named, as an add or an edit takes them: no more than
+ *  MAX_REPOSITORIES, each an `owner/name` GitHub takes. */
+export function repositoryProblems(names: readonly string[]): string[] {
+  const problems = names.length > MAX_REPOSITORIES ? [`At most ${MAX_REPOSITORIES} repositories.`] : [];
+  const bad = names.filter((n) => !GITHUB_REPOSITORY_RE.test(n) || [".", ".."].includes(n.split("/")[1] ?? ""));
+  if (bad.length) problems.push(`Not a repository (owner/name): ${bad.join(", ")}.`);
+  return problems;
+}
+
+/** A PEM key typed into a one-line field, which drops its line breaks: its header, its body
+ *  in lines of 64 and its footer again. Any other text is sent trimmed, for the server to
+ *  refuse. */
+export function pemKey(text: string): string {
+  const found = /^\s*(-----BEGIN [A-Z ]+-----)([\s\S]*?)(-----END [A-Z ]+-----)\s*$/.exec(text);
+  if (!found) return text.trim();
+  const body = (found[2] ?? "").replace(/\s+/g, "");
+  return [found[1], ...(body.match(/.{1,64}/g) ?? []), found[3], ""].join("\n");
+}
+
+/** A github add's credential: the App's id, the installation's id and its private key, as
+ *  the JSON object the server reads. */
+function githubCredential(f: SourceForm): string {
+  const installation = f.githubInstallationId.trim();
+  return JSON.stringify({
+    app_id: f.githubAppId.trim(),
+    installation_id: /^[1-9][0-9]*$/.test(installation) ? Number(installation) : installation,
+    private_key: pemKey(f.credential),
+  });
+}
+
+/** `next` with the private repositories' statement cleared when what it was given for
+ *  changed: the repositories, the installation or its key. */
+export function githubFormChange(prev: SourceForm, next: SourceForm): SourceForm {
+  const moved = sourceFormFingerprint(prev) !== sourceFormFingerprint(next);
+  return moved && next.privateAttested ? { ...next, privateAttested: false } : next;
+}
+
 /** The folder ids in what was typed: a bare id, or the id after `/folders/` in a pasted
  *  folder link. Duplicates are dropped, the order kept. */
 export function folderIds(text: string): string[] {
@@ -2657,20 +3468,40 @@ export function folderIds(text: string): string[] {
 /** Project ids, lower-cased as the server stores them; any other piece (a pasted link)
  *  is kept as typed, so the form can name it. */
 export function projectIds(text: string): string[] {
-  return pieces(text, ANY_SPACE, (p) => (PROJECT_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
 }
 
-/** A bare id (dashed or not), a peek link's `p=` (pages field), or the 32 hex digits ending
- *  a link's last path segment; a link in the wrong field, or anything else, is kept as
- *  typed so the form names it. Lower-case without dashes; the server stores it dashed. */
+/** A bare id (dashed or not), a peek link's `p=` (pages field), or the id ending a link's
+ *  last path segment; a link in the wrong field or of another host, or anything else, is
+ *  kept as typed so the form names it. Lower-case without dashes; the server stores it
+ *  dashed. */
 function pageStoreId(piece: string, inPages: boolean): string {
   if (!piece.includes("/")) return bareId(piece) || piece;
-  const page = inPages ? /[?&]p=([^&#]*)/.exec(piece)?.[1] : undefined;
-  if (page !== undefined) return bareId(page) || piece;
-  if (inPages ? isDatabaseLink(piece) : isPageLink(piece)) return piece;
-  // The id is the whole segment, or what follows the title's last `-`.
-  const segment = (piece.split(/[?#]/)[0] ?? "").replace(/\/+$/, "").split("/").pop() ?? "";
-  return /(?:^|-)([0-9a-f]{32})$/.exec(segment.toLowerCase())?.[1] ?? piece;
+  const link = pageStoreLink(piece);
+  if (!link || (inPages ? isDatabaseLink(piece) : isPageLink(piece))) return piece;
+  return (inPages && link.peek !== null ? link.peek : link.segment) || piece;
+}
+
+/** The ids a page store link names, as the server reads one, each 32 lower-case hex digits
+ *  or "": the page its `p=` opens (null with no `p=`) and the id ending its last path
+ *  segment, which is the whole segment or what follows the title's last `-`. Null for
+ *  anything but a web link on the page store's hosts. */
+function pageStoreLink(text: string): { peek: string | null; segment: string } | null {
+  let url: URL;
+  try {
+    url = new URL(text.includes("://") ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  const host = url.hostname;
+  const web = url.protocol === "https:" || url.protocol === "http:";
+  if (!web || !(host === "notion.so" || host === "www.notion.so" || host.endsWith(".notion.site"))) return null;
+  const peek = url.searchParams.get("p");
+  const segment = url.pathname.replace(/\/+$/, "").split("/").pop() ?? "";
+  return {
+    peek: peek === null ? null : (/^-?([0-9a-f]{32})$/.exec(peek.toLowerCase())?.[1] ?? ""),
+    segment: /(?:^|-)([0-9a-f]{32})$/.exec(segment.toLowerCase())?.[1] ?? "",
+  };
 }
 
 /** A page store id with or without dashes as its 32 lower-case hex digits, or "". */
@@ -2697,6 +3528,99 @@ export function pageIds(text: string): string[] {
 /** Database ids; a peek link gives its database, never the page it opens. */
 export function databaseIds(text: string): string[] {
   return pieces(text, ANY_SPACE, (p) => pageStoreId(p, false));
+}
+
+/** A page store source's exclusion items, at most: the server's MAX_NOTION_EXCLUSIONS. */
+export const MAX_NOTION_EXCLUSIONS = 100;
+
+/** What the page store's Workspace switch and its exclusion lists say, on the add form and
+ *  in Edit items. */
+export const NOTION_WORKSPACE_WORDS = {
+  label: "Workspace: everything shared with the integration",
+  help: "Reads every page and database row the integration can see, including pages shared with it later.",
+  dataSources: "Excluded data sources (one per line)",
+  dataSourcesNote: "Paste the data source's link or id.",
+  creators: "Excluded creators (one per line)",
+  creatorsNote: "The person's or integration's id, as the page store's member settings or API show it.",
+  count: (n: number) => `${n} of ${MAX_NOTION_EXCLUSIONS} exclusions`,
+  database: "This is a database: exclude its data sources instead",
+  replace: (n: number) => `Exclude its ${n} data ${n === 1 ? "source" : "sources"}`,
+};
+
+/** Whether the form adds a page store source that reads everything shared with its
+ *  integration: a shared one with the Workspace switch on. */
+export function notionWorkspace(f: SourceForm): boolean {
+  return f.kind === "notion" && f.credentialMode === "shared" && f.notionWorkspace;
+}
+
+/** The dashed id a pasted value names, as the server reads it: an id with or without
+ *  dashes, or a page store link's (its `p=`, else its last path segment); "" otherwise. */
+export function pageStoreDashedId(value: string): string {
+  const text = value.trim();
+  let hexes = bareId(text);
+  if (!hexes) {
+    const link = pageStoreLink(text);
+    hexes = link?.peek || link?.segment || "";
+  }
+  return hexes ? dashed(hexes) : "";
+}
+
+/** 32 lower-case hex digits in the dashed form the server stores. */
+function dashed(hexes: string): string {
+  return `${hexes.slice(0, 8)}-${hexes.slice(8, 12)}-${hexes.slice(12, 16)}-${hexes.slice(16, 20)}-${hexes.slice(20)}`;
+}
+
+/** Whether a page store source's item is an exclusion. */
+export function isNotionExclusion(item: Record<string, unknown>): boolean {
+  return item.type === "exclude_data_source" || item.type === "exclude_creator";
+}
+
+/** The data sources and the creators a workspace source keeps out, as typed one per line:
+ *  each data source as pasted (the server reads a link), each creator as its dashed id. */
+export function notionExclusions(dataSources: string, creators: string): Record<string, string>[] {
+  return [
+    ...pieces(dataSources, ANY_SPACE, (p) => p.trim()).map((id) => ({ type: "exclude_data_source", id })),
+    ...pieces(creators, ANY_SPACE, (p) => (bareId(p) ? dashed(bareId(p)) : p.trim())).map((id) => ({
+      type: "exclude_creator",
+      id,
+    })),
+  ];
+}
+
+/** What keeps a workspace source's exclusions from being sent, beside the `held` ones it
+ *  keeps; [] when none does. */
+export function notionExclusionProblems(dataSources: string, creators: string, held = 0): string[] {
+  const items = notionExclusions(dataSources, creators);
+  const problems =
+    held + items.length > MAX_NOTION_EXCLUSIONS ? [`At most ${MAX_NOTION_EXCLUSIONS} exclusions in all.`] : [];
+  const sources = items.filter((i) => i.type === "exclude_data_source" && !pageStoreDashedId(i.id));
+  if (sources.length > 0) problems.push(`Not a data source id or link: ${sources.map((i) => i.id).join(", ")}.`);
+  const people = items.filter((i) => i.type === "exclude_creator" && !bareId(i.id));
+  if (people.length > 0) problems.push(`Not an id (32 hex digits): ${people.map((i) => i.id).join(", ")}.`);
+  return problems;
+}
+
+/** A refusal of a database's id pasted as an excluded data source: the database's dashed
+ *  id and its data sources' ids, to exclude instead; null for any other error. */
+export function databaseNotDataSource(error: unknown): { database: string; dataSources: string[] } | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
+  if (detail.reason !== "database_not_data_source" || typeof detail.database !== "string") return null;
+  const dataSources = Array.isArray(detail.data_sources)
+    ? detail.data_sources.filter((d): d is string => typeof d === "string")
+    : [];
+  return { database: detail.database, dataSources };
+}
+
+/** `text` (one excluded data source a line) with the line that names `database` replaced
+ *  by `dataSources`, one a line. */
+export function replaceDatabaseRow(text: string, database: string, dataSources: readonly string[]): string {
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((line) =>
+    pieces(line, ANY_SPACE, (p) => p.trim()).some((p) => pageStoreDashedId(p) === database),
+  );
+  if (at < 0) return text;
+  return [...lines.slice(0, at), ...dataSources, ...lines.slice(at + 1)].join("\n");
 }
 
 /** Zoom meeting ids with the spaces they are shown with dropped (`812 3456 7890`).
@@ -2734,9 +3658,10 @@ const MESSAGE_LINK_RE = /\/p\d{16}|thread_ts=/;
 export const MAX_SLACK_CHANNELS = 50;
 
 /** How many channels a slack form may name: the follow item, when Follow channels is on,
- *  takes one of the MAX_SLACK_CHANNELS items, as the server counts it. */
-export function slackChannelCap(follow: boolean): number {
-  return MAX_SLACK_CHANNELS - (follow ? 1 : 0);
+ *  and the propose item, when Propose channels by name is on, each take one of the
+ *  MAX_SLACK_CHANNELS items, as the server counts them. */
+export function slackChannelCap(follow: boolean, propose = false): number {
+  return MAX_SLACK_CHANNELS - (follow ? 1 : 0) - (propose ? 1 : 0);
 }
 /** A follow item's patterns in each of its lists, and one pattern: the server's
  *  MAX_FOLLOW_GLOBS and _GLOB_RE (MAX_GLOB_CHARS characters at most). */
@@ -2765,6 +3690,21 @@ export function followItem(include: string, exclude: string): { type: "follow"; 
   return { type: "follow", include: followPatterns(include), exclude: followPatterns(exclude) };
 }
 
+/** A propose item of the patterns typed. */
+export function proposeItem(
+  include: string,
+  exclude: string,
+): { type: "propose"; include: string[]; exclude: string[] } {
+  return { type: "propose", include: followPatterns(include), exclude: followPatterns(exclude) };
+}
+
+/** A propose item without an Include pattern, which the server refuses: it would offer
+ *  every public channel of the workspace. */
+export const PROPOSE_NEEDS_INCLUDE = "Name at least one pattern to propose.";
+/** A propose item on a source of private channels, which the server refuses: it offers
+ *  public channels. */
+export const PROPOSE_PRIVATE = "A source of private channels proposes none: turn off Propose channels by name.";
+
 /** What the server would refuse in one list of patterns, each line named by its number. */
 function patternListProblems(label: string, text: string): string[] {
   const problems: string[] = [];
@@ -2786,40 +3726,137 @@ export function followPatternProblems(include: string, exclude: string): string[
   return [...patternListProblems("Include", include), ...patternListProblems("Exclude", exclude)];
 }
 
-/** A source's follow item from its items: its patterns, or null without one. */
-export function storedFollowItem(items: readonly Record<string, unknown>[] | undefined): {
+/** What the server would refuse in a propose item's patterns: a follow item's checks, and
+ *  an Include that names none. */
+export function proposePatternProblems(include: string, exclude: string): string[] {
+  const empty = followPatterns(include).length === 0 ? [PROPOSE_NEEDS_INCLUDE] : [];
+  return [...empty, ...followPatternProblems(include, exclude)];
+}
+
+/** A source's follow or propose item (`type`) from its items: its patterns, or null
+ *  without one. */
+export function storedPatternItem(
+  items: readonly Record<string, unknown>[] | undefined,
+  type: "follow" | "propose",
+): {
   include: string[];
   exclude: string[];
 } | null {
-  const item = (items ?? []).find((i) => i.type === "follow");
+  const item = (items ?? []).find((i) => i.type === type);
   if (!item) return null;
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return { include: list(item.include), exclude: list(item.exclude) };
 }
 
-/** Whether a slack form follows channels by name and names none, so its add needs no
- *  statement: nothing of a followed channel is read before its notice is confirmed. */
-export function slackFollowOnly(f: SourceForm): boolean {
-  return f.kind === "slack" && f.follow && slackChannelIds(f.channels).length === 0;
+/** Whether a follow or propose item as the form would send it (null: the switch is off)
+ *  differs from the one the server holds (null: none). */
+export function patternItemChanged(
+  sent: { include: string[]; exclude: string[] } | null,
+  stored: { include: string[]; exclude: string[] } | null,
+): boolean {
+  if (sent === null || stored === null) return sent !== stored;
+  const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b);
+  return !same(sent.include, stored.include) || !same(sent.exclude, stored.exclude);
 }
 
-/** The `follow` states of the channels the waiting list shows, and is shown for. */
-export const WAITING_STATES: readonly string[] = ["pending_notice"];
+/** A source's follow item from its items: its patterns, or null without one. */
+export function storedFollowItem(items: readonly Record<string, unknown>[] | undefined) {
+  return storedPatternItem(items, "follow");
+}
+
+/** Whether a slack form follows or proposes channels by name and names none, so its add
+ *  needs no statement: nothing of a followed or offered channel is read before its notice
+ *  is confirmed. */
+export function slackFollowOnly(f: SourceForm): boolean {
+  return f.kind === "slack" && (f.follow || f.propose) && slackChannelIds(f.channels).length === 0;
+}
+
+/** The `follow` states of the channels the waiting list shows, and is shown for: waiting
+ *  for their notice, offered by the propose item, and confirmed offers waiting for the
+ *  app. */
+export const WAITING_STATES: readonly string[] = ["pending_notice", "proposed", "awaiting_member"];
+
+/** The status of a read channel of a source that mines whose members were not told that a
+ *  model reads it: it is read, and none of its documents is mined until an admin confirms
+ *  the notice, which now says so. */
+export const MINING_PENDING_NOTICE = "mining_pending_notice";
+
+/** Whether a read channel waits for the notice that names decision mining. */
+export function miningPending(c: Pick<KnowledgeSourceChannel, "status">): boolean {
+  return c.status === MINING_PENDING_NOTICE;
+}
+
+/** The waiting channels a confirmation takes: all but a confirmed offer, which waits for
+ *  a person to add the app. */
+export function confirmable(c: Pick<KnowledgeSourceChannel, "follow" | "status">): boolean {
+  return c.follow === "pending_notice" || c.follow === "proposed" || miningPending(c);
+}
+
+/** What a channel waiting for the mining notice means, wherever such channels are listed. */
+export const MINING_WAIT_NOTE =
+  "A channel waiting for the mining notice is read, and none of its documents is mined until you post the notice, which now says a model reads it, and confirm it.";
+
+/** How to settle a channel waiting for the mining notice without mining it. */
+export const SETTLE_UNMINED = "Not to be mined? Turn the source's decision mining off: the channel is read either way.";
+
+/** How many read channels wait for the mining notice, as the mining switch's answer says it. */
+export function miningWaitLine(n: number): string {
+  return n === 1 ? "1 channel waits for the mining notice" : `${fmtInt(n)} channels wait for the mining notice`;
+}
 
 /** The waiting list's heading in a source's details, which the form, the work list and the
  *  CLI's words name. */
 export const WAITING_HEADING = "Channels waiting for their notice";
+
+/** The group of the channels waiting for the mining notice, and their state, wherever such
+ *  channels are listed: the waiting list, the confirm dialog and the work list. */
+export const MINING_GROUP = "Waiting for the mining notice";
 
 /** How to settle a waiting channel without reading it, wherever waiting channels are
  *  listed. */
 export const SETTLE_WITHOUT_READING =
   "Not to be read? Remove the app from the channel (it leaves this list after two syncs, nothing read), or add an exclude pattern.";
 
-/** A source's channels waiting for their notice, the longest waiting first. */
+/** How to settle an offered channel without reading it. */
+export const SETTLE_UNOFFERED =
+  "Not to be read? Add an exclude pattern to the propose item: the channel leaves this list at once, nothing joined or read.";
+
+/** What an offered channel needs before it is read: Loom never joins one. */
+export const OFFER_NOTE =
+  "A proposed channel is read once you confirm it and a person adds the app to it: Loom never joins a channel.";
+
+/** Whether the propose item offered a channel, whatever its state: one back to its notice
+ *  is settled as an offer, since removing the app does not take it off the list. */
+export function offeredChannel(c: Pick<KnowledgeSourceChannel, "origin">): boolean {
+  return c.origin === "propose";
+}
+
+/** Since when a waiting channel waits: for its notice, else since it was offered. */
+function waitingSince(c: KnowledgeSourceChannel): string {
+  return c.pending_since || c.proposed_since || "";
+}
+
+/** A source's channels waiting for their notice, offered by its propose item or waiting for
+ *  the mining notice, the longest waiting first. */
 export function waitingChannels(source: Pick<KnowledgeSource, "channels">): KnowledgeSourceChannel[] {
   return (source.channels ?? [])
-    .filter((c) => WAITING_STATES.includes(c.follow ?? ""))
-    .sort((a, b) => (a.pending_since ?? "").localeCompare(b.pending_since ?? "") || a.name.localeCompare(b.name));
+    .filter((c) => WAITING_STATES.includes(c.follow ?? "") || miningPending(c))
+    .sort((a, b) => waitingSince(a).localeCompare(waitingSince(b)) || a.name.localeCompare(b.name));
+}
+
+/** A propose item's patterns and what its last listing left, for the source's details;
+ *  "" without a propose item. */
+export function proposeLine(propose: KnowledgeSourcePropose | null | undefined): string {
+  if (!propose) return "";
+  const except = propose.exclude.length ? `, except ${propose.exclude.join(", ")}` : "";
+  const counts = [
+    `${fmtInt(propose.proposed)} proposed`,
+    `${fmtInt(propose.awaiting)} waiting for the app`,
+    ...(propose.awaiting_place ? [`${fmtInt(propose.awaiting_place)} waiting for a place under the follow limit`] : []),
+    ...(propose.skipped_count ? [`${fmtInt(propose.skipped_count)} past the follow limit`] : []),
+  ];
+  const failed = propose.read === "failed" ? " The last listing of the public channels failed." : "";
+  return `Proposes public channels named ${propose.include.join(", ")}${except}: ${counts.join(", ")}.${failed}`;
 }
 
 /** A Slack row's note of the channels waiting for their notice; "" when none waits. */
@@ -2860,17 +3897,21 @@ export function slackChannelIds(text: string, priv = false): string[] {
   });
 }
 
-/** What keeps a slack form's channels, follow patterns and window from being checked: a
- *  source with Follow channels on may name no channel, and its follow item takes one of
- *  the MAX_SLACK_CHANNELS items, as the server counts it. */
+/** What keeps a slack form's channels, follow and propose patterns and window from being
+ *  checked: a source with Follow channels or Propose channels by name on may name no
+ *  channel, each item takes one of the MAX_SLACK_CHANNELS items, as the server counts
+ *  them, and a source of private channels proposes none. */
 function slackProblems(f: SourceForm): string[] {
   const priv = f.privateChannels !== "";
   const ids = slackChannelIds(f.channels, priv);
-  const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
+  const problems = ids.length === 0 && !f.follow && !f.propose ? ["Add at least one channel."] : [];
   if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
-  const cap = slackChannelCap(f.follow);
+  if (f.propose) problems.push(...proposePatternProblems(f.proposeInclude, f.proposeExclude));
+  if (f.propose && priv) problems.push(PROPOSE_PRIVATE);
+  const cap = slackChannelCap(f.follow, f.propose);
   if (ids.length > cap) {
-    problems.push(f.follow ? `At most ${cap} channels beside the follow item.` : `At most ${cap} channels.`);
+    const beside = [f.follow && "the follow item", f.propose && "the propose item"].filter(Boolean).join(" and ");
+    problems.push(beside ? `At most ${cap} channels beside ${beside}.` : `At most ${cap} channels.`);
   }
   for (const line of ids.filter((id) => !(priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE).test(id))) {
     problems.push(
@@ -2916,6 +3957,9 @@ export function sourceLinkProblems(kind: string, links: string[]): string[] {
 
 function configProblems(f: SourceForm): string[] {
   if (f.kind === "slack") return slackProblems(f);
+  if (f.kind === "github") return githubProblems(f);
+  if (linearTeams(f)) return linearTeamProblems(f);
+  if (notionWorkspace(f)) return notionExclusionProblems(f.excludedDataSources, f.excludedCreators);
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
@@ -2932,7 +3976,7 @@ function configProblems(f: SourceForm): string[] {
       return problems;
     }
     case "linear":
-      return idProblems(projectIds(f.projects), PROJECT_ID_RE, "project", "a project id (a UUID)");
+      return idProblems(projectIds(f.projects), TRACKER_ID_RE, "project", "a project id (a UUID)");
     case "notion": {
       const pages = pageIds(f.pages);
       const databases = databaseIds(f.databases);
@@ -2967,7 +4011,9 @@ export function sourceFormProblems(f: SourceForm): string[] {
   if (name) problems.push(name);
   problems.push(...configProblems(f));
   const credential = f.credential.trim();
-  if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
+  if (linearApp(f)) {
+    if (!f.clientId.trim() || !f.clientSecret.trim()) problems.push("Paste the app's client ID and client secret.");
+  } else if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
   else if (f.kind === "slack" && !credential.startsWith("xoxb-"))
     problems.push("Paste a bot token: it starts with xoxb-.");
   if (formRetention(f)) {
@@ -2988,9 +4034,9 @@ export function formFollowStore(f: SourceForm): boolean {
   return f.followStore && f.credentialMode === "shared" && f.kind === "recording";
 }
 
-/** The retention an add sends, or null for none: notion and linear name `all`, which the
- *  server needs there; gdrive names the scope picked; a recording source takes no scope,
- *  and names `follow_store` when it deletes what Zoom deleted. */
+/** The retention an add sends, or null for none: notion, linear and github name `all`,
+ *  which the server needs there; gdrive names the scope picked; a recording source takes
+ *  no scope, and names `follow_store` when it deletes what Zoom deleted. */
 function addRetention(
   f: SourceForm,
 ): { retention_days?: number; retention_scope?: "discussions" | "all"; follow_store?: true } | null {
@@ -3012,8 +4058,9 @@ function sourceConfig(f: SourceForm): Record<string, unknown> {
       return { page_ids: pageIds(f.pages), database_ids: databaseIds(f.databases) };
     case "recording":
       return { provider: "zoom", ids: meetingIds(f.meetings) };
+    case "github":
     case "slack":
-      // A slack source takes items, never config: `sourceAddBody` sends them.
+      // A slack or github source takes items, never config: `sourceAddBody` sends them.
       return {};
   }
 }
@@ -3025,13 +4072,23 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.links,
     f.folders,
     f.projects,
+    f.teams,
     f.pages,
     f.databases,
+    f.excludedDataSources,
+    f.excludedCreators,
     f.meetings,
     f.channels,
     f.followInclude,
     f.followExclude,
+    f.proposeInclude,
+    f.proposeExclude,
+    f.repositories,
+    f.githubAppId,
+    f.githubInstallationId,
     f.credential,
+    f.clientId,
+    f.clientSecret,
   ].some((v) => v !== "");
 }
 
@@ -3040,12 +4097,13 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
-/** A shared add's `kind_options`: the author tags chosen and, on gdrive, the comments ticked;
- *  none when both take the kind's default. */
+/** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked and
+ *  on github the private repositories' statement; none when each takes the kind's default. */
 function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
   const options: KnowledgeSourceKindOptions = {
     ...authorTagsBody(f.authorTags).kind_options,
     ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
+    ...(f.kind === "github" && f.privateAttested ? { private_repositories_attested: true } : {}),
   };
   return Object.keys(options).length ? { kind_options: options } : {};
 }
@@ -3075,6 +4133,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       items: [
         ...slackChannelIds(f.channels, f.privateChannels !== "").map((id) => ({ type: "channel", id })),
         ...(f.follow ? [followItem(f.followInclude, f.followExclude)] : []),
+        ...(f.propose ? [proposeItem(f.proposeInclude, f.proposeExclude)] : []),
       ],
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
@@ -3089,17 +4148,23 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     namespace,
     name: normalisedName(f.name),
     kind: f.kind,
-    ...(f.inputMode === "links" && f.kind !== "recording"
-      ? {
-          links: sourceLinks(f.links),
-          ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
-        }
-      : { config: sourceConfig(f) }),
+    ...(f.kind === "github"
+      ? { items: githubItems(f) }
+      : linearTeams(f)
+        ? { items: linearItems(f) }
+        : notionWorkspace(f)
+          ? { items: [{ type: "workspace" }, ...notionExclusions(f.excludedDataSources, f.excludedCreators)] }
+          : f.inputMode === "links" && f.kind !== "recording"
+            ? {
+                links: sourceLinks(f.links),
+                ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
+              }
+            : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
       : // On is the server's default, so only off is sent; no repository is its default too.
         {
-          credential: f.credential.trim(),
+          credential: sourceCredential(f),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
@@ -3170,6 +4235,7 @@ export const CHANNEL_SHORT: Record<string, string> = {
   archived: "archived",
   not_in_channel: "the app is not in it",
   channel_not_found: "deleted in Slack",
+  mining_pending_notice: "waiting for the mining notice",
 };
 
 /** A channel as a line names it: "#design", else its id. */
@@ -3180,6 +4246,26 @@ export function channelName(c: Pick<KnowledgeSourceChannel, "id" | "name">): str
 /** A channel with its id: "#design (C0123ABCD)", or the id alone before it has a name. */
 export function channelLabel(c: Pick<KnowledgeSourceChannel, "id" | "name">): string {
   return c.name ? `#${c.name} (${c.id})` : c.id;
+}
+
+/** What a private channel's listing state (`listing_state`) and the read of its members
+ *  (`acl_state`) say, in words: `stale` also stands for a source whose first listing has
+ *  not completed, and `unknown` for a state the server could not read, as `evidenceWords`
+ *  words them. */
+export const CONTAINER_STATE_WORDS: Readonly<Record<string, string>> = {
+  fresh: "Access list current",
+  stale:
+    "Access list not current or not listed yet: nobody is admitted to these copies until a sync completes their listing",
+  unknown: "Access list state could not be read. Open the source again in a moment.",
+  ok: "Members read",
+  unread: "Members could not be read: nobody is admitted to these copies",
+  members_over_limit: "More members than the access-list limit: nobody is admitted to these copies",
+};
+
+/** A listing or members read state in words; a code this build does not know shows as it
+ *  is. */
+export function containerStateWords(code: string): string {
+  return CONTAINER_STATE_WORDS[code] ?? code;
 }
 
 /** A refused slack check or add, one line per failure: each channel the server named,
@@ -3288,6 +4374,8 @@ export function channelStatusWords(status: string, name: string): string {
       return `The app was removed from ${c}. Nothing was deleted. Invite it back, then read the channel again.`;
     case "channel_not_found":
       return `${c} was deleted in Slack. Loom removes the threads it read from it.`;
+    case MINING_PENDING_NOTICE:
+      return `${c} is read, and none of its threads is mined until an admin confirms the notice that says a model reads it.`;
     default:
       return `${c}: ${status}`;
   }
@@ -3448,6 +4536,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
   exclude_authors: "the authors to leave out",
+  recheck_after_s: "the recheck age",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -3460,6 +4549,13 @@ export function excludedAuthors(app: boolean, ids: string): string[] {
   const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
   return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
 }
+
+/** A source's recheck age, as its place's administrator sets it on the Access section. */
+export const RECHECK_LABEL = "Recheck after (minutes)";
+export const RECHECK_HINT =
+  "Once a copy's access list is older than this, Loom asks the source whether the reader may still open it before showing it, and holds it back when the source does not answer. 0 turns rechecks off. Two reads never get an answer, so past this age their copies are held back until the next sync reads the lists again: any read made for an audience, even one that is only the person an agent reads as, and a read of a connected account's copies by anyone but its owner. A copy Loom cannot read live is held back past this age too.";
+export const SAVE_RECHECK = "Save recheck age";
+export const RECHECK_SAVED = "Recheck age saved.";
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [

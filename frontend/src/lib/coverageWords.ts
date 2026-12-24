@@ -12,6 +12,8 @@ export const LEG_WORDS: Readonly<Record<string, string>> = {
   catalog: "the catalogue",
   skills: "skills",
   live: "live sources",
+  links_expand: "linked items",
+  facet_counts: "facet counts",
   other_namespaces: "other namespaces",
   working_memory: "working memory",
   namespace_health: "namespace health",
@@ -57,11 +59,13 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   budget: "too many live calls at once",
   registration_refused: "its checks failed",
   reach_unverified: "access could not be verified",
+  credential: "its stored key could not be read",
   upstream_error: "the source answered with an error",
   mapping_changed: "its tool changed and needs approval",
-  owner: "another person's connected account",
+  owner: "a connected account read only in its owner's own session",
   kind: "its kind is not searched live",
   source_limit: "past the live source limit",
+  access_lists: "too many access lists to check",
 };
 
 // A leg skipped for one of these reasons was narrowed away by the request.

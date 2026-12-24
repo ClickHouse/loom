@@ -3,10 +3,11 @@
 the upgrade's copy moves every live revocation, owed revocation, client and refresh grant,
 keeps a subject that holds a NUL, stops the boot when a page did not land and drops
 ClickHouse's refresh grants; a revocation written in Postgres is seen by another process's
-next refresh and at once by `revoked_outright`; an outage past the max stale refuses every
-bearer and a refresh recovers; registration is bounded per address and deployment-wide;
-the sweeps and the reads use their indexes; and ClickHouse is sent no statement on either
-table (`server/auth/pg_revocation.py`, `server/auth/pg_oauth_store.py`)."""
+next refresh and at once by `revoked_outright`; a subject's revocation in one org holds
+there alone; an outage past the max stale refuses every bearer and a refresh recovers;
+registration is bounded per address and deployment-wide; the sweeps and the reads use
+their indexes; and ClickHouse is sent no statement on either table
+(`server/auth/pg_revocation.py`, `server/auth/pg_oauth_store.py`)."""
 
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ from server.core import mode_steps, pg
 from server.core.ch import query_tag
 from server.erasure.store import org_scope
 from server.settings import settings
+from tests.integration import _revocation_in_one_org as in_one_org
 from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_client_from_env, unique_org
 from tests.unit.clickhouse_local import ddl
@@ -314,7 +316,8 @@ async def test_the_oauth_state_copy_keeps_live_rows_and_drops_the_grants_partiti
         f"loom-{u}",
     )
     assert (row["org"], row["expires_at"]) == ("", 0)
-    assert await store.refresh_grant(f"rid-{u}") == grant
+    # Read back whole, its IdP token opened: the reader marks one that does not open.
+    assert await store.refresh_grant(f"rid-{u}") == {**grant, "upstream_lost": False}
     assert await store.refresh_grant(f"rid-old-{u}") is None
     assert await oauth_store.session_families(grant["subject"]) == {
         f"fam-{u}": pytest.approx(int(time.time()), abs=120)
@@ -440,6 +443,63 @@ async def test_a_listing_by_subject_finds_a_removal_under_every_subject_it_cuts_
     assert await listed(f"c-{u}") == [removal]
     assert await listed(f"team/c-{u}") == [("org_scim", org, f"team/c-{u}"), removal]
     assert await listed(f"team/c-{u}x") == []
+
+
+async def _stored(admin: Any) -> list[tuple[str, str]]:
+    rows = await admin.fetch("SELECT kind, key FROM loom.revoked_tokens ORDER BY kind, key")
+    return [(r["kind"], r["key"]) for r in rows]
+
+
+async def test_a_subject_revoked_in_one_org_keeps_its_name_in_another(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse alone (`_revocation_in_one_org`), on a row of its own kind keyed
+    by its org. A revocation for good marks the tokens it ends in the token lists, which
+    the upgrade's boot moved to Postgres first."""
+    await _boot(ch, "table_copied:service_accounts")
+    initech, _, ida = await in_one_org.two_orgs_with_ida(in_one_org.forget(monkeypatch))
+    assert await _stored(admin) == [("in_org", f"{initech}/{ida}")]
+
+
+async def test_a_cutoff_holds_in_the_org_it_names(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _boot(ch, "table_copied:service_accounts")
+    await in_one_org.a_cutoff_in_one_org(in_one_org.forget(monkeypatch))
+    [(kind, _)] = await _stored(admin)
+    assert kind == "in_org_cutoff"
+
+
+async def test_an_org_named_before_the_label_rule_keeps_its_revocation_to_itself(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse alone; the listing kept to the org reads the bots Postgres holds,
+    which the upgrade's boot moved there first."""
+    await _boot(ch, "table_copied:service_accounts")
+    await _boot(ch, "table_copied:machine_identities")
+    legacy = await in_one_org.an_org_named_before_the_label_rule(in_one_org.forget(monkeypatch))
+    [(kind, key)] = await _stored(admin)
+    encoded = legacy.replace("%", "%25").replace("/", "%2F")
+    assert kind == "in_org" and key.startswith(f"{encoded}/ed-")
+
+
+async def test_an_org_spelt_with_other_capitals_keeps_its_revocation_to_itself(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse alone: the snapshot and the export's read by the `folded` column,
+    which lowers the org too, each name the org as stored."""
+    await _boot(ch, "table_copied:service_accounts")
+    await in_one_org.an_org_spelt_with_other_capitals(in_one_org.forget(monkeypatch), ch)
+    [(kind, key)] = await _stored(admin)
+    assert kind == "in_org" and key.startswith("IT-ACME-")
+
+
+async def test_a_row_from_before_the_upgrade_holds_in_every_org(
+    admin: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await in_one_org.a_row_from_before_the_upgrade(in_one_org.forget(monkeypatch))
+    [(kind, _)] = await _stored(admin)
+    assert kind == "subject_or_jti"
 
 
 async def test_the_org_scim_page_leaves_out_the_owners_the_cells_scim_revoked(
@@ -586,34 +646,29 @@ async def test_the_export_finds_a_revoked_subject_with_a_capital_past_ascii(
     assert found == [{"subject": f"élodie-{u}@example.com", "reason": "deactivated"}]
 
 
-async def test_reseal_waits_for_the_sessions_issued_before_the_root_was_recorded(
-    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+async def test_reseal_counts_the_sessions_whose_grant_opens_only_with_the_previous_root(
+    admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.auth import keyring
     from server.cli import secrets as secrets_cli
 
     u = uuid.uuid4().hex[:8]
     store = oauth_store.ClickHouseStore()
     now = int(time.time())
-    # Issued ten days ago, and one a day from now: 30 days each.
+    # Two sessions signed in under the root replaced, past one page of the scan.
+    monkeypatch.setattr(settings, "sealing_secret", "r" * 40)
     await store._save_refresh_grant(f"rid-a-{u}", _grant("acme", f"fam-a-{u}", exp=now + 20 * DAY))
     await store._save_refresh_grant(f"rid-b-{u}", _grant("acme", f"fam-b-{u}", exp=now + 31 * DAY))
     # A session with no identity provider token holds nothing sealed.
     plain = {**_grant("acme", f"fam-c-{u}", exp=now + 25 * DAY), "upstream_refresh": ""}
     await store._save_refresh_grant(f"rid-c-{u}", plain)
-    # The root replaced is still the one recorded: every session is sealed under it.
-    monkeypatch.setattr(settings, "jwt_secret", "r" * 40)
-    await keyring.record_root(ch=ch, force=True)
-    monkeypatch.setattr(settings, "jwt_secret", "s" * 40)
-    assert await secrets_cli._lapsing_grants() == now + 31 * DAY
-    # Recording the new root dates it; recording it again does not.
-    await keyring.record_root(ch=ch, force=True)
-    when = "SELECT created_at FROM loom.signing_keys WHERE kid = 'default'"
-    recorded = await admin.fetchval(when)
-    assert abs(recorded.timestamp() - time.time()) < 60
-    await keyring.record_root(ch=ch, force=True)
-    assert await admin.fetchval(when) == recorded
-    assert await secrets_cli._lapsing_grants() == now + 20 * DAY
+    monkeypatch.setattr(settings, "sealing_secret_previous", "r" * 40)
+    monkeypatch.setattr(settings, "sealing_secret", "s" * 40)
+    # One refreshed since, under the sealing root: not counted.
+    await store._save_refresh_grant(f"rid-d-{u}", _grant("acme", f"fam-d-{u}", exp=now + 40 * DAY))
+    monkeypatch.setattr(secrets_cli, "_PG_BATCH", 1)
+    assert await secrets_cli._previous_grants() == (2, now + 31 * DAY)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    assert await secrets_cli._previous_grants() == (0, 0)
 
 
 async def test_the_reads_and_an_org_deletion_use_their_indexes(
@@ -621,8 +676,8 @@ async def test_the_reads_and_an_org_deletion_use_their_indexes(
 ) -> None:
     """20,000 refresh grants over 100 orgs, none holding an identity provider token, 2,000
     clients and owed revocations: a grant and a client by id, a subject's sessions, the
-    sweep, the reseal's read of the last grant to lapse and an org deletion's batches each
-    read an index."""
+    sweep, the reseal check's read of the grants and an org deletion's batches each read an
+    index."""
     await admin.execute(
         "INSERT INTO loom.oauth_state (org, record_type, id, subject, family, expires_at) "
         "SELECT 'org-' || (i % 100), 'session_refresh', md5(i::text), 'u' || (i % 4000), "
@@ -654,17 +709,14 @@ async def test_the_reads_and_an_org_deletion_use_their_indexes(
     assert "oauth_state_id" in plan or "oauth_state_pkey" in plan, plan
     plan = await _plan(admin, families, *families_args)
     assert "oauth_state_families" in plan, plan
-    # The reseal's read of the last grant to lapse, over a range holding all 20,000 grants,
-    # with no bound (the previous root still recorded) and with one: none holds an identity
-    # provider token, as under a password login, and the index it reads holds only those
-    # that do, so it walks none of them.
+    # The reseal check's first page of the grants holding an identity provider token, over
+    # a range holding all 20,000 grants: none holds one, as under a password login, and the
+    # index it reads holds only those that do, so it walks none of them.
     sent.clear()
-    for before in (None, int(time.time()) + 2 * DAY):
-        assert await pg_oauth_store.last_grant_lapse(before) == 0
-    assert len(sent) == 2
-    for sql, args in sent:
-        plan = await _plan(admin, sql, *args)
-        assert "using oauth_state_sealed_grants" in plan and "Filter" not in plan, plan
+    assert await pg_oauth_store.sealed_grants((0, ""), 500) == []
+    ((sql, args),) = sent
+    plan = await _plan(admin, sql, *args)
+    assert "using oauth_state_sealed_grants" in plan, plan
     # An idle pass of the expiry sweep reads a range of the expiry index: both bounds are
     # its condition, neither a filter.
     sent.clear()

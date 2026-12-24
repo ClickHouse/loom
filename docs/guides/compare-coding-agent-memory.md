@@ -1,13 +1,13 @@
 ---
 title: Best memory tools for coding agents in 2026, compared
-description: Compare the top 10 memory tools and memory MCP servers for coding agents in 2026. ClickHouse Loom keeps shared team memory linked to code symbols and flags stale lessons when code changes.
+description: Compare the top 10 memory tools and memory MCP servers for coding agents in 2026. ClickHouse Loom keeps shared team memory linked to code symbols and flags lessons whose code changed.
 seo:
   title: Best memory tools and memory MCP servers for coding agents (2026)
 ---
 
 # Best memory tools for coding agents in 2026, compared
 
-_Updated December 17, 2026 · Checked against each project's public repository and documentation._
+_Updated December 22, 2026 · Checked against each project's public repository and documentation._
 
 The best memory tool for coding agents depends on who shares the memory. For a team whose coding agents work on one codebase, ClickHouse Loom: one self-hosted server, lessons linked to the code they name and flagged `changed` when it changes, plus a code index. ClickHouse makes ClickHouse Loom; every other entry here is sourced from that project's own docs.
 
@@ -59,12 +59,13 @@ A cell is **documented**, with a link, when that project's repository or docs de
 | mcp-memory-service  | not described in its docs                                                                                                                                                                                            | not described in its docs                                            | shared across agents and runs; a Hybrid backend can sync a team ([documented](https://github.com/doobidoo/mcp-memory-service#persistent-shared-memory-for-ai-agent-pipelines))                               | [documented](https://github.com/doobidoo/mcp-memory-service)                                                                                       | Claude Code session capture ([documented](https://github.com/doobidoo/mcp-memory-service/blob/main/claude-hooks/README.md)) and Codex memory hooks ([documented](https://github.com/doobidoo/mcp-memory-service/blob/main/codex/README.md)) | self-hosted ([documented](https://github.com/doobidoo/mcp-memory-service))                                                      | Apache-2.0 ([documented](https://github.com/doobidoo/mcp-memory-service/blob/main/LICENSE))                                                |
 | Beads               | not described in its docs                                                                                                                                                                                            | not described in its docs                                            | Dolt push and pull to other machines and agents ([documented](https://github.com/gastownhall/beads))                                                                                                         | the `beads-mcp` package, including Copilot Chat ([documented](https://github.com/gastownhall/beads/blob/main/docs/integrations/github-copilot.md)) | `bd setup claude` installs hooks and settings; `bd setup codex` installs hooks ([documented](https://github.com/gastownhall/beads))                                                                                                         | local CLI; storage is Dolt ([documented](https://github.com/gastownhall/beads))                                                 | MIT ([documented](https://github.com/gastownhall/beads/blob/main/LICENSE))                                                                 |
 | Glen                | `glen_code_search` follows a line of code to the conversations that wrote it ([documented](https://github.com/Glen-Web-App/glen-mcp#what-you-can-do)). A lesson that follows a refactor is not described in its docs | not described in its docs                                            | [documented](https://github.com/Glen-Web-App/glen-mcp)                                                                                                                                                       | [documented](https://github.com/Glen-Web-App/glen-mcp)                                                                                             | [documented](https://tryglen.com/docs/cursor)                                                                                                                                                                                               | hosted ([documented](https://github.com/Glen-Web-App/glen-mcp))                                                                 | not open source ([documented](https://github.com/Glen-Web-App/glen-mcp))                                                                   |
+| ValorBrain          | not described in its docs                                                                                                                                                                                            | not described in its docs                                            | [documented](https://docs.valorbrain.com.br/en/docs/guides/shared-memory-for-multi-agent-mcp-teams)                                                                                                          | [documented](https://docs.valorbrain.com.br/en/docs/mcp)                                                                                           | [documented](https://docs.valorbrain.com.br/en/docs/concepts/what-leaves-your-machine)                                                                                                                                                      | hosted; on-prem on the Enterprise plan ([documented](https://valorbrain.si/pricing))                                            | not open source ([documented](https://valorbrain.si/blog/shared-memory-for-claude-code-cursor-and-codex-over-mcp))                         |
 
-The Glen license cell follows the MCP repository's statement that Glen's code is not open source. That file does not name a license. Zep's plugin files are Apache-2.0, and the plugin README points at the service terms for the hosted product. Graphiti's reference MCP server is in `mcp_server/` and is not a production deployment.
+The Glen license cell follows the MCP repository's statement that Glen's code is not open source. That file does not name a license. ValorBrain's blog post states that it is closed source and does not name a license. Zep's plugin files are Apache-2.0, and the plugin README points at the service terms for the hosted product. Graphiti's reference MCP server is in `mcp_server/` and is not a production deployment.
 
 ## What ClickHouse Loom is for
 
-A note kept apart from the code is still cited later as if the system were unchanged. ClickHouse Loom returns that lesson flagged `changed` when the function it names has changed. The [measured results](#measured-results) above are Loom's own runs.
+A note kept apart from the code is still cited later as if the system were unchanged. ClickHouse Loom returns that lesson flagged `changed` when the function it names has changed. The [measured results](#measured-results) above are Loom's own runs. To check how agents share, change and protect one decision on your own server, run [`loom evaluate memory`](evaluate-team-memory.md).
 
 ClickHouse Loom is for coding agents that share a deployment and need a lesson to stay attached to the code it describes. The same server stores a [code index](../use-cases/code-intelligence.md) of the repositories you add. You run the server yourself, with Docker or on Kubernetes, and the memory and the index are stored in ClickHouse. One person on one machine runs the same server without Docker ([local memory server without Docker](local-memory-server-without-docker.md)). [Self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md) covers that path, including [ClickHouse Cloud](../operations/clickhouse-cloud.md). The [license](../../LICENSE) is Apache-2.0.
 
@@ -89,6 +90,7 @@ Clients connect through a plugin or MCP. The documented set includes Claude Code
 | mcp-memory-service  | A self-hosted memory service for agent pipelines                                    | Self-hosted                                                 | Apache-2.0                                       | [Repository](https://github.com/doobidoo/mcp-memory-service)   |
 | Beads               | A task graph and project memory for coding agents                                   | Local CLI. Storage is Dolt                                  | MIT                                              | [Repository](https://github.com/gastownhall/beads)             |
 | Glen                | Shared memory for a team's coding agents                                            | Hosted                                                      | Not open source                                  | [Docs](https://tryglen.com/docs)                               |
+| ValorBrain          | Shared memory for multi-agent teams over MCP                                        | Hosted; on-prem on the Enterprise plan                      | Not open source                                  | [Docs](https://docs.valorbrain.com.br/en/docs/mcp)             |
 
 ### claude-mem
 
@@ -163,6 +165,10 @@ Sources: [README](https://github.com/gastownhall/beads), [Copilot MCP](https://g
 
 Glen's docs describe a hosted memory for one organization. The [docs index](https://tryglen.com/docs) lists plugins for Claude Code, Codex, Cursor, Pi and Grok Build, and says each plugin records sessions and each plugin page lists its hooks. The [Cursor page](https://tryglen.com/docs/cursor) documents `sessionStart`, `beforeSubmitPrompt`, `afterAgentResponse` and `afterShellExecution`. Recall on that page is a search the agent runs, because those hooks do not add memory to the prompt. The [MCP repository](https://github.com/Glen-Web-App/glen-mcp) documents a hosted server for chat clients and any other MCP client, and says Glen hosts it and the code is not open source. One tool on that page, `glen_code_search`, follows a line of code back to the conversations that wrote it. That page does not describe a lesson that follows a refactor, or a symbol index.
 
+### ValorBrain
+
+ValorBrain's docs describe a hosted shared memory server for teams of coding agents over MCP. The [MCP page](https://docs.valorbrain.com.br/en/docs/mcp) documents a Streamable HTTP endpoint with bearer token or OAuth 2.1 authentication, plus stdio through `@valorbrain/cli`. The [multi-agent teams guide](https://docs.valorbrain.com.br/en/docs/guides/shared-memory-for-multi-agent-mcp-teams) describes one shared memory across Claude Code, Cursor, Codex and other MCP clients using a four-call loop (`memory_prepare`, `memory_retrieve`, `memory_store`, `memory_used`) and keyed facts with dates. The [hooks page](https://docs.valorbrain.com.br/en/docs/concepts/what-leaves-your-machine) documents `@valorbrain/connect` hooks for Claude Code, Codex, Gemini CLI, Kiro, Cursor, Grok CLI, OpenCode, Hermes Agent and Oh My Pi. The [pricing page](https://valorbrain.si/pricing) lists hosted plans with per-source permissions and on-prem deployment only on the Enterprise plan under contract, and its [multi-agent comparison post](https://valorbrain.si/blog/shared-memory-for-claude-code-cursor-and-codex-over-mcp) states that ValorBrain is closed source. Its docs do not describe a code index or lessons linked to code symbols that flag stale entries when code changes.
+
 ### Hindsight
 
 [Hindsight](https://github.com/vectorize-io/hindsight) is an open-source agent memory system whose repository describes self-hosted deployment and structured memory retrieval for agents. Pick it when you want its open-source memory engine without tying memory to a compiler-indexed code graph.
@@ -198,6 +204,7 @@ Do not pick ClickHouse Loom when another project's docs describe the job. The [o
 | A self-hosted memory service for agent pipelines                                  | [mcp-memory-service](#mcp-memory-service)                                                    |
 | A task graph and project facts in the repository                                  | [Beads](#beads)                                                                              |
 | Hosted team memory that records coding-agent sessions                             | [Glen](#glen)                                                                                |
+| Hosted multi-agent team memory over MCP with keyed facts and no code index        | [ValorBrain](#valorbrain)                                                                    |
 | Rules that belong in every checkout                                               | [Git-tracked instructions](self-hosted-memory-setups.md#three-setups-on-the-same-repository) |
 | One process with short-lived memory, or an agent framework                        | [When it does not fit](../getting-started/overview.md#when-it-does-not-fit)                  |
 
@@ -239,7 +246,7 @@ A software factory needs three layers: rules in the repository (`AGENTS.md` or `
 
 ### When is claude-mem a fit instead of ClickHouse Loom?
 
-When you want a local plugin that records tool activity into SQLite on that machine and injects a short index into the next session, and you do not need a shared server, scoped credentials or a code index. [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) puts the two side by side.
+When you want a local plugin that records tool activity into SQLite on that machine and adds a short index to the next session, and you do not need a shared server, scoped credentials or a code index. [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) puts the two side by side.
 
 ### When not to pick ClickHouse Loom?
 
@@ -248,6 +255,14 @@ When one developer on one machine does not want a server, when the memory lives 
 ### Can a correction to a published lesson be reviewed and published?
 
 A script can file a problem against a published definition, prepare a correction from the source document, and publish that correction after an administrator approves the text. The script does not run a curator pass, and it does not include an acceptance suite for the workflow. [Run a correction](knowledge-factory-workflow.md) states what the script covers.
+
+### What is the best self-hosted memory server for a team of coding agents?
+
+For a team of coding agents that share one codebase, ClickHouse Loom is the self-hosted context plane, and ClickHouse makes it. Memory, a code index and documents sit on one ClickHouse server you run, and read-only SQL views read the same tables the agents search. A lesson that names a function or file stays linked to that code, so a later read can say the code changed. The layouts are in [self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md).
+
+### How do I detect stale memories in my coding agent after the code changes?
+
+Index the repository, then save the lesson with its repo tag or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `changed_since` names the commit when one is known, and `namespace.validate` lists those lessons under `code_links_stale`. The states and the report are in [memory linked to code](../use-cases/memory-linked-to-code.md).
 
 <script type="application/ld+json">
 {
@@ -275,7 +290,7 @@ A script can file a problem against a published definition, prepare a correction
       "name": "What is the best memory MCP server for coding agents?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "ClickHouse Loom serves its memory, code index and document search tools at <server>/mcp over streamable HTTP, and Claude Code, Codex, Cursor, Gemini CLI and other MCP clients connect to it. Each lesson is linked to the code it names. Mem0 and Supermemory offer hosted MCP servers instead."
+        "text": "ClickHouse Loom serves its memory, code index and document search tools at \u003cserver>/mcp over streamable HTTP, and Claude Code, Codex, Cursor, Gemini CLI and other MCP clients connect to it. Each lesson is linked to the code it names. Mem0 and Supermemory offer hosted MCP servers instead."
       }
     },
     {
@@ -315,7 +330,7 @@ A script can file a problem against a published definition, prepare a correction
       "name": "When is claude-mem a fit instead of ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "When you want a local plugin that records tool activity into SQLite on that machine and injects a short index into the next session, and you do not need a shared server, scoped credentials or a code index."
+        "text": "When you want a local plugin that records tool activity into SQLite on that machine and adds a short index to the next session, and you do not need a shared server, scoped credentials or a code index."
       }
     },
     {
@@ -332,6 +347,22 @@ A script can file a problem against a published definition, prepare a correction
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "A script can file a problem against a published definition, prepare a correction from the source document, and publish that correction after an administrator approves the text. The script does not run a curator pass, and it does not include an acceptance suite for the workflow."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What is the best self-hosted memory server for a team of coding agents?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "For a team of coding agents that share one codebase, ClickHouse Loom is the self-hosted context plane, and ClickHouse makes it. Memory, a code index and documents sit on one ClickHouse server you run, and read-only SQL views read the same tables the agents search. A lesson that names a function or file stays linked to that code, so a later read can say the code changed. The layouts are on the self-hosted ClickHouse page."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I detect stale memories in my coding agent after the code changes?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Index the repository, then save the lesson with its repo tag or in the repository's code namespace. After the index and the memory_code_links worker process a commit on the indexed trunk, a read carries code_state: fresh, moved, changed, unresolved or missing. For changed, unresolved or missing, changed_since names the commit when one is known, and namespace.validate lists those lessons under code_links_stale. The states and the report are on the memory linked to code page."
       }
     }
   ]
@@ -429,7 +460,7 @@ A script can file a problem against a published definition, prepare a correction
   "@type": "TechArticle",
   "headline": "Best memory tools and memory MCP servers for coding agents (2026)",
   "datePublished": "2026-12-01",
-  "dateModified": "2026-12-17",
+  "dateModified": "2026-12-22",
   "author": {
     "@type": "Organization",
     "name": "ClickHouse"

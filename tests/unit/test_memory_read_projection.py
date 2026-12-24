@@ -1,6 +1,6 @@
 """What a read returns: `fields` on memory.get / bulk_get /
-list, `tags` on memory.list and memory.ask, and the large-k defaults on
-memory.search (excerpt bodies, no per-hit explanation unless `explain`).
+list, `tags` on memory.list and memory.ask, and memory.search's defaults at
+every top_k (the write-time clip, no per-hit explanation unless `explain`).
 
 Every knob is opt-in and the payload with nothing set is byte-identical to
 what every existing client saw — the tests here pin that first.
@@ -20,6 +20,8 @@ from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
 from server.memory.api.models_crud import (
+    CodeStateOptional,
+    DependenciesOptional,
     MemoryGetInput,
     MemoryGetOutput,
     MemoryListInput,
@@ -48,9 +50,10 @@ def test_new_input_fields_default_off() -> None:
 
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
-# or issue, the upstream changes while nothing it rests on changed, and the scope fields
-# while it applies everywhere. A row that is no decision carries no decision trust field,
-# no review field and no `use_guidance`, and a row of no kind no `kind_state`.
+# or issue, the upstream changes while nothing it rests on changed, the scope fields while
+# it applies everywhere, the code state while it is linked to no code, and the changed
+# dependencies while none changed. A row that is no decision carries no decision trust
+# field, no review field and no `use_guidance`, and a row of no kind no `kind_state`.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _REVIEW_FIELDS = {
     "reviews",
@@ -73,7 +76,11 @@ _NOT_ON_A_PLAIN_READ = {
     "events",
     "upstream_changes",
     "upstream_changes_more",
+    "names_replaced",  # only when the memory names something a replaced decision was about
+    "names_replaced_more",
     *_UNSCOPED,
+    *CodeStateOptional.model_fields,
+    *DependenciesOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
@@ -81,12 +88,17 @@ _NOT_ON_A_PLAIN_READ = {
     "use_guidance",
     "kind_state",
     "shared",  # only on a read with include_shared
+    "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "files",  # only when the memory names one
+    "audience",  # only on an answer to a request that named an audience
+    "protected",  # only on a memory the namespace's protection covers
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
-# memory has none; the scope fields while it applies everywhere; the decision trust fields
-# on a row that is no decision, and `kind_state` on a row of no kind.
+# memory has none; the scope fields while it applies everywhere; the code state while it is
+# linked to no code; the decision trust fields on a row that is no decision; `kind_state`
+# on a row of no kind, and `protected` on a memory the namespace's protection does not cover.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
@@ -94,7 +106,9 @@ _NOT_ON_TODAYS_LIST = {
     "valid_to",
     "instruction_refs",
     "kind_state",
+    "protected",
     *_UNSCOPED,
+    *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
 }
@@ -129,6 +143,20 @@ def test_get_events_ride_only_when_the_memory_names_one() -> None:
     assert _get_out(events=[ref]).model_dump(mode="json")["events"] == [ref.model_dump(mode="json")]
 
 
+def test_get_files_ride_only_when_the_memory_names_one() -> None:
+    assert "files" not in _get_out().model_dump(mode="json")
+    out = _get_out(files=["src/retry.py"])
+    assert out.model_dump(mode="json")["files"] == ["src/retry.py"]
+    out._projection = read_projection.resolve(
+        MemoryGetOutput, ["files"], always=read_projection.GET_ALWAYS
+    )
+    assert out.model_dump(mode="json") == {
+        "found": True,
+        "unchanged": False,
+        "files": ["src/retry.py"],
+    }
+
+
 def test_get_projection_keeps_found_and_requested_only() -> None:
     out = _get_out()
     out._projection = read_projection.resolve(
@@ -143,6 +171,24 @@ def test_get_projection_keeps_found_and_requested_only() -> None:
     }
     # json.dumps parity: the projection survives the transport's mode="json" dump
     assert json.loads(json.dumps(dumped)) == dumped
+
+
+@pytest.mark.parametrize("always", [read_projection.GET_ALWAYS, read_projection.GET_AT_ALWAYS])
+def test_a_projected_get_echoes_the_audience_it_was_served_for(always: frozenset[str]) -> None:
+    """Fails when `fields` drops the audience echo the transport sets on a memory.get
+    answer: a client that named an audience reads an answer without it as one kept to no
+    audience."""
+    from server.auth import reach
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    out = _get_out()
+    out._projection = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
+    with reach.bound(reach.Reach(org="o", audience=reach.parse_audience("group:g"))):
+        echoed = gates.echoed(OPERATIONS_BY_NAME["memory.get"], out)
+    dumped = echoed.model_dump(mode="json")
+    assert dumped["audience"] == "group:g" and dumped["value"] == {"a": 1}
+    assert "tags" not in dumped and "audience" not in out.model_dump(mode="json")
 
 
 def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_it() -> None:
@@ -186,6 +232,10 @@ def test_unknown_field_is_a_422_not_a_silent_drop() -> None:
         )
     assert ei.value.status_code == 422
     assert ei.value.extra["unknown_fields"] == ["nope"]
+    assert (ei.value.extra["reason"], ei.value.extra["field"]) == ("unknown_field", "nope")
+    assert ei.value.message == (
+        "fields: unknown field nope; known_fields lists the fields this op serves."
+    )
 
 
 def test_empty_fields_means_no_projection() -> None:
@@ -360,7 +410,6 @@ async def test_handle_memory_get_projects_and_validates_before_the_read(monkeypa
 @pytest.mark.asyncio
 async def test_memory_get_reads_links_only_when_its_fields_show_code(monkeypatch) -> None:
     from server.memory import store as memory_repo
-    from server.memory.app import code_link_reads
     from server.memory.app import handlers as H
 
     read: list[str] = []
@@ -368,17 +417,17 @@ async def test_memory_get_reads_links_only_when_its_fields_show_code(monkeypatch
     async def get_by_key(identity, key, **kw):
         return _row(key)
 
-    async def links_of(org, memory):
-        read.append(org)
-        return []
+    async def read_states(op, org, rows, *, within_s):
+        read.append(op)
+        return {}
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    monkeypatch.setattr(code_link_reads, "links_of", links_of)
-    for fields in (["value"], [], ["value", "code"]):
+    monkeypatch.setattr(H, "read_states", read_states)
+    for fields in (["value"], [], ["value", "code"], ["code_state"], ["changed_since"]):
         await H.handle_memory_get(
             MemoryGetInput(org="o", namespace="n", agent="a", memory_key="k", fields=fields)
         )
-    assert len(read) == 2
+    assert read == ["memory.get"] * 4
 
 
 @pytest.mark.asyncio
@@ -587,32 +636,31 @@ def _inp(**kw: Any) -> MemorySearchInput:
     return MemorySearchInput(org="o", namespace="n", query="q", **kw)
 
 
-def test_large_k_unpinned_bodies_read_the_excerpt_tier(monkeypatch) -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("top_k", [5, 50, 500])
+async def test_an_unpinned_search_keeps_the_write_time_clip_at_every_top_k(
+    monkeypatch, top_k: int
+) -> None:
+    """Settling a request leaves an unpinned `bodies` unset at any `top_k`, so the hits
+    carry memory.search's default, the write-time clip: fails when a large `top_k`
+    swaps in another tier."""
+    from server.memory.app import namespace_retrieval_defaults
+    from server.memory.app.search.request import _resolve_search_input
+
+    async def none(_org: str, _ns: str) -> None:
+        return None
+
+    monkeypatch.setattr(namespace_retrieval_defaults, "resolve", none)
+    settled, *_ = await _resolve_search_input(_inp(top_k=top_k))
+    assert settled.top_k == top_k and settled.bodies == "full"
+    assert "bodies" not in settled.model_fields_set
+
+
+@pytest.mark.parametrize("top_k", [10, 50])
+def test_explanation_rides_the_wire_only_under_explain(top_k: int) -> None:
+    """`explanation` and `score_components` leave the wire unless the call sends
+    `explain: true`, at every `top_k`; in-process readers keep them."""
     from server.memory.app.search import request as S
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 15)
-    assert S._apply_large_k_body_default(_inp(top_k=30)).bodies == "excerpt"
-    assert S._apply_large_k_body_default(_inp(top_k=16)).bodies == "excerpt"
-    # at or below the threshold: untouched
-    assert S._apply_large_k_body_default(_inp(top_k=15)).bodies == "full"
-    assert S._apply_large_k_body_default(_inp(top_k=5)).bodies == "full"
-    # the caller pinned a tier (full included): untouched at any k
-    assert S._apply_large_k_body_default(_inp(top_k=30, bodies="full")).bodies == "full"
-    assert S._apply_large_k_body_default(_inp(top_k=30, bodies="unit")).bodies == "unit"
-    # applied once: the copy marks bodies as set
-    once = S._apply_large_k_body_default(_inp(top_k=30))
-    assert S._apply_large_k_body_default(once) is once
-    # 0 = never
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 0)
-    assert S._apply_large_k_body_default(_inp(top_k=150)).bodies == "full"
-
-
-def test_explanation_leaves_the_wire_above_k_unless_explain(monkeypatch) -> None:
-    from server.memory.app.search import request as S
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 15)
 
     def dumped(inp: MemorySearchInput) -> dict[str, Any]:
         hits = [_hit("a")]
@@ -620,18 +668,14 @@ def test_explanation_leaves_the_wire_above_k_unless_explain(monkeypatch) -> None
         out = MemorySearchOutput(results=hits, embedding_model="m")
         return out.model_dump(mode="json")["results"][0]
 
-    small = dumped(_inp(top_k=10))
-    assert small["explanation"] == "dense leg, rank 1" and small["score_components"]
-    large = dumped(_inp(top_k=30))
-    assert "explanation" not in large and "score_components" not in large
-    assert large["memory_key"] == "a" and large["rank_score"] == 0.0 or "rank_score" in large
-    kept = dumped(_inp(top_k=30, explain=True))
-    assert kept["explanation"] == "dense leg, rank 1"
-    dropped_small = dumped(_inp(top_k=5, explain=False))
-    assert "explanation" not in dropped_small
-    # in-process readers keep the attribute
+    for unset in (_inp(top_k=top_k), _inp(top_k=top_k, explain=False)):
+        served = dumped(unset)
+        assert "explanation" not in served and "score_components" not in served
+        assert served["memory_key"] == "a" and "rank_score" in served
+    kept = dumped(_inp(top_k=top_k, explain=True))
+    assert kept["explanation"] == "dense leg, rank 1" and kept["score_components"]
     hits = [_hit("a")]
-    S.apply_explain_default(hits, _inp(top_k=30))
+    S.apply_explain_default(hits, _inp(top_k=top_k))
     assert hits[0].explanation == "dense leg, rank 1"
 
 

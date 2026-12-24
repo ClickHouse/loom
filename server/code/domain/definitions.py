@@ -62,6 +62,7 @@ def definitions(
                 members_sig=members_sig,
                 member_lines=member_lines,
                 head_hash=prints.head,
+                docless_own_hash=prints.docless_own,
             )
             for b, s in zip(starts, syms, strict=True)
         )

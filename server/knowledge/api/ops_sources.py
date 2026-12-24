@@ -94,6 +94,9 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # Whose messages a chat source keeps out of its copies is an admin's choice too.
     if input.exclude_authors is not None:
         named.append("exclude_authors")
+    # Which bots read a mirrored source's documents is a namespace admin's choice.
+    if input.reads_as is not None:
+        named.append("reads_as")
     return tuple(named)
 
 
@@ -147,6 +150,9 @@ knowledge_source_update = Operation(
     audit=True,
     audit_subject=source_update_audit_subject,
     person_fields=_update_person_fields,
+    # A dry run previews a `reads_as` mapping or a profile from what the caller may read
+    # now and changes nothing: a retry sent with its key runs it again.
+    dry_run_replays=False,
 )
 # No store request and nothing written: a reader may preview what links name.
 knowledge_source_parse_links = Operation(

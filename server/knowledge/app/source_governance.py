@@ -35,6 +35,7 @@ answer's `conflicts` count.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import itertools
 import logging
 import time
@@ -43,9 +44,10 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.code.app.anchor_reads import Cursor
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, statement_timeout
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError
 from server.erasure.app import ledger_reads
@@ -110,10 +112,13 @@ from server.knowledge.domain.sources import (
 from server.knowledge.domain.store_check import follow_change_id
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import legal_holds as holds_store
+from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as store_rules
 from server.knowledge.store import sources as store
+from server.knowledge.store.revocation_queue import REMOVAL_CAUSE
 from server.knowledge.store.source_governance import StoredItem
 from server.llm import customer
 from server.memory.domain import lineage
@@ -146,6 +151,10 @@ RETIRED_LINKS_FOR = timedelta(days=1)
 # not a setting: the share of the leg's time the removed sources' links take first, so a
 # backlog of the sources after them never starves them past RETIRED_LINKS_FOR
 RETIRED_LINKS_SHARE = 0.1
+# The org the next pass's link repair starts at ('' for the first), kept across a change
+# of leader. Not under a key of the worker's pass cursor (loom.worker_status): the release
+# leg writes that cursor whole.
+_REPAIR_FROM: Cursor[str] = Cursor("links_repair_from", "", namespace=WORKER)
 CHECKED = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE)
 
 WORK, RECHECK, RECOUNT = "work", "recheck", "recount"
@@ -844,7 +853,9 @@ async def _rewrite_threads(
     (`_purge_owed`). A rewrite is stored past the gate, so each written one is judged as
     the sweep judges a stored copy: those a `passed` rule matches (a cut shorter than a
     length rule) are noted right after the page's writes, so a later page that fails
-    leaves them noted."""
+    leaves them noted. The holds are read by address beside the page's writes
+    (`legal_holds.held_documents`): a thread one covers then is neither owed nor written,
+    and holds that cannot be read end the visit before a write of the page."""
     docs = await speaker_documents.load_current(src.org, src.namespace, uris)
     tag = domain.source_tag(src.name)
     cuts: list[tuple[speaker_documents.LoadedDoc, speaker_text.Rewrite]] = []
@@ -871,6 +882,13 @@ async def _rewrite_threads(
             placeholder="",
         )
         cuts.append((d, r))
+    if cuts:
+        # Read here, beside the page's writes: the pass's own set was read at the start
+        # of the namespace, and a thread a hold covers now is left as it is.
+        kept = await legal_holds.held_documents(
+            src.org, src.namespace, [d.source_uri for d, _ in cuts]
+        )
+        cuts = [(d, r) for d, r in cuts if d.source_uri not in kept]
     # A write against the version read numbers the revision after it.
     owed = {d.source_uri: d.row.revision + 1 for d, _ in cuts}
     await _owe(src, add=owed)
@@ -972,25 +990,32 @@ def _except(owed: Mapping[str, int], uris: Collection[str]) -> dict[str, int]:
 async def _purge_below(src: KnowledgeSource, below: Mapping[str, int]) -> set[str]:
     """Every version of each address below its revision, its chunks and vectors at once
     (`vectors="now"`), `document_purge.MAX_ADDRESSES` to a call; the addresses not
-    purged. A failed call is noted on the pass, and the calls after it wait for the next
-    visit."""
+    purged. The holds are read by address before each call
+    (`legal_holds.held_documents`): an address one covers then keeps its versions and is
+    answered among those not purged. A failed call, or holds that cannot be read beside
+    it, is noted on the pass, and the calls after it wait for the next visit."""
     uris = sorted(below)
     left: set[str] = set()
     for i in range(0, len(uris), document_purge.MAX_ADDRESSES):
         part = uris[i : i + document_purge.MAX_ADDRESSES]
+        done: Collection[str] = ()
         try:
-            with governance_journal.not_journalled("knowledge.rewrite_purge"):
-                res = await document_purge.purge_documents(
-                    src.org,
-                    src.namespace,
-                    part,
-                    below_revision={u: below[u] for u in part},
-                    vectors="now",
-                )
-        except Exception as e:  # noqa: BLE001 — a failed purge keeps the rewrites; their addresses stay owed
+            # Read here, beside the delete: an address a hold covers now keeps its versions.
+            kept = await legal_holds.held_documents(src.org, src.namespace, part)
+            if free := [u for u in part if u not in kept]:
+                with governance_journal.not_journalled("knowledge.rewrite_purge"):
+                    res = await document_purge.purge_documents(
+                        src.org,
+                        src.namespace,
+                        free,
+                        below_revision={u: below[u] for u in free},
+                        vectors="now",
+                    )
+                done = res.done
+        except Exception as e:  # noqa: BLE001 — a failed purge, or holds unread beside it, keeps the rewrites; their addresses stay owed
             pass_context.note_failure(e, "source governance thread purge")
             return left | set(uris[i:])
-        left |= set(part).difference(res.done)
+        left |= set(part).difference(done)
     return left
 
 
@@ -1485,46 +1510,74 @@ async def _settle_orphan(org: str, ns: str, name: str, tally: Tally) -> None:
 
 async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> None:
     """Retract what each source `knowledge.source.remove` retired within
-    RETIRED_LINKS_FOR still holds: a racing wave's rows that the removal's late pass left
-    when it failed or was cut. Only a removal retracts a source's links, so a source is
-    taken only while its sync state carries the removal's mark (`domain.REMOVAL_MARK`);
-    every other retirement (with its namespace, for its owner, a disconnected account) is
-    left alone, whatever its namespace reads now. A source whose namespace is inactive,
-    or that an open erasure may cover, is left too: those rows are the namespace
-    collector's or the erasure's to delete.
-
-    The marks cost one keyed read of each org's sync states, each counted against the
-    budget. A mark the repair has finished (`done`) is skipped; the others are taken
-    oldest removal first, so each is reached once the ones removed before it are done,
-    since every attempt keeps the pages it finished. Each is repaired under its turn
-    lease (`_repair_removed`). An org or source not reached, a busy turn or a cut
-    retraction marks the pass behind; a failure is noted, and the next pass tries
-    again."""
+    RETIRED_LINKS_FOR still holds (docs/architecture/links.md): only a source whose sync
+    state carries the removal's open mark (`domain.REMOVAL_MARK`), in an active namespace
+    no open erasure may cover. An org at a time from the stored `_REPAIR_FROM`
+    (`_repair_org`), read once there is an org to repair: a budget that ends in an org
+    leaves the pass behind and the next one starting there. A failure is noted, and the
+    next pass tries again."""
     if not await item_links_write.may_hold_rows():
         return
     since = utc_now() - RETIRED_LINKS_FOR
+    by_org: dict[str, list[KnowledgeSource]] = {}
     try:
         retired = await store.retired_since(since)
         inactive = await reads.inactive_namespaces({(s.org, s.namespace) for s in retired})
-        removed = await _open_removals(
-            [s for s in retired if (s.org, s.namespace) not in inactive], since, budget
-        )
-        if removed is None:
-            tally.behind = True  # the budget ended before every org's marks were read
-            return
-        erasures = {
-            org: await ledger_reads.open_namespace_erasures(org)
-            for org in sorted({s.org for s in removed})
-        }
-    except Exception as e:  # noqa: BLE001 — an unread registry, state or ledger must not take the pass's other counts with it
+        for src in retired:
+            if (src.org, src.namespace) not in inactive:
+                by_org.setdefault(src.org, []).append(src)
+        start = await _REPAIR_FROM.read() if by_org else ""
+    except Exception as e:  # noqa: BLE001 — an unread registry or first org must not take the pass's other counts with it
         pass_context.note_failure(e, "retired source links")
         return
-    for src in removed:
-        if _erasure_may_cover(erasures[src.org], src.namespace):
+    orgs = sorted(by_org)
+    first = bisect.bisect_left(orgs, start)
+    for org in orgs[first:] + orgs[:first]:
+        try:
+            if not await _repair_org(org, by_org[org], since, budget, tally):
+                tally.behind = True
+                await _store_repair_from(start, org)
+                return
+        except Exception as e:  # noqa: BLE001 — one org's unread marks or ledger must not stop the others
+            pass_context.note_failure(e, "retired source links")
+    await _store_repair_from(start, "")
+
+
+async def _store_repair_from(start: str, org: str) -> None:
+    """Store `org` as the org the next pass's repair starts at, unless this pass started
+    there (`start`). A failed write is noted, and the next pass starts at `start`."""
+    if org == start:
+        return
+    try:
+        await _REPAIR_FROM.write(org)
+    except Exception as e:  # noqa: BLE001 — the pass's repairs are made; only the next pass's first org is lost
+        pass_context.note_failure(e, "retired source links")
+
+
+async def _repair_org(
+    org: str, sources: list[KnowledgeSource], since: datetime, budget: PassBudget, tally: Tally
+) -> bool:
+    """Whether the budget lasted through the repair of those of `sources`, retired in
+    `org`, whose removal's mark since `since` is open: oldest removal first, each under
+    its turn lease (`_repair_removed`), after one keyed read of their marks and one of the
+    org's open erasures. A busy turn or a cut retraction leaves the pass behind."""
+    if budget.exhausted():
+        return False
+    marks = await store.read_removal_marks(
+        org, {(s.namespace, s.name): s.source_id for s in sources}
+    )
+    found: list[tuple[datetime, KnowledgeSource]] = []
+    for src in sources:
+        if (at := _open_mark(marks.get((src.namespace, src.name)), src, since)) is not None:
+            found.append((at, src))
+    if not found:
+        return True
+    erasures = await ledger_reads.open_namespace_erasures(org)
+    for _, src in sorted(found, key=lambda f: (f[0], f[1].namespace, f[1].name)):
+        if _erasure_may_cover(erasures, src.namespace):
             continue
         if budget.exhausted():
-            tally.behind = True
-            break
+            return False
         try:
             with (
                 customer.for_org(src.org, namespace=src.namespace),
@@ -1536,30 +1589,26 @@ async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> 
             tally.behind = True  # a turn of it still runs, or the budget cut the retraction
         except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
             pass_context.note_failure(e, "retired source links")
+    return True
 
 
 async def _repair_removed(
     src: KnowledgeSource, since: datetime, budget: PassBudget, tally: Tally
 ) -> None:
-    """Under the removed source's turn lease, so no turn of it still writes: once no
-    active source holds the name, the removal's mark since `since` stands and is not
-    done, and no erasure that may cover the namespace has opened (its first step waits
-    for this lease), `retract_source` when it holds any item, cut at the budget's end and
-    counted once it returns; then the mark records done (`source_ops.mark_removal_done`).
-    A busy sources lease leaves the mark open and the pass behind: the next pass finds
-    the source holding nothing and records it then.
-
-    A cut or failed retraction lets the lease expire by its TTL rather than release it:
-    a cut statement runs on to its class deadline, within the TTL, and an erasure's first
-    step waits for the lease, so its later deletes run after that statement has ended."""
+    """Under the removed source's turn lease, so no turn of it still writes: while no
+    active source holds the name, the removal's mark is open and no erasure that may
+    cover the namespace has opened, `retract_source` when the source holds an item, then
+    the mark recorded done (`source_ops.mark_removal_done`), both within the budget. A
+    cut or failed retraction lets the lease expire rather than release it."""
     async with leases.cluster_lease(
         turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
     ) as lease:
+        key = (src.namespace, src.name)
         with sequential_reads():
             if await store.get_source(src.org, src.namespace, src.name) is not None:
                 return  # added again under the name: the new source's turns own it
-            states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
-            if _open_mark(states.get(src.name), src, since) is None:
+            marks = await store.read_removal_marks(src.org, {key: src.source_id})
+            if _open_mark(marks.get(key), src, since) is None:
                 return  # the state no longer carries an open mark of this source
             if _erasure_may_cover(
                 await ledger_reads.open_namespace_erasures(src.org), src.namespace
@@ -1567,49 +1616,35 @@ async def _repair_removed(
                 return
             holds = await item_links_write.holds_items(src)
         if holds:
+            if (left := budget.stop_after - time.monotonic()) <= 0:
+                tally.behind = True  # nothing sent: the lease is released
+                return
             try:
-                async with asyncio.timeout(budget.stop_after - time.monotonic()):
-                    await item_links_write.retract_source(src)
+                async with asyncio.timeout(left):
+                    # A statement still running once the lease is left to expire ends
+                    # before the lease does.
+                    with statement_timeout(leases.statement_bound(TURN_LEASE_TTL_S)):
+                        await item_links_write.retract_source(src)
             except BaseException:  # re-raised: a statement it sent may still land
                 lease.let_expire()
                 raise
             tally.retired_links += 1
+        wait_s = max(
+            0.0, min(source_ops.SOURCES_LEASE_WAIT_S, budget.stop_after - time.monotonic())
+        )
         try:
-            await source_ops.mark_removal_done(src, utc_now())
+            await source_ops.mark_removal_done(src, utc_now(), wait_s=wait_s)
         except OverloadedError:
             tally.behind = True  # the namespace's sources lease is busy
 
 
-async def _open_removals(
-    sources: Sequence[KnowledgeSource], since: datetime, budget: PassBudget
-) -> list[KnowledgeSource] | None:
-    """Those of `sources` whose removal's mark since `since` is not done, oldest removal
-    first: one keyed read of each org's sync states (`store.read_states_of`), each
-    counted against the budget; None when the budget ended before every org was read."""
-    by_org: dict[str, list[KnowledgeSource]] = {}
-    for src in sources:
-        by_org.setdefault(src.org, []).append(src)
-    found: list[tuple[datetime, KnowledgeSource]] = []
-    for org, group in sorted(by_org.items()):
-        if budget.exhausted():
-            return None
-        states = await store.read_states_of(
-            org, {(s.namespace, s.name): s.source_id for s in group}
-        )
-        for src in group:
-            if (at := _open_mark(states.get((src.namespace, src.name)), src, since)) is not None:
-                found.append((at, src))
-    found.sort(key=lambda f: (f[0], f[1].org, f[1].namespace, f[1].name))
-    return [src for _, src in found]
-
-
 def _open_mark(
-    state: Mapping[str, str] | None, src: KnowledgeSource, since: datetime
+    mark: Mapping[str, Any] | None, src: KnowledgeSource, since: datetime
 ) -> datetime | None:
-    """When `src` was removed, while the sync state `state` carries its removal's mark
-    since `since` and the repair has not finished it (`domain.removal_mark`)."""
-    mark = domain.removal_mark((state or {}).get("detail", ""), src.source_id)
-    return mark.at if mark is not None and mark.at >= since and not mark.done else None
+    """When `src` was removed, while its removal's mark `mark` is since `since` and the
+    repair has not finished it (`domain.removal_mark`)."""
+    read = domain.removal_mark(mark, src.source_id)
+    return read.at if read is not None and read.at >= since and not read.done else None
 
 
 def _erasure_may_cover(erasures: list[dict[str, Any]], namespace: str) -> bool:
@@ -1721,16 +1756,19 @@ async def hold_conflicts(
     source its tags name; `rule_matched` counts the rule removals deferred on holds that
     its targets cover whose rule is still active on its live source. A record whose rule
     was removed is left out, though the release removes it when another rule of the
-    source matches it then: judging that takes the copies, more than a count reads. One
-    read of the deferred rule removals and one head read per namespace with a document
-    target, then one read each of the sources, controls, governance rows and (with
-    deferred rule removals) rules of every namespace at once, however many holds a page
-    answers. Raises on a failed read (the caller answers `conflicts` null)."""
+    source matches it then: judging that takes the copies, more than a count reads;
+    `revocation_purge` counts the deferred records whose purge a revoked credential asked
+    for that its targets cover (`_revocations_held`). One read of the deferred rule
+    removals and one head read per namespace with a document target, then one read each
+    of the sources, controls, governance rows and (with deferred rule removals) rules of
+    every namespace at once, however many holds a page answers. Raises on a failed read
+    (the caller answers `conflicts` null)."""
     names: set[tuple[str, str]] = set()
     docs: dict[str, set[str]] = {}
     for (ns, _label), ts in targets.items():
         names |= {(ns, v) for k, v in ts if k == "source"}
         docs.setdefault(ns, set()).update(v for k, v in ts if k == "document")
+    revoked = await _revocations_held(org, targets)
     deferred = await gov_store.deferred_rule_removals(org, sorted(docs))
     ruled = {(ns, d.source_name) for ns, records in deferred.items() for d in records}
     heads: dict[str, dict[str, HeadFacts]] = {}
@@ -1740,7 +1778,7 @@ async def hold_conflicts(
             live_heads = [h for h in heads[ns].values() if not h.deleted]
             names |= {(ns, n) for h in live_heads for n in source_names_of(h.tags)}
     if not names and not ruled:
-        return {key: HoldConflicts() for key in targets}
+        return {key: HoldConflicts(revocation_purge=revoked[key]) for key in targets}
     with sequential_reads():
         found = await store.active_sources_in(org, sorted({ns for ns, _ in names | ruled}))
     live = {(s.namespace, s.name): s for s in found if domain.served(s)}
@@ -1785,8 +1823,42 @@ async def hold_conflicts(
             if _past_retention(fact, governed, now):
                 n += 1
         out[(ns, label)] = HoldConflicts(
-            past_retention=n, rule_matched=_rule_matched(counted.get(ns, ()), ts)
+            past_retention=n,
+            rule_matched=_rule_matched(counted.get(ns, ()), ts),
+            revocation_purge=revoked[(ns, label)],
         )
+    return out
+
+
+async def _revocations_held(
+    org: str, targets: Mapping[tuple[str, str], Sequence[tuple[str, str]]]
+) -> dict[tuple[str, str], int]:
+    """Per hold, the deferred records whose purge a revoked credential asked for that its
+    targets cover: in its namespace and the namespace's mirrors by a source target's name,
+    and in its namespace by a document target its source targets do not name, read at the
+    targets themselves, so a draft that no active hold's targets match yet counts as its
+    placed hold would. Two statements with a source target, and one with a document
+    target, for every hold of the answer at once: none for holds that name neither."""
+    namespaces = sorted(
+        {ns for (ns, _), ts in targets.items() if any(k == "source" for k, _ in ts)}
+    )
+    owner_of = await mirrors_store.mirrors_of(org, namespaces)  # mirror -> namespace
+    counts = await holds_store.deferred_counts(org, [*namespaces, *owner_of])
+    at = {(ns, v) for (ns, _), ts in targets.items() for k, v in ts if k == "document"}
+    on_docs = await holds_store.deferred_at(org, at, cause=REMOVAL_CAUSE)
+    out: dict[tuple[str, str], int] = {}
+    for (ns, label), ts in targets.items():
+        sources = {v for k, v in ts if k == "source"}
+        docs = {v for k, v in ts if k == "document"}
+        n = sum(
+            c
+            for (where, name, why), c in counts.items()
+            if why == REMOVAL_CAUSE and name in sources and owner_of.get(where, where) == ns
+        )
+        n += sum(
+            1 for where, uri, name in on_docs if where == ns and uri in docs and name not in sources
+        )
+        out[(ns, label)] = n
     return out
 
 

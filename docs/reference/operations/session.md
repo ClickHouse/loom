@@ -62,6 +62,7 @@ Load a brief: by `brief_key`, else the newest brief a given session wrote (`from
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -83,6 +84,7 @@ Load a brief: by `brief_key`, else the newest brief a given session wrote (`from
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no brief matched, the brief is deleted, or the revision is not in its history. |
 | `brief_key` | `str` | Key of the brief that matched. |
 | `revision` | `int` | The revision returned (the current one unless `revision` was asked for). |
@@ -117,6 +119,7 @@ List the session briefs in this namespace, newest first: key, revision, age, age
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -140,6 +143,7 @@ List the session briefs in this namespace, newest first: key, revision, age, age
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `briefs` | `list[SessionBriefSummary]` | Live briefs, most recently saved first; empty when the namespace holds none. |
 | `rendered` | `str` | One line per brief, ready to show. |
 
@@ -151,6 +155,7 @@ Revise (or start) one brief.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -173,6 +178,7 @@ Revise (or start) one brief.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `brief_key` | `str` | The key the brief was saved under (the resolved automatic key when none was given). |
 | `revision` | `int` | The brief's revision after this call (the stored one when unchanged; 0 when none is live). |
 | `changed` | `bool` | True when a new revision was written; False when `reason` says why not. |
@@ -180,5 +186,72 @@ Revise (or start) one brief.
 | `reason` | `str` | Why nothing was written: `nothing-to-save`, `recording_off`, `already-saved` or `not-revised` (an operator's extraction policy is in force and there is no model to revise the brief); empty when `changed`. |
 | `rendered` | `str` | The brief as text, ready to show; the stored one when nothing changed. |
 | `stats` | `SessionBriefStats` | Counts for this save: events, windows, sizes, tokens and the model used. |
+
+## `session.list`
+
+The coding sessions you may see, latest activity first: your own, or with a namespace you administer everyone's there.
+
+`POST /v1/session.list` · not served over MCP · role `viewer` · read · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | List this namespace's sessions; without it, your own anywhere. |
+| `repo` | `str` | `''` | A repository: its remote URL, owner/name or id. |
+| `branch` | `str` | `''` | A branch, by its exact name. |
+| `limit` | `int` | `20` | Sessions per page. |
+| `fields` | `list[str] \| None` | `None` | Session fields to return beside session_id; default all. |
+| `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `sessions` | `list[SessionListRow]` | One page, latest activity first. |
+| `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
+
+## `session.receipt`
+
+What one coding session cost and what memory it was served: every session in a namespace you administer, your own elsewhere.
+
+`POST /v1/session.receipt` · not served over MCP · role `viewer` · read · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `session_id` | `str` | `''` | The session to read; give exactly one of session_id and run_id. |
+| `run_id` | `str` | `''` | A run whose session to read; give exactly one of session_id and run_id. |
+| `since_hours` | `int` | `720` | Hours back from now to read; a run that began earlier widens it. |
+| `include` | `list[Literal['cost', 'reads']]` | `['cost', 'reads']` | The parts to answer: cost, reads, or both (the default). |
+| `limit` | `int` | `200` | Reads per page. |
+| `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `session_id` | `str` | The session read; '' when a run names none you see. |
+| `client` | `str` | The coding client; '' when not known. |
+| `repo` | `str` | The repository its latest run named; '' when not known. |
+| `branch` | `str` | The branch its latest run named; '' when not known. |
+| `first_ts` | `datetime \| None` | The first activity read; null when none. |
+| `last_ts` | `datetime \| None` | The last activity read; null when none. |
+| `own` | `bool` | Some of the session's calls are the caller's own. |
+| `running` | `bool` | The client has not closed the session yet. |
+| `empty_reason` | `str` | no_such_session when you see nothing of it, else ''. |
+| `cost` | `SessionCost \| None` | What it cost; null when not asked for or, as `degraded` then says, unread. |
+| `reads` | `list[MemoryRead] \| None` | This page of its memory reads, in order; null as cost is. |
+| `totals` | `ReadTotals \| None` | Counts over every page; null as reads is. |
+| `silent` | `Silent` | The recalls the client considered and did not make. |
+| `silent_known` | `bool` | The client counted them: it does so when the session closes. |
+| `coverage` | `ReceiptCoverage \| None` | What the answer could not read; null when you see nothing. |
+| `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
 
 <!-- prettier-ignore-end -->

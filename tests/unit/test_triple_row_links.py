@@ -653,13 +653,15 @@ async def _undo_of_rome_and(
     berlin: dict[str, Any],
     rome: dict[str, Any] | None = None,
     held: list[str] | None = None,
+    rmap: Any = None,
 ) -> tuple[_CH, list]:
     """An Undo of a row holding Rome (undated, stored first, or `rome`'s columns) and
     Berlin (`berlin`'s columns), both closed by its retirement, or only the `held` of
-    them. Returns the CH and the repaired triples."""
+    them, in a namespace whose relation map is `rmap` (none of its own). Returns the CH
+    and the repaired triples."""
     from types import SimpleNamespace
 
-    import server.identity.app.namespace_ontology as onto
+    from server.identity.domain.relation_map import IDENTITY
     from server.memory.app import graph_holders, graph_undo
 
     stored = datetime(2026, 10, 1)
@@ -696,8 +698,8 @@ async def _undo_of_rome_and(
     async def stated(*a: Any, **k: Any) -> list:
         return [("user", "live_in", city) for city in cities]
 
-    async def declared(*a: Any) -> dict:
-        return {}
+    async def vocabulary(*a: Any) -> Any:
+        return rmap or IDENTITY
 
     repaired: list = []
 
@@ -711,7 +713,7 @@ async def _undo_of_rome_and(
     monkeypatch.setattr(graph_holders, "live_holders", _as_holders(stated))
     monkeypatch.setattr(graph_holders, "held_by_unlinked_rows", _none_held)
     monkeypatch.setattr(graph_undo, "repair_intervals", repair)
-    monkeypatch.setattr(onto, "load_relation_cardinality", declared)
+    monkeypatch.setattr(graph_undo, "relation_map_or_identity", vocabulary)
     ch = _ClosedCH()
     restored = datetime(2026, 10, 15, 9, 0, 0, 5)
     await graph_undo.reopen_held_facts(
@@ -747,6 +749,28 @@ async def test_an_undo_of_two_values_weighs_only_the_one_left_current(monkeypatc
     # "I lived in Rome. I now live in Berlin": Berlin's marker closes Rome's as it
     # starts, so Rome's marker is never current and adds no weight to its total.
     ch, _ = await _undo_of_rome_and(monkeypatch, {"seen": datetime(2026, 10, 1, 0, 0, 1)})
+    assert _weights(ch.inserts["loom.entity_triples"], "co_occur") == {"rome": (0,), "berlin": (1,)}
+    assert _weights(ch.inserts["loom.entity_edges"], "co_occur") == {"rome": (0,), "berlin": (1,)}
+
+
+async def test_an_undo_of_two_values_under_two_forms_of_a_verb_weighs_only_the_newer(
+    monkeypatch,
+) -> None:
+    # Fails when the markers are compared by stored relation: Rome, stored under the
+    # alias's form, is closed by Berlin's marker under the verb's own as it starts (the
+    # repair closes across forms), so it adds no weight either.
+    from server.identity.domain import relation_map
+    from server.identity.domain.relations import RelationDef
+
+    lives_in = relation_map.build(
+        [RelationDef("lives_in", aliases=("resides_in",), cardinality="one")]
+    )
+    ch, _ = await _undo_of_rome_and(
+        monkeypatch,
+        {"seen": datetime(2026, 10, 1, 0, 0, 1)},
+        rome={"relation": "resid_in"},
+        rmap=lives_in,
+    )
     assert _weights(ch.inserts["loom.entity_triples"], "co_occur") == {"rome": (0,), "berlin": (1,)}
     assert _weights(ch.inserts["loom.entity_edges"], "co_occur") == {"rome": (0,), "berlin": (1,)}
 

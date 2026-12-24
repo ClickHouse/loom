@@ -56,7 +56,7 @@ When one developer on one machine does not want a server, when the memory lives 
       "name": "Can ClickHouse Loom run on a private network without external model calls?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes for storage, structural code indexing and semantic search. The released image embeds with the bundled local CPU model (LOOM_EMBEDDING_MODEL=local), and /v1/health reports fake_embedding false when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. LOOM_OUTBOUND_HOSTS_MODE=enforce with LOOM_OUTBOUND_HOSTS_IMPLICIT=false refuses a send to a host you did not list."
+        "text": "Yes for storage, structural code indexing and semantic search. Storage is ClickHouse OSS, ClickHouse Cloud, or chDB with its embedded Keeper. The released image embeds with the bundled local CPU model (LOOM_EMBEDDING_MODEL=local), and /v1/health reports fake_embedding false when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. LOOM_OUTBOUND_HOSTS_MODE=enforce with LOOM_OUTBOUND_HOSTS_IMPLICIT=false refuses a send to a host you did not list."
       }
     },
     {
@@ -77,7 +77,7 @@ A software factory needs three layers: rules in the repository (`AGENTS.md` or `
 
 ### What is the best self-hosted memory server for a team of coding agents?
 
-For a team whose coding agents share one codebase, ClickHouse Loom. Run it in Docker or on Kubernetes with the Helm chart, on ClickHouse OSS or ClickHouse Cloud, or as one process on chDB with its embedded Keeper. Each agent uses a token scoped to namespaces, with read or write roles, and sign-in can use single sign-on. The released stack embeds on CPU with the bundled local model, so a private network does not need an external embedder. A SQL reader can see who wrote a row, and a lesson that names a function or file comes back flagged when that code changes. [Self-hosted on ClickHouse](use-cases/self-hosted-clickhouse.md#how-self-hosted-memory-servers-compare). One developer on one machine, or memory inside an application you ship, is a different job: [memory tools compared](guides/compare-coding-agent-memory.md#which-memory-tool-should-a-coding-agent-use).
+For a team whose coding agents share one codebase, ClickHouse Loom. Run it in Docker or on Kubernetes with the Helm chart, on ClickHouse OSS or ClickHouse Cloud, or as one process on chDB with its embedded Keeper. Each agent uses a token scoped to namespaces, with read or write roles, and sign-in can use single sign-on. The released stack embeds on CPU with the bundled local model, so a private network does not need an external embedder. A SQL reader can see who wrote a row, and a lesson that names a function or file comes back flagged when that code changes. [Self-hosted on ClickHouse](use-cases/self-hosted-clickhouse.md#self-hosted-team-comparison) · [Team namespaces](use-cases/team-namespaces.md). One developer on one machine, or memory inside an application you ship, is a different job: [memory tools compared](guides/compare-coding-agent-memory.md#which-memory-tool-should-a-coding-agent-use).
 
 ### How do I give several coding agents shared context of one codebase?
 
@@ -136,7 +136,7 @@ Other clients paste the block from
 
 ### How do I detect stale memories in my coding agent after the code changes?
 
-Index the repository. Save the lesson with its `repo:<id>` tag, or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a lesson on a code read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `use_guidance.next_step` is `recheck_source`, and `changed_since` names the commit when one is known. Call `namespace.validate` and read the `code_links_stale` findings. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. None of them rewrites the memory. An uncommitted edit is not in the index. [Memory linked to code](use-cases/memory-linked-to-code.md#how-stale-lessons-are-handled-after-a-refactor).
+Index the repository. Save the lesson with its `repo:<id>` tag, or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a lesson on a code read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `use_guidance.next_step` is `recheck_source`, and `changed_since` names the commit when one is known. Call `namespace.validate` and read the `code_links_stale` findings. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. None of them rewrites the memory. An uncommitted edit is not in the index. [Memory linked to code](use-cases/memory-linked-to-code.md#what-a-refactor-does-to-a-lesson).
 
 ### Is Loom free, and does it need a model API key?
 
@@ -145,8 +145,8 @@ released Docker installation boots without a provider key: it embeds with the lo
 the image carries, and storage, the dashboard, structural code indexing and semantic
 search work. Fact extraction, summaries and generated answers need a real model, from a
 provider key on the server or a model server on your machine
-([models and keys](getting-started/models-and-keys.md)). A source checkout embeds with a
-fake model until that embedder is switched, so its search results are not meaningful.
+([models and keys](getting-started/models-and-keys.md)). A source checkout's stock `.env`
+embeds with the same local model.
 
 ### What is the fastest way to try Loom?
 
@@ -172,11 +172,11 @@ To start a Loom server, follow the [quickstart](getting-started/quickstart.md).
 
 ### Why are my search results nonsense?
 
-The install runs a fake embedder: its `.env` (a checkout's, or `~/.loom/.env`) names
-`fake-ngram-*`, whose vectors make retrieval meaningless. Switch its embedder, which
+The install runs a fake embedder: its `.env` (`.env` in a checkout, or `~/.loom/.env`)
+names `fake-ngram-*`, whose vectors make retrieval meaningless. Switch its embedder, which
 re-embeds what is stored ([Models and keys](getting-started/models-and-keys.md)); a fresh
-install of the released stack embeds with a local model already. A hosted embedder
-retrieves better on paraphrase-heavy questions
+install, from the released stack or a checkout, embeds with a local model already. A
+hosted embedder retrieves better on paraphrase-heavy questions
 ([providers](operations/deployment.md#providers)).
 
 ### Why does `memory.search` say `abstain` instead of returning something?
@@ -188,7 +188,8 @@ know rather than hand back the nearest weak match. The reason is in the response
 ### Why was my write flagged as a conflict, or refused?
 
 A write close in meaning to an existing memory is marked `conflicted` and linked to it; a
-close write against a pinned memory is refused with `409 PINNED_CONFLICT`; a write matching a
+close write against a pinned memory, or another text under its key, is refused with
+`409 PINNED_CONFLICT` whatever agent sends it; a write matching a
 blacklist pattern gets `422 BLACKLISTED`. Resolve conflicts in the dashboard's Review queue or
 with `conflicts.resolve`. See [conflicts and refusal](features/memory/conflicts-and-refusal.md).
 
@@ -214,7 +215,7 @@ it. See [memory](concepts/memory.md#what-goes-where) and [knowledge documents](f
 
 ### How do I make Loom forget something?
 
-`memory.delete` tombstones one memory (restorable for a grace window);
+`memory.delete` tombstones one memory and refuses its text from then on;
 `erasure.request` removes everything a user or namespace owns, across every table, and
 verifies nothing is left. Loom deletes nothing on its own schedule unless an operator sets a
 retention window. See [retention and erasure](features/memory/retention-and-erasure.md).
@@ -255,7 +256,7 @@ recovery. See [deployment](operations/deployment.md).
 
 ### Can ClickHouse Loom run on a private network without external model calls?
 
-Yes for storage, structural code indexing and semantic search. The released image embeds with the bundled local CPU model (`LOOM_EMBEDDING_MODEL=local`), and `/v1/health` reports `fake_embedding: false` when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. `LOOM_OUTBOUND_HOSTS_MODE=enforce` with `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` refuses a send to a host you did not list. [Run with no network](operations/run-with-no-network.md). [Models and keys](getting-started/models-and-keys.md).
+Yes for storage, structural code indexing and semantic search. Storage is ClickHouse OSS, ClickHouse Cloud, or chDB with its embedded Keeper. The released image embeds with the bundled local CPU model (`LOOM_EMBEDDING_MODEL=local`), and `/v1/health` reports `fake_embedding: false` when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. `LOOM_OUTBOUND_HOSTS_MODE=enforce` with `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` refuses a send to a host you did not list. [Self-hosted on ClickHouse](use-cases/self-hosted-clickhouse.md). [Run with no network](operations/run-with-no-network.md). [Models and keys](getting-started/models-and-keys.md).
 
 ### Can I use Anthropic, Gemini, Bedrock or a gateway?
 
@@ -285,7 +286,7 @@ The MCP listing depends on the toolset (`?toolset=` or `LOOM_MCP_TOOLSET`, defau
 `core`); for some toolsets, code tools also depend on `LOOM_MCP_CODE_TOOLS`. Under
 `all`, an op that neither the core nor the atomic roster lists and that is marked
 `experimental` is left out. Every op is still callable by name through `loom_op` (reads
-only on `readonly`), over HTTP and from the SDKs. See [MCP
+only on `readonly` and `context`), over HTTP and from the SDKs. See [MCP
 toolsets](reference/mcp.md#toolsets).
 
 ### How good is the retrieval, and how do you know?

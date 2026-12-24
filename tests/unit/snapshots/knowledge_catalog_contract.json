@@ -1,5 +1,9 @@
 {
   "input": {
+    "audience": {
+      "type": "null | string",
+      "required": false
+    },
     "cursor": {
       "type": "null | string",
       "required": false
@@ -110,6 +114,10 @@
       "required": true
     },
     "applied[].setting": {
+      "type": "null | string",
+      "required": false
+    },
+    "audience": {
       "type": "null | string",
       "required": false
     },
@@ -1721,6 +1729,98 @@
       "type": "integer | null",
       "required": false
     },
+    "repository_sets[].mode_advice": {
+      "type": "ModeAdvice | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.computed_at": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves": {
+      "type": "array<ModeMove>",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[]": {
+      "type": "ModeMove",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].applicable": {
+      "type": "boolean",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].current": {
+      "type": "RungView",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].current.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].current.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "repository_sets[].mode_advice.moves[].current.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].data_set": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].reasons": {
+      "type": "array<string>",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].reasons[]": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].signals": {
+      "type": "map<number> | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].signals{}": {
+      "type": "number",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].to": {
+      "type": "RungView",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].to.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].to.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "repository_sets[].mode_advice.moves[].to.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.window_days": {
+      "type": "integer",
+      "required": true
+    },
     "repository_sets[].name": {
       "type": "string",
       "required": true
@@ -1871,6 +1971,7 @@
       "enum": [
         "behind",
         "current",
+        "failed",
         "not_syncing",
         "paused",
         "unknown"
@@ -2977,6 +3078,98 @@
       "type": "integer | null",
       "required": false
     },
+    "sources[].mode_advice": {
+      "type": "ModeAdvice | null",
+      "required": false
+    },
+    "sources[].mode_advice.computed_at": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].mode_advice.moves": {
+      "type": "array<ModeMove>",
+      "required": false
+    },
+    "sources[].mode_advice.moves[]": {
+      "type": "ModeMove",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].applicable": {
+      "type": "boolean",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].current": {
+      "type": "RungView",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].current.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].current.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "sources[].mode_advice.moves[].current.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].data_set": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].reasons": {
+      "type": "array<string>",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].reasons[]": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].signals": {
+      "type": "map<number> | null",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].signals{}": {
+      "type": "number",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].to": {
+      "type": "RungView",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].to.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].to.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "sources[].mode_advice.moves[].to.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].mode_advice.window_days": {
+      "type": "integer",
+      "required": true
+    },
     "sources[].name": {
       "type": "string",
       "required": true
@@ -3127,6 +3320,7 @@
       "enum": [
         "behind",
         "current",
+        "failed",
         "not_syncing",
         "paused",
         "unknown"

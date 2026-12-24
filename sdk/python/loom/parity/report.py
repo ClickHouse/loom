@@ -1,8 +1,12 @@
 """The parity replay's gates, verdict and report: one dict, written as JSON and Markdown.
 
-The report holds addresses, baseline ids, counts and request ids; query text only with
-`--show-queries`; document text never. An interrupted run's report is marked incomplete
-and judges nothing, since a partial sample is not the sample asked for.
+The report holds addresses, baseline ids, counts and request ids. Only `--show-queries`
+adds text: the query text, and each check's links by relation, facet values and the
+named-read rows one side alone holds, as the answers hold them, so they may name people or
+quote a document. The persons signal writes counts alone, either way. An interrupted run's
+report is marked incomplete and judges nothing, since a partial sample is not the sample
+asked for. The checks' signals are reported and never judged: the verdict reads the gates
+alone.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from loom._files import write_atomic
+from loom.parity import signals
 from loom.parity.identifiers import identifier_verdict
 from loom.parity.measures import rounded
 from loom.parity.thresholds import (
@@ -34,6 +39,8 @@ FORMAT: Final = "loom-parity-report/1"
 JSON_NAME: Final = "parity-report.json"
 MARKDOWN_NAME: Final = "parity-report.md"
 _MEASURES: Final = ("recall", "overlap", "rbo")
+# The counts every signal's summary holds; its other fields are its headline.
+_COUNTS: Final = ("checks", "compared", "incomplete", "errors")
 
 Verdict = Literal["pass", "fail", "incomplete"]
 
@@ -152,6 +159,10 @@ def as_dict(result: ReplayResult) -> dict[str, Any]:
             for (p, c), lost in sorted(result.reach.items())
         ],
         "queries": result.queries,
+        "signals": {
+            "rows": [asdict(r) for r in result.signals],
+            "summary": signals.summary(result.signals),
+        },
         "gates": [asdict(g) for g in rows],
         "verdict": _verdict(result.complete, rows),
     }
@@ -166,10 +177,37 @@ def _cell(value: object) -> str:
     if value is None:
         return "-"
     if isinstance(value, dict):
-        return ", ".join(f"{k} {v}" for k, v in sorted(value.items())) or "-"
+        return ", ".join(f"{k} {_cell(v)}" for k, v in sorted(value.items())) or "-"
     if isinstance(value, list):
         return ", ".join(_cell(v) for v in value) or "-"
     return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def _figures_text(row: dict[str, Any]) -> str:
+    """A signal row's figures in a few words: counts and ratios only, or its error."""
+    if row["state"] == "error":
+        return str(row["error"])
+    f, signal = row["figures"], row["signal"]
+    if signal == "links":
+        return f"relations equal {f['relations_equal']} of {f['relations']}"
+    if signal == "facets":
+        return (
+            f"agreement {f['agreement']}; values only in Loom {f['values_only_loom']}, "
+            f"only in the baseline {f['values_only_baseline']}"
+        )
+    if signal == "persons":
+        return (
+            f"matched {f['matched']}, only in Loom {f['loom_only']}, only in the baseline "
+            f"{f['baseline_only']}; precision {_cell(f['precision'])}, "
+            f"recall {_cell(f['recall'])}"
+        )
+    if signal == "exposure":
+        return f"Loom {f['loom']}, baseline {f['baseline']}, delta {f['delta']}"
+    said = "equivalent" if f["equivalent"] else "not equivalent"
+    return (
+        f"{said}; rows in Loom {f['loom_rows']}, in the baseline {f['baseline_rows']}; only in "
+        f"Loom {f['loom_only_rows']}, only in the baseline {f['baseline_only_rows']}"
+    )
 
 
 def _table(title: str, rows: Sequence[dict[str, Any]], columns: dict[str, str]) -> list[str]:
@@ -179,6 +217,37 @@ def _table(title: str, rows: Sequence[dict[str, Any]], columns: dict[str, str]) 
     lines.append("|" + " --- |" * len(columns))
     lines += ["| " + " | ".join(_cell(r.get(k)) for k in columns) + " |" for r in rows]
     return [*lines, ""]
+
+
+def _signals(block: dict[str, Any]) -> list[str]:
+    """The report's `signals`: the checks, one row each, and each signal's summary;
+    nothing for a recording without checks."""
+    if not block["rows"]:
+        return []
+    rows = [{**r, "figures": _figures_text(r)} for r in block["rows"]]
+    lines = _table(
+        "Signals",
+        rows,
+        {
+            "check_id": "Check",
+            "signal": "Signal",
+            "principal": "Principal",
+            "op": "Op",
+            "as_of": "As of",
+            "state": "State",
+            "figures": "Figures",
+        },
+    )
+    totals = [
+        {
+            "signal": name,
+            **{k: v for k, v in s.items() if k in _COUNTS},
+            "headline": {k: v for k, v in s.items() if k not in _COUNTS},
+        }
+        for name, s in block["summary"].items()
+    ]
+    columns = {"signal": "Signal", **{k: k.capitalize() for k in _COUNTS}, "headline": "Headline"}
+    return lines + _table("Signals summary", totals, columns)
 
 
 def to_markdown(result: ReplayResult) -> str:
@@ -241,6 +310,7 @@ def to_markdown(result: ReplayResult) -> str:
     lines += _table("Identifier misses", d["identifiers"]["misses"], query)
     lines += _table("Decoys", d["identifiers"]["decoys"], {**query, "identifier": "Identifier"})
     lines += _table("Reach", d["reach"], {**cell, "lost": "Lost", "addresses": "Addresses"})
+    lines += _signals(d["signals"])
     lines += _table(
         "Gates",
         d["gates"],

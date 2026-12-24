@@ -26,6 +26,11 @@ headers, the frame named in the title or body. Hard-demoted candidates rank last
 symbol marks add a disclosed bonus to the base score. `marks=false` returns the unmarked
 candidates unchanged.
 
+A reply budget's cut parks the candidates it leaves out by their PR numbers, each with the
+place it was read from (`_read_in`) and as it was served (`parked.park`); the `page` the
+cut's `next` names serves them read again there under the caller's access now
+(`_bisect_page`), with no scan, rerank or model call.
+
 A report with no stack frame (a wrong-result bug, roughly half of triaged issues and most
 bisected ones) resolves no path, and the scan needs another bound. With `issue_number` it
 takes three, each disclosed in `widened_by`: the issue's rarest identifiers (IDF over the
@@ -42,11 +47,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.api.models_history import CodeBisectCandidatesOutput
+from server.code.api.models_history import CodeBisectCandidatesInput, CodeBisectCandidatesOutput
 from server.code.app import blame as cb
 from server.code.app.bisect_facts import (
     _CUT,
@@ -100,6 +105,7 @@ logger = logging.getLogger(__name__)
 
 
 _PATHS_PER_SYMBOL = 4
+_OP = "code.bisect_candidates"
 
 
 async def _paths_for_symbols(
@@ -699,6 +705,8 @@ async def _handle_bisect(input: Any, started: float) -> Any:
     from server.tracker.app.source import tracker_source
 
     org, ns = resolve_code_identity(input.org, input.namespace)
+    if input.page:
+        return await _bisect_page(input, org, ns)
     if not (
         input.symbols
         or input.paths
@@ -902,31 +910,11 @@ async def _run_bisect(
         widened=plan.widened,
     )
     causes = _say_where_from(causes, tracker_ns=tracker_ns, candidates_from=candidates_from)
-    trace_run_id = new_trace_run_id()
-    schedule_code_trace(
-        org=org,
-        ns=ns,
-        op="code.bisect_candidates",
-        query=" ".join(frames) or " ".join(plan.paths[:5]) or " ".join(plan.scope_patterns) or "-",
-        route="bisect",
-        returned_ids=[str(c.pr_number) for c in ranked],
-        returned_paths=plan.paths[:20],
-        returned_scores=[c.score for c in ranked],
-        top_k=input.limit,
-        tokens_returned=0,
-        abstain=verdict == bi.UNKNOWN,
-        retrieval_risk="low",
-        embedding_model="",
-        started_monotonic=started,
-        trace_run_id=trace_run_id,
-        consumer=input.consumer,
-        agent=input.agent,
-        user_id=input.user_id,
-        verdict=verdict,
+    trace_run_id = _trace_bisect(
+        input, org, ns, plan, ranked, frames=frames, verdict=verdict, started=started
     )
-    set_code_span_attributes(route="bisect", results=len(ranked), consumer=input.consumer)
     cut = list(_CUT.get() or [])
-    return CodeBisectCandidatesOutput(
+    out = CodeBisectCandidatesOutput(
         verdict=verdict,
         causes=causes,
         epistemic="lower_bound",
@@ -963,6 +951,109 @@ async def _run_bisect(
         partial=bool(cut),
         partial_reason=f"deadline_ms cut: {', '.join(cut)}" if cut else "",
     )
+    out._read_in = _read_in(ranked, rows, candidates_from, tracker_ns)
+    return out
+
+
+def _trace_bisect(
+    input: Any,
+    org: str,
+    ns: str,
+    plan: ScanPlan,
+    ranked: Sequence[bi.Candidate],
+    *,
+    frames: list[str],
+    verdict: str,
+    started: float,
+) -> str:
+    """The trace run id of the answer's trace row, scheduled with the ranked candidates and
+    the verdict; the span is stamped with the route and the result count."""
+    trace_run_id = new_trace_run_id()
+    schedule_code_trace(
+        org=org,
+        ns=ns,
+        op="code.bisect_candidates",
+        query=" ".join(frames) or " ".join(plan.paths[:5]) or " ".join(plan.scope_patterns) or "-",
+        route="bisect",
+        returned_ids=[str(c.pr_number) for c in ranked],
+        returned_paths=plan.paths[:20],
+        returned_scores=[c.score for c in ranked],
+        top_k=input.limit,
+        tokens_returned=0,
+        abstain=verdict == bi.UNKNOWN,
+        retrieval_risk="low",
+        embedding_model="",
+        started_monotonic=started,
+        trace_run_id=trace_run_id,
+        consumer=input.consumer,
+        agent=input.agent,
+        user_id=input.user_id,
+        verdict=verdict,
+    )
+    set_code_span_attributes(route="bisect", results=len(ranked), consumer=input.consumer)
+    return trace_run_id
+
+
+def _read_in(
+    ranked: Sequence[bi.Candidate],
+    rows: Sequence[dict[str, Any]],
+    candidates_from: str,
+    tracker_ns: str,
+) -> dict[int, str]:
+    """The place each ranked candidate's PR was read from, by number: the linked tracker a
+    scan row names, "" for a row of the repository's PR ledger, else the bound tracker
+    (a scan row, a PR its graph named or the fusion's window added)."""
+    if candidates_from == "code_history":
+        ledger = {int(r.get("pr_number") or 0) for r in rows}
+        return {c.pr_number: "" if c.pr_number in ledger else tracker_ns for c in ranked}
+    linked = {
+        int(r.get("pr_number") or 0): str(r["tracker_namespace"])
+        for r in rows
+        if r.get("tracker_namespace")
+    }
+    return {c.pr_number: linked.get(c.pr_number, tracker_ns) for c in ranked}
+
+
+async def _bisect_page(
+    input: CodeBisectCandidatesInput, org: str, ns: str
+) -> CodeBisectCandidatesOutput:
+    """The candidates of the page `input.page` names, which a reply budget's cut parked:
+    each read again by its PR number where the bisect read it, under the caller's access
+    now (`code.app.parked_reads`), in parked order, with no scan, rerank or model call. A
+    candidate that fails is left out under the cause `changed_since_page`; a tracker that
+    cannot answer is `tracker_unavailable`. A page that serves no candidate answers
+    `unknown`: what it left out is not known to be clear of the bug. A handle that is
+    unknown, expired or parked for another principal answers `unknown` with the cause
+    `page_expired`."""
+    from server.memory.app.loom_search import parked
+
+    found = await parked.read_page(_OP, org, ns, input.page)
+    answer = await parked.serve_page(op=_OP, found=found)
+    if found is None or answer is None:
+        return CodeBisectCandidatesOutput(verdict=bi.UNKNOWN, causes=["page_expired"])
+    candidates = answer.hits("code")
+    causes = ["changed_since_page"] if answer.failed else []
+    unread = "code" in answer.unread
+    if unread:
+        causes.append("tracker_unavailable")
+    out = CodeBisectCandidatesOutput(
+        verdict=bi.CANDIDATES if candidates else bi.UNKNOWN,
+        causes=causes,
+        candidates=candidates,
+        candidates_from=_served_from(found[2], answer),
+        tracker_unavailable=unread,
+    )
+    out._parked_page = answer.parked_page()
+    return out
+
+
+def _served_from(blob: Mapping[str, Any], answer: Any) -> str:
+    """Where a page's served candidates were read from, as `candidates_from` names it."""
+    refs = blob.get("refs") or []
+    places = {str(refs[i].get("tracker") or "") for i, _ in answer.served.get("code", [])}
+    if not places:
+        return "none"
+    return "code_history" if places == {""} else "tracker"
 
 
 # --- a merge-time window ------------------------------------------------------

@@ -38,7 +38,7 @@ def _source(kind: str, credential: str, source_id: str = "src-1") -> KnowledgeSo
 
 @pytest.fixture(autouse=True)
 def _root_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "jwt_secret", "unit-test-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "unit-test-root-secret")
 
 
 def test_the_key_names_the_account_and_app_and_holds_no_secret() -> None:

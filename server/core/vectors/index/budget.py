@@ -15,7 +15,8 @@ it began (`Room`), so the two indexes' passes, which run apart, can together pas
 budget by the graphs one calls ready while the other runs.
 
 The builds in flight are counted over the deployment's `build` rows: a `building` row
-of an index that has never been ready holds a slot. Past `vector_index_builds_in_flight`,
+of an index that has never been ready holds a slot, and so does an `ivf` build that is
+`clustering` or `verifying`. Past `vector_index_builds_in_flight`,
 or `vector_index_builds_in_flight_per_org` for its org, a build with no partitions to
 drop waits `queued`. The bound is kept per pass: each index's worker counts the rows it
 read when its pass began, so the passes of the two indexes, which run apart, can each
@@ -26,9 +27,10 @@ the builds in flight at once, for a caller that begins a build itself; the set o
 `refusal` alone, since a build that waits for a slot is no refusal. `refusal` receives
 three sums of the ready graphs' figures a spec, never a row of each namespace.
 
-The part counts (`part_room`) answer whether more active parts fit one index table
-within `vector_index_part_budget` and, on a managed service, the whole service. No
-build of this release allocates parts by them.
+The part counts (`part_room`) answer whether more active parts fit one index or coded
+copy table within `vector_index_part_budget` and, on a managed service, the whole
+service. A clustered copy's band, the 8 partitions of its own, is allocated by them
+(`allocate_band`).
 
 Fail closed: a budget or a part count that cannot be read raises, and the caller builds
 nothing.
@@ -40,7 +42,7 @@ import logging
 import threading
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -51,7 +53,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
 from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
-from server.core.vectors.index import arena
+from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import CLASS_TABLES, VectorClass
 from server.core.vectors.index.domain import IndexSpec, IndexState
@@ -112,6 +114,12 @@ PARTS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active"
 )
 SERVICE_PARTS = "SELECT count() AS parts FROM system.parts WHERE active"
+# The banded partitions of a coded copy table that hold an active part.
+BANDED_PARTITIONS = (
+    "SELECT DISTINCT toUInt32OrZero(partition_id) AS partition FROM system.parts "
+    "WHERE database = currentDatabase() AND table = {table:String} AND active "
+    "AND toUInt32OrZero(partition_id) >= {first:UInt32}"
+)
 
 # A graph's place in the budget: (index table, org, namespace).
 GraphKey = tuple[str, str, str]
@@ -240,8 +248,11 @@ class Flights:
 
 
 def in_flight(state: IndexState) -> bool:
-    """Whether the build holds a slot: it is building an index that has never been
-    ready. A ready index catching up holds none: it serves while it catches up."""
+    """Whether the build holds a slot: it is building a graph that has never been
+    ready, or training, filling or checking the clusters of an `ivf` copy. A ready
+    index catching up holds none: it serves while it catches up."""
+    if state.method == vi.IVF:
+        return state.build in (vi.CLUSTERING, vi.VERIFYING)
     return (
         state.method == vi.HNSW and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
     )
@@ -276,31 +287,69 @@ class BuildRequest:
         return (tables[0], self.org, self.namespace)
 
 
+@dataclass(frozen=True)
+class Weight:
+    """What a change of one namespace's graph is weighed against: the budget in bytes,
+    and the loaded bytes of the graphs a search may load, of the deployment, of the
+    namespace's org and of the namespace's own graph, which the change replaces."""
+
+    limit: int
+    deployment: int
+    org: int
+    own: int
+
+    def passed(self, need: int) -> str | None:
+        """The setting the namespace's graph or router at `need` loaded bytes would
+        pass, by its own name: the budget, then the org's share of it; None within both.
+        At budget 0 every one passes, one of no bytes too; any other budget fits one of
+        no bytes, which loads nothing, however far the ready graphs passed it."""
+        if not need:
+            return _passed(self.limit, 0, 0)
+        return _passed(self.limit, self.deployment - self.own + need, self.org - self.own + need)
+
+
+async def weigh(
+    org: str,
+    namespace: str,
+    own_table: str,
+    *,
+    specs: Sequence[IndexSpec],
+    ch: _CHClient | None = None,
+) -> Weight:
+    """The budget and the graphs of every index of the deployment (`specs`, as the
+    planes hand them: core imports no plane) a change of `namespace`'s graph in
+    `own_table` is weighed against. Each spec's statement (`state.graph_bytes_held`)
+    answers a fixed-size result, three sums of the graphs a search may load, of the
+    deployment, the org and the namespace, and no namespace's row. Raises when the
+    budget cannot be read."""
+    from server.core.vectors.index import state as index_state  # it imports this module
+
+    limit = await limit_bytes(ch=ch)
+    deployment = mine = own = 0
+    with own_write_reads():
+        for spec in specs:
+            held = await index_state.graph_bytes_held(spec, org, namespace, ch=ch)
+            deployment += held.deployment
+            mine += held.org
+            if spec.index_table == own_table:
+                own = held.namespace
+    return Weight(limit, deployment, mine, own)
+
+
 async def refusal(
     build: BuildRequest, *, specs: Sequence[IndexSpec], ch: _CHClient | None = None
 ) -> str:
     """The setting the graph of `build` would pass, by its own name: the budget or the
-    org's share of it, beside the graphs of every index of the deployment (`specs`, as
-    the planes hand them: core imports no plane); '' when it fits. At budget 0 every
-    graph is refused, one of no rows too; any other budget fits a graph of no rows,
-    which reads no other graph. Each spec's statement (`state.graph_bytes_held`) answers
-    a fixed-size result, three sums of the graphs a search may load, of the deployment,
-    the build's org and its namespace, and no namespace's row. Raises when the budget
+    org's share of it, beside the graphs of every index of the deployment (`weigh`); ''
+    when it fits. At budget 0 every graph is refused, one of no rows too; any other
+    budget fits a graph of no rows, which reads no other graph. Raises when the budget
     cannot be read."""
-    from server.core.vectors.index import state as index_state  # it imports this module
-
-    limit = await limit_bytes(ch=ch)
+    need = graph_model_bytes([build.rows], build.dim)
+    if not need:
+        return _passed(await limit_bytes(ch=ch), 0, 0) or ""
     own_table, org, namespace = build.graph
-    total = mine = graph_model_bytes([build.rows], build.dim)
-    if total:
-        with own_write_reads():
-            for spec in specs:
-                held = await index_state.graph_bytes_held(spec, org, namespace, ch=ch)
-                # The build's own graph is replaced, not added.
-                own = held.namespace if spec.index_table == own_table else 0
-                total += held.deployment - own
-                mine += held.org - own
-    return _passed(limit, total, mine) or ""
+    weight = await weigh(org, namespace, own_table, specs=specs, ch=ch)
+    return weight.passed(need) or ""
 
 
 @dataclass(frozen=True)
@@ -448,6 +497,32 @@ async def part_room(table: str, extra: int, *, ch: _CHClient | None = None) -> s
     return None
 
 
+async def allocate_band(
+    copy_table: str, *, held: Collection[int], ch: _CHClient | None = None
+) -> tuple[int, str | None]:
+    """A band base for one more clustered scope of `copy_table` (named without its
+    database), or (0, the setting it would pass). `held` is the band every scope of
+    the table holds now. Every held band and the new one keep room for their 8
+    partitions beside the table's active parts (and, on a managed service, the
+    service's), within `vector_index_part_budget`. The band is the lowest of 64, 72,
+    80, ... that no scope holds and whose partitions hold no active part, so a band an
+    erased namespace left is reused once its parts are gone. A count that cannot be
+    read raises: the scope is clustered no further this pass."""
+    client = ch or _default_client()
+    limit = await part_room(copy_table, (len(held) + 1) * ivf.BAND_PARTITIONS, ch=client)
+    if limit is not None:
+        return 0, limit
+    rows = await client.query_all(
+        BANDED_PARTITIONS, params={"table": copy_table, "first": ivf.SHARED_BUCKETS}
+    )
+    first, width = ivf.SHARED_BUCKETS, ivf.BAND_PARTITIONS
+    taken = set(held) | {int(r["partition"]) - (int(r["partition"]) - first) % width for r in rows}
+    band = first
+    while band in taken:
+        band += width
+    return band, None
+
+
 # --- What the build passes of this process read, for the gauges ---
 
 
@@ -485,11 +560,55 @@ def levels() -> dict[str, Levels]:
         return {k: v for k, v in _LEVELS.items() if now - v.at < LEVELS_FRESH_SECONDS}
 
 
+# When this process's last pass counted the document namespaces in each state of their
+# coded copy's back-fill, and the counts (`vector_copy_backfill`).
+_copy_counts: tuple[float, dict[str, int]] | None = None
+
+
+def record_copy_counts(counts: Mapping[str, int]) -> None:
+    global _copy_counts
+    with _LEVELS_LOCK:
+        _copy_counts = (time.monotonic(), dict(counts))
+
+
+def copy_counts() -> dict[str, int]:
+    """The namespaces in each state of the copy back-fill, as a pass here counted them
+    lately; none when no pass ran here within `LEVELS_FRESH_SECONDS`."""
+    with _LEVELS_LOCK:
+        held = _copy_counts
+    if held is None or time.monotonic() - held[0] >= LEVELS_FRESH_SECONDS:
+        return {}
+    return dict(held[1])
+
+
+# When this process's last pass counted the fresh tiers of the clustered copies, and the
+# largest by class (`vector_ivf_maintenance`).
+_fresh_rows: tuple[float, dict[str, int]] | None = None
+
+
+def record_fresh_rows(largest: Mapping[str, int]) -> None:
+    global _fresh_rows
+    with _LEVELS_LOCK:
+        _fresh_rows = (time.monotonic(), dict(largest))
+
+
+def fresh_rows() -> dict[str, int]:
+    """The largest fresh tier of a clustered copy by class, as a pass here counted them
+    lately; none when no pass ran here within `LEVELS_FRESH_SECONDS`."""
+    with _LEVELS_LOCK:
+        held = _fresh_rows
+    if held is None or time.monotonic() - held[0] >= LEVELS_FRESH_SECONDS:
+        return {}
+    return dict(held[1])
+
+
 def reset_levels() -> None:
     """Tests only."""
+    global _copy_counts, _fresh_rows, _managed
     with _LEVELS_LOCK:
         _LEVELS.clear()
+        _copy_counts = None
+        _fresh_rows = None
     with _DISAGREED_LOCK:
         _DISAGREED.clear()
-    global _managed
     _managed = None

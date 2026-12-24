@@ -12,8 +12,10 @@ from server.code.app import search, search_cursor, search_memo
 from server.code.app.search import handler
 from server.code.domain.search_scope import build_scope
 from server.code.domain.units import CodeUnit
+from server.core.errors import ModelCallDeferred
 from server.embedding import embedder as embedding
 from server.llm import customer
+from server.observability import degradations
 from server.settings import settings
 from tests.unit import test_code_search_deadline as fixture
 
@@ -310,7 +312,9 @@ def test_model_policy_holds_are_not_converted_to_partition_fallbacks(
     assert caught.value is refusal
 
 
-@pytest.mark.parametrize("hold_type", customer.HOLDS)
+@pytest.mark.parametrize(
+    "hold_type", [*customer.HOLDS, ModelCallDeferred], ids=lambda cls: cls.__name__
+)
 def test_vector_execution_preserves_policy_holds(
     monkeypatch: pytest.MonkeyPatch, hold_type: Any
 ) -> None:
@@ -330,9 +334,9 @@ def test_vector_execution_preserves_policy_holds(
     monkeypatch.setattr(search_memo, "enabled", lambda input: True)
     monkeypatch.setattr(search_memo, "get", miss)
     monkeypatch.setattr(search_memo, "put", lambda *args, **kwargs: stored.append(args))
-    with pytest.raises(hold_type) as caught:
+    with degradations.scoped() as noted, pytest.raises(hold_type) as caught:
         fixture._handle(monkeypatch, _RoutingRepo(vector_s=0.0))
-    assert caught.value is refusal and stored == []
+    assert caught.value is refusal and stored == [] and noted == []
 
 
 @pytest.mark.parametrize(

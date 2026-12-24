@@ -53,6 +53,8 @@ from tests.unit.test_knowledge_source_slack import (
     T0,
     _added,
     _detail,
+    _ran,
+    _record,
     _stored,
     _turn,
     _World,
@@ -219,8 +221,8 @@ class _Docs:
         removed_at: Mapping[str, datetime] | None = None,
         vectors: Literal["now", "window"],
         due_by: datetime | None = None,
-        rewrite_keys: bool = True,
         ch: Any = None,
+        sagas: Sequence[str] = (),
     ) -> PurgeResult:
         """`document_purge.purge_documents`, keyword for keyword: each version below an
         address's floor goes, or every version of an address purged whole."""
@@ -462,6 +464,29 @@ def test_an_unchanged_listing_writes_nothing_and_reads_no_replies_or_names(
         "conversations.history",
         "conversations.replies",
     ]
+
+
+def test_copies_marked_for_a_fetch_are_read_and_written_again(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread and a channel-day a changed strip rule left without text are marked as
+    the turn reads every copy (`source_sync.mark_refetch`): each is read and written
+    again though Slack shows no change, where an unmarked copy writes nothing."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    world.slack.messages[DESIGN].append(_msg(DAY + timedelta(hours=1), "hello"))
+    _turn(world, src, monkeypatch)
+    written = docs.written()
+    assert written == [_thread_uri(DESIGN, ts), _day_uri(DESIGN, DAY)]
+    world.advance(source_sync_slack.REWRITE_MIN_S)  # past the wait of a copy written lately
+
+    async def marked(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
+        for c in copies:
+            c["boilerplate_refetch"] = "1"
+
+    monkeypatch.setattr(source_sync, "mark_refetch", marked)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    assert sorted(docs.written()[len(written) :]) == sorted(written)
 
 
 def test_a_thread_that_only_grew_waits_an_hour_in_leg_1(
@@ -1490,15 +1515,6 @@ def test_a_day_whose_name_lookup_failed_stores_no_listing_key_and_is_written_aga
     assert [p.name for p in again.turn_map.participants] == ["Ana Lima"]
 
 
-def test_sources_of_one_token_share_a_lane(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    src = _added(world)
-    other = dataclasses.replace(src, name="other-slack")
-    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s, **kw: TOKEN)
-    assert source_sync_slack.lane_of(src) == source_sync_slack.lane_of(other)
-    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s, **kw: "")
-    assert source_sync_slack.lane_of(src).startswith("src:")
-
-
 def test_a_turn_with_its_share_spent_lists_nothing(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1813,6 +1829,37 @@ def test_a_walk_resumes_at_day_boundaries_and_writes_each_day_once(
     assert befores == [_ts(slack_domain.day_start(days[i].date())) for i in (2, 5, 8)] + [""]
     assert _entry(result)["walked_at"] == started
     assert result.kind_state["slack_changes_reflected_at"] == started
+
+
+def test_a_slack_source_s_first_walks_date_its_first_full_listing_once(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Slack turn lists in full over many turns and never sets `full`: the turn that
+    begins the walks dates `changes_from`, and the turn whose walks first record
+    `full_listed_at` dates `first_full_at`. Later walks change neither."""
+    src = _added(world)
+    days = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in range(4, 14)]
+    world.slack.messages[DESIGN] = [_msg(d, f"day {i}") for i, d in enumerate(days)]
+
+    def turn() -> dict[str, Any]:
+        read = dict(world.store.states.get(src.name) or {})
+        result = _ran(world, src, monkeypatch, left=3)
+        result.started_at = world.now[0].isoformat()  # what `_sync_turn` stamps
+        _record(world, src, read, result, monkeypatch)
+        world.advance(900)
+        return _detail(world)
+
+    begun = world.now[0].isoformat()
+    walking = [turn() for _ in range(3)]  # three days a turn: the walk is not done yet
+    assert [d["changes_from"] for d in walking] == [begun] * 3
+    assert not any(d["full_listed_at"] or "first_full_at" in d for d in walking)
+    done = turn()
+    assert done["full_listed_at"] and done["first_full_at"] == done["last_synced_at"]
+    assert done["changes_from"] == begun
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    again = turn()
+    assert again["full_listed_at"] > done["full_listed_at"]
+    assert (again["changes_from"], again["first_full_at"]) == (begun, done["first_full_at"])
 
 
 def test_a_finished_walk_starts_again_once_the_full_interval_has_passed(

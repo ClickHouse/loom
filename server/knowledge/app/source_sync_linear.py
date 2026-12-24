@@ -1,7 +1,8 @@
 """One sync turn of a `linear` source: a project tracker's documents, read over its
 GraphQL API (`server.clients.linear`). The pass, its bounds, the waits and the
 state it records are `server.knowledge.app.source_sync`'s; this module lists,
-fetches and retires the documents of one source.
+fetches and retires the documents of one source of project items. A source of team
+or workspace items has its own turn (`source_sync_linear_teams`).
 
 A project's document list is small, so every turn reads each project's whole list
 (ids, titles, stamps and links, every page), with no incremental listing. A
@@ -35,9 +36,16 @@ from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import source_sync_linear_teams
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, failures
-from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    home,
+    item_ids,
+    json_object,
+    reads_issues,
+)
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
 from server.settings import settings
@@ -63,6 +71,16 @@ def _as_file(node: dict[str, Any]) -> dict[str, Any]:
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
+    """The turn of a source of team or workspace items (`source_sync_linear_teams`), else
+    `_project_turn`."""
+    if reads_issues(src):
+        return await source_sync_linear_teams.turn(src, state, run)
+    return await _project_turn(src, state, run)
+
+
+async def _project_turn(
+    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+) -> sync.TurnResult:
     """List every project's documents, write the changed ones, and retire those a
     complete list no longer has."""
     detail = json_object(state.get("detail", ""))
@@ -121,7 +139,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     if trusted:
         result.waits = {k: v for k, v in result.waits.items() if k in files}
     stored = await _stored_copies(src, files, result, whole=trusted)
-    for f in files.values():
+    for f in sync.newest_first(files.values()):
         fetch_and_write = functools.partial(_fetch_and_write, src, key, f, result)
         prior = stored.get(f["id"])
         if not await sync.sync_item(src, f, f["uri"], prior, run, result, fetch_and_write):
@@ -195,11 +213,13 @@ def _wait_reason(e: linear.LinearError) -> str:
 async def _stored_copies(
     src: KnowledgeSource, files: dict[str, dict[str, Any]], result: sync.TurnResult, *, whole: bool
 ) -> dict[str, dict[str, str]]:
-    """The searchable stored copies by file id, and the turn's room, from one read of every
-    copy: the turn lists every document, and a connected source's permission refresh
-    compares every copy's list with the listing (`whole`: it lists every document)."""
+    """The searchable stored copies by file id, each one only a fetch makes whole marked
+    for it (`sync.mark_refetch`), and the turn's room, from one read of every copy: the
+    turn lists every document, and a connected source's permission refresh compares
+    every copy's list with the listing (`whole`: it lists every document)."""
     with sequential_reads():  # a replica behind the last turn would show an older list
         copies = await store.every_copy(src.org, *home(src))
+    await sync.mark_refetch(src, copies)
     stored = sync.index_with_room(result, copies)
     if src.credential_mode == "connected":
         await _refresh_permissions(src, copies, files, whole=whole)

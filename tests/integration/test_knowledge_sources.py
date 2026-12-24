@@ -267,6 +267,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "slack_old_reply_edits_reflected_at": "",
         "revoked_since": "",
         "revoked_purge_at": "",
+        "repositories": [],
     }
 
     wrong = {"org": org, "namespace": ns, "name": name, "confirm": "x"}
@@ -559,6 +560,51 @@ def test_a_follow_item_with_a_pattern_out_of_bounds_is_refused_before_slack_is_a
     assert listed.json()["sources"] == []
 
 
+def _github_add(org: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": "notes",
+        "name": "issues",
+        "kind": "github",
+        "items": [{"type": "repository", "owner": "acme", "name": "api"}],
+        "credential": "not an app credential",
+        **kw,
+    }
+
+
+def test_a_github_add_is_refused_before_github_is_asked(control_plane_url: str) -> None:
+    """A repository item that names no repository, and a credential that is not a GitHub
+    App's, are refused with nothing stored; the refusal never echoes the credential."""
+    org = unique_org("kgithub")
+    bad_item = _github_add(org, items=[{"type": "repository", "id": "acme"}])
+    out = _post(control_plane_url, "knowledge.source.add", bad_item)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "BAD_CONFIG"
+    assert "owner and name of a GitHub repository" in detail["message"]
+    out = _post(control_plane_url, "knowledge.source.add", _github_add(org))
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
+    assert "not an app credential" not in out.text
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.json()["sources"] == []
+
+
+def test_mcp_refuses_the_private_repositories_attestation(control_plane_url: str) -> None:
+    org = unique_org("kgithub")
+    update = {
+        "org": org,
+        "namespace": "notes",
+        "name": "issues",
+        "kind_options": {"private_repositories_attested": True},
+    }
+    refused = _loom_op(control_plane_url, org, "knowledge.source.update", update)
+    assert refused["code"] == "OP_NOT_ON_MCP"
+    assert refused["fields"] == ["private_repositories_attested"]
+    assert "--private-repositories-attested" in refused["instead"]
+
+
 def test_a_confirmation_names_a_source_and_at_most_100_channels(control_plane_url: str) -> None:
     org = unique_org("kslack")
     confirm = {
@@ -743,8 +789,6 @@ def test_a_name_whose_kept_sync_documents_are_live_is_refused(
 def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
     control_plane_url: str, ch_client: Any, repository: Any
 ) -> None:
-    from server.erasure.domain.person_hash import person_hash
-
     org, ns = repository.org, repository.ns
     name = repository.name()
     seed_source(ch_client, org, ns, name)
@@ -789,7 +833,8 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 
     subject = wait_until(audited, description="the removal's audit row")
     assert (subject["reason"], subject["documents_pending"]) == ("legal", 0)
-    assert subject["requester_person_sha256"] == person_hash(org, "email", "dpo@example.com")
+    # The address only as a hash keyed by the root secret (`removal_audit.requester_hmac`).
+    assert set(subject["requester"]) == {"hmac"} and len(subject["requester"]["hmac"]) == 64
     assert "example.com" not in json.dumps(subject)
     # Only the source's own copies go; a caller's tagged document is not the source's.
     assert _live(ch_client, org, ns, [synced, own]) == [own]
@@ -1159,7 +1204,7 @@ async def test_five_pages_under_a_document_bound_of_two(
     client = _drive_of(files)
     monkeypatch.setattr(gdrive, "access_token", _token)
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     named = {"org": org, "namespace": ns, "name": name}
 
     def shown() -> tuple[dict[str, Any], list[str]]:

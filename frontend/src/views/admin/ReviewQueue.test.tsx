@@ -43,8 +43,10 @@ vi.mock("../../api", async (importOriginal) => {
     listLearnings: vi.fn(),
     reviewLearning: vi.fn(),
     listAutoResolved: vi.fn(),
+    autoResolvedNow: vi.fn(async (_id, rows) => rows),
     listUnsuperseded: vi.fn(),
     restoreMemory: vi.fn(),
+    clearMemoryExpiry: vi.fn(),
     getMemoryById: vi.fn(),
     isSingleUser: vi.fn(() => false),
     listProposals: vi.fn(async () => ({ proposals: [], total: 0 })),
@@ -88,11 +90,15 @@ vi.mock("../../api/suggestionCount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestionCount")>()),
   countSuggestions: vi.fn(async () => 0),
 }));
-// The Suggestions tab's list, which no other tab reads: none listed.
+// The Suggestions tab's lists, which no other tab reads: none listed.
 vi.mock("../../api/suggestions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestions")>()),
   listSuggestions: vi.fn(async () => ({ suggestions: [], next_cursor: "", hidden: 0, paused_reason: "" })),
   decideSuggestions: vi.fn(),
+}));
+vi.mock("../../api/changeRequests", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/changeRequests")>()),
+  listChangeRequests: vi.fn(async () => ({ cards: [], total: 0, next_cursor: "" })),
 }));
 // The Upstream changes tab's list, which no other tab reads.
 vi.mock("../../api/upstream", () => ({
@@ -155,6 +161,8 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
   toastError,
 }));
+// The Link audits tab's panel, which LinkAudits.test.tsx tests: here, where it is drawn.
+vi.mock("./LinkAudits", () => ({ LinkAuditsPanel: () => <p>The extractors to audit</p> }));
 // The restate flags the queue reads (restates.test.ts reads them through audit.list):
 // none unless a test gives some.
 vi.mock("./restates", async (importOriginal) => {
@@ -181,6 +189,7 @@ import {
   listAllowlist,
   listAuditLog,
   listAutoResolved,
+  autoResolvedNow,
   listConflicts,
   listLearnings,
   listMemoryDuplicates,
@@ -192,6 +201,7 @@ import {
   proposeRevision,
   removeAllowlist,
   resolveConflict,
+  clearMemoryExpiry,
   restoreMemory,
   reviewLearning,
 } from "../../api";
@@ -823,8 +833,8 @@ describe("ReviewQueue", () => {
 
   // Fails when a page where nothing waits shows an empty tab, says nothing, or loses Browse.
   // Fails if a queue that holds more than what waits (Duplicates' repairs, the Definitions
-  // list, the Reports and Corrections history, the decisions marked wrong) is lost while
-  // nothing waits in it.
+  // list, the Reports and Corrections history, the decisions marked wrong, every
+  // extractor's audit) is lost while nothing waits in it.
   it("says when nothing waits, and Browse still lists what a person reads", async () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     seed("ns-a", "admin");
@@ -842,6 +852,7 @@ describe("ReviewQueue", () => {
       "Definitions",
       "Reports",
       "Corrections",
+      "Link audits",
     ]);
     selected(/Auto-resolved/);
     expect(address()).toBe(`${QUEUE}?tab=auto`);
@@ -889,6 +900,25 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("tab", { name: /Definitions/ }));
     expect(screen.queryByText(/decides these/)).toBeNull();
     expect(screen.getByRole("tabpanel")).not.toHaveAttribute("aria-describedby");
+  });
+
+  // Fails when a waiting extractor audit gets no Link audits tab or count, or a writer the
+  // address sends there gets the panel rather than the role it needs.
+  it("counts extractor audits on Link audits, which needs admin", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ extractor_audit_due: 2 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Link audits2"]), WAIT);
+    selected(/Link audits/);
+    expect(await screen.findByText("The extractors to audit", {}, WAIT)).toBeVisible();
+    cleanup();
+    invalidateShared();
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    window.history.replaceState(null, "", `${QUEUE}?tab=link_audits`);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(screen.queryByText("The extractors to audit")).toBeNull();
   });
 
   // Fails if a writer, who decides the proposals of its own captured sessions, is told an
@@ -940,7 +970,7 @@ describe("ReviewQueue", () => {
       onTestFinished(() => localStorage.removeItem("loom_token_v1"));
     }
     render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(13), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(14), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     expect(readReviewWork).not.toHaveBeenCalled();
     expect(countSuggestions).not.toHaveBeenCalled();
@@ -1118,7 +1148,7 @@ describe("ReviewQueue", () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     seed("ns-a", "admin");
     const first = render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(13), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(14), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     first.unmount();
     invalidateShared();
@@ -1154,6 +1184,22 @@ describe("ReviewQueue", () => {
       await screen.findByText("The read was cut short before it found any changed upstream.", {}, WAIT),
     ).toBeVisible();
     expect(screen.queryByText("Nothing here rests on a change any more")).toBeNull();
+  });
+
+  // Fails when the tab counts one of its two kinds alone, or hides while only memories that
+  // name something of a replaced decision wait.
+  it("counts the changed upstreams and the replaced decisions in one tab", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ upstream_changed: 2, names_replaced: 3 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Upstream changes5"]), WAIT);
+    cleanup();
+    resetReviewWork();
+    useStore.setState({ reviewWork: {} });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ names_replaced: 3 }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Upstream changes3"]), WAIT);
   });
 
   // Fails if the Suggestions tab shows while none wait, hides while some do, or does not
@@ -1200,6 +1246,18 @@ describe("ReviewQueue", () => {
     expect(tabNames()).toEqual(["Suggestions2"]);
     expect(screen.queryByText(/Nothing waits for a decision/)).toBeNull();
     await waitFor(() => expect(listSuggestions).toHaveBeenCalled(), WAIT);
+  });
+
+  // Fails if the changes agents ask for do not count on the tab, or do not open it for the
+  // writer who decides them.
+  it("opens on Suggestions for a writer when a change an agent asks for waits", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ change_request: 1 }, "writer"));
+    vi.mocked(countSuggestions).mockResolvedValue(2);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Suggestions/), WAIT);
+    expect(tabNames()).toEqual(["Suggestions3"]);
+    expect(screen.queryByText(/decides these/)).toBeNull();
   });
 
   // Fails if a link to Suggestions lands elsewhere while none wait.
@@ -3922,6 +3980,28 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Changed since")).toBeNull();
   });
 
+  // Fails when the Undo clears the expiry of the memory that replaced the row under its key.
+  it("restores a replaced row that is past its expiry too", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAutoResolved).mockResolvedValue(
+      page([
+        retired("user_city", {
+          reason: "same_key_newest_wins",
+          current: { status: "superseded", superseded_by: "id-user_city-new", expired: true },
+        }),
+      ]),
+    );
+    vi.mocked(clearMemoryExpiry).mockReset().mockResolvedValue({ touched: true });
+    vi.mocked(restoreMemory).mockReset().mockResolvedValue({ restored: true, from_status: "superseded" });
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await openBrowse(/Auto-resolved/);
+    await userEvent.click(await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT));
+    expect(await screen.findByText("Restored", {}, WAIT)).toBeTruthy();
+    expect(clearMemoryExpiry).not.toHaveBeenCalled();
+    expect(vi.mocked(restoreMemory).mock.calls[0][2]).toMatchObject({ if_superseded_by: "id-user_city-new" });
+  });
+
   it("offers Undo only for a record that names the row it retired behind", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listAutoResolved).mockResolvedValue(
@@ -3933,6 +4013,107 @@ describe("ReviewQueue", () => {
     await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT);
     expect(screen.getAllByRole("button", { name: /Undo retirement/ })).toHaveLength(1);
     expect(screen.queryByText("Changed since")).toBeNull();
+  });
+
+  describe("a memory the automatic clean-up expired", () => {
+    const WRITER = { org: ORG, namespace: "ns-a", agent: "claude" };
+    const SESSION = { user_id: "u1", session_id: "s1" };
+    const daysAgo = (n: number) => new Date(Date.now() - n * 24 * 60 * 60 * 1000).toISOString();
+    const cleaned = (key: string, current: AutoResolvedRow["current"], ts = daysAgo(1)) =>
+      retired(key, {
+        superseded_by: "",
+        reason: "clean_up_misleading",
+        detail: `Misled 3 times, never used (${key})`,
+        ts,
+        current,
+      });
+    const expired = { status: "active", superseded_by: "", expired: true, as_cleaned_up: true };
+    const deleted = { status: "deleted", superseded_by: "", as_cleaned_up: true };
+    const since = { as_cleaned_up: false };
+    const show = async (...rows: AutoResolvedRow[]) => {
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(listAutoResolved).mockResolvedValue(page(rows));
+      vi.mocked(restoreMemory).mockReset().mockResolvedValue({ restored: true, from_status: "tombstoned" });
+      vi.mocked(clearMemoryExpiry).mockReset().mockResolvedValue({ touched: true });
+      seed("ns-a", "writer");
+      render(<ReviewQueue />);
+      await openBrowse(/Auto-resolved/);
+      await screen.findByText(rows[0].memory_key, {}, WAIT);
+    };
+    const undo = (key: string) => screen.queryByRole("button", { name: `Undo retirement of ${key}` });
+
+    it("says what was reported, that nothing replaced it, and where it stands now", async () => {
+      await show(
+        cleaned("swept", deleted),
+        cleaned("waiting", expired),
+        cleaned("back", { status: "active", superseded_by: "" }),
+        cleaned("late", deleted, daysAgo(14)),
+        cleaned("replaced", { status: "superseded", superseded_by: "id-other" }),
+        cleaned("unread", undefined),
+      );
+      expect(screen.getByText("Misled 3 times, never used (swept)")).toBeTruthy();
+      expect(screen.getAllByText("Nothing replaced it")).toHaveLength(6);
+      expect(undo("swept")).toBeTruthy();
+      expect(undo("waiting")).toBeTruthy();
+      expect(screen.getAllByRole("button", { name: /Undo retirement/ })).toHaveLength(2);
+      expect(screen.getAllByText("Restored")).toHaveLength(1);
+      expect(screen.getByText("Can no longer be restored")).toBeTruthy();
+      expect(screen.getByText("Changed since")).toBeTruthy();
+    });
+
+    it("offers no Undo of an expiry or a delete that came after one, or that may have", async () => {
+      await show(
+        cleaned("expired_again", { ...expired, ...since }),
+        cleaned("deleted_again", { ...deleted, ...since }),
+        cleaned("unread", { ...expired, as_cleaned_up: undefined }),
+      );
+      expect(screen.getAllByText("Changed since")).toHaveLength(2);
+      expect(screen.queryByRole("button", { name: /Undo retirement/ })).toBeNull();
+    });
+
+    it.each<[string, AutoResolvedRow, string, string]>([
+      [
+        "expired anew",
+        cleaned("waiting", { ...expired, ...since }),
+        "Changed since",
+        "waiting changed since; nothing undone",
+      ],
+      ["was brought back", cleaned("waiting", { status: "active", superseded_by: "" }), "Restored", "Restored waiting"],
+      [
+        "passed its 14 days",
+        cleaned("waiting", deleted, daysAgo(14)),
+        "Can no longer be restored",
+        "waiting can no longer be restored",
+      ],
+    ])("undoes nothing of one that %s after the page was read", async (_, now, shown, announced) => {
+      await show(cleaned("waiting", expired));
+      vi.mocked(autoResolvedNow).mockResolvedValueOnce([now]);
+      await userEvent.click(undo("waiting")!);
+      expect(await screen.findByText(shown, {}, WAIT)).toBeTruthy();
+      expect(screen.getByText(announced)).toHaveAttribute("aria-live");
+      expect(clearMemoryExpiry).not.toHaveBeenCalled();
+      expect(restoreMemory).not.toHaveBeenCalled();
+    });
+
+    it("clears the expiry of one the sweep has not deleted", async () => {
+      await show(cleaned("waiting", expired));
+      await userEvent.click(undo("waiting")!);
+      expect(await screen.findByText("Restored", {}, WAIT)).toBeTruthy();
+      expect(clearMemoryExpiry).toHaveBeenCalledWith(WRITER, "waiting", SESSION);
+      expect(restoreMemory).not.toHaveBeenCalled();
+    });
+
+    it("restores one the sweep deleted, before the page was read or since", async () => {
+      await show(cleaned("swept", deleted), cleaned("waiting", expired));
+      vi.mocked(clearMemoryExpiry).mockResolvedValue({ touched: false });
+      await userEvent.click(undo("swept")!);
+      await waitFor(() => expect(screen.getAllByText("Restored")).toHaveLength(1), WAIT);
+      expect(clearMemoryExpiry).not.toHaveBeenCalled();
+      expect(restoreMemory).toHaveBeenLastCalledWith(WRITER, "swept", SESSION);
+      await userEvent.click(undo("waiting")!);
+      await waitFor(() => expect(screen.getAllByText("Restored")).toHaveLength(2), WAIT);
+      expect(restoreMemory).toHaveBeenLastCalledWith(WRITER, "waiting", SESSION);
+    });
   });
 
   it("shows a viewer each retirement's Undo unavailable, with the role it needs", async () => {

@@ -19,6 +19,7 @@ _DRAWING = frozenset(
         "_vendor",
         "gdrive",
         "gdrive_push",
+        "github_issues",
         "google_workspace",
         "linear",
         "notion",
@@ -33,7 +34,7 @@ _NONE = "none"  # it sends nothing that draws
 
 # Each importer, how its calls are accounted for, and where.
 _SCOPED: dict[str, tuple[str, str]] = {
-    "server.clients.connected_oauth": (_NONE, "imports a constant; sends to token endpoints"),
+    "server.clients.connected_oauth": (_NONE, "constants and a scope parser; token endpoints"),
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
@@ -51,15 +52,18 @@ _SCOPED: dict[str, tuple[str, str]] = {
         _OPENS,
         "member_names: live_scope on the workspace's drawer",
     ),
+    "server.knowledge.app.read_item_github": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.recording_discovery": (_UNDER, "source_sync._sync_turn; probe's scope"),
+    "server.knowledge.app.scheduled_probes": (_OPENS, "_run_probe: sync_scope per source"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),
     "server.knowledge.app.source_draw": (
         _NONE,
-        "slack.METHOD_CLASSES and recording.credential_key, which send nothing",
+        "each kind's METHOD_CLASSES and recording.credential_key, which send nothing",
     ),
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
+    "server.knowledge.app.source_gates": (_NONE, "a credential's form: client_credentials"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),
     "server.knowledge.app.source_push": (_OPENS, "handle_configure live, renew_drive sync"),
@@ -68,9 +72,12 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_sync": (_OPENS, "_sync_turn: sync_scope"),
     "server.knowledge.app.source_sync_connected": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_crawl": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_sync_github": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_linear": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_sync_linear_teams": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_mirror": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_notion": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_sync_notion_workspace": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_recording": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_slack": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.sources": (_OPENS, "add: adding_scope; update, check, rotate"),
@@ -79,6 +86,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.turn_backfill": (_OPENS, "run_backfill: sync_scope per source"),
     "server.knowledge.app.worklist": (_NONE, "a notice's digest: namespace title, controls row"),
     "server.live.app.broker": (_OPENS, "_attempt: budget_scope around a leg's runner"),
+    "server.memory.app.decision_extract": (_NONE, "copy_mining_hold: a sync state read"),
     "server.tracker.app.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
 }
 

@@ -34,6 +34,7 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -42,7 +43,7 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `subject` | `str \| None` | `None` | Only triples with this subject, in any spelling a stored node can have for it (`repo` for `repos`); subject/object/relation AND together, and unfiltered returns top triples by co_occur. |
 | `object` | `str \| None` | `None` | Only triples with this object, in any spelling of it, as `subject`; ignored when `entity` is set. |
-| `relation` | `str \| None` | `None` | Only triples with this relation, normalised the way writes store it (`works_at` -> `work_at`). |
+| `relation` | `str \| None` | `None` | Only triples with this relation: a registered name, alias or inverse spelling, or any stored verb, normalised the way writes store it (`works_at` -> `work_at`). |
 | `entity` | `str \| None` | `None` | Triples with this subject or object, in any spelling of it, as `subject`. |
 | `limit` | `int` | `50` | At most this many triples; the server caps it at 500. |
 | `sort_by` | `Literal['co_occur', 'recency']` | `'co_occur'` | `co_occur` ranks by observation count, then recency; `recency` by `last_seen` first. |
@@ -55,6 +56,7 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[FactRow]` | The matching triples in `sort_by` order. |
 | `truncated` | `bool` | True when more triples matched than `limit`, and when a list with no `subject`, `object`, `entity` or `relation` stopped after testing 50 times `limit` candidates with fewer than `limit` found: filter by a name for the exact list. |
 | `identity` | `list[IdentityEntry] \| None` | One entry for each asked name the namespace's identity widened to more stored names or hides; omitted when there is none. |
@@ -68,6 +70,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -86,6 +89,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `entity_a` | `str` | canonical form searched |
 | `entity_b` | `str` | Canonical form searched for the other end. |
 | `found` | `bool` | True when a path within `max_hops` exists; also True when both ends canonicalise alike. |
@@ -104,6 +108,7 @@ The entities that share a relation with `entity` in the namespace's fact graph, 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -117,6 +122,7 @@ The entities that share a relation with `entity` in the namespace's fact graph, 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `entity` | `str` | `entity` canonicalised like a write, or "" when it has no canonical form. |
 | `entity_type` | `str` | Its type among the namespace's accepted entity types: the one the most rows gave it, of at most 256 rows. "" when it has none. |
 | `related` | `list[_RelatedEntity]` | Neighbours of `entity` over any relation a live memory states, by summed `co_occur` descending. |
@@ -131,6 +137,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -153,6 +160,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `seed` | `str` | the first name of the seed's cluster with an edge, else its canonical form |
 | `seed_community_id` | `int \| None` | Community of the seed in the latest community pass; `None` when unclustered. |
 | `nodes` | `list[_TraversalNode]` | ordered by hop ASC, then cumulative_weight DESC |

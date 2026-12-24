@@ -1,8 +1,7 @@
 # Loom Lite: one install of everything `loom lite` runs. A package of metadata alone:
 # the server wheel (clickhouse-loom-server) carries the code, the dashboard, the
 # migrations, the docs and the reference extractor; this names it with the extras Lite
-# runs and the chDB engine, and pins every package beneath them to the lock
-# (hatch_build.py).
+# runs and the chDB engine, and pins every package beneath them (hatch_build.py).
 [project]
 name = "clickhouse-loom-lite"
 version = "1.4.1"
@@ -63,6 +62,8 @@ requires = [
   "clickhouse-loom-server[extractor,local-embedder,code,aws]==1.4.1",
   # The engine: its embedded Keeper and a server UUID (server/core/chdb.py MIN_CHDB_CORE).
   "chdb-core==26.11.2",
+  # Lite installs wheels only. The server lock builds this release line from source.
+  "pillow==13.1.0",
 ]
 # lemmagen3, the lemma leg's irregular forms (went/go), publishes no Linux arm64 wheel:
 # there Lite writes content_excerpt_lemma as plain lowercase tokens.

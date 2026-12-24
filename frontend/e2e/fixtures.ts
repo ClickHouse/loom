@@ -709,6 +709,8 @@ const CODE_REPOS_ALWAYS = [
   "inheritance_blocked_by",
   "may_turn_on_inheritance",
   "trunk_namespace",
+  "audience_grants",
+  "audience_grants_source",
 ];
 
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
@@ -899,6 +901,83 @@ export function agentSessionsFixture(now = Date.now()): Record<string, unknown> 
     next_cursor: "",
     visible: "all",
     empty_reason: "",
+  };
+}
+
+/** `session.receipt` for `agentSessionsFixture`'s own session: two answers that served it
+ *  memories, one before its first code step and one between two, and what it cost. */
+export function sessionReceiptFixture(now = Date.now()): Record<string, unknown> {
+  const start = now - 3 * 3_600_000;
+  const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+  const memory = (memory_key: string, fields: Record<string, unknown> = {}) => ({
+    namespace: "team",
+    memory_key,
+    version: "2",
+    since: "current",
+    pinned: false,
+    verified: false,
+    used: false,
+    likely_used: false,
+    misled: false,
+    ...fields,
+  });
+  const cost = (usd: number, fields: Record<string, unknown> = {}) => ({
+    usd,
+    input_tokens: 0,
+    output_tokens: 0,
+    embedding_tokens: 0,
+    estimated: false,
+    unpriced_calls: 0,
+    ...fields,
+  });
+  return {
+    session_id: "sess-e2e",
+    client: "claude-code",
+    first_ts: at(-1),
+    last_ts: at(6),
+    own: true,
+    running: false,
+    empty_reason: "",
+    cost: {
+      agent_model: cost(4.12, { input_tokens: 1_200_000, output_tokens: 38_000 }),
+      loom_requests: cost(0.01, { input_tokens: 41_000, embedding_tokens: 9_000 }),
+      loom_background: cost(0.03, { input_tokens: 88_000, output_tokens: 6_000, estimated: true }),
+      total: cost(4.16, {
+        input_tokens: 1_329_000,
+        output_tokens: 44_000,
+        embedding_tokens: 9_000,
+        estimated: true,
+      }),
+      partial: ["subagents_not_counted"],
+      shared_work_note: "Consolidation and repository indexing are shared work, not part of a session.",
+    },
+    reads: [
+      {
+        ts: at(-1),
+        request_id: "req-e2e-1",
+        trigger: "session_start",
+        cause: "",
+        operation: "context.pack",
+        items: [
+          memory("mergetree/parts-limit", { pinned: true, used: true }),
+          memory("mergetree/settings-owner", { since: "changed" }),
+        ],
+      },
+      {
+        ts: at(6),
+        request_id: "req-e2e-2",
+        trigger: "file",
+        cause: "src/Core/Settings.cpp",
+        operation: "context.pack",
+        items: [memory("core/settings-review", { misled: true })],
+      },
+    ],
+    totals: { reads: 2, memories: 3, used: 1, likely_used: 0, misled: 1, no_signal: 1 },
+    silent: { total: 5, by_reason: { same_topic: 4, not_confident: 1 } },
+    silent_known: true,
+    coverage: { receipts_on: true, kept_since: null, truncated: false, starts_before: false },
+    degraded: [],
+    next_cursor: "",
   };
 }
 
@@ -1100,6 +1179,60 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
       rate: sourceRateFixture(),
     },
   ];
+}
+
+/** `knowledge.get` of any document: its text, and with `links` its links' graph, strong
+ *  links one hop away, the two-hop nodes when `depth` is 2 and a lead when `authority` is
+ *  `all`. Routed after `installApi`. Returns the `links` each read sent. */
+export async function routeDocumentLinks(page: Page): Promise<Record<string, unknown>[]> {
+  const sent: Record<string, unknown>[] = [];
+  const node = (address: string, title: string, hop: number) => ({
+    address,
+    title,
+    kind: "document",
+    namespace: NAMESPACE,
+    state: "live",
+    hop,
+  });
+  const edge = (from: string, to: string, relation: string, hop: number, authority = "strong") => ({
+    from,
+    to,
+    relation,
+    direction: "in",
+    authority,
+    basis: "declared",
+    asserters: [`field:${relation}`],
+    attributes: {},
+    validity: {},
+    hop,
+  });
+  await page.route("**/v1/knowledge.get", (route) => {
+    const body = posted(route);
+    const uri = String(body.source_uri);
+    const doc = {
+      found: true,
+      source_uri: uri,
+      title: "Runbook 0: lane 0 recovery",
+      content: "# Runbook",
+      revision: 1,
+      tags: [],
+    };
+    if (!isRecord(body.links)) return route.fulfill({ json: doc });
+    const links = body.links;
+    sent.push(links);
+    const nodes = [node(uri, doc.title, 0), node("changes/7.md", "Batch cart price lookups", 1)];
+    const edges = [edge("changes/7.md", uri, "fixed_by", 1)];
+    if (links.depth === 2) {
+      nodes.push(node("changes/8.md", "Batch cart price lookups for release 2.3", 2));
+      edges.push(edge("changes/8.md", "changes/7.md", "backported_as", 2));
+    }
+    if (links.authority === "all") {
+      nodes.push(node("notes/standup.md", "Standup notes", 1));
+      edges.push(edge("notes/standup.md", uri, "mentioned_by", 1, "lead"));
+    }
+    return route.fulfill({ json: { ...doc, graph: { nodes, edges, truncated: false }, applied: [] } });
+  });
+  return sent;
 }
 
 /** A Zoom source whose retention Privacy and retention… sets, with `knowledge.source.list`,
@@ -1993,6 +2126,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(agentSessionsFixture());
       case "/v1/code.session_timeline":
         return json(sessionTimelineFixture());
+      case "/v1/session.receipt":
+        return json(sessionReceiptFixture());
       case "/v1/skill.list":
         // The built-in skills hold no draft: the Review queue's count of the drafts that
         // wait is zero here.
@@ -2017,6 +2152,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":
         return json(suiteFixture(String(body.suite ?? "")));
+      case "/v1/memory.clean_up":
+        return json(cleanUpFixture(String(body.group)));
       case "/v1/memory.copy_rule.list":
         return json({ rules: COPY_RULES });
       case "/v1/memory.copy_rule.run":
@@ -2255,23 +2392,21 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           days: [],
           not_shown: [],
         });
-      // A namespace that holds no documents: the settings dialog reads the estimate of
-      // this answer, which the default answer does not carry.
+      // A namespace that holds no vectors: every class with its default and no scope, so
+      // the settings dialog offers no method to set.
       case "/v1/knowledge.vector_search_status":
         return json({
-          method: "brute_force",
-          state: "off",
-          serving: false,
-          detail: "",
-          chunks_live: 0,
-          chunks_indexed: 0,
-          checked_recall: null,
-          index_bytes: 0,
-          memory_bytes: 0,
-          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
-          reference: null,
-          eligible: false,
-          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+          classes: ["documents", "memory", "code", "conversations", "entities", "tracker", "other"].map((c) => ({
+            vector_class: c,
+            default: c === "documents" ? "hnsw" : "codes_first",
+            exact_tables: [],
+            embedding_model: "m",
+            embedding_dim: 1536,
+            vector_copy: null,
+            scopes: [],
+          })),
+          can_change_defaults: false,
+          org_budget: null,
         });
       // A namespace no SQL user is granted: the settings dialog's SQL read access line.
       case "/v1/insights.sql_access":
@@ -2287,6 +2422,17 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       // No meeting or chat decision waits for review.
       case "/v1/decision.review_queue":
         return json(queuePage([]));
+      // No stored credential: a source's, a repository's or a registration's admin sees the
+      // section's empty state, which the default answer's bare rows would make throw.
+      case "/v1/credentials.list":
+        return json({
+          credentials: [],
+          next_cursor: null,
+          max_age_days: 0,
+          uses_note:
+            "Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential shown with no use may be used outside it.",
+          as_of: "2026-11-01T10:00:00Z",
+        });
       default:
         break;
     }
@@ -2456,7 +2602,8 @@ export const ORG_SOURCE_ERROR =
   "The provider refused the folder listing: the credential's scope no longer covers the shared drive. Reconnect the account with read access to that drive, then sync again.";
 
 /** `knowledge.source.list_org` as the server answers an org admin: one page of a synced
- *  source that failed and one that is current, and a live source whose breaker opened. */
+ *  source that failed and one that is current, with the totals and only the rows of the
+ *  states asked for, and a live source whose breaker opened. */
 function orgSourcesPage(body: Record<string, unknown>): Record<string, unknown> {
   if (body.rows === "live")
     return {
@@ -2475,19 +2622,36 @@ function orgSourcesPage(body: Record<string, unknown>): Record<string, unknown> 
       next: null,
     };
   const row = { namespace: NAMESPACE, kind: "gdrive", lag_bound_s: 10_800, rate: null, can_retry: true };
+  const sources = [
+    {
+      ...row,
+      name: "handbook",
+      state: "not_syncing",
+      status: "failed",
+      last_synced_at: "2026-09-19T09:00:00Z",
+      last_success_age_s: 7_200,
+      detail: ORG_SOURCE_ERROR,
+      failed_counts: { item: 3, dependency: 12, queued: 5 },
+      probe: { status: "failed", at: "2026-09-19T09:30:00Z", failures: 3, reason: "credential_refused" },
+    },
+    {
+      ...row,
+      name: "runbooks",
+      state: "current",
+      status: "ok",
+      last_synced_at: "2026-09-19T10:00:00Z",
+      last_success_age_s: 600,
+      detail: "",
+      failed_counts: { item: 0, dependency: 0, queued: 0 },
+      probe: null,
+    },
+  ];
+  const states = Array.isArray(body.states) ? body.states : null;
   return {
-    sources: [
-      {
-        ...row,
-        name: "handbook",
-        state: "not_syncing",
-        last_synced_at: "2026-09-19T09:00:00Z",
-        detail: ORG_SOURCE_ERROR,
-      },
-      { ...row, name: "runbooks", state: "current", last_synced_at: "2026-09-19T10:00:00Z", detail: "" },
-    ],
+    sources: states ? sources.filter((s) => states.includes(s.state)) : sources,
     live: [],
     next: null,
+    totals: body.cursor ? null : { sources: 2, failing: 1 },
   };
 }
 
@@ -3192,6 +3356,36 @@ export function suiteFixture(suite: string): Record<string, unknown> {
   };
 }
 
+/** `memory.clean_up` as the server answers it for one group: two misleading memories, one
+ *  written from a conversation, and no memory in the other two groups. */
+const cleanUpFixture = (group: string) => {
+  const rows =
+    group === "misleading"
+      ? ["deploy/window", "db/port"].map((memory_key, i) => ({
+          memory_key,
+          memory_id: `00000000-0000-4000-8000-00000000000${i}`,
+          version_text: `179000000000000012${i}`,
+          agent: "claude-code",
+          user_id: "-",
+          session_id: "-",
+          reason: "Misled 3 times, used once",
+          misled: 3,
+          used: 1,
+          served_days: 0,
+          last_served_on: "2026-09-10",
+          source_ref: i === 0 ? "conversation:t-1" : "",
+        }))
+      : [];
+  return {
+    groups: [{ group, total: rows.length }],
+    rows,
+    next_cursor: null,
+    may_expire: true,
+    why_not: "",
+    receipts_since: null,
+  };
+};
+
 /** `memory.copy_rule.list` as the server answers it, ordered by id: the signed-in person's
  *  own rule, enabled, and another person's, paused. */
 export const COPY_RULES = [
@@ -3294,6 +3488,7 @@ export const COPY_RULE_RUNS = [
 /** Every dashboard route, for the specs that sweep them all. */
 export const ROUTES = [
   "/memories",
+  "/clean-up",
   "/recall",
   "/copy-rules",
   "/settings",

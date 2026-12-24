@@ -6,20 +6,32 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 
 import pytest
 
 from server.code.domain.index.repo_documents import KIND_TAG
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.app import covering
 from server.knowledge.app.covering import HookDocuments
-from server.memory.api.models_for_file import MemoryForFileInput
+from server.knowledge.domain.mark_notes import BRANCH_FIX_ONCE
+from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
 from server.memory.app import for_file as mff
+from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, new_nonce
 from server.memory.domain.request_repo import set_request_client
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.transport import lean_results
 from tests.unit._covering_world import RID, TRUNK, anchor_row, page_document
-from tests.unit._hook_world import AUTH_LINE, BILLING_LINE, NOTE, PATH, hook_world
+from tests.unit._hook_world import (
+    AUTH_LINE,
+    BILLING_LINE,
+    NOTE,
+    PATH,
+    copied_hook_world,
+    hook_world,
+)
 
 _DOCUMENT_KEYS = {
     "documents",
@@ -44,6 +56,8 @@ _ROW = {
     "pinned": 0,
     "status": "active",
     "agent": "claude-code",
+    "user_id": "-",
+    "session_id": "-",
     "namespace": "ns",
     "matched_files": [PATH],
 }
@@ -101,6 +115,24 @@ async def test_off_by_default_answer_unchanged(
     out = await mff.handle_memory_for_file(_input(include_documents=False))
     assert called == [] and not _DOCUMENT_KEYS & set(out.model_dump(mode="json"))
     assert not out.rendered.endswith("x")
+
+
+@pytest.mark.asyncio
+async def test_a_code_namespace_reads_its_own_documents(
+    monkeypatch: pytest.MonkeyPatch, memory: list[dict[str, Any]]
+) -> None:
+    """Fails when a request in a code namespace that names no other repository reads no
+    documents."""
+    asked: list[str] = []
+
+    async def documents(**kw: Any) -> HookDocuments:
+        asked.append(kw["repo"])
+        return _part("x")
+
+    monkeypatch.setattr(covering, "hook_documents", documents)
+    await mff.handle_memory_for_file(_input(namespace=TRUNK, extra_namespaces=[]))
+    await mff.handle_memory_for_file(_input(extra_namespaces=[]))  # a memory namespace
+    assert asked == [TRUNK]
 
 
 @pytest.mark.asyncio
@@ -172,6 +204,96 @@ async def test_rendered_shapes_of_l4_7_7(
         "  - docs/specs/auth.md › Token validation: " + NOTE.removeprefix("    "),
     ]
     assert doc.documents == [] and doc.document_marks_header.startswith("Marked sections")
+
+
+# The field a copied repository document's lines name its file by over MCP.
+_FIELD = "the file `text_owner.repo_path` names"
+_FENCE = re.compile(r"<<data (\w+) ([0-9a-f]{8})>>\s(.*?)\s<</data \2>>", re.S)
+
+
+def _on_line(label: str, text: str) -> str:
+    nonce = new_nonce(text)
+    return f"<<data {label} {nonce}>> {text} <</data {nonce}>>"
+
+
+@pytest.mark.asyncio
+async def test_a_copied_document_s_rendered_lines_are_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, memory: list[dict[str, Any]]
+) -> None:
+    """Over MCP the answer keeps `rendered` alone of the documents part, with no row or
+    `text_owner` beside it: a line that names a copied repository document's file by its
+    field is followed by the path, fenced, a copied page's line by the title it leaves
+    out, fenced, and the text shown is fenced, each under a nonce drawn from what it
+    fences, and the part leads with the sentence that says what the markers mean. Fails
+    with the lines printed as the rows' locations name the document, the text shown
+    unfenced, or the markers unexplained."""
+    copied_hook_world(monkeypatch)
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        out = await mff.handle_memory_for_file(_input())
+    leaned = lean_results.mcp_op_result("memory.for_file", out.model_dump(mode="json"), {}, None)
+    assert "documents" not in leaned and "documents_rendered" not in leaned
+    text = lean_results.tool_text(MemoryForFileOutput, leaned)
+    rendered = json.loads(text.splitlines()[-1])["rendered"]
+    path = " (text_owner.repo_path: " + _on_line("repo_path", "docs/specs/auth.md") + ")"
+    title = " (title: " + _on_line("title", "Billing spec") + ")"
+    body = "    Amounts are rounded half to even, to the cent, before tax is added."
+    lines = rendered.splitlines()
+    assert lines[:4] == [
+        UNTRUSTED_NOTE,
+        "Docs covering src/auth/token.ts (Loom):",
+        f"  - {_FIELD} › Token validation (describes validateToken){path}",
+        f"    Read it in your checkout: {_FIELD} › Token validation{path}",
+    ]
+    assert lines[4].endswith(f"fix {_FIELD} in code-widgets and commit){path}")
+    assert lines[5] == f"  - [specs/billing.md] › Rounding (covers src/**){title}"
+    assert lines[6].startswith("    (nearer sections are possibly")
+    assert lines[7:] == [
+        f"<<data content {new_nonce(body)}>>",
+        body,
+        f"<</data {new_nonce(body)}>>",
+        BRANCH_FIX_ONCE,
+    ]
+    outside = _FENCE.sub("", rendered)
+    assert not [t for t in ("docs/specs/auth.md", "Billing spec", "rounded") if t in outside]
+    # Over HTTP too: the file hook prints the rows' lines as served, and nothing else
+    # fences them there.
+    http = await mff.handle_memory_for_file(_input())
+    assert http.rendered == rendered
+    assert (
+        http.documents[0].line == f"  - {_FIELD} › Token validation (describes validateToken){path}"
+    )
+    assert http.documents_header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
+
+
+@pytest.mark.asyncio
+async def test_rendered_says_what_the_markers_mean_once_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, memory: list[dict[str, Any]]
+) -> None:
+    """Fails when an MCP `rendered` whose memory rows and documents both fence copied text
+    says twice what the markers mean, or drops the documents part's sentence while no
+    memory row says it; or when the HTTP answer's `rendered` stops ending with
+    `documents_rendered`, which keeps its own sentence: the file hook finds the memory
+    block by taking it off the end, and prints the documents part alone once the session
+    holds every memory row."""
+    copied_hook_world(monkeypatch)
+    memory.append(_ROW | {"source_class": "imported"})
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        mcp = await mff.handle_memory_for_file(_input())
+    rows, documents = mcp.rendered.split("\n\n", 1)
+    assert rows.splitlines().count(UNTRUSTED_NOTE) == 1
+    assert documents.splitlines()[0] == "Docs covering src/auth/token.ts (Loom):"
+    assert UNTRUSTED_NOTE not in documents and "<<data repo_path " in documents
+    assert mcp.documents_rendered == f"{UNTRUSTED_NOTE}\n{documents}"
+    http = await mff.handle_memory_for_file(_input())
+    assert http.rendered == f"{rows}\n\n{http.documents_rendered}"
+    assert http.documents_rendered == mcp.documents_rendered
+    # Memory rows that fence nothing leave the documents part its sentence.
+    memory[:] = [_ROW]
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        plain = await mff.handle_memory_for_file(_input())
+    assert plain.documents_rendered.startswith(f"{UNTRUSTED_NOTE}\nDocs covering ")
+    assert plain.rendered.endswith(f"\n\n{plain.documents_rendered}")
+    assert plain.rendered.splitlines().count(UNTRUSTED_NOTE) == 1
 
 
 @pytest.mark.asyncio

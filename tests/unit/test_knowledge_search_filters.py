@@ -18,6 +18,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
+from server.auth.fanout import AudienceCut
 from server.core import errors
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import DateRangeEmptyError
@@ -163,7 +164,7 @@ def test_since_seconds_and_since_apply_together() -> None:
         _chunk("recent-write-new-source", source_date=_iso(SINCE + timedelta(days=1))),
     )
     assert found == {"recent-write-new-source"}
-    _where, params = _common_where(q)
+    _where, params = asyncio.run(_common_where(q))
     assert params["dated_since"] == SINCE and params["since"] != SINCE
 
 
@@ -296,6 +297,7 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),
@@ -324,7 +326,7 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
 def test_a_date_range_reads_the_created_date_of_the_kinds_dated_by_it() -> None:
     """Each bound compares the arm, bound by parameter with no kind named in the text, and
     `since` first passes the column the arm can only narrow."""
-    where, params = _common_where(_q(dated=RANGE, created_kinds=("recording",)))
+    where, params = asyncio.run(_common_where(_q(dated=RANGE, created_kinds=("recording",))))
     dated = [term for term in where if "dated_since" in term or "dated_until" in term]
     assert dated[0] == "dated_at >= {dated_since:DateTime}" and len(dated) == 3
     assert all("source_kind') IN {created_kinds:Array(String)}" in term for term in dated[1:])
@@ -332,19 +334,19 @@ def test_a_date_range_reads_the_created_date_of_the_kinds_dated_by_it() -> None:
     assert not any("'recording'" in term for term in where)
     assert params["created_kinds"] == ["recording"]
     # Without a range the kinds bind nothing: no term reads a date.
-    where, params = _common_where(_q(created_kinds=("recording",)))
+    where, params = asyncio.run(_common_where(_q(created_kinds=("recording",))))
     assert not any("created_kinds" in term for term in where)
     assert "created_kinds" not in params
 
 
 def test_a_search_without_the_filters_carries_none_of_their_terms() -> None:
-    where, params = _common_where(_q(tags=["billing"]))
+    where, params = asyncio.run(_common_where(_q(tags=["billing"])))
     assert "hasAny(tags, {tags:Array(String)})" in where
     assert not any("dated_at" in term or "hasAll" in term for term in where)
     assert not any("exclude_tags" in term for term in where)
     assert not {"dated_since", "dated_until", "exclude_tags"} & set(params)
     # An exclusion alone is its own term, and requires no tag.
-    where, params = _common_where(_q(exclude_tags=["wip"]))
+    where, params = asyncio.run(_common_where(_q(exclude_tags=["wip"])))
     assert "NOT hasAny(tags, {exclude_tags:Array(String)})" in where
     assert params["exclude_tags"] == ["wip"] and "tags" not in params
 
@@ -357,7 +359,9 @@ def test_a_source_filter_and_a_creation_range_are_terms_of_every_leg() -> None:
     term replaces the tag term, or a bound drops an undated document before it is
     counted."""
     homes = (("mirror-1", "source-id:s1"), ("team", "source:team-wiki"))
-    where, params = _common_where(_q(tags=["billing"], source_homes=homes, created=RANGE))
+    where, params = asyncio.run(
+        _common_where(_q(tags=["billing"], source_homes=homes, created=RANGE))
+    )
     assert (
         "hasAny(tags, {src_tags:Array(String)}) AND hasAny(arrayMap(t -> (namespace, t), "
         "tags), {src_homes:Array(Tuple(String, String))})"
@@ -374,7 +378,7 @@ def test_a_source_filter_and_a_creation_range_are_terms_of_every_leg() -> None:
     assert (params["created_since"], params["created_until"]) == (SINCE, UNTIL)
     assert filtered(_q(source_homes=(("team", "source:team-wiki"),)))
     assert filtered(_q(created=DateRange(SINCE, None)))
-    where, params = _common_where(_q(created=DateRange(None, UNTIL)))
+    where, params = asyncio.run(_common_where(_q(created=DateRange(None, UNTIL))))
     assert [term for term in where if "created_" in term] == [created[1]]
     assert "created_since" not in params and "src_homes" not in params
 
@@ -386,7 +390,7 @@ def test_a_source_filter_binds_any_number_of_sources_in_parameters_that_each_fit
     does not bind."""
     homes = tuple((f"team-{i:05d}-{'x' * 24}", f"source:wiki-{i:05d}") for i in range(5000))
     assert len(format_bind_value(list(homes)).encode()) > 128 * 1024
-    where, params = _common_where(_q(source_homes=homes))
+    where, params = asyncio.run(_common_where(_q(source_homes=homes)))
     [term] = [w for w in where if "src_homes" in w]
     for name, column in (("src_tags", "tags"), ("src_homes", "arrayMap(")):
         bound = {k: v for k, v in params.items() if k == name or k.startswith(f"{name}_")}
@@ -532,6 +536,7 @@ async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_
         knowledge_search._Dropped(),
         rewrite_vec=[],
         fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     with pytest.raises(_Seen):
         await run(["ns"])

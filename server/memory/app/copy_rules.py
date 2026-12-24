@@ -42,7 +42,7 @@ from server.auth.authz import row_in_scope, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.auth.single_user import acting_subject, single_user_subject
-from server.core import leases, org_quota
+from server.core import label_scope, leases, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -767,7 +767,9 @@ async def _evaluate(
         rows = await _served(org, source, conditions, rows, now=now, ch=ch)
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
-        held = await memory_repo.rows_at_keys(org, namespace, keys, ch=ch)
+        held = await memory_repo.rows_at_keys(
+            org, namespace, keys, label=label_scope.every_row(namespace), ch=ch
+        )
         mine = await repo.copies(
             org,
             namespace,

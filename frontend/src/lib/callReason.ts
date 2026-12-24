@@ -206,6 +206,9 @@ export const PAGE_OP_MIN_ROLE = {
   // The memory drawer's History: Correct a past period.
   "memory.amend": "writer",
   "memory.delete": "writer",
+  // The memory drawer's Move to… of a private note, whose server asks for writer in the
+  // team's namespace and in the person's own.
+  "memory.move_to_team": "writer",
   // The Memories page's Expire by filter, and its review of a delete or an expiry of the
   // rows ticked on it.
   "memory.apply": "writer",
@@ -289,6 +292,9 @@ export const PAGE_OP_MIN_ROLE = {
   "live.source.set_spec": "admin",
   "live.source.approve": "admin",
   "live.source.remove": "admin",
+  // The Review queue's Link audits tab reads an extractor's audit on open, and an admin
+  // labels its samples there.
+  "knowledge.links.audit": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

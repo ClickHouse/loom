@@ -19,6 +19,7 @@ import pytest
 from server.core import pg, pg_cursors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import (
+    REMOVAL_MARK,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
     KnowledgeSource,
@@ -244,14 +245,22 @@ async def test_a_read_without_maps_reads_no_member(cursors: Cursors) -> None:
     assert list(copies) == ["digest-1"] and "mined" not in json.loads(named["drive"]["detail"])
 
 
-async def test_the_waiting_channel_read_takes_three_members_of_the_head(cursors: Cursors) -> None:
+async def test_the_waiting_channel_read_takes_the_follow_members_of_the_head(
+    cursors: Cursors,
+) -> None:
     """The badge's read of the channels waiting for their notice: each source's channel
-    entries, confirmations and config copy, {} for one its state lacks, and no map by
-    document."""
+    entries, confirmations, config copy, mining confirmations and when its mining was
+    turned on, {} (or '') for one its state lacks, and no map by document."""
     channels = {"C0API": {"name": "eng-api", "follow": "pending_notice", "pending_since": "t"}}
     confirmed = {"C0API": {"at": "t", "notice_sha256": "a" * 64}}
     config = {"backfill_days": 30}
-    follow = {"slack_channels": channels, "follow_confirmed": confirmed, "slack_config": config}
+    follow = {
+        "slack_channels": channels,
+        "follow_confirmed": confirmed,
+        "slack_config": config,
+        "mining_confirmed": {"C0WEB": {"at": "t", "notice_sha256": "b" * 64}},
+        "mining_on_at": "2026-12-20T00:00:00+00:00",
+    }
     await _write("chat", _detail(3) | follow)
     await _write("drive", _detail(3), source_id=OTHER)
 
@@ -259,9 +268,70 @@ async def test_the_waiting_channel_read_takes_three_members_of_the_head(cursors:
 
     assert read == {
         "chat": follow,
-        "drive": {"slack_channels": {}, "follow_confirmed": {}, "slack_config": {}},
+        "drive": {
+            "slack_channels": {},
+            "follow_confirmed": {},
+            "slack_config": {},
+            "mining_confirmed": {},
+            "mining_on_at": "",
+        },
     }
     assert "members" not in cursors.statements and "entries" not in cursors.statements
+
+
+async def test_the_removal_marks_read_takes_the_member_of_each_source_asked_for(
+    cursors: Cursors,
+) -> None:
+    """The link repair's read of an org's removal marks across namespaces: the mark of
+    each source asked for whose state carries one, none for a state without it, with
+    another value under the key, or written for another source id, and no map by
+    document."""
+    mark = {"source_id": SID, "at": "2026-11-01T10:00:00+00:00"}
+    other = {"source_id": OTHER, "at": "2026-11-01T11:00:00+00:00"}
+    await _write("drive", _detail(3) | {REMOVAL_MARK: mark})
+    await _write("wiki", _detail(3) | {REMOVAL_MARK: other}, ns="team")
+    await _write("chat", _detail(3))
+    await _write("notes", _detail(3) | {REMOVAL_MARK: "removed"})
+    await _write("decks", _detail(3) | {REMOVAL_MARK: other}, source_id=OTHER)
+
+    read = await store.read_removal_marks(
+        ORG,
+        {
+            (NS, "drive"): SID,
+            ("team", "wiki"): SID,
+            (NS, "chat"): SID,
+            (NS, "notes"): SID,
+            (NS, "decks"): SID,
+        },
+    )
+
+    assert read == {(NS, "drive"): mark, ("team", "wiki"): other}
+    assert "members" not in cursors.statements and "entries" not in cursors.statements
+
+
+async def test_the_probe_read_takes_its_members_of_a_head_of_a_listed_status(
+    cursors: Cursors,
+) -> None:
+    probe = {"status": "failed", "at": "2026-11-01T10:00:00+00:00", "failures": 1}
+    config = {"backfill_days": 7, "team_id": "T0001"}
+    await _write("drive", _detail(3) | {"status": "failed", "probe": probe, "slack_config": config})
+    await _write("chat", _detail(3))
+    cursors.statements.clear()
+
+    read = await store.read_probe_states(
+        {(ORG, NS, "drive"): SID, (ORG, NS, "chat"): SID, (ORG, NS, "gone"): SID},
+        {"failed", "upstream_disabled"},
+    )
+
+    assert read == {
+        (ORG, NS, "drive"): {
+            "status": "failed",
+            "blocked": None,
+            "probe": probe,
+            "slack_config": config,
+        }
+    }
+    assert cursors.statements == ["get_many"]
 
 
 async def test_a_read_modify_write_keeps_the_maps(cursors: Cursors) -> None:
@@ -329,18 +399,20 @@ _FRESH = {
 # Writers that write the state their caller read: each of their callers must read it.
 _HANDED = {
     ("app.source_sync", "_write_mirrored_state"),
-    ("app.sources", "_update_state"),
+    ("app.sources", "_write_detail"),
     # A slack source's own state, which each caller reads through `state_of`.
     ("app.slack_sources", "write_own"),
     # A revision turn's commit, on the state `_commit` read through `current`.
     ("app.source_worker_turns", "_revision_commit"),
 }
+# Helpers that hand the state their caller read on to a writer of `_HANDED`: each of their
+# callers must read it too.
+_HANDING = {("app.sources", "_update_state")}
 _READ_MODIFY_WRITE = {
     ("app.assigned_sources", "_approve"),
     ("app.rolling_sweep", "_write_state"),
     ("app.source_sync", "_write_state"),
     ("app.source_sync", "_write_mined"),
-    ("app.sources", "request_full_turn"),
     ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
@@ -452,8 +524,9 @@ def test_every_read_a_write_starts_from_reads_the_maps() -> None:
     """Each read-modify-write, each caller of a writer handed its state, each helper they
     read through and each read that mines by the maps reads the state with its maps."""
     calls = _calls()
-    handed = {name for _, name in _HANDED}
+    handed = {name for _, name in _HANDED | _HANDING}
     callers = {where for where, found in calls.items() if _calls_named(found, handed)}
+    callers -= _HANDING
     for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS | _MAPS_READERS:
         assert _reads_maps(calls[where]), where
 

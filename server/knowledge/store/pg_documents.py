@@ -23,7 +23,6 @@ from server.core import (
     content_keys,
     election_fence,
     governance_journal,
-    key_rewrite,
     org_quota,
     org_registry,
     pg,
@@ -508,50 +507,50 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
     }
 
 
-async def _lock_alone_or_give_up(conn: Any, org: str, namespace: str) -> bool:
-    """The namespace's document lock alone, waited for within the transaction's lock
-    timeout: while it waits, the namespace's next commits wait behind it. False when it was
-    not taken."""
-    import asyncpg
-
-    try:
-        async with conn.transaction():  # a savepoint, which a wait past the bound ends alone
-            await conn.execute(
-                f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
-            )
-    except asyncpg.exceptions.LockNotAvailableError:
-        return False
-    return True
-
-
 async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> None:
     """Delete the source's head at `version` when it owes ClickHouse nothing: a head whose
     published row ClickHouse no longer holds was erased by a build that keeps no heads, and
     must neither serve nor hold back the source's next write. It holds the namespace's
     document lock alone, as it may delete the source's key (`DROP_KEYS`), and waits for it
-    as a commit waits for a lock (`pg.bound_lock_waits`): past that, the head stays for a
-    later read to drop, and this read leaves it out all the same."""
+    and for the rows its deletes take (the org's counter and retirement rows) as a commit
+    waits for a lock (`pg.bound_lock_waits`): past that, the head stays for a later read to
+    drop, and this read leaves it out all the same. While the namespace's lock waits, the
+    namespace's next commits wait behind it."""
+    import asyncpg
+
     async with pg.transaction() as conn:
         await pg.bound_lock_waits(conn)
-        if not await _lock_alone_or_give_up(conn, org, namespace):
+        try:
+            # A savepoint, which a wait past the bound ends alone.
+            async with conn.transaction():
+                await conn.execute(
+                    f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
+                )
+                # `settled` is read from the source's deliveries, never a condition of their
+                # scan, and the organization is bound through a scalar subquery, as in
+                # `heads`.
+                live = await conn.fetchval(
+                    "DELETE FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
+                    "AND h.namespace = $2 AND h.source_uri = $3 AND h.version = $4 "
+                    "AND NOT COALESCE((SELECT bool_or(NOT d.settled) "
+                    "FROM loom.knowledge_deliveries d WHERE (d.org, d.namespace, d.source_uri) "
+                    "= (h.org, h.namespace, h.source_uri)), false) RETURNING NOT h.deleted",
+                    org,
+                    namespace,
+                    source_uri,
+                    version,
+                )
+                dropped = False
+                if live is not None:
+                    keys = await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
+                    dropped = keys != "DELETE 0"
+                if live:
+                    await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
+                if dropped:
+                    # Last, so the org's retirement row is held only to the commit.
+                    await content_keys.mark_deleted(conn, org)
+        except asyncpg.exceptions.LockNotAvailableError:
             return
-        # `settled` is read from the source's deliveries, never a condition of their scan,
-        # and the organization is bound through a scalar subquery, as in `heads`.
-        live = await conn.fetchval(
-            "DELETE FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
-            "AND h.namespace = $2 AND h.source_uri = $3 AND h.version = $4 AND NOT COALESCE("
-            "(SELECT bool_or(NOT d.settled) FROM loom.knowledge_deliveries d "
-            "WHERE (d.org, d.namespace, d.source_uri) = (h.org, h.namespace, h.source_uri)), "
-            "false) RETURNING NOT h.deleted",
-            org,
-            namespace,
-            source_uri,
-            version,
-        )
-        if live is not None:
-            await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
-        if live:
-            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
 
 
 async def committed_revision(
@@ -1014,10 +1013,15 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
                         source_uri,
                         version,
                     )
+                    dropped = False
                     if live is not None or left:
-                        await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
+                        keys = await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
+                        dropped = keys != "DELETE 0"
                     if live:
                         await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
+                    if dropped:
+                        # Last, so the org's retirement row is held only to the commit.
+                        await content_keys.mark_deleted(conn, org)
                     write_deadline.check("a Postgres commit")
                     committing = True
             except Exception as e:
@@ -1174,6 +1178,7 @@ async def delete_pg_knowledge_by_uris(
     floor_versions: Sequence[int],
     whole: Sequence[bool],
     removed_at: Sequence[datetime | None],
+    sagas: Sequence[str] = (),
 ) -> set[str]:
     """Below each address's floor (`floors`, `floor_versions`, `whole` and `removed_at`
     aligned with `uris`), in one transaction under the namespace's document lock: deleted
@@ -1182,12 +1187,11 @@ async def delete_pg_knowledge_by_uris(
     kept as deletion evidence, a live head's aside, so no write built from a purged
     revision commits. A head the lock finds that the floors did not account for
     (`locked_floors`) keeps its revision and what is newer. The key of a source left with no
-    head or owed delivery goes too (`DROP_KEYS`), its delete counted on the org's key
-    partition (`key_rewrite.count_delete`), so the caller rewrites the partition before it
-    reports an address done (`document_purge.purge_documents`). Then the wait for the
-    removed deliveries' publishers. Answers the addresses of a whole purge such a head
-    ended: a write since step 0, maybe not yet in ClickHouse. A deadlock with a concurrent
-    erasure runs the transaction again, three times in all."""
+    head or owed delivery goes too (`DROP_KEYS`), the org marked owed a retirement
+    (`content_keys.mark_deleted`) and the receipt of each erasure of `sagas` raised to
+    it. Then the wait for the removed deliveries' publishers. Answers the addresses of a
+    whole purge such a head ended: a write since step 0, maybe not yet in ClickHouse. A
+    deadlock with a concurrent erasure runs the transaction again, three times in all."""
     import asyncpg
 
     if not uris:
@@ -1202,6 +1206,7 @@ async def delete_pg_knowledge_by_uris(
                 list(doc_ids),
                 (list(floors), list(floor_versions), flags),
                 [as_aware_utc(t) for t in removed_at],
+                sagas,
             )
             break
         except asyncpg.exceptions.DeadlockDetectedError:
@@ -1241,6 +1246,7 @@ async def _purge_by_uris(
     doc_ids: list[str],
     floors: tuple[list[int], list[int], list[bool]],
     removed_at: list[datetime | None],
+    sagas: Sequence[str],
 ) -> tuple[list[float], list[bool]]:
     """The purge's transaction: the leases of the deliveries it removed, and each
     address's `whole` as the locked heads left it."""
@@ -1280,9 +1286,8 @@ async def _purge_by_uris(
                 fenced,
             )
         if dropped != "DELETE 0":
-            # Last, so the partition's row is held only to the commit: the purge rewrites
-            # the partition before it reports an address done (`document_purge`).
-            await key_rewrite.count_delete(conn, org)
+            # Last, so the org's retirement row is held only to the commit.
+            await content_keys.mark_deleted(conn, org, *sagas)
     return left, whole
 
 

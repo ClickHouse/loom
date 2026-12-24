@@ -1,9 +1,9 @@
 // A source's Overview opens on its card for every reader of the place: the description,
 // tags, authority grade and archive from the details' card, and the four clocks and the
 // tier from one catalogue read of the source, the details' only clocks. The read asks for
-// the clocks and the mode alone; a server without the card or the catalogue shows none of
-// their lines, and a failed read says so with its request id. Edit card… is the place's
-// administrator's, over a card that was read.
+// the clocks and the mode alone, and is made again with each read of the details; a server
+// without the card or the catalogue shows none of their lines, and a failed read says so
+// with its request id. Edit card… is the place's administrator's, over a card that was read.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeCatalogOutput } from "../../api/catalog";
@@ -69,7 +69,7 @@ const sent = () =>
     return body;
   });
 
-function overview(detail: KnowledgeSourceDetail = DETAIL, onEditCard?: () => void) {
+function overview(detail: KnowledgeSourceDetail = DETAIL, onEditCard?: () => void, version = 0) {
   return (
     <main>
       <Overview
@@ -77,6 +77,7 @@ function overview(detail: KnowledgeSourceDetail = DETAIL, onEditCard?: () => voi
         namespace={ROLE_NAMESPACE}
         detail={detail}
         view={detailView(detail, "namespace")}
+        version={version}
         onEditCard={onEditCard}
       />
     </main>
@@ -129,6 +130,19 @@ describe("the Overview's card", () => {
         include_items: false,
       }),
     );
+  });
+
+  // Fails when the details' read again, as after a new mode, leaves the tier of the mode
+  // it replaced, or a draw of the same read reads the card again.
+  it("reads the clocks and the tier again with each read of the details", async () => {
+    const { rerender } = render(overview());
+    expect(await screen.findByText("Recent copies", {}, { timeout: 5000 })).toBeInTheDocument();
+    answer = () => Response.json({ ...ADMIN_PAGE, sources: [{ ...CLOCKS, quality_tier: "live" }] });
+    rerender(overview());
+    rerender(overview(DETAIL, undefined, 1));
+    expect(await screen.findByText("Live")).toBeInTheDocument();
+    expect(screen.queryByText("Recent copies")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   // Fails when Edit card… shows without the administrator's handler, or does not call it.

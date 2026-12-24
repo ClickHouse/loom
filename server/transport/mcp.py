@@ -43,7 +43,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request, Response
 
 from server.auth import bot_flags
-from server.auth.context import caller_org
+from server.auth.context import caller_org, set_current_auth
 from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import (
@@ -54,10 +54,13 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
+from server.memory.app import private_notes
 from server.observability import invocation, otel
+from server.observability.assistant_call import set_answer_run
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
     STARTUP_RECALL_CONSUMER,
+    bind_current_consumer,
     mark_startup_recall,
 )
 from server.observability.run_context import clean_run_id, set_claimed_run
@@ -65,9 +68,10 @@ from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
+from server.transport._common import begin_call
 from server.transport.arg_check import unservable_name
-from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
+    _audience_header_refused,
     _echo_request_id,
     _effective_auth_mode,
     _first_method_requiring_auth,
@@ -123,6 +127,7 @@ from server.transport.mcp_op import (
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
+    _code_connection,
     _emit_initialize_event,
     _fenced,
     _get_prompt,
@@ -130,7 +135,12 @@ from server.transport.mcp_primer import (
     _prompts_descriptor,
     _read_resource,
     _resources_descriptor,
+    audience_bound,
+    audience_refusal,
+    count_code_connection,
     inlines_profile,
+    must_name_audience,
+    profile_withheld,
 )
 from server.transport.mcp_refusals import (
     classify_tool_errors,
@@ -147,11 +157,13 @@ from server.transport.mcp_tools import (
     lists_follow_code_scope,
     plugin_listing,
     tools_follow_loading_header,
+    without_private,
 )
 from server.transport.reply_budget import (
     CONNECTION_REFUSAL,
     InvalidConnectionParam,
     bind_connection,
+    connection_chars,
     connection_reply_chars,
 )
 
@@ -176,10 +188,11 @@ def answer_run_of(request: Any, toolset: str | None, auth: Any) -> str:
 
 
 def claimed_run_of(request: Any, toolset: str | None) -> str:
-    """The run the `X-Loom-Run-Id` header claims, which an op that takes its run from it
-    resolves (`resolve_run`) and a `decision.record` naming no run takes
-    (`mcp_call._input_with_claimed_run`); '' on the assistant toolset, where the header
-    is an answer's id, never a run."""
+    """The run the `X-Loom-Run-Id` header claims; '' on the assistant toolset, where the
+    header is an answer's id, never a run. An op that takes its run from the header resolves
+    it (`resolve_run`). A `decision.record` that names no run, and a call of an `sdk` caller
+    that names no run or names the claimed one, run under it when it is an active run of
+    the caller (`mcp_call._held_claim`)."""
     if assistant_connection(toolset):
         return ""
     return request.headers.get("X-Loom-Run-Id") or ""
@@ -194,6 +207,16 @@ def _listing_params(request: Any) -> dict[str, str | None]:
         "schema_profile": plugin_profile(query.get("schema_profile"), query.get("mode")),
         "toolset": query.get("toolset"),
     }
+
+
+def _connection_listing(request: Any) -> tuple[dict[str, str | None], str]:
+    """The URL's selectors (`_listing_params`), read once per request so routing, the
+    screen, the call and its ledger rows agree, and the toolset they resolve to, which
+    names every ledger row of the request."""
+    from server.settings import settings
+
+    listing = _listing_params(request)
+    return listing, resolve_toolset(listing["toolset"], settings.mcp_toolset)
 
 
 def _call_label(params: dict[str, Any]) -> str:
@@ -242,10 +265,13 @@ async def _gate_and_observe(
     headers: Mapping[str, str],
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any,
+    toolset: str,
 ) -> dict[str, Any] | None:
     """A message with no `id` runs nothing; then refuse an id no answer can return, then
     an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
-    span."""
+    span. ``toolset`` is the connection's listing, which every ledger row the message
+    files names, an `initialize`'s and a primer read's as well as a call's. The client
+    ``headers`` declare is bound for each too: an `initialize` is counted by it."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A message with no `id` is a notification whatever its method: it gets no answer,
@@ -257,11 +283,13 @@ async def _gate_and_observe(
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
-        return refusal if refusal is not None else await dispatch(payload)
+        client = invocation.from_headers(headers).get("client", "")
+        with invocation.bind({"toolset": toolset, "client": client}):
+            return refusal if refusal is not None else await dispatch(payload)
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
     operation = _call_label(params)
-    with invocation.mcp_call(params, headers=headers, operation=operation) as span:
+    with invocation.mcp_call(params, headers=headers, operation=operation, toolset=toolset) as span:
         otel.stamp_token_identity(auth, operation)
         result = refusal if refusal is not None else await dispatch(payload)
         if result is not None:
@@ -321,6 +349,13 @@ async def _dispatch_request(
             f"{shown_name(method) or 'The request'} 'params' must be an object",
         )
 
+    # A batch runs its entries in one task: each starts with none of an earlier entry's
+    # call state, and runs as the token the POST verified, whose quota its reads draw and
+    # whose consumer its rows name until a call binds its own.
+    begin_call()
+    set_current_auth(auth)
+    bind_current_consumer(None, auth)
+
     if method == "server/discover":
         return _ok(
             req_id,
@@ -340,10 +375,25 @@ async def _dispatch_request(
             # channel, `_initialize_instructions`), the `loom://primer`
             # resource, the `loom` prompt, and the `loom_activate` tool.
             "capabilities": _capabilities(params, toolset, schema_profile),
+            # The listing the connection's URL resolved to (an unknown `?toolset=` gets the
+            # deployment's), as the request's ledger rows name it (`_gate_and_observe`),
+            # and the reply ceiling it read, so a client learns what was applied instead of
+            # trusting its URL.
+            "_meta": {
+                "loom": {
+                    "toolset": invocation.declared("toolset"),
+                    "reply_chars": connection_chars(),
+                }
+            },
         }
+        binding, code_line = await _code_connection(auth, toolset, schema_profile)
         try:
             instructions = await _initialize_instructions(
-                auth, toolset, schema_profile=schema_profile, client_name=client_name
+                auth,
+                toolset,
+                schema_profile=schema_profile,
+                client_name=client_name,
+                code_line=code_line,
             )
         except Exception as e:  # noqa: BLE001 — the handshake must not fail on a primer render
             # Enhancement only — the handshake must not fail on a render hiccup.
@@ -356,10 +406,15 @@ async def _dispatch_request(
             # row like `loom_activate` does, and the Profile page's "read by"
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
-            # does a primer that inlines none: the assistant toolset's, and a
-            # plugin's in code mode.
-            if auth is not None and inlines_profile(toolset, schema_profile):
+            # does a primer that inlines none: the assistant toolset's, a plugin's in
+            # code mode, and one that withholds the caller's (`profile_withheld`).
+            if (
+                auth is not None
+                and not profile_withheld(auth)
+                and inlines_profile(toolset, schema_profile)
+            ):
                 await _emit_initialize_event(auth, client_name)
+        count_code_connection(binding, client_name)
         return _ok(req_id, result)
 
     # These two methods get no answer with or without an `id`; a message with no `id`
@@ -390,10 +445,14 @@ async def _dispatch_request(
         op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
         agent = _client_name_to_agent(client_name)
         answer = classify_tool_errors(_with_op_detail(called, op))
-        return single_channel(fence_structured(answer, agent), agent)
+        return single_channel(
+            fence_structured(answer, agent), agent, caller_type=invocation.declared("caller_type")
+        )
 
     if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
+    if method in ("prompts/get", "resources/read") and audience_bound(auth):
+        return _audience_err(req_id)
 
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)
@@ -417,6 +476,12 @@ def _grants_only_err(req_id: Any) -> dict[str, Any]:
     return _err(req_id, SERVER_ERROR, str(refused), classified(said, 403))
 
 
+def _audience_err(req_id: Any) -> dict[str, Any]:
+    """An audience-bound token's refusal of a prompt or a resource (`audience_refusal`)."""
+    refused = audience_refusal()
+    return _err(req_id, SERVER_ERROR, refused.message, classified(refused.to_detail(), 403))
+
+
 async def _list_result(
     method: str, toolset: str | None, schema_profile: str | None
 ) -> dict[str, Any]:
@@ -434,13 +499,16 @@ async def _list_result(
     tools that listing leaves out. So does a plugin connection in code mode, whose
     prompts and resources follow its URL alone. A plugin connection lists no resource
     in any mode (`_capabilities`). Its `tools/list` follows its `X-Loom-Tool-Loading`
-    header, so only the client keeps that list."""
+    header, so only the client keeps that list. While a server that keeps no private note
+    private may still answer, the list leaves `private` out, so no agent asks for it."""
     private = lists_follow_code_scope(toolset, schema_profile) or (
         method == "tools/list" and tools_follow_loading_header(schema_profile)
     )
     scope = "private" if private else "public"
     if method == "tools/list":
         tools = await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
+        if not await private_notes.ready():
+            tools = [without_private(t) for t in tools]
         _record_listing_size(tools, toolset, schema_profile)
         listed: dict[str, Any] = {"tools": tools}
     elif code_only_listing(toolset, schema_profile) or (
@@ -496,9 +564,14 @@ async def _discover_result(
         # The instructions are the caller's (profile, namespaces): private.
         **cache_hints(LIST_TTL_MS, "private"),
     }
+    _, code_line = await _code_connection(auth, toolset, schema_profile)
     try:
         instructions = await _initialize_instructions(
-            auth, toolset, schema_profile=schema_profile, client_name=client_name
+            auth,
+            toolset,
+            schema_profile=schema_profile,
+            client_name=client_name,
+            code_line=code_line,
         )
     except Exception as e:  # noqa: BLE001 — discover must not fail on a primer render
         log.warning("discover instructions render failed (non-fatal): %s", e)
@@ -551,8 +624,11 @@ async def _dispatch_batch(
                 req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]
                 responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
-            request_work.begin()
-            # A prompt or resource read after a tool call reads under no per-item scope.
+            # The entry's steps before its dispatch (the screen, the rate charge, routing)
+            # run under none of the previous entry's tag, request id, read scope or
+            # consumer, and a prompt or resource read after a tool call under no per-item
+            # scope.
+            begin_call()
             per_item_scope.clear()
             method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
@@ -749,7 +825,9 @@ def _startup_recall_call() -> dict[str, Any]:
 
 # The toolsets that list the memory loop. A coding connection keeps its fixed-wording
 # instructions and a plugin's hook prints its own recall; a tracker or task inbox entry,
-# often registered beside a coding one, reads no memory.
+# often registered beside a coding one, reads no memory, nor does a `context` entry, which
+# reads what a question asks for through its typed read tools (`core+context` recalls as
+# `core` does).
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
@@ -770,6 +848,8 @@ async def _with_startup_recall(
     toolset: str | None,
     client_name: str | None,
     call: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]],
+    *,
+    caller_type: str = "",
 ) -> dict[str, Any] | None:
     """Every answer but a `tools/call`'s passes here. `initialize`'s ``answer`` gains the
     default workspace's pinned and newest memories after its instructions, so a connection
@@ -777,14 +857,25 @@ async def _with_startup_recall(
     ``call`` runs `_startup_recall_call()` through the charge and gates of the
     client's own `tools/call`, in a copy of this context so nothing it binds outlives it:
     the token reads only what it may. A refusal, an error or a recall still running after
-    `_RECALL_WAIT_S` leaves the instructions as they were."""
+    `_RECALL_WAIT_S` leaves the instructions as they were. ``caller_type`` is the
+    `x-loom-caller-type` the connection declares."""
     from server.memory.domain.request_repo import current_request_client
     from server.settings import settings
 
     result = (answer or {}).get("result")
     # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
-    # `codex`), and the plugin's hook prints its own recall.
-    if method != "initialize" or auth is None or current_request_client():
+    # `codex`), and the plugin's hook prints its own recall. The recall names no audience,
+    # so a bot that must name one would be refused it, and counted, on every handshake,
+    # and an SDK's model would read memories its Agent's audience may not: the SDKs'
+    # toolset helper reads memory through its own calls, which carry the Agent's audience,
+    # namespace and user.
+    if (
+        method != "initialize"
+        or auth is None
+        or current_request_client()
+        or caller_type == invocation.SDK_CALLER
+        or must_name_audience(auth)
+    ):
         return answer
     if not isinstance(result, dict) or not result.get("instructions"):
         return answer
@@ -852,6 +943,23 @@ def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dic
     return None
 
 
+def _refused_before_dispatch(
+    request: Request, response: Response, payload: Any, auth: Any, mode: str
+) -> dict[str, Any] | None:
+    """A POST's refusal once its bearer is read, before any message is dispatched: 401 for
+    one with no principal that sends a method `mode` gates, 403 for one that sends
+    `X-Loom-Audience` (`_audience_header_refused`); None for one MCP serves."""
+    gated = _first_method_requiring_auth(payload, mode) if auth is None else None
+    if gated is not None:
+        return _reject_unauthenticated(
+            request,
+            response,
+            payload,
+            message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
+        )
+    return _audience_header_refused(request, response, payload)
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -915,14 +1023,13 @@ def attach(app: FastAPI) -> None:
                 e,
             )
             auth = None
-        gated = _first_method_requiring_auth(payload, mode) if auth is None else None
-        if gated is not None:
-            return _reject_unauthenticated(
-                request,
-                response,
-                payload,
-                message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
-            )
+        if (
+            refused := _refused_before_dispatch(request, response, payload, auth, mode)
+        ) is not None:
+            return refused
+
+        listing, toolset = _connection_listing(request)
+        _observed = partial(_gate_and_observe, headers=request.headers, auth=auth, toolset=toolset)
 
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
@@ -937,8 +1044,6 @@ def attach(app: FastAPI) -> None:
                 session_id = _opened_session(req, auth, session_id)
                 response.headers["Mcp-Session-Id"] = session_id
             client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
-            # One read of the selectors, so routing, the screen and the call agree.
-            listing = _listing_params(request)
             if (refused := _bound_connection(request, req, method)) is not None:
                 return refused
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
@@ -951,14 +1056,13 @@ def attach(app: FastAPI) -> None:
                     listing["toolset"],
                     client_name,
                     # In a call span of its own, as a client's `tools/call` is.
-                    lambda call: _gate_and_observe(
+                    lambda call: _observed(
                         call,
-                        headers=request.headers,
-                        auth=auth,
                         dispatch=lambda c: _charged_call(
                             c, auth, partial(_routed, c, client_name, listing)
                         ),
                     ),
+                    caller_type=request.headers.get("x-loom-caller-type", ""),
                 )
             return await _charged_call(req, auth, partial(_routed, req, client_name, listing))
 
@@ -981,12 +1085,7 @@ def attach(app: FastAPI) -> None:
                 **listing,
             )
 
-        _dispatch = partial(
-            _gate_and_observe,
-            headers=request.headers,
-            dispatch=partial(_admitted_entry, run=_dispatch_one),
-            auth=auth,
-        )
+        _dispatch = partial(_observed, dispatch=partial(_admitted_entry, run=_dispatch_one))
 
         if isinstance(payload, list):
             invocation.mark_batch_request(auth)
@@ -1007,7 +1106,8 @@ def attach(app: FastAPI) -> None:
         closes the ones that go idle. A DELETE costs one indexed read of the run
         by (org, id), plus a close when it finds one, under the caller's
         ClickHouse quota key; it draws the rate limiter like a run.complete call,
-        so a loop of them is answered 429 instead of reaching ClickHouse."""
+        so a loop of them is answered 429 instead of reaching ClickHouse. One that
+        sends `X-Loom-Audience` is refused, as every MCP request that sends it is."""
         from server.auth.jwt import TokenError
 
         mode = _effective_auth_mode()
@@ -1021,6 +1121,8 @@ def attach(app: FastAPI) -> None:
             auth = None
         if mode != "open" and auth is None:
             return _reject_unauthenticated(request, response, None, message="missing bearer token")
+        if (refused := _audience_header_refused(request, response, None)) is not None:
+            return refused
         from server.auth.context import set_current_auth
         from server.identity.domain.read_scope import pinned_user
 

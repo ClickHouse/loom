@@ -9,9 +9,10 @@ and the SDKs the op returns the assembled sections as they are.
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, get_args
 
 from pydantic import (
     AwareDatetime,
@@ -34,36 +35,68 @@ from server.core.content_tag import CONTENT
 from server.core.evidence import MatchedBy
 from server.core.read_envelope import (
     Applied,
+    AudienceEcho,
+    AudienceInput,
     Coverage,
     CoverageView,
     Cut,
     NextCall,
-    SourceState,
 )
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_conversations import _ConversationHit
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import (
     EXCLUDE_WIRE_MAX,
+    FIELDS_MAX,
     SOURCE_FILTER_WIRE_MAX,
+    TABLE_KEYS,
     URI_PREFIXES_MAX,
     DateBasis,
+    FieldName,
     LiteralPass,
     LiteralText,
     Preference,
+    RecheckPermissions,
+    ReplyFormat,
     Rewrite,
     SeenRef,
+    SnippetChars,
     SourceKind,
     SourceName,
     WholeIdentifier,
     clean_uri_prefixes,
     known_source_classes,
 )
-from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.knowledge.domain.catalog_card import IndexCardType
+from server.knowledge.api.models_facets import (
+    FACET_COUNT_FIELDS_WIRE,
+    FACET_COUNTS_DESCRIPTION,
+    FACET_VALUES_DESCRIPTION,
+    FACETS_DESCRIPTION,
+    FacetField,
+    FacetFieldCounts,
+    FacetFilters,
+)
+from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
+from server.knowledge.api.models_legal_holds import omit_none
+from server.knowledge.api.models_links import (
+    ExpandRequest,
+    LinkedItem,
+    LinkedTo,
+    NodeCut,
+    NotLinked,
+)
+from server.knowledge.api.models_live_search import LiveSourceRef
+from server.knowledge.domain.catalog_card import CardState, IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain import cards
 from server.live.domain.model import LegResult, ProbeState
+from server.memory.api.models_common import HoldsPrivateNotes
+from server.memory.api.models_search import (
+    SEARCH_BODY_BUDGET_MAX,
+    SEARCH_BODY_BUDGET_MIN,
+    _MemorySearchHit,
+)
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import RecentNote
@@ -75,9 +108,12 @@ from server.operations.reply_shape import ReplyChars
 # The corpora `search.query` searches; the live sources are asked for by `live`.
 # `catalog` is searched on a first page alone.
 SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]
+# What each memory hit of `search.query` carries, when the call names it.
+BodiesMode = Literal["full", "excerpt", "none", "unit"]
+BODIES: tuple[str, ...] = get_args(BodiesMode)
 
 
-class SearchInput(ReplyChars, PerItemInput):
+class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     """Search every plane of the caller's Loom content in one call.
 
     Knowledge hits under the similarity floor are counted in
@@ -174,9 +210,21 @@ class SearchInput(ReplyChars, PerItemInput):
     # caller cannot read is refused (`unknown_source`). At most `search_sources_max`
     # names. Empty = every source.
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
-    # both must hold. At most `search_sources_max` kinds. Empty = every kind.
+    # Keep only documents from sources of these kinds (a source's `kind`), or the chunks
+    # that hold a term of the query as a key (`<kind>:<term>`) of a key kind a source's
+    # extractor declares; with `sources`, both must hold. A key kind needs a term
+    # (`key_kind_needs_query`). At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # Keep only documents with a visible link to the item at `address`, of `relations`
+    # (unset: any), `direction` read from the address's side (default both); memory,
+    # profile, conversations, tracker, the catalogue and live sources are skipped
+    # (`filtered_out`). A link counts only when the caller reads the item that asserts it
+    # and both its ends. Unset = no such filter.
+    linked_to: LinkedTo | None = None
+    # Keep only documents with no visible link of `relations`, `direction` read from the
+    # document's side; the other sections are skipped as for `linked_to`. Unset = no such
+    # filter.
+    not_linked: NotLinked | None = None
     # relevance: best first. recent: newest first by last change; the knowledge section
     # reads by words in date order with no reranker and pages past `top_k` by its
     # `cut.next`, conversations list newest first, and memory, profile and tracker are
@@ -187,14 +235,27 @@ class SearchInput(ReplyChars, PerItemInput):
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
-    # What each memory hit carries: `excerpt` (the first 200 characters; a decision or a
-    # constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next`
-    # reads the rest), `none` (keys and scores only) or `unit` (whole values within a budget).
-    bodies: Literal["full", "excerpt", "none", "unit"] = "excerpt"
+    # What each hit carries; unset serves each section's stored unit, a memory hit's
+    # write-time clip (a `kind:summary` row its head, `next` reads the rest) and a
+    # document's matched passage, whatever the namespace's retrieval defaults set.
+    # `excerpt` (the first `memory_search_excerpt_chars` of a memory hit; a decision or a
+    # constraint as stored), `full` (the stored clip), `none` (keys and scores only) or
+    # `unit` (whole memory values within `body_budget_tokens`).
+    bodies: BodiesMode | None = None
+    # Tokens `bodies: "unit"` spends on whole memory values, 200 to 32,000; unset spends
+    # memory.search's 4,000. A shared row past it keeps its clip and names this search with
+    # a larger budget where one serves it whole within the reply.
+    body_budget_tokens: int | None = Field(
+        default=None,
+        ge=SEARCH_BODY_BUDGET_MIN,
+        le=SEARCH_BODY_BUDGET_MAX,
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
     # Search the asker's connected sources and the search operations of the live sources
-    # of the namespaces read, without storing their results; off by default. Not run with
+    # of the namespaces read, storing only the connected-source hits a reply budget cuts,
+    # as a short-lived live handle that `cut.next_live` pages; off by default. Not run with
     # tags, `exclude_tags`, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
     # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
@@ -235,6 +296,24 @@ class SearchInput(ReplyChars, PerItemInput):
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every leg, source and namespace; default `summary`.
     coverage: CoverageView = "summary"
+    # Cut each knowledge hit's text to at most this many characters (40 to 4,000) around
+    # the `contains` match, else the part holding the most query words, else its head; a
+    # cut hit carries `snippet_truncated` and a `next` that reads the whole passage. Other
+    # sections' hits are not cut. Unset = the whole passage.
+    snippet_chars: SnippetChars = None
+    # How many top per-item knowledge hits to recheck live at the source (0 to 50, capped
+    # by knowledge_search_recheck_max_items); default 0.
+    recheck_permissions: RecheckPermissions = 0
+    # Only these hit fields, by name, in every section; each hit also keeps what
+    # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
+    # `ref`, `next` and `source_class`. An unknown name is refused (reason
+    # `unknown_field`). Unset = every field but a knowledge hit's `facets`, which are read
+    # only when named.
+    fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
+    # table: each section's `results` as `columns`, `rows` (one array per hit, null where
+    # a hit lacks the field) and `constants` (the columns equal on every hit). Default
+    # objects: one object per hit.
+    format: ReplyFormat = "objects"
     # How knowledge hits of archived sources and namespaces rank, as on knowledge.search:
     # `include` (the default) keeps their rank, `down_rank` multiplies their score by the
     # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
@@ -313,6 +392,25 @@ class SearchInput(ReplyChars, PerItemInput):
     # LOOM_RERANK_ENDPOINTS_JSON (no URL). A skip is named in the knowledge leg's
     # `coverage.legs[].rerank`.
     rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
+    # What to add to each knowledge hit once the answer is ranked, which moves none:
+    # `links` adds the links of its document you may read under `linked`. Refused with a
+    # time field; unset adds nothing.
+    expand: ExpandRequest | None = None
+    # Facet conditions, as on knowledge.search: only the knowledge section reads them,
+    # every other section answers `skipped: "filtered_out"`. Refused with a time field.
+    facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
+    # Facet fields to count over every readable knowledge item that passes the filters,
+    # answered under the top-level `facet_counts`; as on knowledge.search.
+    facet_counts: list[FacetField] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=FACET_COUNT_FIELDS_WIRE,
+        fail_fast=True,
+        description=FACET_COUNTS_DESCRIPTION,
+    )
+    facet_values: int | None = Field(
+        default=None, ge=1, json_schema_extra=MCP_HIDDEN, description=FACET_VALUES_DESCRIPTION
+    )
 
     # The options knowledge.search does not take, each with why, and those both take that
     # this op reads otherwise, each with how; the op reference lists both and
@@ -321,6 +419,7 @@ class SearchInput(ReplyChars, PerItemInput):
         "agent": "The reading agent of the memory section.",
         "as_of": "A memory validity time, which documents have none of.",
         "bodies": "What each memory hit carries.",
+        "body_budget_tokens": "Tokens of whole memory values under bodies unit.",
         "explain": (
             "Shows why each memory hit ranked and every section a leading answer holds back; "
             "knowledge.search has neither."
@@ -354,6 +453,18 @@ class SearchInput(ReplyChars, PerItemInput):
             "knowledge.search defaults to relevance."
         ),
         "dedupe": "Copies of one passage fold by default; knowledge.search folds none by default.",
+        "fields": (
+            "Takes the hit fields of every section, such as memory_key, where knowledge.search "
+            "refuses a name its document and live hits lack."
+        ),
+        "format": (
+            "A table renders the hits of every section; knowledge.search renders its "
+            "document and live hits."
+        ),
+        "literal": (
+            "Defaults to auto, which also runs whole-identifier passes over the documents; "
+            "knowledge.search defaults to off."
+        ),
     }
 
     @field_validator("contains")
@@ -391,6 +502,9 @@ class LiveSearchHit(BaseModel):
     # Read live from an upstream: its title and text are fenced wherever a model reads them
     # (`prompt_fence.fence_untrusted`).
     source_class: Literal["external"] = "external"
+    # The connected source the hit came from: the namespace it is registered in and its
+    # name there; null from a build that does not state it.
+    source: LiveSourceRef | None = None
 
 
 class LiveRowHit(BaseModel):
@@ -417,21 +531,29 @@ class LiveRowHit(BaseModel):
 
 
 class LiveSearchResults(BaseModel):
-    """Connected-source hits and live-source rows returned only in this response."""
+    """Connected-source hits and live-source rows; a cut's dropped hits stay in its live handle."""
 
     model_config = ConfigDict(extra="forbid")
 
     live: Literal[True] = True
     results: list[LiveSearchHit] = Field(default_factory=list)
-    # Rows of the live sources' search operations, after the connected-source hits; at
+    # Hits of the live sources' search operations, after the connected-source hits; at
     # most `top_k` and `knowledge_live_search_max_hits`. Absent when none answered.
-    rows: list[LiveRowHit] = Field(default_factory=list)
+    # `fields` and `format` shape `results` only: these stay whole objects.
+    op_results: list[LiveRowHit] = Field(default_factory=list)
+    # With `format: "table"`, in place of `results` when it holds a hit: the fields of
+    # each row of `rows`, `rows` (one array per hit) and `constants` (the columns equal
+    # on every hit). Absent otherwise.
+    columns: list[str] | None = None
+    rows: Annotated[list[list[Any]] | None, CONTENT] = None
+    constants: Annotated[dict[str, Any] | None, CONTENT] = None
 
     @model_serializer(mode="wrap")
-    def _drop_no_rows(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        data: dict[str, Any] = handler(self)
-        if not data.get("rows"):
-            data.pop("rows", None)
+    def _drop_absent(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # The table keys are set by the transport, for a table.
+        data = omit_none(handler(self), TABLE_KEYS)
+        if not data.get("op_results"):
+            data.pop("op_results", None)
         return data
 
 
@@ -488,6 +610,13 @@ class SearchSectionHit(  # type: ignore[call-arg]  # mypy does not read PEP 728 
             "reads it."
         ),
     ]
+    # A knowledge hit of a search with `expand.links`: the links of its document you may
+    # read and the item at each one's other end; absent when it has none.
+    linked: list[LinkedItem]
+    # The links past `linked` and the knowledge.get that reads them; absent when `linked`
+    # holds every link. A reply budget that leaves `linked` out counts its links here
+    # too, reason `reply_budget`.
+    linked_cut: NodeCut
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
@@ -503,6 +632,12 @@ class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `ex
     # memory leg's next page, and under `order: "recent"` the knowledge section's reads
     # the next documents. Absent when the section holds every hit it found.
     cut: Cut
+    # With `format: "table"`, in place of `results` when it holds a hit: the fields of each
+    # row of `rows`, `rows` (one array per hit) and `constants` (the columns equal on
+    # every hit).
+    columns: list[str]
+    rows: Annotated[list[list[Any]], CONTENT]
+    constants: Annotated[dict[str, Any], CONTENT]
 
 
 class CatalogSearchHit(BaseModel):
@@ -524,7 +659,8 @@ class CatalogSearchHit(BaseModel):
     # How the source is read (`index`, `rolling(<days>)`, `cache(<ttl>s)`, `live`,
     # `none`); null for an item the reader sees by name alone.
     mode: str | None = None
-    state: SourceState
+    # The card's state (`CatalogCard.state`).
+    state: CardState
     # The card's address, which `knowledge.get` reads in `namespace`: an item's is its
     # source's card, and an operation's its live source's.
     source_uri: str = ""
@@ -551,9 +687,13 @@ class CatalogSearchSection(TypedDict, total=False):
     error: str
     skipped: str
     cut_off: str
+    # With `format: "table"`, in place of `results` when it holds a hit.
+    columns: list[str]
+    rows: Annotated[list[list[Any]], CONTENT]
+    constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(BaseModel):
+class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
@@ -565,6 +705,8 @@ class SearchOutput(BaseModel):
     # stored version its text came from, which the read receipt records. Private, never
     # on the wire.
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+    # The same for `memory.private_results`.
+    _private_hits: list[Any] = PrivateAttr(default_factory=list)
     # The live legs of the `live` section, as served: its read receipts. Private, never on
     # the wire.
     _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
@@ -586,7 +728,14 @@ class SearchOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "live", "catalog", "set_changed", "namespaces_unread_count"):
+        for key in (
+            "tracker",
+            "live",
+            "catalog",
+            "set_changed",
+            "namespaces_unread_count",
+            "facet_counts",
+        ):
             if data.get(key) is None:
                 data.pop(key, None)
         if not data.get("applied"):
@@ -617,6 +766,15 @@ class SearchOutput(BaseModel):
     # Ephemeral connected-source hits and live-source rows; absent unless the optional
     # live section answered.
     live: LiveSearchResults | None = None
+    # When no section holds a hit, one sentence that says where the memory and knowledge
+    # sections looked: the namespaces, the caller's private notes if they can have any, and
+    # what they did not search in time; absent when neither ran. Over MCP an answer whose
+    # memory section abstains and whose other sections are empty says it too.
+    searched: str = Field(default="", exclude_if=operator.not_)
+    # With `facet_counts`: the knowledge section's counts, as knowledge.search answers
+    # them; absent otherwise, or when the counts could not be read or ran past the section's
+    # deadline (coverage says why).
+    facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
     applied: list[Applied] = Field(default_factory=list)
@@ -630,7 +788,8 @@ class SearchOutput(BaseModel):
     set_changed: bool | None = None
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
-    # (unless every hit is flagged).
+    # (unless every hit is flagged). Its `private_results` are the caller's own private
+    # notes about the namespace, as `memory.search` answers them.
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # The `knowledge.search` result plus the scoped repository's documents, less the hits
     # under the similarity floor (`min_similarity`), which keeps a literal match and, under
@@ -650,3 +809,34 @@ class SearchOutput(BaseModel):
     # later page it holds the card hits the first page's cut parked, each read again, and
     # is absent when the cut parked none.
     catalog: CatalogSearchSection | None = None
+
+
+# The fields a tracker record of the `tracker` section carries, each where it is set: those
+# of a duplicate-check item the reader acts on, the rest being the fit's bookkeeping.
+TRACKER_HIT_FIELDS: tuple[str, ...] = (
+    "namespace",
+    "kind",
+    "number",
+    "title",
+    "state",
+    "url",
+    "confidence",
+    "relation",
+    "why",
+    # The linked fix or in-progress pull request, and the release
+    "links",
+    "fixed_in",
+    "fixed_in_source",
+    "backported_to",
+)
+# The hit fields `fields` may name: those of a hit of any section but the profile's, and
+# not those only the live section's `op_results` carry, which `fields` leaves whole.
+SEARCH_HIT_FIELDS: frozenset[str] = frozenset().union(
+    _SearchHit.model_fields,
+    _MemorySearchHit.model_fields,
+    _ConversationHit.model_fields,
+    LiveSearchHit.model_fields,
+    CatalogSearchHit.model_fields,
+    SearchSectionHit.__annotations__,
+    TRACKER_HIT_FIELDS,
+)

@@ -6,6 +6,7 @@ import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
   CapabilityKey,
+  DependencyHold,
   EffectiveRetention,
   FailedCounts,
   FailureClass,
@@ -31,11 +32,16 @@ import type {
   RulePreview,
   SourceForm,
   StoreCheck,
+  SyncProbe,
+  UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
-import type { SourceCardSummary } from "./catalog";
+import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
+import { requireApplied } from "../lib/notApplied";
+import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
+import type { SourceDerivation } from "../lib/sourceDerivation";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
 
@@ -84,6 +90,10 @@ export interface KnowledgeSourceUpdateChanges {
   confirm?: string;
   /** A shared source of a native kind: the options to set; one not sent stays as stored. */
   kind_options?: KnowledgeSourceKindOptions;
+  /** A namespace admin's rung for each named data set, a rung as the catalogue card serves
+   *  it; null removes a data set's choice. Refused on a rolling source, whose mode is its
+   *  `kind_options.rolling_days`. */
+  modes?: Record<string, RungView | null>;
   /** The card's description; "" clears it. A card field is sent apart from any other
    *  change, beside the other card fields. */
   description?: string;
@@ -115,6 +125,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
    *  stored list. */
   exclude_authors?: string[];
+  /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
+   *  connected source whose copies are read per item; 0 turns it off. */
+  recheck_after_s?: number;
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -135,6 +148,9 @@ export interface KnowledgeSourceUpdateResult {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** A slack source whose mining this call turned on while read channels wait for the
+   *  notice that names it: the step left; "" or absent otherwise. */
+  hint?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
   /** A shared source of a native kind: its options and author-tagged types as stored. */
@@ -164,6 +180,67 @@ export function updateKnowledgeSource(
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceUpdateResult> {
   return post("/v1/knowledge.source.update", { ...changes, org: id.org, namespace: id.namespace, name }, opts.signal);
+}
+
+interface ProfileUpdateResult {
+  preview?: ProfilePreview | null;
+  profile?: ProfileAnswer | null;
+  ignored_args?: string[] | null;
+}
+
+const UPDATE_OP = "knowledge.source.update";
+
+function sendProfile(id: Ns, name: string, profile: Partial<SourceProfile>, dryRun: boolean, opts: RequestOpts) {
+  const body = { org: id.org, namespace: id.namespace, name, profile, ...(dryRun ? { dry_run: true } : {}) };
+  return post<ProfileUpdateResult>(`/v1/${UPDATE_OP}`, body, opts.signal);
+}
+
+/** What a change of the source's link profile would do, with nothing written: `profile`
+ *  holds only the keys changed. A server that ignores `profile` or `dry_run` throws
+ *  NotAppliedError. A writer may preview; an apply needs a namespace admin. */
+export async function previewSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfilePreview> {
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, true, opts), ["profile", "dry_run"]);
+  if (!answer.preview) throw new Error("The server answered no preview of the profile change.");
+  return answer.preview;
+}
+
+/** Apply a change of the source's link profile: a key left out keeps what is stored, and
+ *  [] clears a list. */
+export async function setSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfileAnswer> {
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, false, opts), ["profile"]);
+  if (!answer.profile) throw new Error("The server answered no stored profile.");
+  return answer.profile;
+}
+
+/** Cancel the running backfill of a source's items, or resume a cancelled one: a namespace
+ *  admin's, sent with no other change. The backfill as the server answers it, the change
+ *  applied; a server that ignores `derivation` throws NotAppliedError, and one with no
+ *  backfill to cancel or resume answers 409. */
+export async function setSourceDerivation(
+  id: Ns,
+  name: string,
+  action: "cancel" | "resume",
+  opts: RequestOpts = {},
+): Promise<SourceDerivation> {
+  const body = { org: id.org, namespace: id.namespace, name, derivation: action };
+  const sent = await post<{ derivation?: SourceDerivation | null; ignored_args?: string[] | null }>(
+    `/v1/${UPDATE_OP}`,
+    body,
+    opts.signal,
+  );
+  const answer = requireApplied(UPDATE_OP, sent, ["derivation"]);
+  if (!answer.derivation) throw new Error("The server answered no backfill state.");
+  return answer.derivation;
 }
 
 /** Pause or resume a worker source: `paused` is the one change the request names, since
@@ -199,6 +276,26 @@ export interface OrgSourceRow {
   /** Its failed items by class; null for a source a worker syncs, a mirrored source, and
    *  before a turn that read its waits; absent from an older server. */
   failed_counts?: FailedCounts | null;
+  /** The last turn's status as the source's sync block shows it: ok, failed, rate_limited,
+   *  upstream_disabled and the others; "" before any turn; absent from an older server. */
+  status?: string;
+  /** With `upstream_disabled`: the upstream's reason and what an admin does; null otherwise. */
+  disabled?: UpstreamDisabled | null;
+  /** The dependency holding the source's sync; null when none holds it. */
+  dependency_hold?: DependencyHold | null;
+  /** Its last probe, as the source's sync block shows it; null before one and for a source
+   *  not shown to every reader of its namespace; absent from an older server. */
+  probe?: SyncProbe | null;
+  /** Seconds since its last successful pass, or since it was registered when none has
+   *  succeeded; null when no time is known; absent from an older server. */
+  last_success_age_s?: number | null;
+}
+
+/** The sources of every page of the caller's scope together, whatever the filters. */
+export interface OrgSourceTotals {
+  sources: number;
+  /** Of those shown to every reader of their namespace, the ones whose last pass failed. */
+  failing: number;
 }
 
 /** One live registration with a leg in the last 24 hours or a breaker change in the last 7
@@ -219,18 +316,35 @@ export interface OrgLiveRow {
 export interface OrgSourcePage {
   sources: OrgSourceRow[];
   live: OrgLiveRow[];
-  /** The call that reads the next page; null on the last. */
-  next: { op: string; arguments: Record<string, unknown> } | null;
+  /** The call that reads the next page, with the filters and the next cursor; null on the
+   *  last. */
+  next: { op: string; arguments: OrgSourcesRequest } | null;
   /** `<op>: <effect> (<reason>)` notes of what the answer left unread. */
   degraded?: string[];
+  /** On the first page of synced rows; null on any other, absent from an older server. */
+  totals?: OrgSourceTotals | null;
+  /** The request's fields the server did not read: an older server names `states`. */
+  ignored_args?: string[];
+  /** Sync turns run at once on each pod that runs sync turns; null or absent when the
+   *  server does not report it. */
+  sync_concurrency?: number | null;
+}
+
+/** A `knowledge.source.list_org` request. `states` and `kinds` filter the synced rows, so
+ *  a page may hold fewer rows than `page_size`, or none, and still carry `next`. */
+export interface OrgSourcesRequest {
+  org: string;
+  rows: "synced" | "live";
+  page_size: number;
+  cursor?: string;
+  states?: string[];
+  kinds?: string[];
 }
 
 /** A page of the org's document sources (`rows: "synced"`) or live registrations
- *  (`rows: "live"`), for an org admin; `cursor` is the last page's `next` cursor. */
-export function listOrgSources(
-  body: { org: string; rows: "synced" | "live"; page_size: number; cursor?: string },
-  opts: RequestOpts = {},
-): Promise<OrgSourcePage> {
+ *  (`rows: "live"`), for an org admin; the next page's request is the last page's
+ *  `next.arguments`. */
+export function listOrgSources(body: OrgSourcesRequest, opts: RequestOpts = {}): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
 }
 

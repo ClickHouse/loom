@@ -20,6 +20,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
+from server.core import label_scope
 from server.erasure.domain.person_keys import person_keys
 
 ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
@@ -124,7 +125,11 @@ COLUMNS: tuple[str, ...] = (
     "source_class",
     "created_at",
     "updated_at",
+    *label_scope.HEAD_COLUMNS,
 )
+# The columns the Postgres head holds: every column but the label columns, which no build
+# writes yet; an update there leaves a column it does not name as stored.
+PG_COLUMNS: tuple[str, ...] = tuple(c for c in COLUMNS if c not in label_scope.HEAD_COLUMNS)
 
 # The names on a report a user erasure reads (`predicates.REPORT_PERSON`): the reporter and
 # the user id it was filed under, its assignee, who gave its reason and who wrote its version.
@@ -377,11 +382,11 @@ def check_reference(
 
 
 def reference_gone() -> ReportRefused:
-    """The refusal of a reference no read found. One message for an absent key, a user's
-    private row and a mirrored copy, so the answer confirms none of them."""
+    """The refusal of a reference no read found. One message for an absent key, a row of
+    one user or session and a mirrored copy, so the answer confirms none of them."""
     return ReportRefused(
-        "nothing at that key is served to the whole namespace: a user's private memory and"
-        " a mirrored document cannot be named",
+        "nothing at that key is served to the whole namespace: a memory saved for one user"
+        " or session and a mirrored document cannot be named",
         reason="reference_gone",
     )
 

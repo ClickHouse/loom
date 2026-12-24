@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CardUnreadError,
   CATALOG_MAX_PAGES,
-  readCardClocks,
   readCatalog,
   readRepositorySetCard,
+  readSourceCard,
   readSourceItems,
   type CatalogCard,
   type KnowledgeCatalogOutput,
@@ -107,14 +107,15 @@ describe("one source's reads", () => {
     });
   });
 
-  // Fails when the Overview's read asks for more than the clocks and the mode, or lists items.
-  it("reads one source's clocks and mode", async () => {
+  // Fails when a one-source read asks for more than the fields its view shows, or lists
+  // items.
+  it("reads one source's card with only the fields asked for", async () => {
     answer = () => ADMIN;
-    expect((await readCardClocks(SCOPE, "private-chat"))?.name).toBe("private-chat");
+    expect((await readSourceCard(SCOPE, "private-chat", ["clocks", "mode"]))?.name).toBe("private-chat");
     expect(sent()).toEqual([
       { org: "acme", namespace: "eng", sources: ["private-chat"], fields: ["clocks", "mode"], include_items: false },
     ]);
-    expect(await readCardClocks(SCOPE, "gone")).toBeNull();
+    expect(await readSourceCard(SCOPE, "gone", ["mode_advice"])).toBeNull();
   });
 });
 

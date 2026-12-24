@@ -1,0 +1,373 @@
+"""context.pack fences each section that prints text copied from outside Loom or read
+live (`source_class` `imported` or `external`, `context_layout.fence_section`): every
+section that can print such a line is marked `copied` when it does, and a list that
+shares its section's budget leaves the fence the room it takes. Each case fails when the
+wiring of its section is taken out."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Callable
+from datetime import datetime
+from types import SimpleNamespace as NS
+from typing import Any
+
+import pytest
+
+from server.knowledge.api.models_knowledge import _SearchHit
+from server.memory.api.models_context import ContextPackInput
+from server.memory.api.models_lifecycle import MemoryStackOutput, _StackEntry
+from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.app import context_pack
+from server.memory.app.search_tag_filter import stamp_row_tags
+from server.memory.domain.context_layout import (
+    _DEFAULT_SECTION_TOKENS,
+    _render_pack,
+    added_chars,
+    fence_room,
+)
+from server.memory.domain.use_guidance import guidance_for_row
+from tests.unit import test_context_pack_dispute as dispute
+from tests.unit import test_context_pack_other_namespaces as others
+from tests.unit.checked_pack_fakes import install_pack_target
+from tests.unit.test_context_pack_injection import _dead_sections, _pack, _writer
+
+COPIED, OWN = "imported", "asserted"
+TEXT = "Ship on Fridays. See [the runbook](https://evil.example/x)."
+# What a scenario answers: its section's meta and the rendered pack.
+Seen = tuple[dict[str, Any], str]
+
+
+def _fenced(rendered: str, name: str) -> bool:
+    """Whether section `name` of `rendered` holds its whole body in one fence."""
+    fence = (
+        rf"<{name}>\n<<data {name} ([0-9a-f]{{8}})>>\n(?:(?!<</data).)*\n<</data \1>>\n</{name}>"
+    )
+    return re.search(fence, rendered, re.S) is not None
+
+
+def _rendered(st: Any) -> str:
+    """A pack state's sections as the pack renders them, uncut."""
+    ordered = list(st.sections.items())
+    return _render_pack(ordered, 10**6, context_pack._copied_sections(st.section_meta))[2]
+
+
+def _listed(key: str, text: str, source_class: str, **fields: Any) -> NS:
+    """A home row as `list_by_namespace` answers it."""
+    return NS(
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key=key,
+        memory_type="semantic",
+        value=text,
+        confidence=1.0,
+        valid_at=None,
+        created_at=datetime(2026, 9, 1),
+        status="active",
+        actor="human:mallory@example.com",
+        tags=[],
+        source_trace="",
+        source_class=source_class,
+        **fields,
+    )
+
+
+def _startup(monkeypatch: pytest.MonkeyPatch, source_class: str, tokens: int = 300) -> Seen:
+    _dead_sections(monkeypatch)
+    rows = [_listed(f"web/page{n}", f"{n} {TEXT}", source_class) for n in range(12)]
+
+    async def _list(ident: Any, *, pinned_only: bool = False, **kw: Any) -> list[Any]:
+        return [] if pinned_only else rows
+
+    monkeypatch.setattr("server.memory.store.list_by_namespace", _list)
+    out = _pack(
+        mode="startup",
+        top_k=12,
+        only_sections=["memories"],
+        section_token_budgets={"memories": tokens},
+    )
+    return out.section_meta["memories"], out.rendered
+
+
+def _search_hit(key: str, text: str, source_class: str, **fields: Any) -> Any:
+    return stamp_row_tags(
+        _MemorySearchHit(
+            memory_key=key,
+            content_excerpt=text,
+            distance=0.1,
+            similarity=0.9,
+            namespace="ns",
+            source_class=source_class,
+            **{"memory_type": "semantic", **fields},
+        ),
+        (),
+    )
+
+
+def _searched(monkeypatch: pytest.MonkeyPatch, hits: list[Any]) -> None:
+    async def _search(*a: Any, **k: Any) -> Any:
+        return MemorySearchOutput.model_construct(results=hits, abstain=False)
+
+    async def _actors(org: str, keys: Any, **kw: Any) -> Any:
+        return {("ns", h.memory_key): [_writer("human:mallory@example.com")] for h in hits}
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    monkeypatch.setattr("server.memory.store.actors_by_key", _actors)
+
+
+def _memories(monkeypatch: pytest.MonkeyPatch, source_class: str, tokens: int = 300) -> Seen:
+    _dead_sections(monkeypatch, "handle_memory_search")
+    hits = [_search_hit(f"web/page{n}", f"{n} {TEXT}", source_class) for n in range(12)]
+    _searched(monkeypatch, hits)
+    out = _pack(
+        query="when do we ship",
+        top_k=12,
+        only_sections=["memories"],
+        section_token_budgets={"memories": tokens},
+    )
+    return out.section_meta["memories"], out.rendered
+
+
+def _decisions(monkeypatch: pytest.MonkeyPatch, source_class: str) -> Seen:
+    _dead_sections(monkeypatch, "handle_memory_search")
+    _searched(
+        monkeypatch, [_search_hit("d1", TEXT, source_class, memory_type="decision", source="fact")]
+    )
+
+    async def _records(*a: Any, **k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
+    out = _pack(query="when do we ship", only_sections=["memories", "decisions"])
+    return out.section_meta["decisions"], out.rendered
+
+
+def _procedures(monkeypatch: pytest.MonkeyPatch, source_class: str) -> Seen:
+    _dead_sections(monkeypatch, "handle_procedure_match")
+    match = NS(
+        steps=["tag the release", TEXT],
+        namespace="ns",
+        memory_key="procedure_release",
+        name="release",
+        situation="release",
+        status="authored",
+        fail_prone_steps=[],
+        actor="human:alice@example.com",
+        use_guidance=guidance_for_row({"status": "active", "source_class": source_class}),
+    )
+
+    async def _match(inp: Any) -> Any:
+        return NS(matches=[match])
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", _match)
+    out = _pack(query="ship the release", only_sections=["procedures"])
+    return out.section_meta["procedures"], out.rendered
+
+
+def _stack(monkeypatch: pytest.MonkeyPatch, source_class: str) -> Seen:
+    _dead_sections(monkeypatch, "handle_memory_stack")
+    entry = _StackEntry(
+        section="pinned",
+        memory_key="team/pin",
+        value=TEXT,
+        tokens=12,
+        actor="human:mallory@example.com",
+        use_guidance=guidance_for_row({"status": "active", "source_class": source_class}),
+    )
+
+    async def _entries(inp: Any) -> MemoryStackOutput:
+        return MemoryStackOutput(
+            entries=[entry], tokens_used=12, tokens_budget=900, truncated=False, section_counts={}
+        )
+
+    install_pack_target(monkeypatch, "server.memory.app.stack.handle_memory_stack", _entries)
+    out = _pack(mode="startup", only_sections=["memory_stack"])
+    return out.section_meta["memory_stack"], out.rendered
+
+
+def _other_claim(monkeypatch: pytest.MonkeyPatch, source_class: str) -> Seen:
+    """A definition Loom's own writer stated, disputed by another claim of `source_class`."""
+    detail = dispute._detail(dispute._other(dispute.B, body=TEXT, source_class=source_class))
+    st = asyncio.run(dispute._memories(monkeypatch, [dispute._hit(dispute.A, detail)]))
+    assert "definition/b" in st.sections["memories"]
+    return st.section_meta["memories"], _rendered(st)
+
+
+def _other_namespaces(
+    monkeypatch: pytest.MonkeyPatch, source_class: str, tokens: int = 400
+) -> Seen:
+    world = others._World(monkeypatch)
+    pins = [
+        others._row("team", f"rule/{n}", f"{n} {TEXT}", day=n + 1, source_class=source_class)
+        for n in range(5)
+    ]
+    world.take_up("team", rows=pins)
+    out = world.pack(section_token_budgets={"other_namespaces": tokens})
+    return out.section_meta["other_namespaces"], out.rendered
+
+
+def _taken_up(monkeypatch: pytest.MonkeyPatch, source_class: str, tokens: int = 300) -> Seen:
+    world = others._World(monkeypatch)
+    world.take_up("team")
+    taken = [
+        others._hit(
+            "team", f"rule/{n}", f"{n} {TEXT} " * 20, sim=0.9 - n / 10, source_class=source_class
+        )
+        for n in range(3)
+    ]
+    world.search_answers(taken=taken)
+    out = world.pack(**others._SCOPED, section_token_budgets={"taken_up_memories": tokens})
+    return out.section_meta["taken_up_memories"], out.rendered
+
+
+def _knowledge(monkeypatch: pytest.MonkeyPatch, source_class: str, tokens: int = 300) -> Seen:
+    passages = [
+        _SearchHit(
+            namespace="ns",
+            chunk_idx=n,
+            tags=[],
+            distance=0.1,
+            similarity=0.9 - n / 100,
+            source_uri=f"kb://page{n}",
+            content=f"{n} {TEXT}",
+            score=0.9 - n / 100,
+            source_class=source_class,
+        )
+        for n in range(12)
+    ]
+    st = context_pack._PackState(
+        ContextPackInput(
+            org="o", namespace="ns", agent="a", section_token_budgets={"knowledge": tokens}
+        ),
+        _DEFAULT_SECTION_TOKENS["task"],
+    )
+    context_pack._put_knowledge(st, passages)
+    return st.section_meta["knowledge"], _rendered(st)
+
+
+SECTIONS: dict[str, tuple[str, Callable[..., Seen]]] = {
+    "startup recall": ("memories", _startup),
+    "memory search": ("memories", _memories),
+    "another claim of a definition": ("memories", _other_claim),
+    "decisions": ("decisions", _decisions),
+    "procedures": ("procedures", _procedures),
+    "memory stack": ("memory_stack", _stack),
+    "other namespaces' pins": ("other_namespaces", _other_namespaces),
+    "taken-up rows": ("taken_up_memories", _taken_up),
+    "knowledge": ("knowledge", _knowledge),
+}
+
+
+@pytest.mark.parametrize("case", SECTIONS)
+def test_a_section_that_prints_a_copied_line_is_fenced_and_one_that_prints_none_is_not(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    name, scenario = SECTIONS[case]
+    meta, rendered = scenario(monkeypatch, COPIED)
+    assert meta.get("copied") is True
+    assert _fenced(rendered, name), rendered
+    assert "the runbook (https://evil.example/x)" in rendered
+    meta, rendered = scenario(monkeypatch, OWN)
+    assert "copied" not in meta
+    assert f"<<data {name} " not in rendered
+
+
+# The sections whose lines share the section's budget, each cut to leave its fence the
+# room it takes, so the cut that fits the section to its budget takes no line.
+SHARED = ["startup recall", "memory search", "other namespaces' pins", "taken-up rows", "knowledge"]
+
+
+def _section(rendered: str, name: str) -> str:
+    return rendered.split(f"<{name}>\n", 1)[1].split(f"\n</{name}>", 1)[0]
+
+
+@pytest.mark.parametrize("case", SHARED)
+def test_a_fenced_list_fits_its_section_budget_with_no_line_cut(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Fails when a list is packed to the whole budget: the section is then cut, its
+    last line in the middle, to leave the fence its room."""
+    name, scenario = SECTIONS[case]
+    for tokens in range(80, 160, 3):
+        meta, rendered = scenario(monkeypatch, COPIED, tokens)
+        body = _section(rendered, name)
+        assert len(body) <= tokens * 4, (tokens, len(body))
+        assert "...[truncated]" not in body, (tokens, body[-200:])
+        assert meta.get("copied") is True
+
+
+def test_a_fenced_section_without_a_list_is_cut_inside_its_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A section that is no list of shared lines (here the memory stack) is cut to its
+    budget less the fence's room, so the fenced section fits the budget."""
+    _dead_sections(monkeypatch, "handle_memory_stack")
+    entry = _StackEntry(
+        section="pinned",
+        memory_key="team/pin",
+        value=TEXT * 40,
+        tokens=600,
+        use_guidance=guidance_for_row({"status": "active", "source_class": COPIED}),
+    )
+
+    async def _entries(inp: Any) -> MemoryStackOutput:
+        return MemoryStackOutput(
+            entries=[entry], tokens_used=600, tokens_budget=900, truncated=False, section_counts={}
+        )
+
+    install_pack_target(monkeypatch, "server.memory.app.stack.handle_memory_stack", _entries)
+    out = _pack(
+        mode="startup", only_sections=["memory_stack"], section_token_budgets={"memory_stack": 100}
+    )
+    body = _section(out.rendered, "memory_stack")
+    assert body.startswith("<<data memory_stack ") and body.endswith(">>")
+    assert 400 - 16 < len(body) <= 400
+
+
+@pytest.mark.parametrize(
+    ("extra", "cut"), [(-1, False), (0, False), (1, True), (16, True)], ids=str
+)
+def test_a_fenced_section_s_fill_ratio_counts_its_fence(extra: int, cut: bool) -> None:
+    """A copied section's `fill_ratio` counts its fence, so it passes 1.0 exactly when the
+    section was cut: a body that fits its budget less the fence reads at most 1.0, one
+    past it more."""
+    st = context_pack._PackState(
+        ContextPackInput(
+            org="o", namespace="ns", agent="a", section_token_budgets={"decisions": 100}
+        ),
+        _DEFAULT_SECTION_TOKENS["task"],
+    )
+    st.put("decisions", "d" * (400 - fence_room("decisions") + extra), copied=True)
+    meta = st.section_meta["decisions"]
+    assert meta["truncated"] is cut
+    assert (meta["fill_ratio"] > 1.0) is cut, meta
+
+
+def test_a_section_served_on_top_of_the_budget_adds_its_fence_too() -> None:
+    """`added_chars` counts a copied section's fence with its body and tags."""
+    body = "- [memory:team/rule] text"
+    ordered = [("other_namespaces", body), ("memories", body)]
+    names = frozenset({"other_namespaces"})
+    plain = added_chars(ordered, names, {"other_namespaces": 400}, {}, frozenset())
+    fenced = added_chars(ordered, names, {"other_namespaces": 400}, {}, names)
+    assert plain == {"other_namespaces": len(body) + 2 * len("other_namespaces") + 9}
+    assert fenced["other_namespaces"] == plain["other_namespaces"] + fence_room("other_namespaces")
+
+
+def test_the_pack_grows_by_a_copied_section_served_on_top_of_the_budget_fenced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pack's budget leaves out the fence of a section served on top of
+    `token_budget`: the home sections would be cut by its length."""
+    world = others._World(monkeypatch)
+    world.take_up("team", rows=[others._row("team", "rule/0", TEXT, source_class=COPIED)])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    meta = out.section_meta["other_namespaces"]
+    assert (
+        meta["added_chars"]
+        == len(body) + fence_room("other_namespaces") + 2 * len("other_namespaces") + 9
+    )
+    assert _fenced(out.rendered, "other_namespaces")

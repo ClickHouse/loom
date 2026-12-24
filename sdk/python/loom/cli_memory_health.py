@@ -11,8 +11,8 @@ extraction batches.
 
 `health` prints the report of `memory.health`, which covers every agent and user of the
 namespace. Its rows count the live memories: `recalled`, the ones with a recall credit
-or an agent's read in the window; `used` and `harmed`, the ones a run reported as used
-and as relied on when it ended badly; `silent`, the ones not recalled in the window, and
+or an agent's read in the window; `used`, the ones a run reported as used; `harmed`, the
+ones reported as used when it ended badly; `silent`, the ones not recalled in the window, and
 `silent whole window`, the silent ones older than it; the ones that expire within 7
 days; `conflicted`, the ones in a conflict; `out of date`; and `saved outside Loom`, the
 share of the coding agents' saves that went to the agent's own memory and not to Loom,
@@ -405,7 +405,9 @@ def _request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     """The op a command calls and the body its flags and tokens make. Raises
     `FieldError` for a field set by a flag and by a token."""
     if args.memory_command == "consolidations":
-        # The op has no other field its handler reads, so the command takes no token.
+        # No field token: the command lists the whole namespace, as the dashboard's Health
+        # page does, with the `*` agent and `-` user the session sends; `loom call
+        # consolidations.list agent=NAME` keeps the list to one agent.
         return RUNS_OP, {"limit": PAGE if args.limit is None else args.limit}
     if args.memory_command == "health":
         window, listing = args.window_days, args.out_of_date or None

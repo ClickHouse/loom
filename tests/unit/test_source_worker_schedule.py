@@ -10,6 +10,7 @@ import pytest
 
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCounts
 from server.knowledge.domain import source_worker_schedule as schedule
+from server.settings import Settings
 
 NOW = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 INTERVAL = 900
@@ -116,6 +117,48 @@ def test_full_turn_by_age_and_by_a_changed_registration() -> None:
         assert full(schedule.turn_state(after))
 
 
+def test_the_first_full_listing_s_times_are_set_once() -> None:
+    """Fails when a later full listing moves when the source's first one was claimed or
+    when its first complete one ended, or a listing that lists only changes sets them."""
+    first = NOW - timedelta(hours=2)
+    cut = _ended({}, listing="partial", claimed_at=first, now=first + timedelta(minutes=5))
+    assert cut["changes_from"] == _iso(first) and "first_full_at" not in cut
+    done_at = NOW - timedelta(hours=1)
+    done = _ended(cut, claimed_at=done_at - timedelta(minutes=5), now=done_at)
+    assert (done["changes_from"], done["first_full_at"]) == (_iso(first), _iso(done_at))
+    again = _ended({**done, "turn_version": VERSION - 1})  # a changed registration: full
+    assert (again["last_full_at"], again["changes_from"]) == (_iso(NOW), _iso(first))
+    assert again["first_full_at"] == _iso(done_at)
+    changes_only = _ended({"last_full_at": _iso(NOW), "turn_version": VERSION})
+    assert "changes_from" not in changes_only and "first_full_at" not in changes_only
+
+
+def test_a_claim_lists_everything_once_the_default_full_interval_passed() -> None:
+    """Fails when a claim under the default full interval lists only changes once that
+    interval passed since the last complete full listing, or everything before it: the
+    full listing is what finds a document a changed-since listing missed, so a cursor
+    that skipped one is caught up within it. A full request set after the claim is the
+    next turn's."""
+    full_interval = Settings.model_fields["knowledge_source_sync_full_interval_seconds"].default
+    state = _state(last_full_at=_iso(NOW - timedelta(seconds=full_interval)), turn_version=VERSION)
+
+    def claimed(state: schedule.TurnState, at: datetime) -> bool:
+        return schedule.claimed_full(
+            state, version=VERSION, full_interval=full_interval, claimed_at=at
+        )
+
+    assert not claimed(state, NOW - timedelta(seconds=1))
+    assert claimed(state, NOW)
+    asked = _state(
+        last_full_at=_iso(NOW - timedelta(seconds=60)),
+        turn_version=VERSION,
+        requested_at=_iso(NOW + timedelta(seconds=1)),
+        full=True,
+    )
+    assert not claimed(asked, NOW)
+    assert claimed(asked, NOW + timedelta(seconds=1))
+
+
 _TABLE = [
     ("", "complete", "ok", ""),
     ("", "partial", "importing", ""),
@@ -129,6 +172,7 @@ _TABLE = [
     ("protocol", "partial", "failed", "protocol"),
     ("internal", "partial", "failed", "internal"),
     ("access_revoked", "partial", "revoked", ""),
+    ("upstream_disabled", "partial", "upstream_disabled", "upstream_disabled"),
 ]
 
 
@@ -271,6 +315,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
         "profile_changed": False,
         "fields": None,
+        "disabled": None,
     }
     waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
