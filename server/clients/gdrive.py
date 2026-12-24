@@ -36,6 +36,8 @@ from server.clients._vendor import (
 
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
 _FILES_URL = "https://www.googleapis.com/drive/v3/files"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _FILES_URL
 _DRIVES_URL = "https://www.googleapis.com/drive/v3/drives"
 _SLIDES_URL = "https://slides.googleapis.com/v1/presentations"
 _SCOPE = "https://www.googleapis.com/auth/drive.readonly"
@@ -546,6 +548,7 @@ __all__ = [
     "LISTED",
     "LISTED_WITH_PERMISSIONS",
     "MAX_PARENTS",
+    "ORIGIN",
     "PAGE_PACE_S",
     "SHEETS_EXPORT_MAX_BYTES",
     "CredentialRefused",

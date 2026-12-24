@@ -800,8 +800,9 @@ async def retire(
     whose person's record no longer lists its address, whoever lists the address now
     (`alias_rows.directory_changes`). Each page reads its rows again right before its write
     and leaves one a turn listed, or an admin or a person changed, since its page picked
-    it. Takes no alias lease: a removal makes no person hold an address. Stops after the
-    page that `spent` answers true for. How many rows it wrote."""
+    it; an alias page's read and write hold the org's alias lease
+    (`alias_rows.remove_unchanged`). Stops after the page that `spent` answers true for.
+    How many rows it wrote."""
     done = 0
     for phase in (_retire_groups, _retire_people, _retire_aliases):
         written, finished = await phase(org, before, spent)

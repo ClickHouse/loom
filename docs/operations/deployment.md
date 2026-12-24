@@ -446,6 +446,18 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   change through them, so below 4 GiB an erasure takes several times as long.
   [Loom Lite](../architecture/loom-lite.md#the-engine-directory) sets its engine's merge
   pool to a server's 16 and needs a machine with 4 GiB as well.
+  For a server, the 4 GiB is the memory it sees: its container's limit, or what its
+  machine's kernel reports, which is less than the size the machine is sold with.
+  `loom doctor` warns on its `clickhouse_memory` line while the memory limit of the
+  ClickHouse server that answers it is below 3686 MiB, the nine tenths of 4 GiB that a
+  server seeing 4 GiB sets itself. The limit is `max_server_memory_usage` as the server
+  applies it: by default nine tenths of the memory it sees. A configuration changes it
+  with another share (`max_server_memory_usage_to_ram_ratio`) or a lower limit, and a
+  higher share passes the line on less memory. A server that recomputes the limit while
+  it runs (`memory_worker_dynamic_hard_limit`) lowers it while other processes on its
+  machine hold that memory. A server alone in a container of 4 GiB reads 3686 MiB, idle
+  and under load, and passes.
+  For Loom Lite the line reads nothing and passes as skipped.
 - **Newer servers.** Features a server may hold off are probed where they are used:
   `enable_quantized_codec`, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation
   where it is off). Before 26.12 a read can return too few rows after another statement

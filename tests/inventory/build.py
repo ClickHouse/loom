@@ -134,6 +134,12 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     # the speech-to-text outputs the transcript recipe unit tests read; the transcript
     # upload integration tests post them too
     ("tests/fixtures/transcripts/", "unit"),
+    # the sources the registration unit tests parse, and the labelled sample the
+    # registration gate test scores
+    ("tests/fixtures/registrations/", "unit"),
+    # the session receipts the session CLI unit tests print and the cents they round to;
+    # the dashboard's session words test reads cents.json too
+    ("tests/fixtures/session_receipt/", "unit"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
     ("tests/fixtures/checkout_compare/", "fixtures"),
     ("tests/fixtures/rename/", "fixtures"),

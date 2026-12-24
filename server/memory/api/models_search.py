@@ -40,7 +40,7 @@ from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef, Looked, PageFilters
+from server.memory.domain.search_types import ChunkRef, Looked, PageFilters, RecordParent
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -764,6 +764,9 @@ class _MemorySearchHit(
     _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
+    # A record hit's memory as the record names it, private: the deep pass of memory.ask
+    # opens that memory's turns. None on every other plane.
+    _record_parent: RecordParent | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
     # the row `version` names: a tier row (whose wire version is 0), a governed
     # definition's shared copy, a whole body read after the search. A read receipt records

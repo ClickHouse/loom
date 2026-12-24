@@ -959,7 +959,7 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
         cut == {"hidden": [f"hidden-{org}"], "scope": "", "scope_params": {}}
         for _, org, cut in seen
     )
-    monkeypatch.setattr(admin_account_routes, "_ORG_READS_AT_ONCE", 1)
+    monkeypatch.setattr(account_admin, "_ORG_READS_AT_ONCE", 1)
     flying["most"] = 0
     assert await admin_account_routes.bots_list(body, None) == answer
     assert flying["most"] == 1
