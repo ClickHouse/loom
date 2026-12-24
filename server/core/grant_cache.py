@@ -8,17 +8,19 @@ read per (org, subject), every spelling of the person included, is kept for
 
 A grant write in this process drops the entries whose read covered the
 spelling it wrote, at once; a write to the accounts that tie a person's
-spellings drops its org's. Every other process, on this server or another,
-drops the org's entries within `acl_watermark_poll_seconds`: the write moves
-the org's watermark, which each process polls. The watermark counts each kind
-of change apart (grants, groups, the collection tree), so a grant change does
-not reload an org's tree or groups. An entry read before its
-org's watermark moved is not served, and none is while the last poll is older
-than `acl_watermark_max_stale_seconds`; the TTL bounds a change whose watermark
-row was never written. A failed re-read serves the old entry while it is
-younger than `jwt_revocation_max_stale_seconds`, the bound a token check
-already lives with, and refuses (503) past it; an entry a watermark move has
-since superseded is never served so, whoever that write was for.
+spellings, or to a person's aliases (`server.auth.alias_rows.write`, whose
+verified ones the read holds as the person's), drops its org's. Every other
+process, on this server or another, drops the org's entries within
+`acl_watermark_poll_seconds`: the write moves the org's watermark, which each
+process polls. The watermark counts each kind of change apart (grants, groups,
+the collection tree), so a grant change does not reload an org's tree or
+groups. An entry read before its org's watermark moved is not served, and none
+is while the last poll is older than `acl_watermark_max_stale_seconds`; the TTL
+bounds a change whose watermark row was never written. A failed re-read serves
+the old entry while it is younger than `jwt_revocation_max_stale_seconds`, the
+bound a token check already lives with, and refuses (503) past it; an entry a
+watermark move has since superseded is never served so, whoever that write was
+for.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -50,6 +52,7 @@ from server.core.logging_config import log_value
 from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
+from server.settings.catalog import alias_max_cap
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +61,9 @@ GRANTS, GROUPS, COLLECTIONS = "grants", "groups", "collections"
 # The registry's kind (Postgres only): its notices name a namespace, which goes to the
 # registry caches' hooks (`on_namespace`) instead of moving the org's mark.
 NAMESPACES = "namespaces"
+# The repositories' audience grants (`server/code/app/repo_audience.py`): an org value of
+# its own, so a maintainer's change reaches every process within the watermark poll.
+CODE_AUDIENCE = "code_audience"
 # The kinds whose change also moves the org's policy, as `changed` does on every call.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
 
@@ -68,8 +74,20 @@ class GrantMap:
     any status, and the highest live grant rank there (0 when none is live);
     the spellings the read covered; and of those, the ones the subject holds:
     itself first, then the handle and email of each active account of it whose
-    email is verified, less an address that spells another subject
-    (`account_address_refusal`), which still sets the rank."""
+    email is verified, then the verified aliases that tie those accounts' persons,
+    less an address that spells another subject (`account_address_refusal`), which
+    still sets the rank.
+
+    An alias ties its person as `server.auth.alias_rows.admitted` reads it: a `verified`
+    alias (never a `pending` or `removed` one) of the person of a held account, which is
+    active with a verified email, while no other account holds its address. An account
+    holds its login handle, in any state, and its verified email. An address with a letter
+    beyond ASCII ties nobody here: neither store folds such text as `str.lower()` does, so
+    the read could not tell that no other account holds it. An ASCII address is held by a
+    handle or email that is the address in any case: ASCII letters folded, and the Kelvin
+    sign (U+212A), the one character beyond ASCII that `str.lower()` lowers into ASCII,
+    read as the `k` it lowers to. At most `_alias_limit()` aliases a read, in person and
+    address order."""
 
     ranks: dict[str, int]
     spellings: frozenset[str] = frozenset()
@@ -82,6 +100,17 @@ class GrantMap:
 _Key = tuple[str, str]
 # (when stored, monotonic; the mark when its read began; the value)
 _Entry = tuple[float, int | None, Any]
+
+
+# The persons one subject's read can hold aliases for: its active, verified accounts'
+# handles, as `aliases.TIE_ROWS` bounds what one subject matches.
+_PERSONS = 8  # not a setting: a bound on what one subject matches, not a policy
+
+
+def _alias_limit() -> int:
+    """The verified aliases one read takes: each person's, at most the setting's upper
+    bound (`alias_max_cap`). A read past it holds fewer aliases, never more."""
+    return _PERSONS * alias_max_cap()
 
 
 def _kept_s() -> float:
@@ -630,21 +659,22 @@ async def _load(key: _Key, hit: _Entry | None, writes: int | None) -> GrantMap:
 
 
 async def _read(org: str, subject: str) -> GrantMap:
-    """One read: the subject's rows under every spelling the directory ties to
-    it (`server.auth.aliases`), folded per namespace. Only the spelling itself
-    and its active account's pair, when the account's email is verified
-    (`held`), set the rank there. An unverified pair (a self-signup's email,
-    which anyone could have typed), its deactivated account's pair, and the
-    spellings a release kept (`released_aliases`, never the row's current
-    owner), still tie it at rank 0 (`capping`): their rows may be the
-    revocations that cap, never a grant that admits. One row: the
-    namespaces' ranks, and every spelling read, for `invalidate`. The `held` it
-    returns is the statement's less an address that spells another subject
-    (`account_address_refusal`). Under Postgres it reads the registry's, the links' and the
-    grants' heads (`_read_in_postgres`); a subject of one spelling (an agent, a service
-    account, a group) has no ties to read, nor has the public principal. A row under a
-    tied `public` ranks 0 for anyone but the public principal: that row is its grant,
-    which opens a collection to every caller (`sharing`), never this subject's."""
+    """One read: the subject's rows under every spelling the directory ties to it
+    (`server.auth.aliases`), folded per namespace. Only the spelling itself and its active
+    account's pair, when the account's email is verified (`held`), set the rank there. An
+    unverified pair (a self-signup's email, which anyone could have typed), its deactivated
+    account's pair, and the spellings a release kept (`released_aliases`, never the row's
+    current owner), still tie it at rank 0 (`capping`): their rows may be the revocations
+    that cap, never a grant that admits. The person of each held account also holds the
+    verified aliases that tie them (`GrantMap`), so a row stored under such an address
+    before its proof sets the rank as one under the login handle does. One row: the
+    namespaces' ranks, and every spelling read, for `invalidate`. The `held` it returns is
+    the statement's less an address that spells another subject (`account_address_refusal`).
+    Under Postgres it reads the registry's, the links', the aliases' and the grants' heads
+    (`_read_in_postgres`); a subject of one spelling (an agent, a service account, a group)
+    has no ties to read, nor has the public principal. A row under a tied `public` ranks 0
+    for anyone but the public principal: that row is its grant, which opens a collection to
+    every caller (`sharing`), never this subject's."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
@@ -654,7 +684,13 @@ async def _read(org: str, subject: str) -> GrantMap:
     with own_write_reads():
         row = await get_client().query_one(
             _TIES_AND_RANKS,
-            params={"org": org, "sub": subject, "human": human, "public": PUBLIC},
+            params={
+                "org": org,
+                "sub": subject,
+                "human": human,
+                "public": PUBLIC,
+                "aliases": _alias_limit(),
+            },
         )
     row = row or {}
     return GrantMap(
@@ -676,7 +712,7 @@ async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
     ClickHouse-only's."""
     from server.core import pg
 
-    rows = await pg.fetch_rows(_pg_read_sql(), org, subject, human, PUBLIC)
+    rows = await pg.fetch_rows(_pg_read_sql(), org, subject, human, PUBLIC, _alias_limit())
     # fetch_rows sends nothing for text Postgres cannot store; the statement itself always
     # answers one row.
     if not rows:
@@ -693,15 +729,22 @@ async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
 def _pg_read_sql() -> str:
     """`_read_in_postgres`'s statement: the person's rows of the registry's head, read only
     when `$3` (the subject has aliases) is true, the held and capping spellings folded from
-    them as `_read` describes, and the grants of those spellings, one
-    `namespace_grants_by_subject` descent each. `released_aliases <> '{}'` is the predicate
-    of the index that holds the released spellings' keys; `$4` is the public principal,
-    whose tied row ranks 0 for any other subject. The helpers are imported here: their
-    modules import this one."""
+    them as `_read` describes, the verified aliases of the held accounts' persons that tie
+    them (`GrantMap`: at most `$5`, read on the aliases' primary key; the org's registry
+    rows are read once for the accounts that hold one of their addresses, `holders`, and
+    only when there is one), and the grants of those spellings, one
+    `namespace_grants_by_subject` descent each. `released_aliases <> '{}'`
+    is the predicate of the index that holds the released spellings' keys; `$4` is the
+    public principal, whose tied row ranks 0 for any other subject. The helpers are
+    imported here: their modules import this one."""
     from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
+    # Each address folded as `GrantMap` compares it with an ASCII address.
+    as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
+    as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
+
     return f"""WITH ties AS (
     SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,
         n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,
@@ -712,9 +755,30 @@ def _pg_read_sql() -> str:
             OR (n.released_aliases <> '{{}}'
                 AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
                 AND n.released_aliases @> ARRAY[$2::text]))
+), proved AS (
+    SELECT a.person, a.address FROM loom.person_aliases AS a
+    WHERE a.org = $1 AND a.state = 'verified'
+        AND a.person = ANY(ARRAY(SELECT owner FROM ties WHERE own AND holds))
+        AND octet_length(a.address) = length(a.address)
+    ORDER BY a.person, a.address LIMIT $5
+), holders AS MATERIALIZED (
+    SELECT {owner} AS holder, {as_owner} AS owned,
+        CASE WHEN n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
+            THEN {as_contact} END AS verified
+    FROM loom.namespaces AS n
+    WHERE EXISTS (SELECT 1 FROM proved) AND n.org = $1
+        AND ({as_owner} = ANY(ARRAY(SELECT address FROM proved))
+            OR {as_contact} = ANY(ARRAY(SELECT address FROM proved)))
+), aliased AS (
+    SELECT p.person, p.address FROM proved AS p
+    WHERE NOT EXISTS (
+        SELECT 1 FROM holders AS h
+        WHERE h.holder <> p.person AND p.address IN (h.owned, h.verified)
+    )
 ), tied AS (
     SELECT ARRAY[$2::text]
             || ARRAY(SELECT unnest(ARRAY[owner, contact]) FROM ties WHERE own AND holds)
+            || ARRAY(SELECT address FROM aliased ORDER BY person, address)
             AS held,
         ARRAY(SELECT unnest(CASE WHEN NOT own THEN released_aliases
                                  WHEN holds THEN '{{}}'
@@ -736,7 +800,9 @@ FROM tied AS t, LATERAL (
 
 
 # The grant map's read under ClickHouse-only: the spellings that tie to the subject
-# (`ties`), from the registry beside `loom.sso_links`, then its rows folded per namespace.
+# (`ties`), from the registry beside `loom.sso_links`, with the persons of its held accounts
+# (`ties.3`) and the verified aliases that tie them (`aliased`, by the rule `GrantMap`
+# states), then its rows folded per namespace.
 _TIES = """
             WITH (
                 SELECT (
@@ -744,7 +810,8 @@ _TIES = """
                     arrayFlatten(groupArray(arrayConcat(
                         if(own AND NOT (live AND verified), pair, []),
                         if(own, [], released_aliases)
-                    )))
+                    ))),
+                    groupUniqArrayIf(pair[1], own AND live AND verified)
                 )
                 FROM (
                     -- `own`: the row is the subject's account; else it matched on
@@ -761,7 +828,32 @@ _TIES = """
                            OR has(released_aliases, {sub:String}))
                 )
             ) AS ties,
-            arrayPushFront(ties.1, {sub:String}) AS held,
+            (
+                SELECT groupArray((person, address)) FROM (
+                    SELECT person, address FROM loom.person_aliases FINAL
+                    WHERE notEmpty(ties.3) AND org = {org:String} AND has(ties.3, person)
+                      AND state = 'verified' AND length(address) = lengthUTF8(address)
+                    ORDER BY person, address
+                    LIMIT {aliases:UInt32}
+                )
+            ) AS proved,
+            -- (holder, address): each account's handle, in any state, and its verified
+            -- email, where one is an address of `proved`.
+            (
+                SELECT groupUniqArray((holder, address)) FROM (
+                    SELECT lower(owner_email) AS holder,
+                           arrayJoin([{as_address_owner},
+                                      if(contact_email != '' AND {verified},
+                                         {as_address_contact}, '')]) AS address
+                    FROM loom.namespaces FINAL
+                    WHERE notEmpty(proved) AND org = {org:String}
+                )
+                WHERE has(arrayMap(p -> p.2, proved), address)
+            ) AS holders,
+            arrayMap(p -> p.2, arrayFilter(
+                p -> NOT arrayExists(h -> h.2 = p.2 AND h.1 != p.1, holders), proved
+            )) AS aliased,
+            arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
             ties.2 AS capping
 """
 _TIES_AND_RANKS = (
@@ -786,4 +878,6 @@ _TIES_AND_RANKS = (
     .replace("{live}", LIVE_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)
     .replace("{verified}", VERIFIED_EMAIL_SQL)
+    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
+    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
 )

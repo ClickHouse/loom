@@ -86,7 +86,9 @@ class _StubCH:
         self.commands.append((sql, params or {}))
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
-        if "startsWith(t.name, '_provider_rebuild_')" in sql:
+        # Every mutation is done; any other read, such as of the provider rebuild tables or
+        # of the memories naming a user, finds no row.
+        if "system.mutations" not in sql:
             return []
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 

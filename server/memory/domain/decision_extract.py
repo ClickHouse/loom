@@ -25,6 +25,7 @@ from typing import Any, Final, Literal
 
 from server.code.domain.anchor import mentions as code_mentions
 from server.code.domain.extract.lang_markdown import is_markdown_path
+from server.knowledge.domain.citations import compared_text, locate_each
 from server.knowledge.domain.section_split import SEPARATOR, Section, detect_sections
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
 from server.memory.domain.decision_schema import Stage
@@ -34,7 +35,9 @@ from server.memory.domain.decision_statement import (
     collapse_ws,
     states_reason,
 )
+from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
 from server.memory.domain.provenance import DeclaredSourceClass
+from server.memory.domain.sensitivity import detect_sensitivity, reads_high
 
 # What the run reads: a design document, or a merged pull request's description.
 Profile = Literal["design_doc", "pr_description"]
@@ -89,13 +92,24 @@ _PR_NUMBER = re.compile(r"^(?:#|PR\s*#?)\d+$", re.I)
 _SETTING_NAME = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 _BARE_CAMEL = re.compile(r"^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*$")
 
+# The entities key of both read prompts, the kinds the entity extractor's prompt asks
+# for. A mined decision is written with the names its quotes hold (`named_entities`), read
+# in the call that mines it, and the entity extractor spends no call on a row that has some.
+_ENTITIES_KEY: Final = (
+    f"- entities: at most {MAX_ROW_ENTITIES} names the decision's quotes write, most salient "
+    "first: people, places and organizations, then projects, products, tools and "
+    "technologies, then file paths and identifiers; each as a quote writes it, never a "
+    "generic noun, verb or pronoun.\n"
+)
+
 SYSTEM = (
     "You read a design document and list the design decisions it records, for a store "
     "that coding agents read before they edit the code a decision governs. An agent that "
     "reads a decision must not propose again an option the document rejected, must keep a "
     "constraint it states, and must be able to say why.\n"
     'Reply with one JSON object, {"decisions": [...]}, each item with the keys category, '
-    "scenario, outcome, evidence, reasons, rejected, is_constraint, stage and mentions.\n"
+    "scenario, outcome, evidence, reasons, rejected, is_constraint, stage, mentions and "
+    "entities.\n"
     "- category: design:<component>, lower case, so decisions about one component share "
     "it.\n"
     "- scenario: the specific situation decided, one short clause, specific enough that "
@@ -121,7 +135,8 @@ SYSTEM = (
     "document) is proposed unless the text says it was built. When unsure, proposed.\n"
     "- mentions: the class, function, file and setting names and pull request numbers the "
     "document names for the decision, as written.\n"
-    "Each quote is copied character for character from the document, 3 to 30 words on one "
+    + _ENTITIES_KEY
+    + "Each quote is copied character for character from the document, 3 to 30 words on one "
     "line; a section heading is document text. Every reason and every rejected option "
     "has its own evidence. One item per choice: merge what the document says about one "
     "choice across its sections, and do not split a choice into the steps of its "
@@ -210,7 +225,7 @@ PR_SYSTEM: Final = (
     "request changed. An agent that reads a decision must not propose again an option the "
     "description rejected, must keep a constraint it states, and must be able to say why.\n"
     'Reply with one JSON object, {"decisions": [...]}, each item with the keys category, '
-    "scenario, outcome, evidence, reasons, rejected, is_constraint and mentions.\n"
+    "scenario, outcome, evidence, reasons, rejected, is_constraint, mentions and entities.\n"
     "- category: design:<component>, lower case, so decisions about one component share it.\n"
     "- scenario: the specific situation decided, one short clause.\n"
     "- outcome: what was chosen, in your own concise words, without the reason; name the "
@@ -226,7 +241,8 @@ PR_SYSTEM: Final = (
     "- is_constraint: true when the decision is a ban, a limit or an invariant code must keep.\n"
     "- mentions: the class, function, file and setting names the description names for the "
     "decision, as written.\n"
-    "Each quote is copied character for character from the description, 3 to 30 words on "
+    + _ENTITIES_KEY
+    + "Each quote is copied character for character from the description, 3 to 30 words on "
     "one line. Every reason and every rejected option has its own evidence. One item per "
     "choice. What the change does without a choice between options or a constraint is no "
     "decision, and neither is a change list, a test plan, a changelog line, a checklist, a "
@@ -377,6 +393,8 @@ class Candidate:
     alternatives: list[Rejected] = field(default_factory=list)
     is_constraint: bool = False
     mentions: list[str] = field(default_factory=list)
+    # The names the model gave; `named_entities` keeps those its quotes write.
+    entities: list[str] = field(default_factory=list)
     # "proposed": put forward, not yet chosen or built.
     stage: Stage = "proposed"
 
@@ -405,6 +423,29 @@ class Candidate:
         return [
             f"{a.option}{REJECTED}{a.reason}" if a.reason else a.option for a in self.alternatives
         ]
+
+    def naming_quotes(self) -> list[str]:
+        """The quotes a stored name may come from: each one that reads neither high nor
+        medium. The row's sensitivity check reads the statement and the record, not the
+        quotes, so a name taken from another could be its credential or contact detail on
+        a row labelled neither."""
+        return [q for q in self.quotes() if not (reads_high(q) or detect_sensitivity(q))]
+
+    def named_entities(self) -> list[str]:
+        """The entities the decision's row stores: each name the model gave that one of its
+        `naming_quotes` writes as words of their own, case aside, in canonical form, each
+        once, at most MAX_ROW_ENTITIES. A name no such quote holds is left out, as a claim
+        with no quote is, so every entity is words of the decision's quotes."""
+        quotes = [compared_text(q).casefold() for q in self.naming_quotes()]
+        named = (e for e in self.entities if _stands_in(quotes, compared_text(e).casefold()))
+        return canonical_entities(named)[:MAX_ROW_ENTITIES]
+
+
+def _stands_in(quotes: list[str], name: str) -> bool:
+    """Whether one of `quotes` holds `name` on whole words, as a citation is checked
+    (`locate_each`): `java` is not in `javascript` nor `zo` in `zoë`, while a name in a
+    script written without spaces stands anywhere in its text."""
+    return any(token for quote in quotes for token, _found in locate_each(quote, [name]))
 
 
 def _text(value: Any) -> str:
@@ -471,6 +512,7 @@ def parse_candidates(reply: str) -> list[Candidate] | None:
             alternatives=[a for a in map(_rejected, _list(item.get("rejected"))) if a],
             is_constraint=item.get("is_constraint") is True,
             mentions=[_text(m) for m in _list(item.get("mentions")) if _text(m)],
+            entities=[_text(e) for e in _list(item.get("entities")) if _text(e)],
             stage=_stage(item.get("stage")),
         )
         if cand.category and cand.scenario and cand.outcome and cand.evidence:

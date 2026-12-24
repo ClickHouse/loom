@@ -99,17 +99,24 @@ development container and bounded public-fork checks for a first reproduction.
 git clone https://github.com/ClickHouse/loom.git
 cd loom
 
-# Build deps first: `lemmagen3` (the `[lemma]` extra, pulled in by `[dev]`) has
-# no wheel and compiles against Python.h. A plain `pip install -e .` (the
-# `loom up` path in the quickstart) needs neither.
-#   Debian/Ubuntu:  sudo apt-get install -y build-essential python3-dev
-#   macOS:          xcode-select --install   (Python.h ships with python.org / Homebrew Python)
-
-# Python env (Python 3.12+)
-python3 -m venv .venv
+# Python 3.12, from uv.lock: the resolution CI installs.
+# `code` adds the tree-sitter grammars. Without them, code-index unit tests
+# such as tests/unit/test_code_chunker.py skip at collection.
+# `local-embedder` is the CPU embedder the stock .env names for `make server`
+# (LOOM_EMBEDDING_MODEL=local, bge-small, 384 dimensions).
+uv sync --locked --python 3.12 --extra dev --extra code --extra local-embedder
 . .venv/bin/activate
-pip install -e ".[dev]"
 ```
+
+`lemmagen3`, pulled in by the `dev` extra, ships wheels for Python 3.12 through 3.14 on
+macOS (arm64 and x86_64), Linux x86_64 (manylinux and musllinux) and Windows. Install a
+compiler and Python headers only on a platform with no wheel, such as Linux arm64
+(`sudo apt-get install -y build-essential python3-dev`). The locked `local-embedder`
+extra builds Pillow from source and also needs JPEG and zlib headers
+([prerequisites](./docs/development/local-development.md#prerequisites)). A plain
+`pip install -e .`, the `loom up` path in the quickstart, installs none of these extras.
+The same extras without the lockfile are the pip command in
+[Python environment](./docs/development/local-development.md#python-environment).
 
 Documentation checks and unit tests need only this environment. No database, running
 server or provider account is needed for the focused check above. Continue below when
@@ -135,7 +142,7 @@ cp .env.example .env    # once; `make dev` does this for you
 docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml --profile bundled up --build    # Loom + CH only
 ```
 
-`--env-file .env` makes compose read `.env` (see the note in `Makefile`). Without it you get the compose file's own fallbacks (auth on, OpenAI provider with no key), not the stack the [quickstart](./docs/getting-started/quickstart.md) describes.
+`--env-file .env` names the `.env` compose reads, the root one beside the first `-f` file, which it reads without the flag too (see the note in `Makefile`).
 
 ## Branch, change, check
 
@@ -182,7 +189,7 @@ A new storage table, a new wire-op group, an auth-model change, a new external-s
 ## Conventions that aren't obvious
 
 - **Settings** are all declared in `server/settings/catalog.py`, one section per area; a field is `LOOM_<FIELD>` in the environment. Give a new field a comment saying what it controls and what its values mean, read it as `settings.<field>` (never `getattr` with a default), and run `python scripts/codegen/settings_reference.py` to regenerate [the configuration reference](./docs/reference/configuration.md).
-- **Migrations** are numbered SQL under `schemas/migrations/`, additive only. A merged migration is never edited or deleted: deployed ledgers verify every file's checksum. After adding one, run `make schema-dump` and commit `schemas/schema.sql`.
+- **Migrations** are numbered SQL under `schemas/migrations/`, additive only. A merged migration is never edited or deleted: deployed ledgers verify every file's checksum. After adding one, run `make schema-dump` on a ClickHouse migrated with `LOOM_EMBEDDING_DIM=3072` ([schema dump](docs/development/migrations.md#schema-dump-and-check)) and commit `schemas/schema.sql`.
 - **ReplacingMergeTree rows carry every column.** A new version row of `loom.memory` / `loom.shared` goes through the builders in `server/memory/store/rows.py`. A new column is added to the builders, and to `loom.memory_versions` and its view, in the same change.
 - **Every write stamps `actor` and `source_class`** from the token, never from the request body. Every write that creates or changes memory leaves a hash-only audit row.
 - **A table that can hold memory content** needs an erasure saga step and a residue-census row (`server/erasure/store/census.py`).

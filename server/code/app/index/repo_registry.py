@@ -53,7 +53,7 @@ from server.settings import settings
 logger = logging.getLogger("loom.code_index.repo_registry")
 
 _LOADED_AT: float = -1e12
-_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,120}$")
+_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,120}")
 _NS_MAX = 63
 # The length the readable part of a mirror's directory name is cut to.
 # not a setting: a change renames every registry mirror, which each host then clones again.
@@ -75,7 +75,7 @@ def normalize_remote(repo: str) -> tuple[str, str, str]:
 
 def valid_branch(branch: str) -> bool:
     b = branch or ""
-    return bool(_BRANCH_RE.match(b)) and ".." not in b and not b.endswith(".lock")
+    return bool(_BRANCH_RE.fullmatch(b)) and ".." not in b and not b.endswith(".lock")
 
 
 def _slug(text: str) -> str:
@@ -386,17 +386,20 @@ def readiness_check() -> readiness.CheckResult:
 async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     """Every process loads the registry before it serves and re-reads it every
     ``code_repos_refresh_seconds``, so an added repository or a new restriction
-    reaches every replica within that time, whichever ops it serves. Each read is
-    followed by the fleet check that turns branch inheritance on (`inheritance_state`),
-    and each one after the first by the step that decides undecided branches
-    (`inheritance_decide`), so deciding them never delays the start. The same timer
-    re-reads what the health problems report of the entries: the failing code-index
-    tiers, how many entries nothing indexes, the repositories whose memory links or
-    document anchors trail their index, and why out-of-date checks do not run for some.
-    It also probes the sandbox once a repository job can be owed, so a replica that
-    started with no repository reports on the sandbox after the first one is added
+    reaches every replica within that time, whichever ops it serves. Each read, the
+    first included, is followed by the fleet check that turns branch inheritance on
+    (`inheritance_state`) and, until it is done, by the step that applies the operator
+    entries' audience grants (`audience_config`). Only the step that decides undecided
+    branches (`inheritance_decide`) waits for the reads after the first, so deciding them
+    never delays the start.
+    The same timer re-reads what the health problems report of the entries: the failing
+    code-index tiers, how many entries nothing indexes, the repositories whose memory
+    links or document anchors trail their index, and why out-of-date checks do not run
+    for some. It also probes the sandbox once a repository job can be owed, so a replica
+    that started with no repository reports on the sandbox after the first one is added
     through another."""
     from server.code.app.index import (
+        audience_config,
         ingest_trigger,
         inheritance_decide,
         inheritance_state,
@@ -415,6 +418,7 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
 
     await refresh_db_repos(force=True, ch=ch)
     await inheritance_state.refresh_fleet(ch)
+    await audience_config.apply_once()
     await tier_health.refresh_failing(ch)
     await ingest_trigger.refresh(ch)
     await code_link_lag.refresh(ch)
@@ -430,6 +434,7 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
             await asyncio.sleep(max(1.0, float(settings.code_repos_refresh_seconds)))
             await refresh_db_repos(force=True, ch=ch)  # never raises
             await _decide()  # never raises
+            await audience_config.apply_once()  # never raises
             await tier_health.refresh_failing(ch)  # never raises
             await ingest_trigger.refresh(ch)  # never raises
             await code_link_lag.refresh(ch)  # never raises
@@ -621,13 +626,15 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     return None
 
 
-async def branch_base(cfg: Any) -> Any:
+async def branch_base(cfg: Any) -> tuple[Any, dict[str, Any] | None]:
     """The entry a branch of `cfg` is added from, built from its row read now (`live_row`:
     sequential, NOT_A_REPO for an entry removed or retired since) and not from this
     process's snapshot, which may lag a removal, a name added again or an access change.
     A registry entry is its row, as a registry read builds it: its remote, proxy identity,
     access rule, path rules and token are one row's. An operator entry is its
     configuration, token included, under its maintainer's access row when it has one.
+    Answered with that row (None for an operator entry with none), which holds what an
+    entry does not keep: a `closed` join rule.
     SealingUnavailable (503) while the row's token waits for the key manager, and
     CREDENTIAL_REFUSED where it stores a token no root of this process opens: the branch
     would be asked for and registered without one."""
@@ -635,10 +642,10 @@ async def branch_base(cfg: Any) -> Any:
 
     row = await live_row(cfg)
     if row is None:
-        return cfg
+        return cfg, None
     entry = row_to_config(row)
     if cfg.source == "config":
-        return under_access(cfg, entry)
+        return under_access(cfg, entry), row
     if entry.github_token_unopened:
         raise SealingUnavailable()
     if row.get("github_token_enc") and not entry.github_token:
@@ -652,7 +659,7 @@ async def branch_base(cfg: Any) -> Any:
             "approval, then code.repo.set_access)",
             code="CREDENTIAL_REFUSED",
         )
-    return entry
+    return entry, row
 
 
 async def upsert_access(

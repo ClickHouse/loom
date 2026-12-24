@@ -43,6 +43,9 @@ def _args(key: Path) -> argparse.Namespace:
         redirect_uri=[],
         reads_as=[],
         audience_groups=[],
+        dry_run=False,
+        companion_writer="",
+        declares_derivation=False,
         replace=False,
         clear_flags=False,
     )
@@ -515,6 +518,64 @@ def test_a_bot_is_saved_with_the_labels_it_reads_as(monkeypatch, tmp_path, capsy
     args.reads_as = ["Support"]
     assert bots._cmd_create(args) == 2
     assert "reads_as: lower-case letters" in capsys.readouterr().err
+
+
+def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    from server.knowledge.app import source_reads_as
+
+    asked: list[tuple[str, list[str], dict[str, Any]]] = []
+
+    async def preview(org: str, labels: list[str], **cut: Any) -> tuple[list[Any], bool]:
+        asked.append((org, list(labels), cut))
+        desk = {
+            "namespace": "support",
+            "name": "desk",
+            "targets": [
+                {"target": "group:support-team", "items": 12},
+                {"target": "group:escalations", "items": 1},
+                {"target": "user:lee@acme.example.com", "items": 0, "refused": "reads_as_person"},
+                {"target": "user:desk@acme.example.com", "items": 0, "refused": "unchecked"},
+            ],
+        }
+        wide = {
+            "namespace": "archive",
+            "name": "drive",
+            "targets": [{"target": "group:support-team", "items": None}],
+        }
+        rows = [
+            {"label": "support-desk", "sources": [desk, wide]},
+            {"label": "billing", "sources": []},
+        ]
+        return rows, False
+
+    monkeypatch.setattr(source_reads_as, "preview", preview)
+    monkeypatch.setattr(account_admin, "create_bot", AsyncMock(side_effect=AssertionError))
+    key = tmp_path / "bot.pem"
+    args = _args(key)
+    args.reads_as, args.dry_run = ["support-desk", "billing"], True
+    assert bots._cmd_create(args) == 0
+    # The host's operator reads every source: nothing is cut.
+    assert asked == [
+        ("acme", ["support-desk", "billing"], {"hidden": [], "scope": "", "scope_params": {}})
+    ]
+    assert not key.exists()
+    out = capsys.readouterr().out
+    assert "  support-desk:\n    support/desk\n      group:support-team  12 items\n" in out
+    assert "      group:escalations  1 item\n" in out
+    assert "user:lee@acme.example.com  a person: admits nothing" in out
+    assert "user:desk@acme.example.com  not checked: admits nothing until its lookup answers" in out
+    assert (
+        "    archive/drive\n      group:support-team  not counted: past what one dry run reads\n"
+    ) in out
+    assert "  billing: mapped on no source" in out
+    assert "more sources map these labels than this lists" in out
+    args.reads_as = []
+    assert bots._cmd_create(args) == 2
+    assert "name at least one" in capsys.readouterr().err
+    args.reads_as = ["Support"]
+    assert bots._cmd_create(args) == 2 and len(asked) == 1
 
 
 def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(

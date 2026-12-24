@@ -123,8 +123,9 @@ UNTRUSTED_NOTE: Final = (
 # change note, the repository path its text owner names (from its metadata, else its
 # address) and the checkout path a file hook reads it at, a listed document's preview
 # and uploaded file name, an outline's section text, a matching line's neighbours, a
-# locator's author names and the speakers of a chat or meeting. Not its headings
-# (`section`, `section_path`): a citation names the section exactly as the read holds it.
+# locator's author names, the speakers of a chat or meeting and the facet values its
+# source's rules read from its text or metadata. Not its headings (`section`,
+# `section_path`): a citation names the section exactly as the read holds it.
 UNTRUSTED_TEXT_FIELDS: Final = (
     "content",
     "value",
@@ -154,6 +155,7 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "context_after",
     "speaker",
     "speakers",
+    "facets",
 )
 # The cells of a list of items written as a table (a search reply's hits under `format:
 # "table"`): one array per item under `rows`, in the order `columns` names the items'
@@ -164,17 +166,23 @@ _TABLE_CELLS: Final = ("rows", "constants")
 # reached through (`via_path`) or matched by (`entity_via`). They come from the entity
 # graph and the namespace's identity, which other memories' text wrote, any of which may
 # be copied, and the graph keeps no memory behind an edge, so the hit's own class cannot
-# tell.
-UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via"})
+# tell. And a search's facet counts (`facet_counts`), whose values the rules of copied
+# items' sources read from their text, counted over items the answer does not hold.
+UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_counts"})
 # The fields fenced on a record of any class held under one key: the names an `identity`
 # entry shows for a name the caller asked (`server.memory.api.models_identity`), which
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
-# and the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
+# the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
-# of it. Not every `display_name`: a person's or a source's is Loom's.
+# of it; and a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
+# hit's linked item, which the items that assert the link wrote, any of which may be
+# copied, and the edge keeps no class of them.
+# Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
     "check_flags": frozenset({"suggestion"}),
+    "edges": frozenset({"attributes"}),
+    "edge": frozenset({"attributes"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
@@ -190,13 +198,25 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
-# any text up to 320 characters; and the revision stamp and permalink a fresh read serves
+# any text up to 320 characters; the revision stamp and permalink a fresh read serves
 # of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
-# 4096 characters. Not every `name` or `revision`: a source's, a coverage note's or a code
-# place's name is Loom's, and so is a document's revision number.
+# 4096 characters; the passage of a copied document's text or title a facet explanation
+# quotes, and the author its upstream names of the machine block a value was read from
+# (`KnowledgeFacetExplain.excerpt`, `.author`); and the names a mark of a replaced decision
+# quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
+# search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
+# writers chose, kept to a name's characters but up to 60 of them; and the memory's text
+# a lesson on a code answer quotes, and a model's correction of it for the code now
+# (`CodeLesson.excerpt`, `.suggestion`). Not every `name`, `revision` or `excerpt`: a
+# source's, a coverage note's or a code place's name is Loom's, and so is a document's
+# revision number and a code chunk's excerpt.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
+    "facet_explain": frozenset({"excerpt", "author"}),
+    "names_replaced": frozenset({"name", "about"}),
+    "replaced": frozenset({"name", "about"}),
+    "lessons": frozenset({"excerpt", "suggestion"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

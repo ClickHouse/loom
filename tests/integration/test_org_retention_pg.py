@@ -85,8 +85,12 @@ async def _statements(client: CHClient, tag: str) -> list[dict[str, Any]]:
     )
 
 
-async def _set(org: str, days: int) -> None:
-    await org_retention.handle_org_set_retention(OrgSetRetentionInput(org=org, retention_days=days))
+async def _set(org: str, days: int) -> bool | None:
+    """Set the org's default retention; the answer's `changed`."""
+    out = await org_retention.handle_org_set_retention(
+        OrgSetRetentionInput(org=org, retention_days=days)
+    )
+    return out.changed
 
 
 async def test_a_change_is_read_at_once_by_the_head_reads_and_the_passes(
@@ -109,8 +113,9 @@ async def test_a_change_is_read_at_once_by_the_head_reads_and_the_passes(
     tag = f"it.org_retention.{uuid.uuid4().hex}"
     with query_tag(tag):
         # A short default first, so that 90 days lengthens the retention on every table.
-        await _set(org, 7)
-        await _set(org, 90)
+        assert await _set(org, 7) is True
+        assert await _set(org, 90) is True
+        assert await _set(org, 90) is False  # the stored days sent again: nothing is written
         stored = await _row(dsn, org)
         assert stored is not None and stored["retention_days"] == 90
         assert stored["version"] > 10**18  # Postgres's clock in nanoseconds

@@ -1050,7 +1050,6 @@ async def test_a_failed_registration_hands_back_under_the_erasures_since_the_rea
 
     monkeypatch.setattr(speaker_saga, "authorize", AsyncMock(return_value="scope"))
     monkeypatch.setattr(speaker_saga, "prepare", prepare)
-    monkeypatch.setattr(erasure_handlers, "require_speaker_rollout", AsyncMock())
     refused = AsyncMock(side_effect=RuntimeError("not registered"))
     monkeypatch.setattr(erasure_handlers, "run_erasure_detached", refused)
     body = ErasureRequestInput(

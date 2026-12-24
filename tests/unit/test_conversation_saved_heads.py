@@ -570,6 +570,7 @@ UPDATES = {
     "server/erasure/store/steps_memory.py:supersede_replaced_by_user": "loom.documents",
     "server/erasure/store/steps_memory.py:erase_blobs_by_user": "loom.documents",
     "server/erasure/store/steps_memory.py:stamp_blobs_erased": "loom.documents",
+    "server/erasure/store/steps_memory.py:scrub_principals_by_user": "the memory tables",
     "server/memory/store/lifecycle.py:_tombstone_where": "the memory tables",
     "server/cli/secrets.py:_reseal_pg_table": "Postgres tables",
     "server/knowledge/store/pg_heads.py:<module>": "Postgres tables: the report and correction heads",

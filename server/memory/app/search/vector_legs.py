@@ -14,7 +14,7 @@ from server.identity.app import namespace_visibility
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search import date_window
 from server.memory.app.search.context import SearchContext, entities_for, entity_groups_for
-from server.memory.app.search.filters import read_filters
+from server.memory.app.search.filters import leg_input, read_filters
 from server.memory.app.search.graph import _graph_via_path
 from server.memory.app.search.knobs import (
     _recency_pool_weight,
@@ -47,7 +47,7 @@ def _plane_fields(h: Any) -> dict[str, Any]:
 def _search_query_for(ctx: SearchContext, ns: str) -> Any:
     from server.memory.app.retrieval import SearchQuery
 
-    input = ctx.input
+    input = leg_input(ctx.input, ns)
     # Under `reviewed_only` or a date window a record or a chunk is never served, and one
     # in the read's window would take the place of a row the check has yet to judge: the
     # plan holds no record plane (`_plan_retrieval`), and chunk hits leave before the cut
@@ -130,6 +130,7 @@ async def _search_one(ctx: SearchContext, ns: str) -> tuple[str, list[Any]]:
         # can see the answer was drawn from less than the store holds.
         log.warning("memory.search vector leg failed open on fresh-part error (ns=%s): %s", ns, e)
         _degradations.partial("clickhouse", "vector_leg_empty", "fresh-part code 10 after retries")
+        ctx.looked.failed.append(ns)
         return ns, []
 
 
@@ -211,6 +212,9 @@ async def _run_vector_legs(
             span=functools.partial(traced, "ch.query.memory_embeddings", top_k=input.top_k),
         )
 
+    reached = {ns for ns, _ in results_per_ns}
+    ctx.looked.unreached = tuple(ns for ns in ctx.namespaces if ns not in reached)
+
     # Join the entity-store ANN task launched before the vector legs.
     if entity_boost_task is not None:
         try:
@@ -222,7 +226,7 @@ async def _run_vector_legs(
     # Cross-namespace ordering is pure score-rank: private-first is already
     # enforced upstream (the private pass runs alone when it has a strong
     # hit), so when public rows are present we WANT a strong public hit to
-    # outrank noisy private rows, which score-rank does.
+    # outrank noisy rows of private namespaces, which score-rank does.
 
     # Each hit carries its RAW per-arm rank_score in
     # score_components["rank_score_raw"]; the ANN boost is recorded but not

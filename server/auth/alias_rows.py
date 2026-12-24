@@ -5,8 +5,11 @@ nothing until the person proves the address by signing in with it at the identit
 in a round trip of its own that signs nobody in (`server.auth.alias_proof`), which makes it
 `verified`. A verified alias names the person as a verified email does
 (`aliases.verified_tie`, `reader_identity.resolve_reader`), so an item's access list naming
-the address admits the person, and a grant made to it is written under the person's handle
-(`aliases.canonical_subject`). A removal writes `removed` and keeps the row, so an address
+the address admits the person, a grant made to it is written under the person's handle
+(`aliases.canonical_subject`), and the gate's grant map holds it, so a grant stored under
+the address before the proof admits the person (`grant_cache.GrantMap`). Every write moves
+the org's grants watermark (`write`), so no process serves a grant map read before it past
+`acl_watermark_poll_seconds`. A removal writes `removed` and keeps the row, so an address
 that was a person's stays known.
 
 The rows live in the head of the memory authority, the store `aliases._rows` reads the
@@ -44,9 +47,9 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from server.auth import machines, pg_alias_rows
+from server.auth import aliases, machines, pg_alias_rows
 from server.auth.oauth_store import token_id
-from server.core import boot_copies, leases, mode_steps, pg
+from server.core import boot_copies, ch_params, grant_cache, leases, mode_steps, pg
 from server.core.ch import decision_reads, get_client, own_write_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_ms, to_naive_utc
@@ -121,7 +124,9 @@ class AliasClaim:
 
 def alias_id(org: str, person: str, address: str) -> str:
     """The id of the alias row of (org, person, address): a hash of its key, so no row
-    stores it and an id names no other org's or person's row."""
+    stores it and an id names no other org's or person's row. Unkeyed, so a reader who
+    knows the org and the person computes it from a guessed address: no audit row holds
+    it, and the ledger row of `person.alias_confirm` leaves it out (`LEDGER_HIDDEN`)."""
     key = json.dumps([org, person.lower(), address.lower()])
     return hashlib.sha256(key.encode()).hexdigest()[:32]
 
@@ -237,22 +242,24 @@ async def _accounts_in_clickhouse(
     `addresses`, each distinct row once with whether it is active and whether its email is
     verified: what holds each address (`_holders`) and which persons have an active account
     (`admitted`). At most `ACCOUNTS_PER_NAME` rows a name: a fuller answer raises, since a
-    holder left out would admit wrongly."""
+    holder left out would admit wrongly. A list longer than one form field is bound in
+    several (`ch_params.one_of`): a namespace's granted addresses can be thousands."""
     names = sorted({*addresses, *persons})
     limit = len(names) * ACCOUNTS_PER_NAME
     verified = f"contact_email != '' AND {VERIFIED_EMAIL_SQL}"
     emails = "contact_email != ''" if any_email else verified
+    by_name, params = ch_params.one_of("lowerUTF8(owner_email)", names, "names")
+    by_address, more = ch_params.one_of("lowerUTF8(contact_email)", list(addresses), "addresses")
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT DISTINCT owner_email, contact_email, ifNull(active, true) AS active,
                {verified} AS verified
         FROM loom.namespaces FINAL
         WHERE org = {{org:String}}
-          AND (lowerUTF8(owner_email) IN {{names:Array(String)}}
-               OR ({emails} AND lowerUTF8(contact_email) IN {{addresses:Array(String)}}))
+          AND ({by_name} OR ({emails} AND ({by_address})))
         LIMIT {{limit:UInt32}}
         """,
-        params={"org": org, "names": names, "addresses": addresses, "limit": limit + 1},
+        params={**params, **more, "org": org, "limit": limit + 1},
     )
     if len(rows) > limit:
         raise RuntimeError("more registry rows match the names than their holders' bound")
@@ -414,16 +421,32 @@ def _next(row: AliasRow | None, **change: Any) -> dict[str, Any]:
 
 
 async def write(rows: Sequence[AliasRow]) -> None:
-    """Store `rows`, committed before this returns: every read that names a person by an
-    alias reads the rows uncached, so the next one finds the change."""
+    """Store `rows`, committed before this returns: a person's own access-list read
+    (`reader_identity.resolve_reader`) reads the rows uncached, so the next one finds the
+    change, and the person check kept under the org's alias generation
+    (`reader_identity.check_persons`, `aliases.generation`) misses in this process once the
+    write returns, and expires within `grant_cache_ttl_seconds` in every process. Each org's
+    grants watermark moves with the write, since the cached grant maps hold a person's
+    verified aliases (`grant_cache.GrantMap`): under Postgres in the write's own
+    transaction, under ClickHouse-only once the insert returns or raises (a write whose
+    reply was lost may have landed). This process drops the org's maps at once; every other
+    one within `acl_watermark_poll_seconds`."""
     if not rows:
         return
     values = [asdict(r) for r in rows]
+    orgs = sorted({r.org for r in rows})
     if pg.enabled():
-        async with pg.transaction() as conn:
-            await pg_alias_rows.upsert(conn, values)
+        async with grant_cache.writing() as w:
+            await pg_alias_rows.upsert(w.conn, values)
+            for org in orgs:
+                w.changing(org)
     else:
-        await get_client().insert(TABLE, values, settings=committed_insert_settings())
+        async with AsyncExitStack() as announced:
+            for org in orgs:
+                await announced.enter_async_context(grant_cache.announced(org))
+            await get_client().insert(TABLE, values, settings=committed_insert_settings())
+    for org in orgs:
+        aliases.invalidate_org(org)
 
 
 def _row_of(stored: Sequence[AliasRow], person: str, address: str) -> AliasRow | None:

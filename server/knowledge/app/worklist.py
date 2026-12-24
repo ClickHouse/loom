@@ -1,9 +1,10 @@
 """What the knowledge plane lists in a namespace's worklist: the open problem reports,
 the regression suites whose draft cases wait, the Slack channels waiting for their
-notice and the ones a propose item offered, to its admins, the corrections that stopped
-or whose change plan waits for review and the agents' document drafts waiting for a
-person, to its writers, and the document sections that may be stale, to every reader,
-each with the open drafts of its document to a writer."""
+notice (the one that names decision mining among them), the ones a propose item offered
+and the source extractor versions whose links serve as leads, to its admins, the
+corrections that stopped or whose change plan waits for review and the agents' document
+drafts waiting for a person, to its writers, and the document sections that may be stale,
+to every reader, each with the open drafts of its document to a writer."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.core.datetimes import parse_iso_aware, to_naive_utc
+from server.core.datetimes import parse_iso_aware, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
 from server.knowledge.app import copy_freshness, drafts, slack_sources, suite_stores
 from server.knowledge.app.report_counts import open_report_counts
@@ -23,8 +24,10 @@ from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
+from server.knowledge.domain.slack import MINING_PENDING_NOTICE
 from server.knowledge.domain.sources import (
     follow_item,
+    mines,
     propose_item,
     served,
     slack_mirrored,
@@ -40,6 +43,7 @@ from server.memory.domain.worklist import (
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
     DOCUMENT_DRAFT,
+    EXTRACTOR_AUDIT_DUE,
     LISTING_ROLES,
     STALE_SECTION,
     Caller,
@@ -206,12 +210,14 @@ async def channels_waiting(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The namespace's Slack channels a follow item matched that wait for their notice,
-    one entry a channel (`_channels`), the longest waiting first. One confirmed for a
-    notice that changed since still waits, as the source's details show it. A source of
-    private channels whose copies live in the namespace's mirror keeps its channels'
-    state there, where they are read (`slack_sources.follow_states`); its admins confirm
-    them, so they are named here."""
-    return await _channels(org, namespace, limit, _FOLLOWED)
+    and the read channels of a source that mines that wait for a notice that names mining
+    (state `mining_pending_notice`, `slack_sources.mining_waiting`), one entry a channel
+    (`_channels`), the longest waiting first. One confirmed for a notice that changed
+    since still waits, as the source's details show it. A source of private channels
+    whose copies live in the namespace's mirror keeps its channels' state there, where
+    they are read (`slack_sources.follow_states`); its admins confirm them, so they are
+    named here."""
+    return await _channels(org, namespace, limit, _FOLLOWED, mining=True)
 
 
 async def channels_proposed(
@@ -255,10 +261,11 @@ _PROPOSED = _Waiting(
 
 
 async def _channels(
-    org: str, namespace: str, limit: int, waiting: _Waiting
+    org: str, namespace: str, limit: int, waiting: _Waiting, *, mining: bool = False
 ) -> tuple[int, bool, list[Entry]]:
-    """The namespace's Slack channels of one `waiting` kind: the whole count, and at most
-    `limit` of them, the longest waiting first. The kind's listing role already asked the
+    """The namespace's Slack channels of one `waiting` kind, with `mining` the channels
+    waiting for a notice that names mining too: the whole count, and at most `limit` of
+    them, the longest waiting first. The kind's listing role already asked the
     caller for admin, the role that confirms one. A channel a confirmation settled is left
     out at once, before the next sync turn writes its entry, while the confirmed notice
     still reads as it did: the notice is built, from the namespace title and the source's
@@ -269,16 +276,21 @@ async def _channels(
     message."""
     # A confirmation another replica just wrote leaves the list on the next read.
     with own_write_reads():
+        slack = [
+            s
+            for s in await sources_store.list_sources(org, namespace)
+            if s.kind == "slack" and (served(s) or slack_mirrored(s))
+        ]
         found = [
             (s, slack_follow.FollowItem.of(item))
-            for s in await sources_store.list_sources(org, namespace)
-            if s.kind == "slack"
-            and (served(s) or slack_mirrored(s))
-            and (item := waiting.item(s.items)) is not None
+            for s in slack
+            if (item := waiting.item(s.items)) is not None
         ]
-        if not found:
+        mined = [s for s in slack if mining and mines(s)]
+        if not found and not mined:
             return 0, False, []
-        states = await slack_sources.follow_states(org, namespace, [s for s, _ in found])
+        read = {s.source_id: s for s in [*(s for s, _ in found), *mined]}
+        states = await slack_sources.follow_states(org, namespace, list(read.values()))
         rows = []
         for s, rules in found:
             detail = states.get(s.source_id, {})
@@ -288,9 +300,16 @@ async def _channels(
                 else ""
             )
             rows += [
-                (at, s.name, cid, name)
+                (at, s.name, cid, name, waiting.state)
                 for since, cid, name in waiting.listed(detail, rules, digest)
                 if (at := parse_iso_aware(since)) is not None
+            ]
+        for s in mined:
+            unmined = slack_sources.mining_waiting(s, states.get(s.source_id, {}))
+            rows += [
+                (at, s.name, cid, w.name, MINING_PENDING_NOTICE)
+                for cid, w in unmined.items()
+                if (at := parse_iso_aware(w.since)) is not None
             ]
     rows.sort()
     entries = [
@@ -303,13 +322,47 @@ async def _channels(
             # The channel id the confirmation takes.
             ref=cid,
             revision=None,
-            state=waiting.state,
+            state=state,
             label=f"#{name or cid}"[:LABEL_CHARS],
             waiting_since=to_naive_utc(at),
         )
-        for at, source, cid, name in rows[:limit]
+        for at, source, cid, name, state in rows[:limit]
     ]
     return len(rows), False, entries
+
+
+async def extractors_due(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The current extractor versions of the namespace's active sources that serve their
+    links as leads, one entry a version, by source and extractor: the whole count, and at
+    most `limit` of them. The kind's listing role already asked the caller for admin, the
+    role that labels samples; every admin is answered the same, from the labels alone, so
+    a version leaves the list at the read after it passes. An entry names the version as
+    `<source>/<id>@<version>`, why it waits (`too_few_labels`, `below_floor` or
+    `undecided`) and the correct labels that would promote it, and waits since its
+    profile was last applied."""
+    # Imported here: the audit reads links, whose readers import the source handlers.
+    from server.knowledge.app import link_audits
+
+    due = await link_audits.due_versions(org, namespace)
+    entries = [
+        Entry(
+            kind=EXTRACTOR_AUDIT_DUE,
+            target_kind="extractor",
+            target_key=d.audited.ref,
+            agent="-",
+            # What the audit op takes as source, extractor and version.
+            ref=d.audited.ref,
+            revision=d.audited.version,
+            state=d.state,
+            label=d.label[:LABEL_CHARS],
+            waiting_since=d.audited.applied_at
+            or to_naive_utc(d.audited.source.created_at or utc_now()),
+        )
+        for d in due[:limit]
+    ]
+    return len(due), False, entries
 
 
 # The stale sections one count reads; past it the count is capped.

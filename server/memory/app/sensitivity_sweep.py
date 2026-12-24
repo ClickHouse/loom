@@ -60,6 +60,7 @@ from server.memory.app.projection_failures import (
     facts_owed_payload,
     record_projection_failure,
 )
+from server.memory.domain import protection
 from server.memory.domain.sensitivity import (
     ASSIGNMENT_KEYS,
     ASSIGNMENT_WORDS,
@@ -727,7 +728,11 @@ async def _commit_relabel(
                 answer.mark_committed()
                 on_commit()
 
-            await memory_repo.insert_versions_over_heads([row], [head], ch=ch, on_commit=committed)
+            # A secret leaves search whoever stands behind the memory.
+            with protection.exempt("sensitivity"):
+                await memory_repo.insert_versions_over_heads(
+                    [row], [head], ch=ch, on_commit=committed
+                )
     except pg_memory.AdmissionContendedError:
         return False
     return True

@@ -98,6 +98,7 @@ _HEAD_COLUMNS: dict[str, Any] = {
     "verified_by": "",
     "verified_sha256": "",
     "verified_at": None,
+    "confirmed_at": None,
 }
 
 

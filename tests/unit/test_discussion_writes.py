@@ -255,6 +255,22 @@ async def test_nothing_is_carried_over_other_text_kind_or_document(
     assert await discussion_writes.carried_maps([(no_map, "Ana: hi", TRANSCRIPT)]) == {}
 
 
+async def test_a_page_s_map_of_its_blocks_authors_is_carried_over_its_own_text(
+    stored_maps: list[list[Any]],
+) -> None:
+    """Fails when a page that is no meeting loses its map on a reindex of its own text:
+    its windows would no longer stop at its turns' edges."""
+    page = {"source_kind": "notion", "source_item_type": "other_document"}
+    head = _doc(source_uri="https://pages.example.com/p", metadata=json.dumps(page))
+    assert await discussion_writes.carried_map(head, "Ana: hi", page) == _map(
+        "https://pages.example.com/p"
+    )
+    # Another document that is no discussion has no map to carry, and none is read.
+    other = _doc(source_uri="https://docs.example.com/d", metadata="{}")
+    assert await discussion_writes.carried_map(other, "Ana: hi", {}) is None
+    assert stored_maps == [[("meetings", "https://pages.example.com/p", 3)]]
+
+
 async def test_one_read_carries_several_maps(stored_maps: list[list[Any]]) -> None:
     heads = [_doc(source_uri=f"zoom://m/{i}") for i in range(3)]
     carried = await discussion_writes.carried_maps([(h, h.content, TRANSCRIPT) for h in heads])

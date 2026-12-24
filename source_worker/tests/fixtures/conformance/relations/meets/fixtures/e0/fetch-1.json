@@ -1,0 +1,26 @@
+{
+  "name": "fetch",
+  "arguments": {
+    "id": "doc-0001"
+  },
+  "result": {
+    "content": [],
+    "isError": false,
+    "structuredContent": {
+      "id": "doc-0001",
+      "text": "Text of doc-0001",
+      "revision": "r1",
+      "links": [
+        {
+          "relation": "references",
+          "to": "doc-0002"
+        },
+        {
+          "relation": "references",
+          "to": "https://docs.example.com/guides/deploy"
+        }
+      ],
+      "facets": []
+    }
+  }
+}

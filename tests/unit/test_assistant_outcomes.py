@@ -37,7 +37,7 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
-from server.llm import agent as model
+from server.llm.billing import Usage
 from server.llm.customer import ModelCallsDisabled
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.settings import settings
@@ -233,7 +233,7 @@ _UPSTREAM: dict[str, dict[str, Any]] = {
         "assistant_max_output_chars": 5,
     },
     "output_token_cap": {
-        "turns": [Turn(text="ok", usage=model.Usage(100, 50))],
+        "turns": [Turn(text="ok", usage=Usage(100, 50))],
         "assistant_max_output_tokens": 20,
     },
     "result_bound": {

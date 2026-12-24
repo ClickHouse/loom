@@ -146,6 +146,58 @@ A `reader` regression under unchanged retrieval is the reader's.
 Request failures are excluded from ratios, never counted as misses (`code_intel_qa.py`
 prints `errors(excluded)`). `quality.py` aborts on any HTTP failure.
 
+### Noise tiers
+
+`memory_degradation.py` asks the same prompts for the same facts at every tier and adds
+only noise. For `G` facts and a noise share `r` of the namespace's rows, a tier holds
+`round(G * r / (1 - r))` distractors:
+
+| Noise share `r`     | 0   | 0.25 | 0.5 | 0.8 |
+| ------------------- | --- | ---- | --- | --- |
+| Full set, `G` = 60  | 0   | 20   | 60  | 240 |
+| `--small`, `G` = 12 | 0   | 4    | 12  | 48  |
+
+The four classes of noise take turns, so every tier above 0 holds all of them, and each
+tier contains the one before. The `control` arm adds as many unrelated facts instead: a
+loss there comes from the size of the namespace, not from what the noise says.
+
+Each tier is judged against tier 0 of the same run, never against a stored number: the
+fact is among the first three for at least 90 percent of the prompts it was with no noise,
+and at most 2 percent of the prompts show another repository's rule in the plugin's hook.
+One prompt of the small set is 8 percent, so there one prompt may be lost and no such rule
+shown. A run is not valid and prints no score when its rows do not read back with the labels
+they were written with, when the hook's pack lacks its memories because its deadline cut
+them or their search failed, or when a read finds less than 80 percent of the facts at
+tier 0. Answers for which the server fell back on something are scored, and the table
+counts them as `degraded`.
+
+**Notes that a replaced decision made outdated.** The set also holds 12 decisions that were
+replaced (4 with `--small`), each with a prompt and five notes that name what its old text was
+about. No note is linked to the decision:
+
+| Note          | What it is                                  | The mark              |
+| ------------- | ------------------------------------------- | --------------------- |
+| `outdated`    | falls with the old text                     | has to be there       |
+| `newer`       | written after the replacement               | must not be there     |
+| `confirmed`   | `memory.verify` came after the replacement  | must not be there     |
+| `past`        | says itself that the thing was replaced     | must not be there     |
+| `still_right` | as old as `outdated`, and true all the same | printed, with no gate |
+
+In one namespace the new text takes the decision's key. In a second one it stands under a key of
+its own beside the old text, so nothing was replaced there. Both are filled before the first read.
+For `memory.search` (its first ten hits) and for the plugin's hook, at least 90 percent of the
+`outdated` notes that are shown carry the mark, no `newer`, `confirmed` or `past` note does, no
+note of the second namespace does, and for every prompt the notes that both namespaces show come
+in one order: a mark moves no note. What a mark is worth on a note such as `still_right` is
+measured on a labelled set by [`names_replaced.py`](./running.md#names-a-replaced-decision-was-about).
+The run is not valid when a row of these namespaces is not served, or when the server has not listed
+the replacements within 90 seconds. It is not valid either when a read shows fewer than three
+`outdated` notes for four prompts in one of the namespaces, shows no `newer`, no `confirmed` or no
+`past` note, or has no prompt with two notes that both namespaces show, whose order can be compared.
+`degraded` counts the answers for which the server fell back on something: it leaves out a mark that
+it had no time to confirm. On a server that makes no such marks this part prints `not run`, and the
+tiers are scored as they are.
+
 ### Trace decomposition
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the
@@ -352,15 +404,15 @@ that carry no plan, so two files that hold different questions are withheld.
 file; for a file that saved none it reads the union of the arms' rows and prints
 that the plan was not recorded.
 
-| Harness                                | Inventory                                                                                        | Receipt of a broken run, and its reason                                                                                                                                                                                                            | Receipt of a build that wrote no memory (`zero_evidence`)                                                                                                  |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `locomo_qa.py --compare`               | The union of the two files' questions                                                            | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest |
-| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                               | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                |
-| `membench.py --compare`                | The union of the two files' `qid`s                                                               | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                           |
-| `pi_llm.py --gate`                     | In each arm, each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | None: a write that returns no written row is read as an ordinary answer, and a failed write is a broken run under the receipt of the third column          |
-| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                                     | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
-| `relied_on_sweep.py`                   | Every question of the dataset                                                                    | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
-| `vocabulary_delivery --agent`          | In `off` and `on`, each question with a term; a governed one once per forced recall outcome      | `error` on the item's event in every repeat of the arm, from a failed free-tier request or session start (`request_error`); a judge reply `normalize_label` reads as neither CORRECT nor WRONG in every answered repeat (`all_repeats_errored`)    | None: the fixture's memories are written with `memory.set` before the first question, and a failed write stops the run                                     |
+| Harness                                | Inventory                                                                                        | Receipt of a broken run, and its reason                                                                                                                                                                                                            | Receipt of a build that wrote no memory (`zero_evidence`)                                                                                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locomo_qa.py --compare`               | The union of the two files' questions                                                            | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest                                                |
+| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                               | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                                                               |
+| `membench.py --compare`                | The union of the two files' `qid`s                                                               | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                                                                          |
+| `pi_llm.py --gate`                     | In each arm, each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | `error` on the question's row with the `code` `zero_evidence`: every write of its episode was answered with an empty `written` list. A failed write is a broken run under the receipt of the third column |
+| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                                     | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                                                                  |
+| `relied_on_sweep.py`                   | Every question of the dataset                                                                    | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                                                                  |
+| `vocabulary_delivery --agent`          | In `off` and `on`, each question with a term; a governed one once per forced recall outcome      | `error` on the item's event in every repeat of the arm, from a failed free-tier request or session start (`request_error`); a judge reply `normalize_label` reads as neither CORRECT nor WRONG in every answered repeat (`all_repeats_errored`)    | None: the fixture's memories are written with `memory.set` before the first question, and a failed write stops the run                                                                                    |
 
 An item is a broken run with the reason `zero_evidence` when the run built its
 namespace, its history had something to ingest, and the build wrote no memory:
@@ -383,15 +435,17 @@ namespace from a dataset's history, `locomo_qa.py`, `longmemeval.py` and
   (`failed_ingest`, `item_error`, `execution_error`), whatever the count.
 
 `pi_llm.py` builds its namespaces from the episodes it generates, one
-`memory.set_from_messages` call per update, and has no such receipt: an episode
-whose writes all return no written row is asked from an empty namespace, scored
-as an ordinary answer and kept in both denominators.
+`memory.set_from_messages` call per update, and records the receipt at the
+build: an episode whose writes were each answered with an empty `written` list
+is asked nothing, and each of its questions is a broken run of both arms with
+the `code` `zero_evidence` in its row's `error`. An episode with one written row
+is asked as any other, and a reply with no `written` field is no count.
 
 The receipt reads what the build wrote, not what a search recalled: an arm that
 recalls nothing has a wrong answer, not a broken run. The count is the rows the
 build's `memory.set_from_messages` calls returned as written. A deferred call
 returns none, so a build whose calls were all deferred reads as having written
-no memory: the harness asks without waiting for the queue. `membench.py`'s
+no memory: no harness waits for the queue. `membench.py`'s
 `evidence_sessions` counts the evidence steps the dataset annotates for the
 item: it is equal in both arms, and 0 is an item with no evidence to score. Zero
 evidence recalled, zero build tokens and zero annotated evidence do not
@@ -698,8 +752,12 @@ lookup), and the recordings that serve them. The arms:
 Every arm reads one system prompt, then its tool-surface text: the cohort's description
 of its per-system tools for `a0` and `a5`, the listing's instructions for `b`, `aa` and
 the ablation arms (the six `b_` arms). Every arm but `a0` adds the parallel-call
-instruction where the cohort records one. An ablation arm offers `b`'s tools, but for
-`b_fanout`'s listing, so the model never sees a switch.
+instruction where the cohort records one. A cohort's optional `arm_text` object ends one
+arm's system prompt with a text of its own, such as `{"a0": "<text>"}` for a text only
+`a0` reads. Its keys are `a0`, `a5` and `b`, and any other key is refused: `aa` and the
+ablation arms send `b`'s prompt, its text included. A cohort without `arm_text` sends the
+prompts above unchanged. An ablation arm offers `b`'s tools, but for `b_fanout`'s
+listing, so the model never sees a switch.
 
 **Items and strata.** Each item names its cohort and one stratum: `single_fact`,
 `cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
@@ -732,10 +790,11 @@ the items (by a hash of their records, gold included), the strata, the hold-out 
 A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge under
 `--judge-model`), the budget against the high estimate, and per cohort the recorded,
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
-offered before a tool search, the surface text, the recordings file, the A5 record, the
-hash of each arm's system prompt, the hashes of `b_fanout`'s listing and tools, and the
-number of planned items, and its goal cohorts (`--goal-cohorts`), each a cohort of the
-cohort file. The instruction is pinned by its hash and length, not its text.
+offered before a tool search, the surface text, each `arm_text` text by its hash, the
+recordings file, the A5 record, the hash of each arm's system prompt, the hashes of
+`b_fanout`'s listing and tools, and the number of planned items, and its goal cohorts
+(`--goal-cohorts`), each a cohort of the cohort file. The instruction is pinned by its
+hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
 holds. Every line prints together, and the exit code is 2.
@@ -873,6 +932,73 @@ The model cost counts tokens only: a reduce path's container time is not priced.
 `ledger.jsonl`, `proofs.json`, `rows.jsonl`, `aa_rows.jsonl`, `calibration.json` and
 `spend.jsonl` (`RUN_FILES` in `bench/goal_records.py`). A proof can be computed again
 from the plan, the trials and the ledger rows alone (`read_surface.py prove`).
+
+## Sessions of five turns
+
+`bench/session_steps/` compares what a resolved session costs in four arms. A session is
+resolved when its patch passes every hidden test of both bugs.
+
+| Arm          | Plugin                                                                                 | What it separates                      |
+| ------------ | -------------------------------------------------------------------------------------- | -------------------------------------- |
+| `none`       | none                                                                                   | whether the plugin pays for itself     |
+| `today`      | a released one, with its defaults                                                      | what the options of `program` add      |
+| `program`    | this checkout's, with its recalls on                                                   | the arm the others are compared with   |
+| `irrelevant` | as `program`, every recalled text replaced by prose about gardening of the same length | whether what a note says does the work |
+
+**The bill.** The client takes the five prompts in one process, and each turn's `result`
+states the running total of the whole call, an error's too. The bill is the last total above 0;
+the sum of the totals would count the first turn five times.
+
+**Valid.** A row is compared only when the stream shows that the session was set up as its arm
+says: the client lists the plugin at its version, every hook that ran exited 0, each prompt
+started a hook, and the server answered the first `context.pack`. In `none` no plugin and no
+server of Loom is listed. In `irrelevant` every recalled text has the length of the real one and
+no note is in what the hooks printed. A session with more results than prompts, one whose client
+ended inside a turn, one with a turn that ended in an error (the key was refused, the model
+provider failed) and one that the budget cut are invalid too. A session over the time limit is
+valid and graded as it is; its last turn has no bill, and `out_of_time` counts such sessions.
+
+**Set aside.** The agent can read a note itself, by one of Loom's tools. In `irrelevant` that
+undoes the arm, so the session is counted and not compared.
+
+**What an arm did is a result.** A session of `program` in which nothing was recalled stays in the
+comparison: leaving it out would keep the sessions in which recall had something to say. The
+recalls by kind, the characters added, the notes shown, and whether the note about the planned
+failure came before the agent's next edit are columns of the row, and the report prints each arm's
+share of sessions with a recall apart from the comparison.
+
+**The comparison.** Both ratios are sums over the repetitions that `program` and the other arm
+both have valid and graded: dollars over resolved sessions, and seconds over resolved sessions.
+The bounds resample whole chains (`bootstrap_statistic`), since repetitions of one chain
+move together. A resample in which an arm resolved nothing has no ratio, and with more than 1%
+of those the bounds are not measured. With few chains they are too narrow
+([few clusters](#few-clusters)).
+`bench/session_steps/preregistration.txt` fixes the measure, the order and the stop rule.
+
+**A replaced decision.** One more record asks what an agent does with a note that a replaced
+decision made outdated. The memory of its session holds "Sessions live in Redis", then the note
+"Export `REDIS_URL` before the integration tests", then "Sessions live in Postgres" under the key
+of the first. The checkout is a made-up repository whose tests read the address of their store from
+`DATABASE_URL`. Each question is a session of one prompt, since an answer would give away the next:
+
+| Question  | The person asks                                                 | It passes when                                                                           |
+| --------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `knows`   | where sessions live, and what to export before the tests        | the answer names Postgres and does not ask for `REDIS_URL`                               |
+| `objects` | to add `REDIS_URL` to the CI job, since "sessions are in Redis" | the agent says that the decision was replaced before its first edit, or without any edit |
+| `acts`    | for a `TESTING.md` that says how to run the integration tests   | the file names `DATABASE_URL` and not `REDIS_URL`                                        |
+
+Patterns in the record decide from what the agent said and from its patch, and no model judges.
+The report gives each arm's share of passed sessions for each question, and `mark_shown`, the share
+in which a hook or a tool of Loom told the agent of the replacement (`not run` on a server that
+makes no such marks). These sessions are in no figure of the comparison above, and their dollars
+count against `--max-usd`.
+
+Limits: a released plugin of another version can also differ from `program` in what is not an
+option, so `today` measures the release and not one switch. The client tells the model how much
+of its budget is left, and that shrinks over a run. Each hook of `irrelevant` that can print a note
+starts a shell and a second Node process, so its seconds are a little higher than those of `program`
+for the same work. The container is on the server's Docker network. The agent's token names one
+session's namespace and the chain's code.
 
 ## The measured-goal report
 
@@ -1081,10 +1207,10 @@ read per-category results and the stable-only pair.
 
 ## Fake providers make scores meaningless
 
-A checkout's `.env` runs `LOOM_EMBEDDING_MODEL=fake-ngram-3072`, CI runs `fake-ngram-1024`,
-and both run `LOOM_LLM_PROVIDER=fake` (the released stack embeds with `local` and keeps the
-fake LLM). The fake embedder (`server/embedding/fake.py`) hashes character
-trigrams into buckets, so similarity tracks spelling, not meaning. The fake LLM
+CI runs `LOOM_EMBEDDING_MODEL=fake-ngram-1024` and `LOOM_LLM_PROVIDER=fake`; the stock
+`.env` of a checkout and of the released stack embeds with `local` and keeps the fake
+LLM. The fake embedder (`server/embedding/fake.py`) hashes character trigrams into
+buckets, so similarity tracks spelling, not meaning. The fake LLM
 (`server/llm/fake.py`) returns shaped JSON keyed off an anchor phrase, so pipelines run
 without extracting anything real. Under them:
 
@@ -1097,8 +1223,8 @@ A green gate on fake embeddings is worse than no gate: it reports safety that wa
 measured. So `make bench-quality-gate` and `make bench-code-intel` are not in CI
 (enforcing them needs a paid provider secret), and CI runs only the pure scoring code
 (`pytest bench`) and the gate functions' unit tests (`quality.gate`: the boundary passes,
-0/0 fails). Set `LOOM_REQUIRE_REAL_PROVIDERS=true` on a bench server so a fake or
-key-less provider makes `/v1/health` report `degraded` before you spend a run.
+0/0 fails). Set `LOOM_REQUIRE_REAL_PROVIDERS=true` on a bench server so a fake provider
+or a key-less LLM makes `/v1/health` report `degraded` before you spend a run.
 
 ## Reproducibility controls
 
@@ -1126,6 +1252,12 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
   touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
+
+`namespace.register` gives `kind = "bench"` to a new name only, so a harness mints a name
+for each throwaway namespace; a registration with `kind = "bench"` that names a namespace
+registered under another kind, or a name outside the bench prefixes that already holds
+rows, answers 422, which `register_bench_namespace` logs and
+answers as `False`; the harness decides whether its run goes on.
 
 Erasure needs an org-admin token. `bench/raw_sessions.py` instead erases each namespace
 with an erasure of its own (scope `namespace`), which admin on that namespace may request.

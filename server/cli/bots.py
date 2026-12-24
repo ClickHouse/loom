@@ -164,6 +164,24 @@ def register_bot_cli(sub: Any) -> None:
         "identity.members_in; repeatable",
     )
     p_create.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Save nothing: print, for each --reads-as label, each source that maps it, the "
+        "principals it maps to there and how many of the source's copies each list names",
+    )
+    p_create.add_argument(
+        "--companion-writer",
+        default="",
+        metavar="NAME",
+        help="The bot of the same org that writes what this bot reads: a read-only bot's "
+        "reads are then recorded, so the companion's writes can be labelled from them",
+    )
+    p_create.add_argument(
+        "--declares-derivation",
+        action="store_true",
+        help="The bot declares what each of its writes derives from",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -223,6 +241,8 @@ def _bot_from_args(args: argparse.Namespace) -> tuple[bytes, Machine]:
         redirect_uris=args.redirect_uri,
         reads_as=args.reads_as,
         audience_groups=args.audience_groups,
+        companion_writer=args.companion_writer,
+        declares_derivation=args.declares_derivation,
     )
     return private, bot
 
@@ -263,9 +283,13 @@ def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | N
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
+    return _dry_run(args) if args.dry_run else _create(args)
+
+
+def _create(args: argparse.Namespace) -> int:
     from server.auth import revocation
     from server.auth.grant_claims import NotClaimed
-    from server.core.errors import GrantBusyError
+    from server.core.errors import GrantBusyError, OverloadedError
     from server.identity.app import account_admin
 
     try:
@@ -299,7 +323,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             kept = f"; its key stays in {args.generate_key}" if args.generate_key else ""
             return _fail(f"{e}{kept}: run this again with {again}", 3)  # not a refusal's 2
         # Anything else came before the save: the key is worth nothing.
-        except (ValueError, GrantBusyError, NotClaimed) as e:
+        except (ValueError, GrantBusyError, NotClaimed, OverloadedError) as e:
             _drop(args.generate_key)
             return _fail(str(e))
         except Exception:
@@ -309,6 +333,52 @@ def _cmd_create(args: argparse.Namespace) -> int:
         return 0
 
     return run_connected(_run, orgs=(args.org,))
+
+
+def _dry_run(args: argparse.Namespace) -> int:
+    """What the bot's --reads-as labels would read as, as `bots.create`'s dry run answers
+    it with no view to cut; nothing is saved."""
+    from server.identity.app import account_admin
+    from server.knowledge.app import source_reads_as
+
+    try:
+        labels = account_admin.labels_checked(args.reads_as)
+    except ValueError as e:
+        return _fail(str(e))
+    if not labels:
+        return _fail("--dry-run shows what --reads-as labels read as: name at least one")
+
+    async def _run(ch: Any) -> int:
+        mapped, complete = await source_reads_as.preview(
+            args.org, labels, hidden=[], scope="", scope_params={}
+        )
+        for row in mapped:
+            print(f"  {row['label']}:" + ("" if row["sources"] else " mapped on no source"))
+            for src in row["sources"]:
+                print(f"    {src['namespace']}/{src['name']}")
+                for t in src["targets"]:
+                    print(f"      {t['target']}  {_counted(t)}")
+        if not complete:
+            print("  ! more sources map these labels than this lists")
+        return 0
+
+    return run_connected(_run, orgs=(args.org,))
+
+
+# Why a dry run counts no copy for a target, by its `refused`: it admits nothing.
+_REFUSED = {
+    "reads_as_person": "a person: admits nothing",
+    "unchecked": "not checked: admits nothing until its lookup answers",
+}
+
+
+def _counted(target: dict[str, Any]) -> str:
+    """A dry run's target as printed: its copies, or why it has none or was not counted."""
+    if refused := target.get("refused"):
+        return _REFUSED[refused]
+    if (n := target["items"]) is None:
+        return "not counted: past what one dry run reads"
+    return f"{n} item" if n == 1 else f"{n} items"
 
 
 def _drop(key_file: str | None) -> None:

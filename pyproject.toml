@@ -1,7 +1,7 @@
 [project]
 name = "clickhouse-loom-server"
 version = "1.4.1"
-description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared memory, a code index, documents, decision records, and run history in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom). Loom Lite, for one user with no Docker, is published only once its pinned engine is on PyPI."
+description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared memory, a code index, documents, decision records, and run history in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom). Loom Lite, for one user with no Docker, requires the pinned chdb-core and Pillow releases on PyPI."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
@@ -26,9 +26,18 @@ dependencies = [
   "uvicorn[standard]>=0.50",               # ssl_context_factory, and a worker exiting 3 stops all (server/core/tls.py)
   "pydantic>=2.14",                        # an object (dict) takes fail_fast
   "pydantic-settings>=2.5",
+  # A .env file read as `load_dotenv` reads it, PYTHON_DOTENV_DISABLED included
+  # (server/core/env_file.py); pydantic-settings and uvicorn[standard] pull it in too.
+  "python-dotenv>=1.2.0",
   # The YAML settings file (server/settings/_file.py); uvicorn[standard] pulls it in too.
   "pyyaml>=6.0",
-  "clickhouse-connect>=1.7", # older ones drop milliseconds (<1.2) or bind a naive datetime as local time
+  # server/core/remote_ch.py reads private names of both packages to hold a client of
+  # another ClickHouse to its address: the driver's `AsyncClient._backend` and that
+  # backend's `_new_session`, and aiohttp's `ClientSession._request`. The driver's floor
+  # is the release the module was written against, and the lock pins the releases
+  # tests/unit/test_remote_ch_follows_no_redirect.py checks it on: the lock and that test
+  # are the check. A release without those names builds no such client.
+  "clickhouse-connect>=1.14.0",
   "aiohttp>=3.10",           # clickhouse-connect's async client requires it
   "anyio>=4",                # a wait no cancellation cuts short: server.core.shielded
   "httpx[http2]>=0.27",
@@ -62,10 +71,12 @@ dependencies = [
   # RE2 (linear-time, no backtracking) for caller-supplied regexes matched in
   # Python: code.grep's line step and context.fetch. Same engine as ClickHouse's
   # match(), so a pattern means the same thing in both places.
-  # server/knowledge/domain/reference_rules.py also reads its private binding
-  # (`re2._re2`): the floor is the release it was written against, and the lock pins
-  # the release the unit tests check it on. Every build of a release line is numbered
-  # 1.1.<date>, so `<1.2` only keeps a new line out; the lock and the tests are the check.
+  # Two modules read private names of the package: server/knowledge/domain/reference_rules.py
+  # its binding (`re2._re2`), and server/core/caller_regex.py the class `re2.compile`
+  # builds (`re2._Regexp`), to compile outside the package's cache. The floor is the
+  # release they were written against, and the lock pins the release the unit tests check
+  # them on. Every build of a release line is numbered 1.1.<date>, so `<1.2` only keeps a
+  # new line out; the lock and the tests are the check.
   "google-re2>=1.1.20251105,<1.2",
   # Postgres for the Postgres storage profile (LOOM_STORAGE_AUTHORITY=postgres): the async
   # driver and its pool. Imported only when that profile is configured.
@@ -73,8 +84,10 @@ dependencies = [
   # The conflict resolver's sibling check and the Postgres memory authority's admission check.
   "numpy>=1.26",
   # lemmagen3 (the English lemmatizer) is the `[lemma]` extra below, not a
-  # core dep: it ships no wheel and compiles against Python.h, and a host
-  # that only wants the `loom` CLI (`loom up`) may have no build toolchain.
+  # core dep. The lockfile ships wheels for CPython 3.12 through 3.14 on
+  # macOS, Linux x86_64 and Windows. A platform with no wheel, such as Linux
+  # arm64, compiles against Python.h. A host that only wants the `loom` CLI
+  # (`loom up`) installs neither this extra nor a toolchain.
 ]
 
 [project.optional-dependencies]
@@ -163,7 +176,7 @@ aws = [
 # lazy, the server boots without these while the workers stay disabled. The
 # weekly PageRank runs on the base numpy.
 code = [
-  "tree-sitter>=0.23",
+  "tree-sitter>=0.25",
   "tree-sitter-cpp>=0.23",
   "tree-sitter-python>=0.23",
   "tree-sitter-bash>=0.23",
@@ -194,6 +207,8 @@ scip = [
 # message when missing.
 local-embedder = [
   "fastembed>=0.9.1",   # the first to allow pillow 13, which fixes critical CVEs in 12.x
+  "onnxruntime>=1.23",  # the first to run local:qwen3-0.6b's 8-bit weights (MatMulNBits)
+  "pillow>13.0.0",
   "tokenizers>=0.23.2", # counts an input in the model's own tokens before inference
 ]
 
@@ -213,6 +228,10 @@ loom = "server.cli:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# Only the local embedder builds the ImageMath fix. Lite and SDK installs use wheels.
+[tool.uv.sources]
+pillow = { extra = "local-embedder", url = "https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 # The server wheel: the image installs it, and Loom Lite (lite/pyproject.toml) is it.
@@ -251,9 +270,11 @@ markers = [
   "recovery: kills, restarts or resumes a worker, saga or migration mid-flight",
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
+  "doctor_overrides_read: a unit test that runs loom doctor's read of the runtime setting overrides (off by default in unit)",
+  "doctor_models_read: a unit test that runs loom doctor's read of the saved model configurations (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
   "sharing_loads: a unit test that runs the reads of an org's collection tree and groups (off by default in unit)",
-  "label_state: a unit test that runs the reads of an org's namespace label state (off by default in unit)",
+  "label_state: a unit test that runs the reads of an org's namespace label state and removal entries (off by default in unit)",
   "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
   "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "suite_gate: a unit test that runs a write's read of the required regression suites (off by default in unit)",
@@ -261,8 +282,10 @@ markers = [
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
   "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
   "budget_store: a unit test that runs the upstream budget's choice of store (an in-memory store by default in unit)",
+  "names_replaced: a unit test that builds or answers the list of a namespace's replaced decisions (off by default in unit)",
   "upstream_edges: a unit test that runs the read of the watched edges out of served rows' keys (off by default in unit)",
   "review_rules: a unit test that runs the review gate's reads of rules and protected documents (off by default in unit)",
+  "pinned_holders: a unit test that runs or answers the read of the pinned row that holds a write's key (off by default in unit)",
   "document_drafts: a unit test that runs the reads of loom.document_drafts (off by default in unit)",
   "legal_holds: a unit test that runs the read of a namespace's active legal holds (off by default in unit)",
   "retirement_records: a unit test that runs the writes of the removal records a source's retirement makes (off by default in unit)",

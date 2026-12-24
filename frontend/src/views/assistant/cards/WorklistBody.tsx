@@ -22,7 +22,7 @@ import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
-import { WAITING_HEADING } from "../../../lib/knowledgeSources";
+import { MINING_GROUP, MINING_PENDING_NOTICE, WAITING_HEADING } from "../../../lib/knowledgeSources";
 import { learningSource } from "../../../lib/learningWords";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
@@ -68,11 +68,11 @@ import { useCardSection } from "./section";
  * its skill's page on Changes, a suite whose draft cases
  * wait opens on Regression suites, a correction opens its record on the queue's
  * Corrections tab, a possibly stale section opens its document in the Library at the
- * section's callout, and a possibly stale term opens Settings → Structure at its row. A
- * kind the answer did not read for the caller is
- * one line with no number. Under the sections one line names the newest correction the
- * card's read found, where it found the kind listed. The card settles nothing: it links to
- * where a person does.
+ * section's callout, a possibly stale term opens Settings → Structure at its row, and a
+ * misleading memory opens Memories → Clean up at its row. A kind the answer did not read
+ * for the caller is one line with no number. Under the sections one line names the newest
+ * correction the card's read found, where it found the kind listed. The card settles
+ * nothing: it links to where a person does.
  *
  * What the answer left out stands first, in the server's notes, and an answer with a note
  * never reads as empty. A kind that holds more than the card read says how many of it show
@@ -133,12 +133,30 @@ const EVIDENCE_STATE: Record<string, string> = {
 const itemState = (state: string | undefined): string | null =>
   state ? (Object.hasOwn(EVIDENCE_STATE, state) ? EVIDENCE_STATE[state] : kindWords(state)) : null;
 
+/** Why an extractor version's links serve as leads, in words; a state a later server
+ *  answers shows as its own words. */
+const AUDIT_STATE: Record<string, string> = {
+  too_few_labels: "Too few labels",
+  below_floor: "Below the precision floor",
+  undecided: "Undecided",
+};
+
+/** The source and extractor of an `extractor_audit_due` entry's `<source>/<id>@<version>`;
+ *  null for a reference of another form. */
+export function auditRef(ref: string): { source: string; extractor: string } | null {
+  const at = ref.lastIndexOf("@");
+  const slash = at < 0 ? -1 : ref.lastIndexOf("/", at);
+  if (slash <= 0 || at <= slash + 1) return null;
+  return { source: ref.slice(0, slash), extractor: ref.slice(slash + 1, at) };
+}
+
 /** The address of one correction's record: the Review queue's Corrections tab at it. */
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
 const KINDS: Record<string, KindSpec> = {
-  // A Slack channel a source's follow item found that waits for its notice: the Library's
-  // document sources, where an admin confirms it in the source's details.
+  // A Slack channel a source's follow item found that waits for its notice, or a read one
+  // that waits for the notice that names decision mining: the Library's document sources,
+  // where an admin confirms it in the source's details.
   channel_pending_notice: {
     label: WAITING_HEADING,
     link: (e) => ({
@@ -146,7 +164,7 @@ const KINDS: Record<string, KindSpec> = {
       query: { sources: "open" },
       name: `Open Document sources to confirm ${e.label} of ${e.target_key}`,
     }),
-    stateWords: () => "Waiting for its notice",
+    stateWords: (state) => (state === MINING_PENDING_NOTICE ? MINING_GROUP : "Waiting for its notice"),
     fact: (e) => `source ${e.target_key}`,
   },
   // A public Slack channel a source's propose item offered: the same place, where an admin
@@ -216,6 +234,22 @@ const KINDS: Record<string, KindSpec> = {
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
   evidence_changed: { label: "Evidence changed", opens: "drawer" },
+  // A source extractor version whose links serve as leads: the Review queue's Link audits
+  // tab with it picked, where an admin labels its samples.
+  extractor_audit_due: {
+    label: "Extractor audits",
+    link: (e) => {
+      const audit = auditRef(e.ref ?? "");
+      return audit
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "link_audits", audit_source: audit.source, audit_extractor: audit.extractor },
+            name: `Audit ${audit.extractor} of ${audit.source} in the Review queue`,
+          }
+        : null;
+    },
+    stateWords: (state) => (Object.hasOwn(AUDIT_STATE, state) ? AUDIT_STATE[state] : kindWords(state)),
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's
@@ -227,6 +261,26 @@ const KINDS: Record<string, KindSpec> = {
     }),
     // The state is the producer, in the Learnings tab's words.
     stateWords: learningSource,
+  },
+  names_replaced: {
+    label: "Names something from a replaced decision",
+    // The list under the upstream changes, whose rows open the memory where a person settles it.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "upstream" },
+      name: `Open ${e.label} in the Review queue`,
+    }),
+  },
+  misleading_memory: {
+    label: "Misleading memories",
+    // Memories → Clean up at the memory, by its id as well: two writers can hold one key.
+    link: (e) => ({
+      view: "clean-up",
+      query: { clean_up_key: e.target_key, clean_up_id: e.ref },
+      name: `Open ${e.label} in Clean up`,
+      arriveFocus: `clean-up:misleading:${e.ref}`,
+    }),
+    stateWords: () => WAITING_FOR_REVIEW,
   },
   proposal: { label: "Proposals", opens: "proposal" },
   // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
@@ -346,6 +400,18 @@ const KINDS: Record<string, KindSpec> = {
             name: `Open the changes to ${e.upstream.key} in the Review queue`,
           }
         : null,
+  },
+  entity_suggestion: {
+    label: "Entity suggestions",
+    // The Entity suggestions tab, where a namespace admin decides each pair.
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "entity_suggestions" },
+      name: "Open the entity suggestions in the Review queue",
+    }),
+    // An entry is an entity kind, labelled by its name, with its open suggestions.
+    stateWords: () => "Waiting for a namespace admin",
+    fact: (e) => (e.open_count === undefined ? null : `${e.open_count} open`),
   },
   // A memory two or more people said is wrong in sessions that were served it.
   user_contradicted: { label: "Contradicted by the user", opens: "drawer" },
@@ -848,13 +914,13 @@ function Row({
   // belonged to.
   const windowed: ReactNode[] = [];
   if (served !== null) {
-    const by = `by ${item.served_agents.toLocaleString()} ${item.served_agents === 1 ? "agent" : "agents"}`;
+    const to = `to ${item.served_agents.toLocaleString()} ${item.served_agents === 1 ? "agent" : "agents"}`;
     windowed.push(
       item.served_count === 0
         ? `No agent read in ${served}`
         : total == null
-          ? `Recalled ${item.served_count.toLocaleString()}× ${by} in ${served}`
-          : `Served ${item.served_count.toLocaleString()}× ${by}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
+          ? `Served ${item.served_count.toLocaleString()}× ${to} in ${served}`
+          : `Served ${item.served_count.toLocaleString()}× ${to}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
     );
   }
   const runs = runsPart(item, answer.runs_evidence);

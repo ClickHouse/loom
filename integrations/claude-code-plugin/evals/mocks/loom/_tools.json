@@ -117,7 +117,7 @@
     },
     {
       "name": "loom_memory_delete",
-      "description": "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
+      "description": "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
       "inputSchema": {
         "properties": {
           "namespace": {
@@ -247,6 +247,26 @@
             },
             "type": "array"
           },
+          "stage": {
+            "description": "`undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided.",
+            "enum": [
+              "decided",
+              "undecided"
+            ],
+            "type": "string"
+          },
+          "only_for": {
+            "description": "Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has.",
+            "enum": [
+              "session",
+              "branch"
+            ],
+            "type": "string"
+          },
+          "private": {
+            "description": "Save this for the person only: their own namespace, shown beside this one.",
+            "type": "boolean"
+          },
           "entities": {
             "items": {
               "type": "string"
@@ -279,7 +299,6 @@
           },
           "on_expire": {
             "enum": [
-              "",
               "tombstone",
               "demote",
               "anonymize"
@@ -305,7 +324,6 @@
           },
           "sensitivity": {
             "enum": [
-              "",
               "low",
               "medium",
               "high"
@@ -366,7 +384,7 @@
                 "type": "string"
               },
               "namespace": {
-                "description": "The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's",
+                "description": "The namespace that holds the document: a knowledge hit's `namespace`; leave it out for the request's",
                 "maxLength": 128,
                 "type": "string"
               },
@@ -547,7 +565,6 @@
           "recipe": {
             "type": "string",
             "enum": [
-              "",
               "fast",
               "balanced",
               "quality",

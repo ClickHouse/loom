@@ -30,6 +30,7 @@ ENVELOPE_OPS = (
     "context.pack",
     "conversation.search",
     "skill.list",
+    "knowledge.composite.list",
 )
 # The envelope's fields and a content read's audience echo, checked on the top level of an
 # answer.
@@ -90,6 +91,9 @@ LEGACY: dict[tuple[str, str], str] = {
     ("memory.search", "next"): "stable; a continuation hint in words",
     ("memory.search", "results[].next"): "stable; a continuation hint in words on each hit",
     ("memory.search", "taken_up_results[].next"): (
+        "stable; a continuation hint in words on each hit"
+    ),
+    ("memory.search", "private_results[].next"): (
         "stable; a continuation hint in words on each hit"
     ),
     ("memory.for_file", "namespaces_skipped"): (

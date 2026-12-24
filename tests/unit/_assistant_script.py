@@ -22,11 +22,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from server.assistant.api.models import NO_OPTIONS, AskOptions
+from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
 from server.assistant.app import routes, runtime, tools
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
+from server.llm.billing import Usage
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -48,7 +49,7 @@ class Turn:
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
     raise_: BaseException | None = None
-    usage: model.Usage = field(default_factory=lambda: model.Usage(100, 10))
+    usage: Usage = field(default_factory=lambda: Usage(100, 10))
     stall: float = 0.0
     frames: Sequence[Mapping[str, Any]] = ()
 
@@ -149,6 +150,7 @@ def run_answer(
     search_results: bool = False,
     options: AskOptions = NO_OPTIONS,
     ticket: runtime.Ticket | None = None,
+    history: Sequence[Mapping[str, Any]] = (),
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, or
@@ -158,9 +160,10 @@ def run_answer(
     gate admits every call. With `clock`, the answer's loop runs on it (`idle_time`): a
     turn's stall and the answer's deadline move that clock alone. With `search_results`,
     the scripted route sends document reads as search results, as a route of
-    `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, and `ticket` the admitted
-    answer's (one of its own by default). Returns the answer and the events a client reads,
-    decoded, a failure ending them as the route's error event."""
+    `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, `ticket` the admitted
+    answer's (one of its own by default), and `history` the messages sent before the
+    question. Returns the answer and the events a client reads, decoded, a failure ending
+    them as the route's error event."""
     if (turns is None) == (agent_model is None):
         raise TypeError("run_answer takes turns or agent_model, one of them")
     for name, value in {
@@ -186,6 +189,9 @@ def run_answer(
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
     monkeypatch.setattr(tools, "_app", _mcp(tools_answer, reads))
 
+    # Each earlier message as the chat route validates it.
+    earlier = [AssistantMessage.model_validate(m).model_dump() for m in history]
+
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         answered = runtime.Answer()
         admitted = ticket or runtime.Ticket(
@@ -197,7 +203,7 @@ def run_answer(
             try:
                 async for chunk in runtime.stream(
                     admitted,
-                    [{"role": "user", "content": question}],
+                    [*earlier, {"role": "user", "content": question}],
                     answered,
                     live=live,
                     options=options,
@@ -232,7 +238,10 @@ _CALL_IDS = itertools.count(1)
 async def tool_call(
     native: tools.Tools, name: str, raw: dict[str, Any], *, origin: str, call_id: str = ""
 ) -> tools.CallRecord:
-    """One call through `native` (`Tools.call`), sent as it was prepared, without the
-    answer loop's spend checks."""
+    """One call through `native`: checked (`Tools.prepare`), sent as it was prepared when
+    it passes, without the answer loop's spend checks, then committed."""
     call_id = call_id or f"{origin}-{next(_CALL_IDS)}"
-    return await native.call(name, raw, origin=origin, call_id=call_id, send=native.dispatch)
+    prepared = native.prepare(call_id, name, raw, origin=origin, wrapped=False)
+    record = prepared if isinstance(prepared, tools.CallRecord) else await native.dispatch(prepared)
+    native.commit([record])
+    return record

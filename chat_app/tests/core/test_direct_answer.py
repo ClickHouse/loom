@@ -39,8 +39,15 @@ async def test_a_direct_message_gets_one_answer_post_in_its_thread(
     assert post.payload.vars["answer"] == "Deploys freeze from Friday noon [1]."
     assert fake_loom.requests == [tid] and fake_loom.questions == [QUESTION]
     assert fake_loom.headers == [
-        {"X-Request-Id": done.request_id, "X-Loom-On-Behalf-Of": "ada.lovelace@example.com"}
+        {
+            "X-Request-Id": done.request_id,
+            "X-Loom-On-Behalf-Of": "ada.lovelace@example.com",
+            "X-Loom-Unmapped-Person": "",
+        }
     ]
+    # Loom confirmed once that it acts for the person, in the admission pass; the
+    # answering pass read the confirmation from the cache.
+    assert [a["X-Loom-On-Behalf-Of"] for a in fake_loom.who_asked] == ["ada.lovelace@example.com"]
 
 
 @pytest.mark.parametrize(
@@ -71,7 +78,7 @@ async def test_a_person_without_a_verified_email_is_told_privately_and_loom_is_n
     assert (refused.state, refused.outcome, refused.reason) == (
         "failed",
         "refused",
-        "no_verified_email",
+        "no_email",
     )
     [note] = platform.posts
     assert (note.payload.entry, note.payload.place, note.metadata["part"]) == (
@@ -80,7 +87,7 @@ async def test_a_person_without_a_verified_email_is_told_privately_and_loom_is_n
         "note",
     )
     assert note.text == "I can't tell who you are, so I can't answer."
-    assert fake_loom.requests == []
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 
 async def test_the_refusal_says_where_to_get_help_when_the_config_names_a_place(

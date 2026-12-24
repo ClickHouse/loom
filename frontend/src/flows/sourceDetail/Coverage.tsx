@@ -8,15 +8,22 @@ import {
   linkCounts,
   okChannelNames,
   proposeLine,
+  pullsStatusLine,
+  repositoryLine,
+  skippedBlocks,
   slackChannelsOf,
   slackFollowLine,
+  STUCK_HINT,
+  stuckLine,
   teamLine,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
+  type KnowledgeSourceRepositoryState,
   type SourceCaller,
 } from "../../lib/knowledgeSources";
 import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
+import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { SlackNotice } from "../SlackNotice";
@@ -136,13 +143,15 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
   );
 }
 
-/** What a source's last turn did to the links its items state: the counts, and each
- *  reason the relation registry refused links for, with how many. The title names the
- *  turn, so a refusal that stops once its item stops changing reads as the last turn's.
- *  Nothing for an answer without the counts, or for a source the server shows none of. */
+/** What a source's last turn did to the links its items state: the counts, each reason
+ *  the relation registry refused links for, with how many, and the machine blocks its
+ *  derives ignored, one line each. The title names the turn, so a refusal that stops once
+ *  its item stops changing reads as the last turn's. Nothing for an answer without the
+ *  counts, or for a source the server shows none of. */
 export function LinksLastPass({ detail }: { detail: KnowledgeSourceDetail }) {
   const links = linkCounts(detail);
   if (!links) return null;
+  const issues = detail.sync.block_issues ?? [];
   const when = listTimeTitle(detail.sync.last_synced_at);
   return (
     <section className="space-y-2">
@@ -164,15 +173,70 @@ export function LinksLastPass({ detail }: { detail: KnowledgeSourceDetail }) {
           ))}
         </ul>
       )}
+      {issues.length > 0 && (
+        <ul aria-label="Machine blocks ignored" className="space-y-0.5 text-xs">
+          {issues.map((issue, i) => (
+            <li key={`${i}:${issue.address}`} className="break-all">
+              <span className="font-mono">{issue.block}</span> {issue.reason.replaceAll("_", " ")} in{" "}
+              <span className="font-mono">{issue.address}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** The re-derivation of the source's items after a change of its link profile: a line
+ *  while a backfill runs or after a cancel, and the items it gave up on, one line per
+ *  reason. Nothing while it is current with nothing given up, or for an answer without
+ *  it. */
+export function Derivation({ detail }: { detail: KnowledgeSourceDetail }) {
+  const line = derivationLine(detail.derivation);
+  const given = unprocessedReasons(detail.derivation);
+  if (!line && given.length === 0) return null;
+  return (
+    <div className="space-y-1 text-sm">
+      {line && <p>{line}</p>}
+      {given.length > 0 && (
+        <ul aria-label="Items not re-derived, by reason" className="space-y-0.5 text-xs">
+          {given.map(([reason, n]) => (
+            <li key={reason}>
+              <span className="font-mono">{reason}</span> {fmtInt(n)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** What a page store source's last turn left out of the copies it wrote: each block type,
+ *  with how many, in name order. Nothing when it left none out. */
+export function BlocksLeftOut({ detail }: { detail: KnowledgeSourceDetail }) {
+  const left = skippedBlocks(detail.sync);
+  if (!left.length) return null;
+  const when = listTimeTitle(detail.sync.last_synced_at);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label={when ? `Blocks left out, last pass (${when})` : "Blocks left out, last pass"} level={4} />
+      <ul aria-label="Blocks left out, by type" className="space-y-0.5 text-xs">
+        {left.map(([type, n]) => (
+          <li key={type}>
+            <span className="font-mono">{type}</span> {fmtInt(n)}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
 
 /**
- * How much of a source Loom has read: its progress line for every reader, and for the
- * place's administrator the controls over what it reads (a Slack source's channels, and
- * those its follow item found that wait for their notice) and what its last turn did to
- * its items' links. Another reader is told how many channels wait, never which.
+ * How much of a source Loom has read: its progress line and the re-derivation of its
+ * items for every reader, and for the place's administrator the controls over what it
+ * reads (a Slack source's channels, and those its follow item found that wait for their
+ * notice), what its last turn did to its items' links and the blocks it left out of a page
+ * store's copies. Another reader is told how many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -181,6 +245,7 @@ export function Coverage({
   caller,
   hidden,
   channels,
+  waitingAtMining = false,
   onWaitingChanged,
 }: {
   org: string;
@@ -190,6 +255,8 @@ export function Coverage({
   /** The source's details are withheld from this caller. */
   hidden: boolean;
   channels: ChannelControls;
+  /** The waiting list starts on the page of the channels waiting for the mining notice. */
+  waitingAtMining?: boolean;
   /** Channels waiting for their notice were confirmed: the details are read again. */
   onWaitingChanged: () => void;
 }) {
@@ -200,7 +267,9 @@ export function Coverage({
       <MetaList>
         <MetaRow label="Progress">{progressText(detail)}</MetaRow>
       </MetaList>
+      <Derivation detail={detail} />
       {admin && <LinksLastPass detail={detail} />}
+      {admin && <BlocksLeftOut detail={detail} />}
       {controls ? (
         <>
           <WaitingChannels
@@ -209,6 +278,7 @@ export function Coverage({
             detail={detail}
             expired={channels.expired}
             focusAfterId={channels.headingId}
+            atMining={waitingAtMining}
             onChanged={onWaitingChanged}
           />
           <SlackChannelsSection detail={detail} controls={channels} />
@@ -217,7 +287,36 @@ export function Coverage({
         !hidden && <WaitingCount detail={detail} />
       )}
       {!hidden && !!detail.teams?.length && <TrackerTeams detail={detail} />}
+      {!hidden && !!detail.sync.repositories?.length && <Repositories repositories={detail.sync.repositories} />}
     </div>
+  );
+}
+
+/** A github source's repositories: each one's status in words, why and its copies, how
+ *  the reading of its pull requests stands, and for one whose listing is stuck at a page,
+ *  since when and what to do. */
+function Repositories({ repositories }: { repositories: KnowledgeSourceRepositoryState[] }) {
+  return (
+    <section>
+      <SectionHeading label="Repositories" count={repositories.length} />
+      <ul className="space-y-1 text-sm">
+        {repositories.map((r) => {
+          const pulls = pullsStatusLine(r);
+          return (
+            <li key={r.repository}>
+              <span className="font-medium">{r.repository}</span>: {repositoryLine(r)}
+              {pulls && <p className="text-xs text-text-muted">{pulls}</p>}
+              {r.stuck_since && (
+                <div className="space-y-0.5 text-xs text-text-muted">
+                  <p>{stuckLine(r)}</p>
+                  <p>{STUCK_HINT}</p>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

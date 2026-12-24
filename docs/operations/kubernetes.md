@@ -77,9 +77,14 @@ the `secrets.existingSecret` Secret, whose contents the chart cannot check; a se
 wrapped root goes in `secrets.extra.LOOM_SEALING_KMS_KEY` and its command in
 `env.LOOM_SEALING_KMS_COMMAND`; readiness checks both. The chart refuses all of them in
 `env`, `extraEnv`, `settingsFile` and `secrets.extra`, and an `envFrom` source must not
-carry them either. The deployment probe port goes through `cellProbe.port` below. Every other
-setting goes in `env` (plain values) or `secrets.extra` (keys), named as in
-the [configuration reference](../reference/configuration.md), except the
+carry them either. The default embedder, `text-embedding-3-large`, needs `OPENAI_API_KEY`.
+A new install sets it in `secrets.extra` or chooses another embedder: without it the pods
+refuse to start, their log naming the missing variable, and no dashboard runs to save one
+in. Settings → Models & keys can also hold it for an existing release
+([upgrades](./upgrades.md#embedding-key-at-boot)). The deployment probe port goes through
+`cellProbe.port` below. Every other setting goes in `env` (plain values) or
+`secrets.extra` (keys), named as in the
+[configuration reference](../reference/configuration.md), except the
 [compiler-tier switches](#compiler-tiers), which go in `env`, `extraEnv` or
 `settingsFile`. `settingsFile` takes the same settings as the YAML settings file holds
 them, lowercase and typed:
@@ -303,6 +308,27 @@ cleanup alone cannot authorize retirement.
 There is no migration Job. Every pod migrates at boot under a ClickHouse lease, so a
 Job would only repeat that step, and a pre-upgrade hook would run the new schema while
 every old pod still serves, outside the window the carry barrier protects.
+
+`configGeneration` orders the release's configurations (`LOOM_CONFIG_GENERATION`, set
+only there): a repository entry's `audience_grants` is stored only from a newer
+generation than the one stored, so a pod of the previous ReplicaSet never takes a change
+back ([audience grants](../features/code-index/repositories.md#audience-grants)). Raise
+it with every change to the entries' `audience_grants`, or a changed value applies only
+what both values allow and the pods report `code_audience_config_unversioned`. Left at 0,
+with `configGenerationFromRevision: true`, it is the release revision under
+`helm upgrade` (0 on install). The revision is then in the web and workers pod templates,
+so every `helm upgrade` or `helm rollback` restarts every one of those pods, even one
+that changes no value; with the switch off (the default) a release that changes nothing
+restarts nothing. A release rendered with `helm template` has no revision: set
+`configGeneration`. Never lower the generation, also when switching
+`configGenerationFromRevision` off or setting `configGeneration` in place of the
+revision: an entry whose generation is below the stored one is never applied, and
+`loom doctor` names it. Set `configGeneration` above the last revision the release used.
+A `helm rollback` reapplies the older revision's manifest, so under
+`configGenerationFromRevision` it lowers the generation: the rolled-back entries'
+`audience_grants` only narrow what is stored, none of their widenings applies until a
+later `helm upgrade` at a higher revision, and `loom doctor` names those entries until
+then.
 
 ## Changing what cannot roll
 
@@ -994,7 +1020,8 @@ Loom's metrics over OTLP into Prometheus. It holds one group per file of the cha
 latency and server-fault objectives (`objectives`), the ClickHouse pool (`clickhouse`),
 missing telemetry and file descriptors (`process`), failing workers, the audit verifier and
 the integrity census (`workers`), the code-index fleet (`code-tiers`), the vector index
-cache (`vector-index`), trust surges and sign-up floods (`auth`), retention TTLs
+cache (`vector-index`), the CPU of each search leg (`search`), trust surges and sign-up
+floods (`auth`), retention TTLs
 (`retention`) and the usage meter (`meter`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
@@ -1015,11 +1042,16 @@ minute: a write's flush lands within `LOOM_PG_PUBLISH_INTERVAL_MS` and its inser
 the insert bound, 15 + `LOOM_CH_TIMEOUT_WRITE_S` + 5), `backlogNotReadSeconds` (three
 `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods), `sweepRescanAlertSeconds` (twice
 `LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`; change them with those settings.
-The code-index rules' ratios and floors are the `codeTier*` and `codeLinksBehindRiseRatio`
+`contentKeyRetireBehindSeconds` (a day) sits beyond the largest org's key retirement at the
+default paces ([content key retirement](./monitoring.md#content-key-retirement)). The
+code-index rules' ratios and floors are the `codeTier*` and `codeLinksBehindRiseRatio`
 values; when an entry counts as failing is the `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
 `documentIndexCacheMissesPerRead` is the vector index cache misses a replica's document
-searches may average, one for each part whose graph a search loads, `signupOrgsPerHour`
+searches may average, one for each part whose graph a search loads,
+`searchLegCpuDocumentsSeconds` (1.0) and `searchLegCpuScopedSeconds` (0.5) the ClickHouse
+CPU seconds one search may spend at p95 in a document leg and in a memory leg,
+`signupOrgsPerHour`
 the orgs self-service sign-ups may create in an hour, and `jitOrgsPerHour` the personal
 orgs platform sign-ins may create in an hour.
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.

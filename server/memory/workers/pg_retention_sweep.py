@@ -6,8 +6,9 @@ past the insert bound (`pg_memory.complete`), staged vectors no delivery owes an
 kind `delete_version_check`) once finished, or 30 days after their enqueue whatever their
 state, as loom.delete_version_checks' TTL drops its rows, whether or not the
 delete_version_check worker runs, context offload heads past their expiry with their
-bucket objects (`pg_context_offloads.sweep_expired`), and each publish kind's jobs once they
-delivered or were cancelled and no run of them may send (`pg_publish_jobs.sweep`). Each
+bucket objects (`pg_context_offloads.sweep_expired`), each publish kind's jobs once they
+delivered or were cancelled and no run of them may send (`pg_publish_jobs.sweep`), and runs'
+records of what they read past their expiry (`run_reads_pg.sweep_expired`). Each
 sweep deletes in keyset batches from the cursor its last pass left, until each is caught up
 or half the pass deadline has gone (`server.workers.pg_sweep`). Each pass first reads the
 swept tables' vacuum statistics and sizes and the database's transaction id ages and xmin
@@ -29,12 +30,13 @@ TABLES = (
     "content_deliveries",
     "context_offloads",
     "jobs",
+    "run_reads",
 )
 
 
 def sweeps() -> list[pg_sweep.Sweep]:
     from server.core import content_deliveries, idempotency
-    from server.memory.store import pg_context_offloads, pg_delete_checks, pg_memory
+    from server.memory.store import pg_context_offloads, pg_delete_checks, pg_memory, run_reads_pg
     from server.memory.workers import pg_delivery
 
     return [
@@ -78,6 +80,9 @@ def sweeps() -> list[pg_sweep.Sweep]:
             pg_context_offloads.expired_age,
         ),
         *(pg_publish_jobs.sweep(publisher) for publisher in pg_delivery.PUBLISHERS),
+        pg_sweep.Sweep(
+            "expired_run_reads", "run_reads", run_reads_pg.sweep_expired, run_reads_pg.expired_age
+        ),
     ]
 
 

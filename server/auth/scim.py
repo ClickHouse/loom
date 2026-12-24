@@ -28,7 +28,6 @@ reads the cell's users and that org's (`any_deactivated`, `scim_people`).
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import json
 import logging
@@ -117,6 +116,9 @@ Patch = Callable[[dict[str, Any]], tuple[str | None, list[dict[str, Any]] | None
 DEACTIVATED = "scim: deactivated"
 REACTIVATED = "scim: reactivated"
 _BY = "scim"
+# The label of the keyed hash a SCIM audit row holds a subject as (`audit.keyed`): a protocol
+# constant, since another label gives every stored subject another digest.
+AUDIT_LABEL = b"scim-audit"
 # SCIM ids are uuid5 of the email: the same across replicas, retries and a root-secret
 # rotation (docs/architecture/security.md says why it is unkeyed). An org's own users take
 # uuid5 of the email under a namespace of the org's.
@@ -712,7 +714,7 @@ async def _flag_collateral(uid: str, subject: str, orgs: set[str]) -> None:
         org="-",
         namespace="-",
         actor=_BY,
-        subject={"id": uid, "subject": _keyed(subject), "orgs": elsewhere},
+        subject={"id": uid, "subject": audit.keyed(AUDIT_LABEL, subject), "orgs": elsewhere},
     )
 
 
@@ -847,13 +849,6 @@ async def _write(row: dict[str, Any]) -> None:
     )
 
 
-def _keyed(subject: str) -> str:
-    """A hash of `subject` keyed with the root secret: a list of addresses
-    does not reverse it, as it would an unkeyed one."""
-    key = hmac.new(settings.jwt_secret.encode(), b"scim-audit", hashlib.sha256).digest()
-    return hmac.new(key, subject.encode(), hashlib.sha256).hexdigest()
-
-
 async def _audit(event: str, row: dict[str, Any]) -> None:
     # No address or subject in clear: the SCIM id (a pseudonym the provider
     # holds with the email) and keyed hashes of the subjects.
@@ -862,7 +857,10 @@ async def _audit(event: str, row: dict[str, Any]) -> None:
         org=_org(row) or "-",
         namespace="-",
         actor=_BY,
-        subject={"id": row["id"], "subjects": [_keyed(s) for s in row["subjects"]]},
+        subject={
+            "id": row["id"],
+            "subjects": [audit.keyed(AUDIT_LABEL, s) for s in row["subjects"]],
+        },
     )
 
 

@@ -236,7 +236,9 @@ other is refused with 422 `VALIDATION_FAILED`.
 
 A close that carries a plan is the same result only when the plan is the stored one: the
 same item names, actions, targets, values, `conflicting`, `supports` and `resolves`, and
-for each item the same set of cited namespace, address and revision. A repeat of it
+for each item the same set of cited namespace, address and revision. A `revise` target
+is the same when it names the same row and `content_sha256`, whichever `version` it
+names: the plan stores the version the server read. A repeat of it
 answers the stored correction with the stored `plan_sha256`, so a host whose reply was
 lost sends the call again. Any other plan is another result.
 
@@ -297,8 +299,12 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
 1. **The target.** A `revise` reads the row as `memory.get_by_id` reads it, in the
    correction's namespace. A row that does not exist, is in another namespace or is not
    the author's to read is one answer: 409 `PRECONDITION_FAILED`,
-   `reason: "target_not_found"`. A row at another version or hash is 409
-   `target_changed`, and a proposal that awaits review 409 `target_not_served`. An `add`
+   `reason: "target_not_found"`. A row that holds other content than the item's
+   `content_sha256` is 409 `target_changed`. The row's `version` is not compared: an
+   entity pass, a touch, a pin or a verification stores the row again with the content
+   it had, and that copy is the row the author read. A row readers are not served (a
+   proposal that awaits review, a rejected row, a duplicate, a row another one replaced)
+   is 409 `target_not_served`. An `add`
    whose key holds a row under that identity is 409 `key_holds_row`. A `revise` whose
    value is what the row holds is 422 `no_change`. A `procedure` item reads the
    procedure with sequential consistency. A key that holds no procedure, or one the
@@ -341,10 +347,11 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    `revise` writes under the row's identity, key and type with the row's own tags,
    entities, confidence, `char_limit`, pin and validity, on the condition that the row
    still holds the named content; an `add` writes only where the key holds no row. A
-   refusal of the write (the blacklist, a lock, a value over the row's `char_limit`)
-   refuses the plan with the write's own status and code. A text another key already
-   states is 409 `already_stated` with that key, and a pinned row that holds or is close
-   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing, and it is judged as
+   refusal of the write (the blacklist, a lock, a value over the row's `char_limit`, a
+   text an earlier deletion refuses) refuses the plan with the write's own status and
+   code. A text another key already states is 409 `already_stated` with that key, and a
+   pinned row that holds or is close to the value is 409 `PINNED_CONFLICT`. The dry run
+   writes nothing, and it is judged as
    the write of the person who will accept the plan: in a namespace whose
    [review rule](security.md#the-review-rule) is on, a service account's plan is not
    refused for revising a fact. A `procedure`
@@ -366,7 +373,9 @@ words. A plan whose every quote missed is stored when it rests on a report.
 ### What is stored
 
 The row keeps each item with its target as the server read it (the row's id, version,
-hash, key, type and identity tuple), the proposed value, the three lists, and in place of
+hash, key, type and identity tuple; the version is the one read at submission, which a
+copy of the same content may have moved past the one the request names), the proposed
+value, the three lists, and in place of
 the citations one reference per cited document revision:
 `{kind, namespace, key, version, sha256, doc_sha256, recheck, missed}`. `recheck` holds
 the token of each quote that was found and `missed` counts the ones that were not. No
@@ -390,7 +399,9 @@ computed under the reader's token on each read and never stored.
 | `proposed_steps`                  | `procedure`: the steps a revision to the proposed graph serves, in order; empty for any other item                                                |
 | `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
 |                                   | `procedure`: the `graph` the procedure serves now, its `revision`, its `digest` and its `steps`                                                   |
-| `target_changed`                  | `revise`: whether the row is no longer at the item's version and hash; `add`: whether the key now holds a row; `null` when the row cannot be read |
+| `target_changed`                  | `revise`: whether the row holds other content, or is no longer served; `add`: whether the key now holds a row; `null` when the row cannot be read |
+|                                   | `revise`: also `true` for a row of another type, of another `memory_id` at the key, or of `high` sensitivity                                      |
+|                                   | `revise`: `false` for a later version that holds the same content ([a row stored again](#a-row-stored-again))                                     |
 |                                   | `procedure`: whether the procedure serves a graph of another digest than the item's `graph_digest`                                                |
 |                                   | `false` for a target that holds this plan's own write, as the accept's resume read counts it: an interrupted accept's row reads as no change      |
 | `citations`                       | one entry per kept token, then one per missed quote                                                                                               |
@@ -492,7 +503,9 @@ promotion and a report's resolution) says `single_user: true`
    ([after a stop](#definition-and-procedure-items)). A procedure item is recorded when
    the procedure serves the item's graph.
 5. **The recheck** of the items still to publish, all of it before any of their writes.
-   A `revise` needs its row at the item's `version` and `content_sha256`; an `add` needs
+   A `revise` needs the row it was written against: the item's `memory_id` and type,
+   holding the item's `content_sha256`, served to readers and not `high`, at whichever
+   version ([a row stored again](#a-row-stored-again)); an `add` needs
    its key free under the item's identity; a `procedure` needs the procedure serving the
    graph of the item's `graph_digest`. One quote check covers the plan's stored tokens
    under the reviewer's token, and each token of an item still to publish must read
@@ -515,10 +528,30 @@ accepts the plan. The 409 carries `plan_state: "stale"` and `items`, each
 procedure that is gone, or the check's reason
 (`not_in_cited_revision` for a quote that is no longer in the cited revision).
 
-A stale plan is final: each item's text was written against a revision that is no
-longer the one served, so the host opens the next attempt. The accept stays available
-while a target or a source has changed, and is what stores `stale`, so every surface
-gives the same state for the same call.
+A stale plan is final: each item's text was written against content, or a document
+revision, that is no longer the one served, so the host opens the next attempt. The
+accept stays available while a target or a source has changed, and is what stores
+`stale`, so every surface gives the same state for the same call.
+
+### A row stored again
+
+A memory row's `version` moves whenever the row is stored, also with the content it had:
+the entity pass that tags a row after its write, a touch, a pin, a lock and a
+verification each store a copy. A plan follows a `revise` target by its content, so a
+copy between the submission and the accept leaves the plan as it was: the plan read
+serves `target_changed: false` and the accept goes on to the item's write. That write is
+conditioned on the content hash, carries the tags, entities, confidence, `char_limit`,
+pin and validity of the row the accept reads, and answers to the row's lock as any
+`memory.set` does: a `read_only` lock set since the submission refuses a changed value,
+so the item is recorded `refused` and the plan stays `awaiting_review`.
+
+What the submission judged of the row is held again at the accept, and a row that fails
+it reads as moved (`target_changed`): other content, another `memory_id` at the key,
+another type, sensitivity `high`, or a status readers are not served. A row that was
+retired, marked a duplicate or moved to another key keeps its text and leaves the served
+statuses. The status is that of the head the accept's resume read found. The write
+that follows is conditioned on the content hash alone, so it writes over a row that was
+retired between that read and the write.
 
 ### The published row
 
@@ -992,6 +1025,18 @@ published as any rows. Its accept does not know the two paths: it stores a plan 
 holds a procedure item `stale` and revises nothing, and it publishes a definition item's
 row with no promotion, which `memory.promote` then makes. So while two builds serve,
 accept a plan that holds such an item through the build that stored it.
+
+A build that holds a `revise` target to its version refuses a close that names an
+earlier version than the row's with 409 `target_changed`, and refuses the same close
+sent again when it names another version than the plan stores. For a row stored again
+with the content it had, it serves `target_changed: true` on the plan and on a report
+about the row, and its accept stores the plan `stale`, which is final. It also stores a
+plan on a row readers are not served that awaits no review (a duplicate, a row another
+one replaced, a rejected row), and its accept publishes over that row. A build that
+holds the target to
+its content reads such a plan as unchanged while the row is at the stored version, and
+its accept stores the plan `stale`. So while two builds serve, submit and accept a plan
+through the build that holds the target to its content.
 
 ## Without the dashboard
 

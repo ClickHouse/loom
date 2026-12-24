@@ -1,15 +1,16 @@
 """The workers child's composition root, as `server/main.py` is the serving
-process's: `python -m server.worker_main --lease-fd N --alive-fd M`, started by
+process's: `python -P -m server.worker_main --lease-fd N --alive-fd M`, started by
 `server.workers.child.ChildWorkers`.
 
 It runs the supervisor and only what the workers use: the ClickHouse client,
 the provider configuration (and the participant row a provider transition
 waits for), the event emitter, the tracker and repository registries, the
-provisioned source workers' directory and the similarity gates, with `LOOM_CELL` set the
+provisioned source workers' directory, the similarity gates and the revocation list (the
+reminder pass tells from it who can act), with `LOOM_CELL` set the
 cell's own rows (its passes verify tokens), and under the Postgres authority its cell
 heartbeat (`instances.start_cell_heartbeat`), whatever `LOOM_CELL` says: the row carries its
 provider participant id, by which the `loom cell` commands count it as writing from this
-Postgres. No port, no instance row, no migrations, no token state.
+Postgres. No port, no instance row, no migrations, no signing keyring, no grant watermark.
 """
 
 from __future__ import annotations
@@ -42,11 +43,11 @@ async def _enroll() -> None:
 
 
 async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
+    from server.auth import revocation
     from server.code.app.index import repo_registry
     from server.core.background import register_buffer_drainer
     from server.core.ch import query_tag, set_query_tag
     from server.core.model_work_gate import get_model_work_gate
-    from server.insights.app.provider_runtime import refresh_loop
     from server.live.app import egress_hosts
     from server.observability import get_emitter
     from server.tracker.app import registry_sources
@@ -64,10 +65,15 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
         tasks = await boot.open_sealed_values()
         await get_emitter().start()
         await registry_sources.refresh_db_sources(force=True, ch=ch)
+        # The reminder pass tells who can act from this process's revocation list and posts
+        # nothing without one: the child reads it before a pass starts and keeps it current.
+        with query_tag("revocation.refresh"):
+            await revocation.load_at_boot()
         if not get_model_work_gate().closed:
             await boot.calibrate_similarity_gates()
         tasks += [
-            track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh")),
+            track(revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds)),
+            track(boot.start_configuration_refresh()),
             track(asyncio.create_task(_trackers(), name="loom-tracker-sources-refresh")),
             track(await repo_registry.start_refresher(ch)),
             # The live source re-check vets the hosts the org's approved specs list.

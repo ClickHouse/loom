@@ -36,6 +36,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import label_scope
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_corpus import LostCorpus
@@ -173,13 +174,14 @@ async def select_candidates(
 # the granules the primary key already selected. The tombstone filter sits
 # outside so a tombstoned latest version cannot let an older live one through.
 # Keys repeat across users, so a narrowed read (`in_scope` holds its
-# predicates) keeps only the links of the memory rows its scope reaches.
-def _links_sql(in_scope: str) -> str:
+# predicates) keeps only the links of the memory rows its scope reaches, any version of
+# them, under `key`, the namespace names of the request's label condition.
+def _links_sql(in_scope: str, key: str) -> str:
     own_rows = (
         f"""
               AND memory_id IN (
                   SELECT memory_id FROM loom.memory
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  WHERE org = {{org:String}} AND {key}
                     AND memory_key IN {{keys:Array(String)}}{in_scope}
               )"""
         if in_scope
@@ -291,9 +293,11 @@ async def fetch_raw_evidence(
     client = ch or get_client()
     base: dict[str, Any] = {"org": org, "ns": namespace}
     in_scope = scope_and(request_scope(), base)
+    # Only a narrowed read names the memory rows, by the namespace's names alone.
+    key = label_scope.key_sql(await label_scope.scope(org, [namespace]), base) if in_scope else ""
     try:
         links = await client.query_all(
-            _links_sql(in_scope), params={**base, "keys": list(memory_keys)}
+            _links_sql(in_scope, key), params={**base, "keys": list(memory_keys)}
         )
         ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
         evidence = (

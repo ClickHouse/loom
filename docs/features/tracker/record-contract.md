@@ -103,6 +103,27 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    role, which an operator mints with `loom mint-token --roles admin`. The page shows those
    buttons disabled with the reason; the server decides.
 
+   A source's changes take turns. `tracker.source.add`, `set_mapping`, `set_audience`,
+   `rotate` and `remove` run their checks first, then hold the source while they read its
+   registry row again and write it with their one change. A change made during another
+   call's checks is kept: two namespaces' audiences declared at once both hold, and an
+   audience declared during a rotation is stored with the new credential. A call answers
+   503 `GRANT_BUSY` and writes nothing when another change of the source holds it for more
+   than 10 seconds, or when what the call checked was replaced meanwhile: for
+   `set_mapping`, `set_audience`, `rotate` and `remove` the source itself, removed and
+   registered again under its name; for `set_mapping` and `rotate` the source's endpoint,
+   credential or mapping (a rotation, another mapping, or the stored password sealed again
+   under the sealing root, which `loom secrets reseal` does and so does another change's
+   write while a previous root opens it); and for those two and `remove` the namespaces
+   the source feeds. Send the same call again: it checks the source as it is then. On
+   `add` and `rotate`, which are not idempotent, the refusal carries `retryable: false`;
+   the call wrote nothing and is safe to send again. A call that cannot read the registry
+   while it holds the source answers 503 `BACKEND_UNAVAILABLE` with
+   `reason: "sources_registry_unread"` and `retryable: true`, on any of the five ops:
+   nothing was written, so send it again. A call that finds the source removed since it
+   began answers `NOT_A_SOURCE`, and an `add` whose name another add registered meanwhile
+   answers `SOURCE_EXISTS`; neither writes anything.
+
    An operator can configure the same source instead ([configuration](#configuration)); a
    configured entry wins over a registered one of the same name and is changed only in
    configuration (`SOURCE_FROM_CONFIG`).
@@ -198,7 +219,14 @@ Rules:
   service never trips another's breaker.
 - Registered sources (`loom.qa_sources`) are re-read every
   `LOOM_TRACKER_SOURCES_REFRESH_SECONDS` (60); a write in the same process refreshes at
-  once.
+  once. A read that began before a write is never applied over the refresh that followed
+  that write.
+- A server's connection to a source follows what it last read: after a rotated
+  credential or a changed address, its next read of the source connects again, and the
+  connection to a removed source is closed. A connection that is replaced or closed ends
+  once the reads in flight on it have, each within its own budget; no later read waits
+  for them. A rotation that stores the user and password a server already connects with
+  opens no connection. The breaker of a rotated source is kept.
 
 Every tracker setting is in the [configuration reference](../../reference/configuration.md#tracker).
 

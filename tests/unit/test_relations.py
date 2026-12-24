@@ -15,6 +15,7 @@ from server.identity.domain.relations import (
     Normalised,
     Refusal,
     RelationDef,
+    RelationIndex,
     check_attributes,
     check_definition,
     fold,
@@ -22,6 +23,7 @@ from server.identity.domain.relations import (
     index,
     normalise,
     settle_authority,
+    unknown_text,
 )
 
 SEED = index([])
@@ -340,6 +342,42 @@ def test_an_entry_this_build_cannot_read_refuses_its_name_and_the_seeds_spelling
     assert ix.spellings["blocked_by"] == ("blocks", True)
 
 
+_RULE = '{"path":[{"direction":"out","optional":false,"relation":"fixes"}],"project":""}'
+
+
+def test_a_stored_row_reads_its_derived_rule() -> None:
+    assert from_row(_row("affects", derived_json=_RULE)) == RelationDef("affects", derived=_RULE)
+    assert from_row(_row("affects")) == RelationDef("affects")
+
+
+def test_a_derived_rule_claims_its_name_and_is_served_as_stored() -> None:
+    ix = index([RelationDef("affects", derived=_RULE), RelationDef("blocks", derived=_RULE)])
+    assert ix.spellings["affects"] == ("affects", False)
+    # A seed name taken by a rule keeps none of the seed's fields or spellings.
+    assert ix.relations["blocks"] == RelationDef("blocks", derived=_RULE)
+    assert "blocked_by" not in ix.spellings
+    # The names no links read reads a row under, built once with the index.
+    assert ix.derived_names == ("affects", "blocks") and index(()).derived_names == ()
+
+
+def test_a_derived_rule_and_a_relation_may_not_share_a_spelling() -> None:
+    assert _check(RelationDef("related_to", derived=_RULE)) == Refusal(
+        "relation_alias_conflict", "name", "related_to", "references"
+    )
+    ruled = index([RelationDef("affects", derived=_RULE)])
+    assert _check(RelationDef("closes", aliases=("affects",)), ruled) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "affects", "affects"
+    )
+    assert _check(RelationDef("affects", derived=_RULE), ruled) is None
+
+
+def test_a_link_under_a_derived_rule_is_refused() -> None:
+    ix = index([RelationDef("affects", derived=_RULE)])
+    assert normalise(ix, "Affects", "item", "item", "a", "b") == Refusal(
+        "derived_relation", "relation", "affects"
+    )
+
+
 def test_a_namespace_without_relation_verbs_shares_the_seed_index() -> None:
     assert index([]) is SEED and index([RelationDef("closes")]) is not SEED
     assert set(SEED.relations) == {d.name for d in relations.seed()}
@@ -493,3 +531,19 @@ def test_the_authority_settles_by_ceiling_class_policy_and_basis(
         settle_authority(rel, policy_matched=policy_matched, basis=basis, ceiling=ceiling)
         == settled
     )  # type: ignore[arg-type]
+
+
+def test_unknown_text_names_the_registered_relations() -> None:
+    def text(names: list[str]) -> str:
+        defs = {n: RelationDef(n) for n in names}
+        defs["gone"] = RelationDef("gone", status="tombstoned")
+        return unknown_text("shuts", RelationIndex(defs, {}))
+
+    assert text(["closes", "blocks", "after"]) == (
+        "relation shuts is not registered here. Registered: after, blocks, closes "
+        "(namespace.list_ontology)."
+    )
+    many = text([f"r{i:02d}" for i in range(20)])
+    assert many.endswith("r13, r14, r15 and 4 more (namespace.list_ontology).")
+    assert "r16" not in many and "gone" not in many
+    assert text([]).endswith("Registered: none (namespace.list_ontology).")

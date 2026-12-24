@@ -8,7 +8,11 @@ namespace admin alone."""
 from __future__ import annotations
 
 import json
+import re
+import time
+import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -16,6 +20,7 @@ import pydantic
 import pytest
 
 from server.auth import authz
+from server.core.caller_regex import compile_caller_regex
 from server.core.errors import LoomServerError
 from server.live.api.models_sources import (
     LiveSourceAddInput,
@@ -23,13 +28,13 @@ from server.live.api.models_sources import (
     Matcher,
     PromqlOptions,
 )
-from server.live.app import checklist, engines, registrations
+from server.live.app import broker, checklist, engines, registrations
 from server.live.app import sources as handlers
 from server.live.app.engines import promql as engine
-from server.live.domain import checks
-from server.live.domain.model import Limits
+from server.live.domain import checks, promql
+from server.live.domain.model import Leg, LegContext, Limits, Operation, SourceRow, Spec
 from tests.fixtures.live.promql_api import FakePromql, series
-from tests.unit.test_live_sources import Store
+from tests.unit.test_live_sources import PUBLIC, Store
 from tests.unit.test_live_sources import store as store  # the fixture
 
 OPTIONS = PromqlOptions(
@@ -193,6 +198,37 @@ def test_a_tenant_header_needs_a_value_and_a_matcher_a_valid_label() -> None:
         Matcher(label="env", op="=~", value="(unclosed")
 
 
+def test_a_matcher_whose_pattern_passes_the_memory_bound_is_refused_with_the_bound() -> None:
+    """The refusal names the bound and the remedy. Only a regular expression is compiled:
+    under `=` the same text is a plain value."""
+    over = r"\pL{400}"
+    refusal = (
+        "the value of env: compiles past RE2's memory bound of 1 MiB; shorten the pattern "
+        "or a counted repeat in it"
+    )
+    for op in ("=~", "!~"):
+        with pytest.raises(pydantic.ValidationError, match=re.escape(refusal)):
+            PromqlOptions.model_validate(
+                {"enforced_matchers": [{"label": "env", "op": op, "value": over}]}
+            )
+    assert Matcher(label="env", value=over).value == over
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "api|web|worker-.*",
+        ".{0,200}",
+        "(?i)prod.*",
+        "|".join(f"checkout-service-eu-{i:04d}" for i in range(41)),
+    ],
+)
+def test_a_matcher_of_ordinary_shape_is_accepted(pattern: str) -> None:
+    matchers = [{"label": "service", "op": op, "value": pattern} for op in ("=~", "!~")]
+    stored = PromqlOptions.model_validate({"enforced_matchers": matchers})
+    assert [m.value for m in stored.enforced_matchers] == [pattern, pattern]
+
+
 # ---- the add, through the PromQL adapter
 
 
@@ -205,6 +241,18 @@ def _add(**fields: Any) -> LiveSourceAddInput:
 def _first(**fields: Any) -> LiveSourceAddInput:
     options = {"enforced_matchers": [{"label": "tenant", "value": "a"}]}
     return _add(**{"host": "metrics.example.com", "promql": options, "credential": "tok"} | fields)
+
+
+def _compiles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every pattern a matcher compiles from here on, in order."""
+    compiled: list[str] = []
+
+    def counted(text: str, **flags: Any) -> Any:
+        compiled.append(text)
+        return compile_caller_regex(text, **flags)
+
+    monkeypatch.setattr(promql, "compile_caller_regex", counted)
+    return compiled
 
 
 @pytest.mark.usefixtures("fake")
@@ -239,6 +287,67 @@ async def test_a_readd_of_limits_alone_keeps_the_options_byte_for_byte(store: St
     await handlers.handle_add(_add(limits={"max_series": 50}))
     assert store.rows[-1]["engine_json"] == stored
     assert json.loads(store.rows[-1]["limits_json"])["max_series"] == 50
+
+
+async def test_a_plain_source_sends_only_while_its_host_resolves_to_loopback(
+    fake: FakePromql, store: Store, monkeypatch: pytest.MonkeyPatch, draw_scope: Any
+) -> None:
+    """A source added with `secure: false` on a name that resolves to loopback sends its
+    requests there. Once the name resolves to another vetted address, a call, the golden
+    check and a re-check each refuse, and none sends a request."""
+    monkeypatch.setattr(engine, "_CLIENTS", engine._Clients())
+    store.addresses["metrics.example.com"] = "127.0.0.1"
+    await handlers.handle_add(_first(secure=False, port=9090))
+    row = registrations.engine_row(SourceRow.of(store.rows[-1]))
+    op = Operation(
+        id="current",
+        kind="query",
+        title="Current",
+        description="The current value.",
+        body={"promql": "up", "query": "instant"},
+        columns=promql.VECTOR,
+    )
+    leg = Leg(
+        id="p0",
+        registration=row.registration(),
+        kind="op",
+        runner=engine.run,
+        operation=op,
+        params={},
+        named=True,
+    )
+
+    async def call() -> Any:
+        now = time.monotonic()
+        ctx = LegContext(
+            org="acme",
+            request_id="req-1",
+            index=0,
+            deadline=now + 30,
+            request_deadline=now + 31,
+            principal="p-alice",
+            traceparent="",
+            nonce="0a1b2c3d",
+        )
+        with broker.result_lease():
+            return await engine.run(leg, ctx)
+
+    assert (await call()).state == "searched"
+    # The add's two requests, then the call's.
+    sent = [str(r.url) for r in fake.sent]
+    assert len(sent) == 3 and all(u.startswith("http://127.0.0.1:9090/") for u in sent)
+    store.addresses["metrics.example.com"] = PUBLIC
+    registrations._PINS.clear()  # as after the 5 s a pin is kept
+    refused = await call()
+    assert (refused.state, refused.reason) == ("unavailable", "registration_refused")
+    assert refused.stats is not None and refused.stats.upstream_calls == 0
+    spec = Spec(digest="d1", namespace="team", source_name="metrics", operations={op.id: op})
+    golden = await engine.check_spec(row, spec, deadline=time.monotonic() + 5, principal="p")
+    assert (golden.code, golden.ok, golden.item) == ("tls", False, 2)
+    rechecked = await handlers.recheck("acme", "team", "metrics", notify=False)
+    assert rechecked is not None and rechecked["check_state"] == "refused"
+    assert [c["code"] for c in json.loads(rechecked["check_items"]) if not c["ok"]] == ["tls"]
+    assert [str(r.url) for r in fake.sent] == sent
 
 
 TENANTED = {
@@ -313,3 +422,51 @@ async def test_the_options_reach_an_admin_row_alone(
     monkeypatch.setattr(authz, "row_reach", viewer)
     [row] = (await handlers.handle_list(listed)).sources
     assert row.promql is None
+
+
+@pytest.mark.usefixtures("fake")
+async def test_a_stored_rows_options_are_validated_once_for_every_read_of_them(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validating a row's options compiles each `=~` matcher. Once the add stored them, an
+    admin's list and a re-add that leaves the options out read the validated ones."""
+    pattern = f"a|tenant-{uuid.uuid4().hex}"
+    options = {"enforced_matchers": [{"label": "tenant", "op": "=~", "value": pattern}]}
+    await handlers.handle_add(_first(promql=options))
+    compiled = _compiles(monkeypatch)
+    listed = LiveSourceListInput(org="acme", namespace="team")
+    for _ in range(2):
+        [admin] = (await handlers.handle_list(listed)).sources
+        assert admin.promql is not None
+        assert admin.promql.model_dump_json() == store.rows[-1]["engine_json"]
+    kept = await handlers.handle_add(_add())
+    assert kept.promql is not None and kept.promql.enforced_matchers[0].value == pattern
+    assert compiled == []
+
+
+@pytest.mark.usefixtures("fake")
+@pytest.mark.parametrize("readd", [False, True])
+async def test_an_add_compiles_a_sent_matcher_for_its_body_and_for_the_text_it_stores(
+    store: Store, monkeypatch: pytest.MonkeyPatch, readd: bool
+) -> None:
+    """The merge takes the options the body's validation made, as they are. So when the
+    checklist starts, a first add and a re-add that send a `=~` matcher have compiled it
+    twice: for the body, and for the options text the add would store."""
+    if readd:
+        await handlers.handle_add(_first())
+    compiled = _compiles(monkeypatch)
+    at_the_checklist: list[list[str]] = []
+    adapter = engines.ENGINES["promql"]
+
+    async def checklist_run(*args: Any, **kwargs: Any) -> Any:
+        at_the_checklist.append(list(compiled))
+        return await adapter.checklist(*args, **kwargs)
+
+    monkeypatch.setitem(engines.ENGINES, "promql", replace(adapter, checklist=checklist_run))
+    pattern = f"a|tenant-{uuid.uuid4().hex}"
+    options = {"enforced_matchers": [{"label": "tenant", "op": "=~", "value": pattern}]}
+    body = _add(promql=options) if readd else _first(promql=options)
+    assert compiled == [pattern]
+    added = await handlers.handle_add(body)
+    assert at_the_checklist == [[pattern, pattern]]
+    assert added.promql is not None and added.promql.enforced_matchers[0].value == pattern

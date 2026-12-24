@@ -270,15 +270,14 @@ def test_a_code_or_tracker_call_gets_no_default_namespace(wire, capsys, monkeypa
 
 def test_the_cli_defaults_the_namespace_of_the_ops_mcp_fills() -> None:
     """Fails when `loom call` fills the namespace of an op MCP leaves to the caller (a
-    tracker op, `arg_check.asks_namespace`, or a code op) or leaves one MCP fills."""
+    tracker or code op, `arg_check.fills_namespace`) or leaves one MCP fills."""
     import typing
 
-    from server.transport.arg_check import asks_namespace
+    from server.transport.arg_check import fills_namespace
 
     for op, spec in ops.OPS.items():
         takes = "namespace" in typing.get_type_hints(getattr(ops, spec.input))
-        mcp_fills = takes and not (asks_namespace(op) or op.startswith("code."))
-        assert cli._takes_default_namespace(op) == mcp_fills, op
+        assert cli._takes_default_namespace(op) == (takes and fills_namespace(op)), op
 
 
 @pytest.mark.parametrize("org", ["*", None], ids=["star-org", "no-org"])
@@ -414,7 +413,9 @@ def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire
 def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
     """Fails when the option changes standard output, when the id is printed without
     the option, when the printed id is not the response's, when a /path whose response
-    carries none prints one, or when a failed call or `--list` prints one."""
+    carries none prints one, when a refused call does not end with its id, when a
+    failure that carries no id prints one, when an id reaches the terminal with a control
+    character, or when `--list` prints one."""
     wire.request_id = "srv-7f3a"
     search = ["call", "memory.search", "query=deploy window", "--org", "acme"]
     path = ["call", "/v1/me/service_accounts"]
@@ -435,14 +436,30 @@ def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
     assert capsys.readouterr().err == ""
     assert cli.main([*search, "--show-request-id"]) == 0
     assert capsys.readouterr().err == f"request-id: {wire.headers[-1]['x-request-id']}\n"
-    # A refused call prints what it prints without the option.
+    # A refused call prints what it prints without the option, then the id of the
+    # refusal: the call a report of the failure names.
     wire.request_id = "srv-7f3a"
     wire.status, wire.body = 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "nope"}}
     for call in (search, path):
         assert cli.main(call) == 1
         plain = capsys.readouterr()
         assert cli.main([*call, "--show-request-id"]) == 1
-        assert capsys.readouterr() == plain and "request-id:" not in plain.err
+        shown = capsys.readouterr()
+        assert "request-id:" not in plain.err and plain.err.startswith("loom call: ")
+        assert (shown.out, shown.err) == (plain.out, plain.err + "request-id: srv-7f3a\n")
+    # An id reaches the terminal with its control characters escaped.
+    wire.request_id = "srv\x1b[2J"
+    assert cli.main([*search, "--show-request-id"]) == 1
+    assert capsys.readouterr().err.endswith("request-id: srv\\x1b[2J\n")
+    # A refusal whose response carries no id ends with the id the call was sent with.
+    wire.request_id = None
+    for call in (search, path):
+        assert cli.main([*call, "--show-request-id"]) == 1
+        assert capsys.readouterr().err.endswith(f"request-id: {wire.headers[-1]['x-request-id']}\n")
+    # A failure before any request carries no id and prints none.
+    asked = len(wire.seen)
+    assert cli.main(["call", "//x", "--show-request-id"]) == 1
+    assert "request-id:" not in capsys.readouterr().err and len(wire.seen) == asked
     # `--list` reads the server's operations, here refused, and prints no request id.
     sent = len(wire.seen)
     assert cli.main(["call", "--list", "--show-request-id"]) == 0
@@ -748,6 +765,64 @@ def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
         ]
 
 
+def _protected(**more: Any) -> dict[str, Any]:
+    """The refusal of a change to a protected memory."""
+    refused = {"code": "LOCKED", "message": "it is protected", "reason": "memory_protected"}
+    return {"detail": {**refused, **more}}
+
+
+def test_a_refused_change_prints_the_command_that_suggests_it(wire, capsys) -> None:
+    """Fails when the refusal's `next` is not printed, when the printed command loses the
+    run's session options, or when a shell and the parser do not read back from it the
+    exact arguments the server offered."""
+    offered = {
+        "org": "acme",
+        "namespace": "n",
+        "memory_id": "m-1",
+        "action": "text",
+        "if_version": "1766577600000000001",
+        "value": 'Don\'t deploy on "Fridays".\nAsk \x1b[2J\x7f José `first` $HOME',
+    }
+    session = ["--org", "acme", "--server", "http://loom.test"]
+    call = ["call", "memory.update", "memory_key=a/b/c", "value=x", "--namespace", "n", *session]
+    wire.status = 423
+    wire.body = _protected(next={"op": "memory.suggest_change", "arguments": offered})
+    assert cli.main(call) == 1
+    out, err = capsys.readouterr()
+    lead = "  to suggest the change instead: "
+    refused, reason, suggestion = err.splitlines()
+    assert (out, refused) == ("", "loom call: [LOCKED] it is protected")
+    assert reason == "  reason: memory_protected"
+    assert suggestion.startswith(f"{lead}loom call memory.suggest_change --data ")
+    command = suggestion.removeprefix(lead)
+    assert session_of(command) == ("acme", "http://loom.test", None)
+    wire.status, wire.body = 200, {"recorded": True}
+    assert cli.main(shlex.split(command)[1:]) == 0
+    method, path, sent = wire.seen[-1]
+    assert (method, path) == ("POST", "/v1/memory.suggest_change")
+    assert offered.items() <= sent.items()
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"rejected_on": "2030-01-02"},
+        {"next": {"op": "memory.delete", "arguments": {"memory_id": "m-1"}}},
+        {"next": {"op": "memory.suggest_change"}},
+        {"next": "memory.suggest_change"},
+    ],
+)
+def test_a_refusal_that_offers_no_suggestion_prints_none(wire, capsys, more) -> None:
+    """Fails when a change a person already rejected, or a call to another op that a server
+    names, is printed as a command to run."""
+    wire.status, wire.body = 423, _protected(**more)
+    assert cli.main(_SET) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "loom call: [LOCKED] it is protected",
+        "  reason: memory_protected",
+    ]
+
+
 def test_token_create_sends_the_namespaces_in_flag_order(wire) -> None:
     argv = ["token", "create", "--name", "ci", "--namespace-role", "support=writer"]
     argv += ["--namespace", "docs", "--namespace-role", "ops=viewer", "--ttl-days", "0"]
@@ -901,9 +976,14 @@ def test_token_create_personal_refused_for_its_sign_in_names_loom_login(wire, ca
     err = capsys.readouterr().err.splitlines()
     assert err[0].startswith("loom token: ") and "sign in with your password" in err[0]
     assert err[-1] == (
-        "loom token create: --personal needs the session `loom login` stores, not a token "
-        "from LOOM_API_KEY or a file"
+        "loom token create: --personal needs a signed-in session, not a token from "
+        "LOOM_API_KEY or a file; run `loom login`"
     )
+    # The sign-in it names is at the run's server and profile, where the mint reads.
+    session = ["--server", "https://loom.example", "--profile", "work"]
+    assert cli.main(["token", "create", "--personal", *session]) == 1
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last.endswith("; run `loom login --server https://loom.example --profile work`")
     # Any other refusal is the command's one line, with no word of `loom login`.
     wire.body = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no grant on docs"}}
     assert cli.main(["token", "create", "--personal", "--namespace", "docs"]) == 1
@@ -1666,6 +1746,25 @@ def test_list_prints_the_servers_operations_and_marks_what_this_sdk_lacks(wire, 
     assert capsys.readouterr() == ("memory.get\n", "")
 
 
+def test_under_an_audience_no_line_names_the_route_of_an_op_this_sdk_lacks(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when the refusal of an unknown name, or the `--list` row of an op this SDK
+    lacks, names `loom call /v1/<name>` while the run carries an audience, under which
+    that route is refused."""
+    monkeypatch.setenv("LOOM_AUDIENCE", "group:g")
+    lacks = "cannot be called by its route under an audience until the SDK knows it"
+    assert cli.main(["call", "memory.nosuch"]) == 2
+    assert capsys.readouterr() == (
+        "",
+        "loom call: unknown operation 'memory.nosuch': `loom call --list` lists the "
+        f"server's operations; one this SDK lacks {lacks}\n",
+    )
+    wire.body = [{"name": "zeta.newer", "required_role": "ADMIN"}]
+    assert cli.main(["call", "--list"]) == 0
+    assert capsys.readouterr().out == f"{'zeta.newer':<40} admin  not in this SDK: {lacks}\n"
+
+
 def test_list_filters_by_prefix(wire, capsys) -> None:
     """Fails when a word beside `--list` is ignored, when its place on the line matters,
     when a prefix that matches nothing prints a table or fails, or when a field or
@@ -2107,10 +2206,13 @@ def test_no_sdk_command_shadows_a_server_command(
     added: tuple[str, ...], shadowed: set[str]
 ) -> None:
     """The server's `loom` hands a command named in SDK_COMMANDS to the SDK before it
-    builds its own parser: a server command of the same name would never run. The second
-    case adds a server command's name, which the check must find."""
-    from server.cli.login import SDK_COMMANDS
+    builds its own parser: a server command of the same name would never run. A family
+    both packages hold (`SHARED_FAMILIES`) is routed by its subcommand instead
+    (`runs_sdk_command`). The second case adds a server command's name, which the check
+    must find."""
+    from server.cli.login import SDK_COMMANDS, SHARED_FAMILIES
 
     server_commands = _server_commands()
-    assert server_commands and server_commands & {*SDK_COMMANDS, *added} == shadowed
+    sdk_only = {*SDK_COMMANDS, *added} - SHARED_FAMILIES
+    assert server_commands and server_commands & sdk_only == shadowed
     assert {name for name, _ in cli.FAMILIES} <= set(SDK_COMMANDS)

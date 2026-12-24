@@ -35,17 +35,20 @@ import hashlib
 import logging
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from server.core import jobs, pg, rmt_carry
+from server.auth.context import current_auth
+from server.core import hosts, jobs, pg, rmt_carry
 from server.core import webhooks as signed
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.logging_config import request_id_var
 from server.core.polled_copy import PolledCopy
 from server.core.webhook_secrets import webhook_secret_org_prefix, webhook_secret_ref_ok
+from server.insights.domain import security_canary as canary
 from server.memory.api.models_webhook import (
     WebhookDeliveriesInput,
     WebhookDeliveriesOutput,
@@ -80,21 +83,25 @@ def url_schemes() -> tuple[str, ...]:
     return ("http", "https") if settings.memory_webhook_allow_http else ("https",)
 
 
-async def url_refusal(url: str) -> str:
-    """Why `url` may not receive memory webhooks ("" when it may): https only
-    unless the deployment allows http, no user name or password, and a host
-    that resolves to public addresses unless memory_webhook_private_hosts
-    names it."""
+async def url_refusal(url: str) -> tuple[str, str]:
+    """(why `url` may not receive memory webhooks, "" when it may; the refusal's `reason`,
+    "" for none): no user name or password, a host the outbound host allowlist admits while
+    `outbound_hosts_mode` is enforce (reason `egress_refused`), https only unless the
+    deployment allows http, and a host that resolves to public addresses unless
+    memory_webhook_private_hosts names it."""
     try:
         parts = urlsplit(url)
+        host = parts.hostname or ""
     except ValueError:
-        return "the URL is not valid"
+        return "the URL is not valid", ""
     if parts.username is not None or parts.password is not None:
-        return "the URL may not carry a user name or password"
+        return "the URL may not carry a user name or password", ""
+    if settings.outbound_hosts_mode == "enforce" and (refused := hosts.egress_check(host)):
+        return refused, hosts.EGRESS_REFUSED
     refusal, *_ = await signed.pinned_target(
         url, schemes=url_schemes(), private_hosts=settings.memory_webhook_private_host_set()
     )
-    return refusal
+    return refusal, ""
 
 
 # ---------------------------------------------------------------- the registry copy
@@ -292,11 +299,17 @@ async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegiste
             f"{webhook_secret_org_prefix(input.org)}<letters and digits>, "
             "the name of an environment variable this org owns"
         )
+    # The security canary's probes are refused as anyone's are; inside expected_refusals
+    # they reach no refusal observer, so their hosts never land on the egress problem.
+    expected = canary.is_canary(current_auth(), settings.security_canary_org)
     try:
         async with asyncio.timeout(settings.memory_webhook_ack_timeout_seconds):
-            refusal = await url_refusal(input.url)
+            with hosts.expected_refusals() if expected else nullcontext():
+                refusal, reason = await url_refusal(input.url)
     except TimeoutError:
-        refusal = "the host did not resolve in time"
+        refusal, reason = "the host did not resolve in time", ""
+    if reason:
+        raise ValidationError(f"url refused: {refusal}", reason=reason)
     if refusal:
         raise ValidationError(f"url refused: {refusal}")
     existing = await store.namespace_webhooks(input.org, input.namespace)
@@ -414,8 +427,8 @@ async def webhook_tally(org: str, namespace: str) -> tuple[int, datetime | None]
 
 def register_audit_subject(inp: WebhookRegisterInput, _response: object) -> dict[str, object]:
     """`webhook.register`'s audit subject: where the namespace's events now go, as the
-    URL's scheme, host and port, with the whole URL hashed (a hook URL often carries its
-    token in the path or query) and the secret's variable name as sent."""
+    URL's scheme, host and port, with the whole URL as its length (a hook URL often carries
+    its token in the path or query) and the secret's variable name as sent."""
     parts = urlsplit(inp.url)
     return {
         **audit.input_subject(inp),

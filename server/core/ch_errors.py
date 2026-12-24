@@ -157,6 +157,14 @@ def retry_may_pass(e: BaseException) -> bool:
     return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e) or no_answer(e)
 
 
+def store_wide(e: BaseException) -> bool:
+    """Whether a failure is the store's, which no item causes: it does not answer
+    (`no_answer`), or is in a state of its own that clears by itself
+    (`is_passing_state`). Any other failure a retry may pass is a statement past its
+    deadline, which an item's own size can cause at every pass."""
+    return no_answer(e) or is_passing_state(e)
+
+
 async def clickhouse_answers() -> bool:
     """ClickHouse answers a trivial query now."""
     from server.core.ch import get_client
@@ -227,13 +235,52 @@ _CHDB_THROW_IF_START = re.compile(r"Code: 395\. DB::Exception: ")
 _THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
 
-def error_line(e: BaseException, limit: int = 200) -> str:
-    """The first line of an error a person can read: without the driver's
-    prefix and the URL it appends, or the exception's type when it has no text."""
+# A quote can be doubled or escaped with a backslash. A syntax error can
+# truncate the statement inside a literal, so the closing quote is optional.
+_LITERAL = r"'(?:[^'\\]|\\.|'')*'?"
+# The passwords such a quote can carry. In a CREATE or ALTER USER: each `BY '<password>'`
+# after its IDENTIFIED, and after each authentication type that takes a password or its
+# hash, for a quote that starts past the IDENTIFIED. In a named collection: its `password`
+# key.
+_IDENTIFIED = re.compile(r"\bIDENTIFIED\b", re.IGNORECASE)
+_BY_LITERAL = re.compile(rf"\b(BY\s+){_LITERAL}", re.IGNORECASE)
+_SECRET_AUTH_TYPES = (
+    "plaintext_password",
+    "sha256_password",
+    "double_sha1_password",
+    "bcrypt_password",
+    "scram_sha256_password",
+    "sha256_hash",
+    "double_sha1_hash",
+    "bcrypt_hash",
+    "scram_sha256_hash",
+)
+_AUTH_TYPE_BY_LITERAL = re.compile(
+    rf"\b((?:{'|'.join(_SECRET_AUTH_TYPES)})\s+BY\s+){_LITERAL}", re.IGNORECASE
+)
+_PASSWORD_KEY = re.compile(rf"\b(password\s*=\s*){_LITERAL}", re.IGNORECASE)
+
+
+def redact_sql_error(line: str) -> str:
+    """Replace password and hash literals in a quoted statement with `'…'`.
+    Redact each `BY` literal after IDENTIFIED or a password authentication type
+    and each `password =` literal. Keep other literals intact."""
+    if found := _IDENTIFIED.search(line):
+        line = line[: found.end()] + _BY_LITERAL.sub(r"\1'…'", line[found.end() :])
+    line = _AUTH_TYPE_BY_LITERAL.sub(r"\1'…'", line)
+    return _PASSWORD_KEY.sub(r"\1'…'", line)
+
+
+def error_line(e: BaseException, limit: int | None = 200) -> str:
+    """The first line of an error a person can read, at most `limit` characters
+    (None: all of it): without the driver's prefix and the URL it appends, and
+    with SQL passwords and hashes redacted before the line is shortened.
+    An exception with no text gives its type."""
     lines = str(e).splitlines()
     if not lines:
         return type(e).__name__
-    return _DRIVER_PREFIX.sub("", lines[0]).split(" (for url")[0][:limit]
+    line = _DRIVER_PREFIX.sub("", lines[0]).split(" (for url")[0]
+    return redact_sql_error(line)[:limit]
 
 
 def error_code(e: BaseException | str) -> int | None:
@@ -284,4 +331,5 @@ __all__ = [
     "is_transient_network_error",
     "no_answer",
     "refused_a_row",
+    "store_wide",
 ]

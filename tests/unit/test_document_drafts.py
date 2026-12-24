@@ -598,6 +598,7 @@ async def test_a_batch_reads_its_drafts_once_and_writes_them_in_one_insert(
     reads.assert_awaited_once()
     assert reads.await_args.args == ("o", "ns", uris)
     counts.assert_awaited_once()
+    assert counts.await_args.kwargs["scoped"] is False  # every head counts toward the limits
     full.assert_awaited_once_with("o", [("ns", "a.md", stale.draft_id)])
     ((written,), _) = insert.await_args
     assert [(r.source_uri, r.state, r.token_creator) for r in written] == [
@@ -605,6 +606,101 @@ async def test_a_batch_reads_its_drafts_once_and_writes_them_in_one_insert(
         ("a.md", "open", "dana"),
     ]
     assert written[0].state_note == "revision 4 was published"
+
+
+_DRAFT_ENTRY = "r#0:default_label"
+
+
+def _install_entry_unheld(unheld: bool = True) -> None:
+    """A label scope loader that leaves `_DRAFT_ENTRY` out of `ns` for the reader, or
+    leaves nothing out."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": (_DRAFT_ENTRY,)} if unheld else {})
+
+    label_scope.install(loader)
+
+
+@pytest.mark.document_drafts
+async def test_a_drafts_hold_is_judged_on_every_head_and_a_reader_skips_hidden_addresses() -> None:
+    """Every count judges a draft's hold against every head; a reader's count also leaves
+    out the addresses the label condition hides, and the count a write charges its limits
+    with reads no label column. A reader the condition leaves nothing out of sends no
+    label term."""
+    from server.knowledge.store import document_drafts as store
+    from tests.unit.ch_fake import RecordingCH
+
+    _install_entry_unheld()
+    ch = RecordingCH().on("FROM loom.document_drafts", [])
+    await store.open_counts("o", ["ns"], ch=ch)
+    await store.open_counts("o", ["ns"], actor=AGENT, scoped=False, ch=ch)
+    _install_entry_unheld(unheld=False)
+    await store.open_counts("o", ["ns"], ch=ch)
+    read, charged, plain = (call.sql for call in ch.calls)
+    heads, hidden = read.split(") AS h ON")
+    assert "reach_removed" not in heads and "NOT IN" in hidden
+    assert "NOT hasAny(reach_removed" in hidden
+    assert "reach_removed" not in charged and "reach_removed" not in plain
+    assert plain == charged
+
+
+def _document(uri: str, *, entries: tuple[str, ...] = (), deleted: bool = False) -> str:
+    """A head of `uri` at revision 2 carrying `entries`, deleted or live."""
+    superseded = "toDateTime('2026-03-04 05:00:00', 'UTC')" if deleted else "NULL"
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
+        f" superseded_at, revision, reach_removed) VALUES ('o', 'ns', '{uri}', 'text', [], 7,"
+        f" {superseded}, 2, {list(entries)})"
+    )
+
+
+def _open_draft(n: int, uri: str, *, base: int, replaces: tuple[str, ...] = ()) -> str:
+    """Open draft number `n` of `uri` on revision `base`, replacing `replaces`."""
+    return (
+        "INSERT INTO loom.document_drafts (org, namespace, source_uri, draft_id, actor, content,"
+        " content_sha256, base_revision, replaces, state, created_at, updated_at, version)"
+        f" VALUES ('o', 'ns', '{uri}', '00000000-0000-4000-8000-00000000000{n}', '{AGENT}',"
+        f" 'edit', '', {base}, {list(replaces)}, 'open', '2026-03-04 05:06:0{n}',"
+        " '2026-03-04 05:06:00', 1)"
+    )
+
+
+@pytest.mark.document_drafts
+@pytest.mark.parametrize("unheld", [True, False], ids=["unheld", "held"])
+async def test_a_create_draft_over_a_hidden_head_is_not_open_to_a_reader(unheld: bool) -> None:
+    """The statements on the real tables. A create draft over a live head the reader may
+    not see is overtaken, as for every reader: the head is not read as missing. A draft
+    still on a hidden head, or a create draft over a hidden deleted one, is counted and
+    listed only for a reader who holds the entry, and charged to a writer's limits
+    either way; a draft on a head the reader sees and a create draft at a new address
+    are counted for all."""
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    from server.knowledge.store import document_drafts as store
+
+    _install_entry_unheld(unheld)
+    ch = LocalCH(
+        ddl("documents"),
+        ddl("document_drafts"),
+        _document("hidden.md", entries=(_DRAFT_ENTRY,)),
+        _document("gone.md", entries=(_DRAFT_ENTRY,), deleted=True),
+        _document("shown.md"),
+        _open_draft(1, "hidden.md", base=0, replaces=("old.md",)),
+        _open_draft(2, "hidden.md", base=2),
+        _open_draft(3, "gone.md", base=0, replaces=("old.md",)),
+        _open_draft(4, "shown.md", base=2),
+        _open_draft(5, "new.md", base=0, replaces=("old.md",)),
+    )
+    seen = ["shown.md", "new.md"] if unheld else ["hidden.md", "gone.md", "shown.md", "new.md"]
+    read = await store.open_counts("o", ["ns"], actor=AGENT, ch=ch)
+    charged = await store.open_counts("o", ["ns"], actor=AGENT, scoped=False, ch=ch)
+    listed = await store.open_rows("o", ["ns"], limit=10, ch=ch)
+    assert (read["ns"].total, charged["ns"].total) == (len(seen), 4)
+    assert [r.source_uri for r in listed] == seen
 
 
 async def test_outdating_writes_over_the_newest_version_of_each_draft_still_overtaken(
@@ -1120,3 +1216,40 @@ async def test_a_trunk_code_draft_under_an_unread_writer_check_is_not_the_server
     for writer in (None, False):
         unread = await _served(monkeypatch, named, writer=writer, trunk=RegistryUnread("o"))
         assert unread.draft is None and fail_closed.answered_unverified() is True
+
+
+async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the audit row of a draft decision holds the note, or a hash of it that a
+    reader of `audit.list` computes from a guess: the row keeps the note's length alone."""
+    import hashlib
+
+    from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
+    from server.knowledge.app import drafts as drafts_app
+    from server.observability import audit
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit_strict(event_type: str, **kw: Any) -> None:
+        emitted.append({"event_type": event_type, **kw})
+
+    monkeypatch.setattr(audit, "emit_strict", emit_strict)
+    note = "fine by me"
+    sent = KnowledgeDraftDecideInput(
+        org="o",
+        namespace="ns",
+        source_uri="a.md",
+        draft_id=_row().draft_id,
+        decision="reject",
+        note=note,
+    )
+    await drafts_app._record(sent, _row(), PERSON, "http")
+    [row] = emitted
+    assert (row["event_type"], row["subject"]["note_chars"]) == (
+        "knowledge.draft_decide",
+        len(note),
+    )
+    written = json.dumps(row["subject"])
+    assert note not in written and hashlib.sha256(note.encode()).hexdigest() not in written
+    assert "note_sha256" not in row["subject"]

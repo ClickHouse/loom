@@ -63,6 +63,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "knowledge.draft_decide",
         # A collection's document rules hold agents' writes: a person sets them.
         "collection.document_rules_set",
+        # Deleting a collection erases the namespace it removes, and over MCP an erasure
+        # reaches one session at most (erasure.request there serves that scope alone).
+        "collection.delete",
         # A person lets held documents go: a release runs deferred deletions.
         "knowledge.legal_hold.update",
         "knowledge.legal_hold.release",
@@ -79,6 +82,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
         "live.source.approve",
+        # A person approves a composite read by its digest: it then runs under every
+        # reader's authority, and an agent may have declared it.
+        "knowledge.composite.approve",
         # A person decides a deletion of stored documents; an agent reads the state with
         # knowledge.source.inspect.
         "knowledge.source.set_retention",
@@ -141,6 +147,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Learnings / curation triage queue.
         "learnings.list",
         "learnings.review",
+        # Only a person decides what an agent asks to change; the agent reads what waits
+        # (memory.change_requests) and asks (memory.suggest_change).
+        "memory.change_request_decide",
         # The Review queue's own views: the suggestions it renders and the allowlist.
         # conflicts.list and conflicts.resolve stay callable, so an agent with nobody
         # at a dashboard settles the namespace it administers or owns.
@@ -227,6 +236,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A paged browse of read receipts: an admin reads them on the dashboard or with
         # the CLI. A placement for the browse, not an access rule.
         "audit.reads",
+        # An evidence pack is a file an admin downloads and keeps: exported on the
+        # dashboard or with the CLI, outside the chat. A placement, not an access rule.
+        "compliance.export",
         "cost.summary",
         "ops.health",
         # The repair queue of failed projections: an org-wide operator view that carries
@@ -276,7 +288,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
-        # Nor retire a whole repository in one call: a person does that in the dashboard.
+        # Nor retire a branch index or a whole repository: each erases the namespaces it
+        # removes, which a person does in the dashboard.
+        "code.repo.remove",
         "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
         # stays callable by name.
@@ -295,6 +309,12 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",
+        # A namespace admin reviews entity suggestions; an agent reads a mention's
+        # resolution through loom_fetch.
+        "entity.suggestions",
+        # A person's receipt of one coding session, and the list they pick it from.
+        "session.list",
+        "session.receipt",
         # Only a person closes or reopens a workstream, by typing a loom: work switch.
         "session.brief_close",
         # A regression suite holds the answers an agent is graded against: an agent on
@@ -308,6 +328,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # It files a draft case (knowledge.suites.add_draft, called by name); whether
         # a draft joins the suite is a maintainer's call, made outside the chat.
         "knowledge.suites.dismiss_drafts",
+        # A person draws and labels extractor samples; an agent must not grade the links
+        # it reads, and over HTTP sample and label refuse its token too.
+        "knowledge.links.audit",
     }
 )
 
@@ -582,21 +605,22 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         # Read-only SQL over the analysis allowlist, held to the namespace by ClickHouse.
         "insights.catalog",
         "insights.query",
+        # Document counts by facet value, from a typed plan.
+        "knowledge.query",
     }
 )
 # Per op, the arguments an assistant call always carries, whatever the model sent: a
 # search records no recall usage and an ask feeds no reinforcement, so inspecting a
 # namespace does not change what it ranks. An assistant call's result is the op's full
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
-# worklist answer drops listed rows to fit the tool result bound.
+# worklist answer that lists rows carries every other kind as its counts and drops listed
+# rows to fit the tool result bound.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
-    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`. A row's own
-    # fields can still outgrow the bound on one tool result
-    # (`assistant_max_tool_result_chars`), so the connection drops rows from the end until
-    # the answer fits (`lean_results.fit_worklist`).
+    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`, shaped to
+    # the bound on one tool result by `lean_results.fit_for_assistant`.
     "namespace.worklist": {"limit": 5},
     # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
     # person accepts or rejects them on the tune card, which calls namespace.tune itself.
@@ -609,6 +633,9 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     # The answer's own namespace alone, and no per-hit score breakdown: `namespaces`, which
     # the listing hides and a call may still send, would name the set in place of the scope.
     "search.query": {"namespace_scope": "this", "namespaces": [], "explain": False},
+    # Fifty grouped rows of a few columns fit one tool result; `truncated` says when more
+    # groups matched.
+    "knowledge.query": {"limit": 50},
 }
 
 
@@ -629,7 +656,9 @@ ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds"
 # these, forced and dropped arguments aside, and the op's own input model bounds each. A
 # document search offers its filters, so an answer can search one source, kind, tag,
 # folder or date range; a SQL query offers named document sets, so an answer can count
-# documents by what their text holds, and no other op is sent them. `search.query` and
+# documents by what their text holds, and no other op is sent them; a typed query offers
+# its plan, so an answer can count documents by facet value, and no other op is offered
+# its `group_by` (`memory.aggregate` keeps the shared set). `search.query` and
 # `knowledge.get` offer the options the agent read surface lists for `loom_search` and
 # `loom_fetch` that their input takes and an answer may choose, plus the literal and
 # prefix filters an identifier or a repository needs. `_WITHHELD` in
@@ -662,7 +691,10 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
             "uri_prefix",
         }
     ),
-    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision"}),
+    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision", "links"}),
+    "knowledge.query": frozenset(
+        {"datasets", "where", "joins", "group_by", "aggregates", "select", "order_by"}
+    ),
 }
 
 
@@ -735,6 +767,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "code.search",
         "code.symbol",
         "insights.query",
+        "knowledge.query",
     }
 )
 ASSISTANT_NO_NAMESPACE_DATA_OPS: frozenset[str] = frozenset(
@@ -768,6 +801,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     # A fuzzy candidate is no find; a presence answer is.
     "code.symbol": ("definitions", "presence"),
     "insights.query": ("rows",),
+    "knowledge.query": ("rows",),
     "help.search": ("hits",),
     "grants.list": ("rows",),
     "namespace.audit": ("findings",),
@@ -778,7 +812,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
     # A call that names no kind answers the totals alone: a kind is a find when
-    # something of it waits (`event_args._found_rows`).
+    # something of it waits (`event_args.HIT_FINDS`).
     "namespace.worklist": ("kinds",),
 }
 

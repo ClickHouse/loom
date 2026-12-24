@@ -52,8 +52,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
         _OPENS,
         "member_names: live_scope on the workspace's drawer",
     ),
+    "server.knowledge.app.read_item_github": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.recording_discovery": (_UNDER, "source_sync._sync_turn; probe's scope"),
+    "server.knowledge.app.revalidation_github": (_UNDER, "source_sync._sync_turn's last phase"),
     "server.knowledge.app.scheduled_probes": (_OPENS, "_run_probe: sync_scope per source"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),
@@ -76,6 +78,8 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_sync_linear_teams": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_mirror": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_notion": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_sync_notion_workspace": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_sync_notion_unshare": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_recording": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_slack": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.sources": (_OPENS, "add: adding_scope; update, check, rotate"),
@@ -84,6 +88,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.turn_backfill": (_OPENS, "run_backfill: sync_scope per source"),
     "server.knowledge.app.worklist": (_NONE, "a notice's digest: namespace title, controls row"),
     "server.live.app.broker": (_OPENS, "_attempt: budget_scope around a leg's runner"),
+    "server.memory.app.decision_extract": (_NONE, "copy_mining_hold: a sync state read"),
     "server.tracker.app.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
 }
 

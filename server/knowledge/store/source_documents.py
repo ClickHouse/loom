@@ -24,6 +24,11 @@ from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
 from server.knowledge.store.source_candidates import candidates
 
+# A mirrored copy's `source_uri` ends in `#<source id>` (`sources.mirror_uri`): the test
+# that a `loom.documents` row is such a copy, and the source id it names.
+MIRROR_COPY_SQL = "length(source_uri) > 37 AND substring(source_uri, -37, 1) = '#'"
+COPY_SOURCE_SQL = "right(source_uri, 36)"
+
 _PG_LIST_CANDIDATES = """
 WITH metadata AS (
     SELECT h.namespace COLLATE "C" AS namespace, h.source_uri COLLATE "C" AS source_uri,
@@ -169,14 +174,12 @@ async def list_candidates(
     sql = (
         "SELECT namespace, source_uri, public_namespace, public_uri FROM ("
         "SELECT namespace, source_uri, indexOf({bindings:Array(Tuple(String, String))}, "
-        "(namespace, right(source_uri, 36))) AS binding, "
+        f"(namespace, {COPY_SOURCE_SQL})) AS binding, "
         "arrayElement({originals:Array(String)}, binding) AS public_namespace, "
         "substring(source_uri, 1, greatest(toInt64(length(source_uri)) - 37, 0)) AS public_uri "
         "FROM loom.documents FINAL WHERE org = {org:String} "
         "AND namespace IN {nss:Array(String)} AND superseded_at IS NULL "
-        "AND length(source_uri) > 37 AND substring(source_uri, -37, 1) = '#'"
-        + coarse
-        + ") WHERE binding > 0 "
+        f"AND {MIRROR_COPY_SQL}{coarse}) WHERE binding > 0 "
         "ORDER BY public_namespace, public_uri, namespace, source_uri FORMAT JSONEachRow"
     )
     async with candidates(sql, params) as rows:

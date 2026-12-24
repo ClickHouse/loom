@@ -29,6 +29,8 @@ import {
   syncBadge,
   trackerItemText,
   turnTimesLine,
+  UNSHARE_BOUND_LABEL,
+  unshareLine,
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
@@ -102,6 +104,8 @@ export function Overview({
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
   const copyAge = rolling ? rollingAgeLine(detail) : "";
+  // A page store source's bound on serving a page unshared from its integration.
+  const unshare = hidden ? null : unshareLine(detail);
   return (
     <div className="space-y-4">
       <CardBlock
@@ -215,6 +219,12 @@ export function Overview({
           ))}
         {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
         {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
+        {unshare && (
+          <MetaRow label={UNSHARE_BOUND_LABEL} tone={unshare.warn ? "warn" : "default"}>
+            {unshare.text}
+            {unshare.warn && <div>{unshare.warn}</div>}
+          </MetaRow>
+        )}
         {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (
           <MetaRow label="Decision mining">{ROLLING_NOT_MINED}</MetaRow>
         )}

@@ -9,7 +9,9 @@ readable, sorted, at most `NAMESPACES_NAMED`. A caller that reads none is pointe
 within a rate limit of the caller's own, from the directory rows of that org's entries
 alone; where they were not read the refusal carries no `namespaces`. The ops, the tokens,
 the gate and the limiter are the real ones, the limiter on a clock the test moves;
-ClickHouse is a fake that holds no grant.
+ClickHouse is a fake that holds no grant. The MCP calls are a plugin's, which could not
+find its checkout: tests/unit/test_mcp_unbound_connection.py holds what a client that
+never says where it works is told.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from server.code.app.common import (
     resolve_code_identity,
 )
 from server.code.app.index import repo_registry
+from server.code.app.source import code_names_rate_limit
 from server.code.domain.index import repos
 from server.core import limiter_errors, ratelimit
 from server.core.errors import (
@@ -50,6 +53,7 @@ from server.core.ratelimit import (
     Limiter,
     Slot,
 )
+from server.memory.domain.request_repo import set_request_client
 from server.operations.base import Operation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -169,7 +173,12 @@ class Served:
     def tool(self, op: str, body: dict[str, Any], credential: str | None) -> dict[str, Any]:
         params = {"name": OPERATIONS_BY_NAME[op].mcp_tool_name, "arguments": dict(body)}
         auth = verify_token(credential) if credential else None
-        return asyncio.run(mcp_call._call_tool(1, params, auth=auth))
+
+        async def call() -> dict[str, Any]:
+            set_request_client("claude-code")
+            return await mcp_call._call_tool(1, params, auth=auth)
+
+        return asyncio.run(call())
 
     def refused(
         self, kind: str, op: str, body: dict[str, Any], credential: str | None
@@ -401,6 +410,18 @@ def test_with_auth_off_every_entry_of_the_org_is_named_as_code_repos_lists_them(
     status, body = served.refused(kind, CODE_OP, SEARCH, None)
     assert (status, body["code"]) == (422, "VALIDATION_FAILED")
     assert body["namespaces"] == ["code-a", "code-b", "code-c", "code-sealed"]
+
+
+@TRANSPORTS
+@TOKENS
+def test_a_default_the_caller_cannot_read_is_refused_by_its_name(
+    served: Served, kind: str, token: Token, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over HTTP and to a plugin: only another MCP client is told what to name instead."""
+    monkeypatch.setattr(settings, "code_namespace", "code-c")
+    _, body = served.refused(kind, CODE_OP, SEARCH, token("code-a", "code-b"))
+    assert (body["code"], body["reason"]) == ("AUTH_INSUFFICIENT", "NO_REPO_ACCESS")
+    assert body["namespace"] == "code-c" and "namespaces" not in body
 
 
 @TRANSPORTS
@@ -739,20 +760,20 @@ def test_the_budget_is_code_repos_buckets_on_a_slot_per_subject(served: Served) 
     another = principal(subject="sa:another", org=ORG)
     assert DEFAULT_LIMITS["code"] == Limit(capacity=60, rate=10)
     assert DEFAULT_ORG_LIMITS["code"] == Limit(capacity=180, rate=30)
-    assert gates.code_names_rate_limit(reader, ORG) is True
+    assert code_names_rate_limit(reader, ORG) is True
     assert limiter.draws == [(Slot(SLOT, ORG, "sa:reader"), "code.repos", ORG)]
     slot = limiter._slot_buckets[(ORG, SLOT, ORG, "sa:reader", "code")]
     shared = limiter._org_buckets[(ORG, "code")]
     assert (slot.capacity, slot.rate, slot.tokens) == (60, 10, 59)
     assert (shared.capacity, shared.rate, shared.tokens) == (180, 30, 179)
     # The slot's burst, then nothing until it refills: one lookup a tenth of a second.
-    assert all(gates.code_names_rate_limit(reader, ORG) for _ in range(59))
-    assert gates.code_names_rate_limit(reader, ORG) is False
-    assert gates.code_names_rate_limit(another, ORG) is True
+    assert all(code_names_rate_limit(reader, ORG) for _ in range(59))
+    assert code_names_rate_limit(reader, ORG) is False
+    assert code_names_rate_limit(another, ORG) is True
     served.clock.advance(0.1)
-    assert gates.code_names_rate_limit(reader, ORG) is True
-    assert gates.code_names_rate_limit(reader, ORG) is False
-    assert gates.code_names_rate_limit(None, ORG) is True
+    assert code_names_rate_limit(reader, ORG) is True
+    assert code_names_rate_limit(reader, ORG) is False
+    assert code_names_rate_limit(None, ORG) is True
     assert limiter.draws[-1] == (Slot(SLOT), "code.repos", ORG)
     assert (ORG, SLOT, "", "", "code") in limiter._slot_buckets
     assert limiter._ns_buckets == {}
@@ -764,9 +785,9 @@ def test_every_lookup_counts_against_the_orgs_shared_code_bucket(served: Served)
     served.limiter.set_org_limit(ORG, "code", Limit(capacity=1, rate=0.0))
     reader = principal(subject="sa:reader", org="*")
     another = principal(subject="sa:another", org="*")
-    assert gates.code_names_rate_limit(reader, ORG) is True
-    assert gates.code_names_rate_limit(another, ORG) is False
-    assert gates.code_names_rate_limit(another, "elsewhere") is True
+    assert code_names_rate_limit(reader, ORG) is True
+    assert code_names_rate_limit(another, ORG) is False
+    assert code_names_rate_limit(another, "elsewhere") is True
 
 
 def test_calls_that_name_a_namespace_spend_no_callers_lookup_slot(served: Served) -> None:

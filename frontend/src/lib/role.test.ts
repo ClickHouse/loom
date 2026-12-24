@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
   adminEverywhere,
-  canSeeReads,
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
@@ -11,7 +10,7 @@ import {
   readsOrg,
   wieldedRoles,
 } from "./role";
-import { canUpdateNamespace, hasWriterClaim, holdsAdminGrant, restrictedMisses } from "./namespaceUpdate";
+import { canSeeReads, canUpdateNamespace, hasWriterClaim, holdsAdminGrant, restrictedMisses } from "./namespaceUpdate";
 
 // Who sees the Admin drawer, and which claim each admin surface and /v1/admin/* route takes.
 
@@ -222,6 +221,22 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
   it("treats an unknown grant list as unknown, not as no access", () => {
     expect(isNamespaceAdmin(writerJwt, null, "team-a")).toBe(true);
     expect(isNamespaceAdmin(null, null, "team-a")).toBe(false);
+  });
+
+  it("treats a scoped token's roles list_mine could not read as unknown, as an unread list", () => {
+    const scoped: WhoAmI = { ...viewerJwt, roles: [], ns_roles: { "col-q3": "writer" } };
+    const rows = () => [{ ...row("col-q3", "admin"), token_role: null }];
+    const unread = Object.assign(rows(), { token_roles_read: false });
+    expect(isNamespaceAdmin(scoped, unread, "col-q3")).toBe(true);
+    expect(canSeeReads(scoped, unread)).toBe(true);
+    // Read, the null is the gate's answer: the token holds no role there.
+    const read = Object.assign(rows(), { token_roles_read: true });
+    expect(isNamespaceAdmin(scoped, read, "col-q3")).toBe(false);
+    expect(canSeeReads(scoped, read)).toBe(false);
+    // A flat token's grant rows name its role, whatever the flag says.
+    const flat = Object.assign([row("team-a", "writer")], { token_roles_read: false });
+    expect(isNamespaceAdmin(writerJwt, flat, "team-a")).toBe(false);
+    expect(canSeeReads(writerJwt, flat)).toBe(false);
   });
 });
 

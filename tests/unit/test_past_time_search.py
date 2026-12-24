@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
@@ -272,6 +273,9 @@ async def test_the_query_vector_is_none_when_the_embedder_fails_or_words_are_ask
         assert up.calls == 1 and degradations.current() == []
 
 
+_LABEL = LabelScope(targets=("n",))
+
+
 def _as_of(**fields: Any) -> store.AsOfSet:
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
@@ -285,7 +289,12 @@ def _as_of(**fields: Any) -> store.AsOfSet:
         **fields,
     )
     return store.as_of_set(
-        search, 1_900_000_000_000_000_000, scope=WHOLE_NAMESPACE, since_s=0, margin_s=0
+        search,
+        1_900_000_000_000_000_000,
+        scope=WHOLE_NAMESPACE,
+        label=_LABEL,
+        since_s=0,
+        margin_s=0,
     )
 
 
@@ -305,6 +314,9 @@ def test_the_as_of_set_reads_the_history_alone_and_leaves_out_what_meaning_may_n
     ):
         assert test in sql, test
     assert as_of.params["k"] == 1_900_000_000_000_000_000
+    # The set names keys by the namespace's names: what it reads of the whole history
+    # (`ever_high`) counts a version the request may not see.
+    assert "namespace IN {lk_n:Array(String)}" in sql and "/*" not in sql
     # Each parameter the statement names is bound.
     import re
 
@@ -329,7 +341,7 @@ def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
 
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
     as_of = _as_of()
-    sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60)
+    sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60, label=_LABEL)
     assert "FROM loom.memory_embeddings AS e FINAL" in sql
     assert "ORDER BY value_distance ASC" in sql and "LIMIT {leg_limit:UInt32}" in sql
     assert as_of.by_hash() in sql and params["leg_limit"] == 60
@@ -340,11 +352,13 @@ def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
 
 def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
     as_of = _as_of()
-    sql, params = store.words_leg(as_of, "length(content_excerpt)", 60)
+    sql, params = store.words_leg(as_of, "length(content_excerpt)", 60, label=_LABEL)
     assert "value_preview AS content_excerpt" in sql and "loom.memory_versions" in sql
     assert "loom.memory_embeddings" not in sql and "loom.memory " not in sql
     assert "score > 0" in sql and "ORDER BY score DESC" in sql
     assert params["k"] == as_of.params["k"] and params["leg_limit"] == 60
+    # The text is read from the head version under the whole condition.
+    assert "(namespace = {ls_t0:String})" in sql and params["ls_t0"] == "n"
 
 
 def test_the_words_leg_filters_its_score_one_level_above_the_alias() -> None:
@@ -353,7 +367,7 @@ def test_the_words_leg_filters_its_score_one_level_above_the_alias() -> None:
     against the alias before a column of the same name."""
     from tests.unit.test_sql_alias_shadow import _split_subqueries, shadowed_aliases
 
-    sql, _ = store.words_leg(_as_of(), "length(e.content_excerpt)", 60)
+    sql, _ = store.words_leg(_as_of(), "length(e.content_excerpt)", 60, label=_LABEL)
     assert shadowed_aliases(sql) == []
     outer, scored, *_ = _split_subqueries(sql)
     assert "AS score" not in outer and "WHERE score > 0" in outer

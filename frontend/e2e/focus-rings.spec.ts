@@ -314,6 +314,7 @@ const ROW = "[data-row-open]";
 const TAB = '[role="tab"]';
 const ROUTE_TARGETS: Record<string, string[]> = {
   "/memories": [ROW, TAB],
+  "/clean-up": [ROW, TAB],
   "/recall": [TAB],
   "/copy-rules": [TAB],
   "/settings": [TAB],

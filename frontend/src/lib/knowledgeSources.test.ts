@@ -54,7 +54,9 @@ import {
   databaseIds,
   meetingIds,
   missingScopeLine,
+  notionExclusionProblems,
   pageIds,
+  pageStoreDashedId,
   participantsUnavailableLine,
   turnTimesLine,
   RECORDING_LINKS_HELP,
@@ -97,6 +99,13 @@ import {
   retireRetentionLines,
   waitingLine,
   DEPENDENCY_WORDS,
+  cadenceRefusal,
+  cadenceRefusalLine,
+  hoursMinutes,
+  unshareBoundOf,
+  unshareFields,
+  unshareLine,
+  unshareSeconds,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 
@@ -791,13 +800,13 @@ describe("the add form's other kinds", () => {
 
   it("sends a page store's page and database ids, from ids with or without dashes or from links", () => {
     const dashed = `${PAGE.slice(0, 8)}-${PAGE.slice(8, 12)}-${PAGE.slice(12, 16)}-${PAGE.slice(16, 20)}-${PAGE.slice(20)}`;
-    expect(pageIds(`${dashed}, https://pages.example/team/Design-Notes-${PAGE}`)).toEqual([PAGE]);
+    expect(pageIds(`${dashed}, https://www.notion.so/team/Design-Notes-${PAGE}`)).toEqual([PAGE]);
     // A link with no title, and one to a block on the page.
-    expect(pageIds(`https://pages.example/${PAGE}?pvs=4`)).toEqual([PAGE]);
-    expect(pageIds(`https://pages.example/team/Design-Notes-${PAGE}#${DATABASE}`)).toEqual([PAGE]);
+    expect(pageIds(`https://www.notion.so/${PAGE}?pvs=4`)).toEqual([PAGE]);
+    expect(pageIds(`https://www.notion.so/team/Design-Notes-${PAGE}#${DATABASE}`)).toEqual([PAGE]);
     // A database link's view id (`?v=`) is not the database's id; under Databases it
     // gives the database, under Pages it is named as a database link.
-    const dbLink = `https://pages.example/team/${DATABASE}?v=${PAGE}`;
+    const dbLink = `https://www.notion.so/team/${DATABASE}?v=${PAGE}`;
     expect(databaseIds(dbLink)).toEqual([DATABASE]);
     expect(pageIds(dbLink)).toEqual([dbLink]);
     expect(sourceFormProblems({ ...named, kind: "notion", pages: dbLink })).toEqual([
@@ -805,18 +814,18 @@ describe("the add form's other kinds", () => {
     ]);
     // A peek link opens a page of the database: the page is its `p=`.
     const VIEW = "0123456789abcdef0123456789abcdef";
-    const peekLink = `https://pages.example/team/${DATABASE}?v=${VIEW}&p=${PAGE}&pm=s`;
+    const peekLink = `https://www.notion.so/team/${DATABASE}?v=${VIEW}&p=${PAGE}&pm=s`;
     expect(pageIds(peekLink)).toEqual([PAGE]);
     // A row's peek link on its parent page (a `p=`, no `v=`) is a page: under Pages it
     // gives the row, under Databases it is named, never read as the parent page.
-    const rowLink = `https://pages.example/team/Parent-${DATABASE}?p=${PAGE}&pm=s`;
+    const rowLink = `https://www.notion.so/team/Parent-${DATABASE}?p=${PAGE}&pm=s`;
     expect(pageIds(rowLink)).toEqual([PAGE]);
     expect(databaseIds(rowLink)).toEqual([rowLink]);
     expect(sourceFormProblems({ ...named, kind: "notion", databases: rowLink })).toEqual([
       `Paste a page link under Pages: ${rowLink}.`,
     ]);
     // A mistyped page in a peek link is named, never read as the database.
-    const badPeek = `https://pages.example/team/${DATABASE}?v=${VIEW}&p=${PAGE}0&pm=s`;
+    const badPeek = `https://www.notion.so/team/${DATABASE}?v=${VIEW}&p=${PAGE}0&pm=s`;
     expect(pageIds(badPeek)).toEqual([badPeek]);
     // In the databases field the same link is its database.
     expect(databaseIds(peekLink)).toEqual([DATABASE]);
@@ -827,8 +836,16 @@ describe("the add form's other kinds", () => {
     // Kept as typed, so the problem names it: an id one digit long is not cut to 32.
     expect(pageIds(`${PAGE}0`)).toEqual([`${PAGE}0`]);
     // A link whose id is mistyped one digit long is not cut to another id.
-    expect(pageIds(`https://pages.example/team/Home-${PAGE}0`)).toEqual([`https://pages.example/team/Home-${PAGE}0`]);
-    expect(pageIds(`https://pages.example/team/${PAGE}0`)).toEqual([`https://pages.example/team/${PAGE}0`]);
+    expect(pageIds(`https://www.notion.so/team/Home-${PAGE}0`)).toEqual([`https://www.notion.so/team/Home-${PAGE}0`]);
+    expect(pageIds(`https://www.notion.so/team/${PAGE}0`)).toEqual([`https://www.notion.so/team/${PAGE}0`]);
+    // A link of another host names no page, however its path ends.
+    const elsewhere = `https://pages.example/team/Home-${PAGE}`;
+    expect(pageIds(elsewhere)).toEqual([elsewhere]);
+    expect(databaseIds(elsewhere)).toEqual([elsewhere]);
+    expect(sourceFormProblems({ ...named, kind: "notion", pages: elsewhere })).toEqual([
+      `Not an id (32 hex digits): ${elsewhere}.`,
+    ]);
+    expect(pageIds(`https://acme.notion.site/Home-${PAGE}`)).toEqual([PAGE]);
     const f = { ...named, kind: "notion" as const, pages: PAGE, databases: DATABASE.toUpperCase() };
     expect(sourceFormProblems(f)).toEqual([]);
     expect(idConfig(f)).toEqual({ page_ids: [PAGE], database_ids: [DATABASE] });
@@ -846,6 +863,21 @@ describe("the add form's other kinds", () => {
         databases: many.map((id) => id.replace(/^0/, "f")).join("\n"),
       }),
     ).toEqual(["At most 20 pages and databases in all."]);
+  });
+
+  it("reads an excluded data source as the server does: an id, or a page store link's `p=` else its id", () => {
+    const dashedId = (hexes: string) =>
+      `${hexes.slice(0, 8)}-${hexes.slice(8, 12)}-${hexes.slice(12, 16)}-${hexes.slice(16, 20)}-${hexes.slice(20)}`;
+    expect(pageStoreDashedId(` ${DATABASE.toUpperCase()} `)).toBe(dashedId(DATABASE));
+    expect(pageStoreDashedId(`www.notion.so/team/Rows-${DATABASE}?v=${PAGE}`)).toBe(dashedId(DATABASE));
+    expect(pageStoreDashedId(`https://www.notion.so/team/${DATABASE}?p=${PAGE}`)).toBe(dashedId(PAGE));
+    // A `p=` that is no id leaves the link's own id, as the server reads it.
+    expect(pageStoreDashedId(`https://www.notion.so/team/${DATABASE}?p=${PAGE}0`)).toBe(dashedId(DATABASE));
+    // The page and database fields and this one take the same links: none of another host.
+    const elsewhere = `https://pages.example/team/Rows-${DATABASE}`;
+    expect(pageStoreDashedId(elsewhere)).toBe("");
+    expect(pageStoreDashedId("ftp://www.notion.so/" + DATABASE)).toBe("");
+    expect(notionExclusionProblems(elsewhere, "")).toEqual([`Not a data source id or link: ${elsewhere}.`]);
   });
 
   it("sends Zoom meeting ids and rejects space ids and meeting links", () => {
@@ -1156,6 +1188,93 @@ describe("a rolling Drive source", () => {
   });
 });
 
+describe("a page store source's unshare bound", () => {
+  it("is answered only for a page store source whose server states it", () => {
+    expect(unshareBoundOf({ kind: "notion", kind_options: { author_tags: null, unshare_bound_s: 7200 } })).toBe(7200);
+    expect(unshareBoundOf({ kind: "notion", kind_options: { author_tags: null } })).toBeNull();
+    expect(unshareBoundOf({ kind: "notion", kind_options: null })).toBeNull();
+    expect(unshareBoundOf({ kind: "gdrive", kind_options: { unshare_bound_s: 7200 } })).toBeNull();
+  });
+
+  it("reads hours and minutes as seconds within 15 minutes and 7 days", () => {
+    expect(unshareSeconds("2", "30")).toBe(9000);
+    expect(unshareSeconds("", "15")).toBe(900);
+    expect(unshareSeconds("168", "")).toBe(604_800);
+    expect(
+      [
+        ["0", "14"],
+        ["168", "1"],
+        ["1.5", "0"],
+        ["x", "0"],
+        ["", ""],
+      ].map(([h, m]) => unshareSeconds(h, m)),
+    ).toEqual([null, null, null, null, null]);
+    expect(unshareFields(9000)).toEqual({ hours: "2", minutes: "30" });
+    expect(unshareFields(null)).toEqual({ hours: "", minutes: "" });
+  });
+
+  it("words a span in hours and minutes", () => {
+    expect([9000, 7200, 2700, 720, 30].map(hoursMinutes)).toEqual(["2 h 30 min", "2 h", "45 min", "12 min", "30 s"]);
+  });
+
+  it("names the smallest bound a refusal gives and what sets it, and nothing for another error", () => {
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 5340, binds: "rate" } })).toEqual({
+      smallest_s: 5340,
+      binds: "rate",
+    });
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 9600, binds: "turns" } })).toEqual({
+      smallest_s: 9600,
+      binds: "turns",
+    });
+    expect(cadenceRefusalLine({ smallest_s: 5340, binds: "rate" })).toBe(
+      "This source's rate budget holds an unshare bound of 1 h 29 min at the least for the pages an id pass lists. Set at least 1 h 29 min.",
+    );
+    expect(cadenceRefusalLine({ smallest_s: 9600, binds: "turns" })).toBe(
+      "The server's sync turns hold an unshare bound of 2 h 40 min at the least. Set at least 2 h 40 min.",
+    );
+    expect(cadenceRefusal({ detail: { reason: "kind_options" } })).toBeNull();
+    // A refusal that does not say what sets the smallest bound falls back to its message.
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 5340 } })).toBeNull();
+    expect(cadenceRefusal(new Error("x"))).toBeNull();
+  });
+
+  it("says in its details the bound, the last pass's age, the pages left and a bound it cannot hold", () => {
+    const held = {
+      bound_s: 7200,
+      last_pass_at: "",
+      pass_age_s: 720,
+      listed: 100_000,
+      pages: 100_000,
+      smallest_bound_s: 5340,
+      binds: "rate" as const,
+      deferred: 0,
+      missed: 0,
+    };
+    expect(unshareLine({ sync: { unshare: held } })).toEqual({ text: "2 h · last id pass 12 min ago", warn: "" });
+    expect(unshareLine({ sync: { unshare: { ...held, deferred: 1_200 } } })?.text).toBe(
+      "2 h · last id pass 12 min ago · 1,200 pages left to a later pass",
+    );
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pass_age_s: null, pages: 200_000, smallest_bound_s: 10_680 } } }),
+    ).toEqual({
+      text: "2 h · no id pass yet",
+      warn: "The unshare bound 2 h is below the smallest this source's rate budget holds for the 200,000 pages an id pass lists (2 h 58 min).",
+    });
+    // A source that stores a few of the pages its integration shares: the pass lists them all.
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pages: 1_000, listed: 500_000, smallest_bound_s: 13_380 } } })?.warn,
+    ).toBe(
+      "The unshare bound 2 h is below the smallest this source's rate budget holds for the 500,000 pages an id pass lists (3 h 43 min).",
+    );
+    // A raised sync interval sets the smallest bound, whatever the source stores.
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pages: 40, smallest_bound_s: 9600, binds: "turns" } } })?.warn,
+    ).toBe("The unshare bound 2 h is below the smallest the server's sync turns hold (2 h 40 min).");
+    expect(unshareLine({ sync: { unshare: null } })).toBeNull();
+    expect(unshareLine({ sync: null })).toBeNull();
+  });
+});
+
 describe("retiredMessage", () => {
   it("says the documents stay, and that mirrored copies wait while sync is off", () => {
     expect(retiredMessage("d", 5, true, "namespace")).toBe("Retired d; its documents stay");
@@ -1325,6 +1444,7 @@ describe("accessRuleWords", () => {
         limits: [],
         token: "",
         bound: "",
+        recheck: "",
         copy: "",
         later: "",
       });
@@ -1349,6 +1469,19 @@ describe("accessRuleWords", () => {
     // No bound: a source that is not a mirrored assignment, or a server that does not say.
     expect(words(null)).toBe("");
     expect(words(undefined, true)).toBe("");
+  });
+
+  it("words a source's recheck age in its largest whole unit, and nothing without one", () => {
+    const words = (recheck_after_s?: number) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", recheck_after_s }, "namespace").recheck;
+    expect(words(900)).toBe(
+      "A copy whose access list is older than 15 minutes is checked with the source before it is shown, and held back when the source does not answer.",
+    );
+    expect(words(3600)).toContain("older than 1 hour is");
+    // Not rounded to a unit that would read as no age at all.
+    expect(words(90)).toContain("older than 90 seconds is");
+    expect(words(0)).toBe("");
+    expect(words(undefined)).toBe("");
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -1381,6 +1514,7 @@ describe("accessRuleWords", () => {
         // A worker source has no permission listing for a token to read through.
         token: "",
         bound: "",
+        recheck: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });
@@ -1975,6 +2109,10 @@ describe("a source's retention in words", () => {
       lead: "Delete documents",
       tail: "days after the document's last change",
     });
+    expect(retentionSentence("github", "all")).toEqual({
+      lead: "Delete issues",
+      tail: "days after the issue's last change",
+    });
   });
 
   // Fails when several item types are not counted apart, a count of 1 reads as plural, or
@@ -2047,6 +2185,8 @@ describe("a source's retention in words", () => {
       "30 days after each document's last change, for meeting transcripts",
     );
     expect(retentionClause(1, "all", "recording")).toBe("1 day after the meeting");
+    expect(retentionClause(365, "all", "github")).toBe("365 days after the issue's last change");
+    expect(noRetentionLabel("github")).toBe("No retention: kept while GitHub has them");
     expect(retentionClause(0, "all", "recording")).toBe("");
     const served = { kind: "gdrive", credential_mode: "shared", access: "namespace", retention_scope: "all" };
     expect(retentionSummary({ ...served, retention_days: 0 })).toBe("No retention: kept while Drive has them");

@@ -24,10 +24,10 @@ def test_object_ddl_reads_creates_and_drops_in_order() -> None:
         "ALTER TABLE loom.a DROP INDEX IF EXISTS i;\n"
     )
     assert list(object_ddl(sql)) == [
-        ("create", "a"),
-        ("create", "a_mv"),
-        ("create", "b"),
-        ("drop", "a_mv"),
+        ("create", "table", "a"),
+        ("create", "view", "a_mv"),
+        ("create", "view", "b"),
+        ("drop", "view", "a_mv"),
     ]
     assert created_objects(sql) == ("a", "a_mv", "b")
 
@@ -40,9 +40,9 @@ def test_an_object_in_another_database_keeps_its_qualifier() -> None:
         "CREATE TABLE IF NOT EXISTS `loom`.`kept` (x UInt8) ENGINE = Memory;\n"
     )
     assert list(object_ddl(sql)) == [
-        ("create", "loom_telemetry.sli_minute"),
-        ("create", "loom_telemetry.sli_mv"),
-        ("create", "kept"),
+        ("create", "table", "loom_telemetry.sli_minute"),
+        ("create", "view", "loom_telemetry.sli_mv"),
+        ("create", "table", "kept"),
     ]
 
 

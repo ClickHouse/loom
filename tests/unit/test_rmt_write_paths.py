@@ -32,6 +32,7 @@ OWNERS = {"code", "memory", "platform"}
 WRITE_PATHS: dict[str, tuple[str, str]] = {
     "provider_configuration": ("builder", "test_provider_configuration.py"),
     "collections": ("builder", "test_sharing.py"),
+    "compliance_exports": ("builder", "test_repository_column_sets_match_schema.py"),
     "connected_accounts": ("builder", "test_connected_account_contracts.py"),
     "principal_groups": ("builder", "test_sharing.py"),
     "sso_links": ("builder", "test_sso_links.py"),
@@ -83,6 +84,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "usage_acted_credits": ("builder", "test_shared_state_writers.py"),
     "usage_meter": ("builder", "test_usage_meter.py"),
     "code_repo_groups": ("builder", "test_repo_groups_table.py"),
+    "code_repo_audience": ("builder", "test_code_audience_domain.py"),
     "agent_runs": ("gap", "platform"),
     "agent_turn_usage": ("gap", "platform"),
     "blacklist": ("gap", "platform"),
@@ -148,6 +150,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "code_pr_decision_reads": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_pr_history": ("gap", "code"),
     "code_pr_reviews": ("gap", "code"),
+    "code_registrations": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_repair_done": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_repos": ("gap", "code"),
     "code_review_briefs": ("gap", "code"),
@@ -175,6 +178,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "document_link_targets": ("view", "document_link_targets_mv"),
     "item_links": ("builder", "test_repository_column_sets_match_schema.py"),
     "item_link_ends": ("view", "item_link_ends_mv"),
+    "link_target_checks": ("builder", "test_repository_column_sets_match_schema.py"),
     "address_aliases": ("builder", "test_repository_column_sets_match_schema.py"),
     "address_alias_owners": ("view", "address_alias_owners_mv"),
     "item_derivations": ("builder", "test_repository_column_sets_match_schema.py"),
@@ -196,6 +200,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "entity_communities": ("gap", "memory"),
     "entity_decisions": ("builder", "test_entity_decisions_erasure.py"),
     "entity_records": ("builder", "test_repository_column_sets_match_schema.py"),
+    "entity_pairs": ("builder", "test_repository_column_sets_match_schema.py"),
     "entity_edge_memories": ("gap", "memory"),
     "entity_edge_rows": ("builder", "test_triple_row_links.py"),
     "entity_name_keys": (
@@ -220,12 +225,26 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     ),
     "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
     "idempotency": ("gap", "platform"),
+    "label_sets": (
+        "insert_once",
+        "no build writes a label yet (namespace_labels.capability answers pending), so no "
+        "writer inserts a set; an erasure only deletes. The verified clear will re-insert a "
+        "set's key to set `removed`: the change that writes labels reclassifies the table",
+    ),
+    "label_removals": (
+        "insert_once",
+        "no build writes a label yet (namespace_labels.capability answers pending), so no "
+        "writer inserts a removal; an erasure only deletes. The verified clear will re-insert "
+        "a removal's key with its count (`est_rows`) and `cleared`: the change that writes "
+        "labels reclassifies the table",
+    ),
     "learnings_queue": ("gap", "memory"),
     "llm_response_cache": ("gap", "platform"),
     "memory": ("builder", "test_rmt_write_is_typed.py"),
     "memory_ask_precedents": ("gap", "memory"),
     "memory_belief_sources": ("gap", "memory"),
     "memory_categories": ("gap", "memory"),
+    "memory_change_requests": ("builder", "test_change_requests.py"),
     "memory_chunk_sources": ("gap", "memory"),
     "memory_chunks": ("gap", "memory"),
     "memory_doc_stats": ("view", "memory_doc_stats_refresh"),
@@ -250,7 +269,9 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "namespace_calibration_result": ("gap", "memory"),
     "namespace_finding_counts": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_grants": ("gap", "platform"),
+    "namespace_incarnations": ("builder", "test_namespace_labels.py"),
     "namespace_invites": ("builder", "test_grants_invite.py"),
+    "namespace_label_settings": ("builder", "test_namespace_labels.py"),
     "namespace_ontology": ("builder", "test_repository_column_sets_match_schema.py"),
     "ontology_code_refs": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_policies": ("builder", "test_repository_column_sets_match_schema.py"),

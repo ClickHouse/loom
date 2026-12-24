@@ -43,7 +43,7 @@ import annotated_types
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
@@ -83,6 +83,10 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.user_corrections.decline": {"offer_id": "uc_" + _HEX},
     # A dismiss names an event or a memory key: one of the two.
     "memory.user_corrections.dismiss": {"event_id": "e"},
+    # A change request names its memory by id or by key, and action `text` its new text.
+    "memory.suggest_change": {"memory_key": "k", "value": "v"},
+    # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
+    "memory.change_request_decide": {"fingerprint": "a" * 64},
     "run.grade": {"run_id": "r", "grade": "pass"},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
@@ -101,8 +105,17 @@ _BODIES: dict[str, dict[str, Any]] = {
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     # A timeline names a session or a run: one of the two.
     "code.session_timeline": {"session_id": "s"},
+    # A receipt likewise.
+    "session.receipt": {"session_id": "s"},
     "code.paths_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
+    # A dataset of kind `dataset` names its source and its id.
+    "knowledge.query": {"datasets": [{"source_uri": "doc://a", "dataset_id": "d"}]},
+    # MCP serves the session scope alone, so the positive control sends that one.
+    "erasure.request": {
+        "scope_type": "session",
+        "scope_value": '{"namespace": "n", "session_id": "s"}',
+    },
     # A speaker preview names one identifier of the person at least.
     "erasure.speaker_preview": {"namespaces": ["n"], "identifiers": {"emails": ["a@b.c"]}},
     # A words-kept-out entry is `sx_` and 12 hex characters.
@@ -207,9 +220,17 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
     # A live source's spec is approved by its digest, 64 lower-case hex characters.
     "live.source.approve": {"digest": "a" * 64},
+    # A composite read's version is approved by its digest likewise.
+    "knowledge.composite.approve": {"digest": "a" * 64},
     # A live request runs calls or reads a page of a handle, never both; a call names an
     # operation, or a live source with a statement.
     "live.query": {"calls": [{"op": "team/events/daily", "params": {}}]},
+    # A PKCE code challenge is 43 to 128 unreserved characters.
+    "delegation.consent_link": {"code_challenge": "a" * 43},
+    # A consent's id is 32 lower-case hex characters.
+    "delegation.revoke": {"consent_id": "a" * 32},
+    # A group is named `group:<id>`.
+    "identity.members_in": {"group": "group:probe"},
 }
 
 
@@ -248,6 +269,8 @@ def _value(ann: Any, metadata: tuple[Any, ...] = ()) -> Any:
             return 0.5
         if issubclass(ann, BaseModel):
             return _required(ann)
+        if ann is AwareDatetime:  # no datetime subclass: it only validates one
+            return "2020-01-01T00:00:00Z"
         if issubclass(ann, datetime.datetime):
             return "2020-01-01T00:00:00"
         if issubclass(ann, datetime.date):
@@ -293,9 +316,10 @@ _RIVAL = dataclasses.replace(_principal(Role.ORG_ADMIN), subject="rival-admin", 
 _TOKENS = {f"tok-{r.name.lower()}": _principal(r) for r in Role} | {"tok-rival": _RIVAL}
 
 # Ops whose input names no `org` for the transport to check (an org-wide id,
-# or a `from_org`), so the handler is the org boundary, and the test that
-# holds it there.
+# a `from_org`, or a signed link that carries its org), so the handler is the
+# org boundary, and the test that holds it there.
 _ORG_CHECKED_IN_HANDLER = {
+    "delegation.grant": "test_consent::test_delegation_grant_refuses_a_person_of_another_org",
     "erasure.status": "test_transport_security::test_erasure_status_foreign_org_token_is_not_found",
     "memory.cross_promote": (
         "test_cross_promote_source_scope::test_another_orgs_admin_cannot_cross_promote"

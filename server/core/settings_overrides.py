@@ -16,17 +16,15 @@ field takes it); `ignored` says why for as long as it lasts, which Health reads 
 outbound host mode. Another LIVE field a validator settles from an override (a Vertex
 provider routes the assistant's model) is applied with it, stores nothing, and goes back
 with it. A listing, the audit and a refusal show a URL's text after its `//` as `***` at
-least up to its last `@` (`_SPANS`). A check judges the values in force in the process
-that runs it: a `loom settings set` from a CLI started with another environment than the
-servers' is judged against the CLI's, and each server judges the stored set again when it
-adopts it.
+least up to its last `@` (`settings_display`). A check judges the values in force in the
+process that runs it: a `loom settings set` from a CLI started with another environment
+than the servers' is judged against the CLI's, and each server judges the stored set
+again when it adopts it.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -36,6 +34,7 @@ from server.core import runtime_overrides as ro
 from server.core.errors import LoomServerError, ValidationError
 from server.core.governance_fields import UNREAD
 from server.core.repo_base import _CHClient
+from server.core.settings_display import has_url_at, holds_masked_url, redacted, shown
 from server.settings import RERANK_JOINED_LIVE, Settings, rerank_unmatched, settings
 from server.settings._env import is_secret_field
 from server.settings._live import coerce, is_live, is_unechoed, to_json
@@ -62,31 +61,9 @@ _adopted = False
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
 # Called after each adopt, the overrides in force (`on_adopt`).
 _adopt_hooks: list[Callable[[], None]] = []
-# A URL's userinfo may end at any `@` after its `//`: one span runs to the next whitespace (a
-# password may hold an unencoded `/`), the other to the next `/` (it may hold whitespace).
-# Each is masked up to its last `@` and a refusal counts an `@` in either, so a display hides
-# whatever a refusal catches, at times more than the userinfo. Each match consumes its span:
-# both passes are linear.
-_SPANS = (re.compile(r"(//)(\S*)"), re.compile(r"(//)([^/]*)"))
-
-
-def _masked(m: re.Match[str]) -> str:
-    slashes, span = m.group(1), m.group(2)
-    at = span.rfind("@")
-    return m.group(0) if at < 0 else f"{slashes}***{span[at:]}"
-
-
-def _has_url_at(value: Any) -> bool:
-    """Whether a URL in `value` (its JSON text when not a string) holds an `@` after its
-    `//`, within either span `_SPANS` masks, masked as `***@` or not. Such an `@` may end
-    userinfo, though it need not (`http://host/v1?user=a@b`)."""
-    text = value if isinstance(value, str) else json.dumps(value, default=str)
-    return any("@" in m.group(2) for span in _SPANS for m in span.finditer(text))
-
-
 _LIVE = frozenset(n for n, f in Settings.model_fields.items() if is_live(f))
 # The LIVE fields whose rules name the faulty entry and never its value: a refused value
-# may carry a credential `_redacted` does not mask (a URL's query string or fragment).
+# may carry a credential `redacted` does not mask (a URL's query string or fragment).
 _VALUE_UNSHOWN = frozenset(n for n, f in Settings.model_fields.items() if is_unechoed(f))
 
 
@@ -120,7 +97,7 @@ def check_field(name: str, value: Any) -> Any:
         raise ValidationError(
             f"{name} is read once at startup: set LOOM_{name.upper()} and restart instead"
         )
-    if _has_url_at(value):
+    if has_url_at(value):
         raise ValidationError(
             f"{name}: a live value is stored and audited, so no URL in it may hold an `@` "
             f"after its `//`: set LOOM_{name.upper()} in the environment instead"
@@ -129,22 +106,6 @@ def check_field(name: str, value: Any) -> Any:
         return coerce(Settings, name, value)
     except PydanticValidationError as e:
         raise _refused(name, value, e) from e
-
-
-def _redacted(value: Any) -> Any:
-    """`value` with every URL in its text shown as `***` after its `//`, at least up to its
-    last `@` (`_SPANS`): a value from the environment may hold a credential, and a listing,
-    the audit and a refusal show it. The second span reads what the first left, so it can
-    mask past the `@` a refusal counts (`//a/b@c d@e/f` shows as `//***@e/f`)."""
-    if isinstance(value, str):
-        for span in _SPANS:
-            value = span.sub(_masked, value)
-        return value
-    if isinstance(value, list):
-        return [_redacted(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _redacted(v) for k, v in value.items()}
-    return value
 
 
 def _whole(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -181,15 +142,15 @@ def _refusal(
     try:
         _whole(base)
     except PydanticValidationError as broken:
-        return ValidationError(_redacted(f"{name}: not judged, {_unheld(broken)}"))
+        return ValidationError(redacted(f"{name}: not judged, {_unheld(broken)}"))
     return _refused(name, value, e)
 
 
 def _refused(name: str, value: Any, e: PydanticValidationError) -> ValidationError:
     """`value` of `name` refused for the rule it breaks, shown unless `name` is one of
     `_VALUE_UNSHOWN`."""
-    shown = "" if name in _VALUE_UNSHOWN else f", not {value!r}"
-    return ValidationError(_redacted(f"{name}: {_rule(e)}{shown}"))
+    said = "" if name in _VALUE_UNSHOWN else f", not {value!r}"
+    return ValidationError(redacted(f"{name}: {_rule(e)}{said}"))
 
 
 def _unheld(e: PydanticValidationError) -> str:
@@ -238,16 +199,14 @@ async def change(
             # override, so its value in force cannot change here.
             matches = wanted == current or (
                 not is_secret_field(name)
-                and "***@" in str(expected)
-                and _shown(name, wanted) == _shown(name, current)
+                and holds_masked_url(expected)
+                and shown(name, wanted) == shown(name, current)
             )
         except PydanticValidationError:
             matches = False
         if not matches:
             raise SettingMovedError(
-                _redacted(
-                    f"{name} is {previous!r}, not the expected {expected!r}; nothing changed"
-                ),
+                redacted(f"{name} is {previous!r}, not the expected {expected!r}; nothing changed"),
                 current=previous,
             )
     _judged(name, value, clear, snapshot)
@@ -391,7 +350,7 @@ def _together(
         if said not in _warned:
             _warned.add(said)
             log.warning(
-                "setting overrides taken as stored, not judged: %s", _redacted(_unheld(broken))
+                "setting overrides taken as stored, not judged: %s", redacted(_unheld(broken))
             )
         return dict(fields)
     taken: dict[str, Any] = {}
@@ -433,6 +392,12 @@ def ignored(name: str) -> str | None:
 def started_with(name: str) -> Any:
     """`name`'s value with no override in force: what this process started with."""
     return _started_with[name] if name in _applied else getattr(settings, name)
+
+
+def as_started() -> Settings:
+    """`settings` with no override in force, as a boot step that runs before the overrides
+    apply reads it (`boot.require_local_rerank_package`)."""
+    return settings.model_copy(update={name: _started_with[name] for name in _applied})
 
 
 def _apply(name: str, value: Any) -> None:
@@ -491,14 +456,6 @@ def _sources() -> dict[str, str]:
     return out
 
 
-def _shown(name: str, value: Any) -> Any:
-    """JSON for the listing and the audit; a set secret shows only its length
-    (`Settings._mask`), a URL at least up to its last `@` as `***` (`_redacted`)."""
-    if is_secret_field(name):
-        return settings._mask(name, value)
-    return _redacted(to_json(Settings, name, value))
-
-
 def rows(*, prefix: str = "", changed: bool = False) -> list[dict[str, Any]]:
     """Every setting whose name starts with `prefix`: its value in force, its
     default, where the value came from and whether it takes an override.
@@ -519,8 +476,8 @@ def rows(*, prefix: str = "", changed: bool = False) -> list[dict[str, Any]]:
             {
                 "name": name,
                 "env": f"LOOM_{name.upper()}",
-                "value": _shown(name, value),
-                "default": _shown(name, default),
+                "value": shown(name, value),
+                "default": shown(name, default),
                 "source": sources[name],
                 "live": is_live(field),
                 "description": about.get(name, ""),

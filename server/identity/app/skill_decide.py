@@ -31,13 +31,13 @@ A `dry_run` takes no claim and writes nothing: it reads the rows with sequential
 consistency, passes steps 2 to 4 and answers what the decision would leave, or the
 refusal the decision would get.
 
-The audit row records names, numbers and hashes (`_audit_subject`): the audit log
-outlives an erasure, so the note reaches it as its hash and length.
+The audit row records names, numbers and the revision's hash (`_audit_subject`): the
+audit log outlives an erasure and a hash of a short text confirms a guess of it, so the
+note reaches it as its length alone.
 """
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,7 +63,6 @@ from server.identity.app.skill_save import lease_name, refuse_label
 from server.identity.app.skills import stored_operations
 from server.identity.domain import skill_decide
 from server.identity.domain.skill_drafts import NOTE_CHARS_MAX
-from server.identity.domain.skill_format import _utf8
 from server.identity.domain.skill_state import PUBLISH, REJECT, Revision, SkillState, fold
 from server.identity.store import skills as repo
 from server.memory.app.provenance import deciding_actor
@@ -193,11 +192,10 @@ def _audit_subject(
     input: SkillDecideInput, plan: skill_decide.Planned, judged: _Judged
 ) -> dict[str, Any]:
     """What the decision's audit row records, never text: the skill, the revision and
-    its hash, the decision, who saved the revision, the note as its hash and length,
+    its hash, the decision, who saved the revision, the note as its length,
     `single_user` for a publish by the one user of a single-user server and
     `self_published` for one by a contributor, which no independent person reviewed."""
     saved = plan.target.row if plan.target is not None else {}
-    note = _utf8(input.note)
     return {
         "name": input.name,
         "revision": plan.revision,
@@ -205,7 +203,6 @@ def _audit_subject(
         "decision": input.decision,
         "author": str(saved.get("actor", "")),
         "contributors": [str(name) for name in saved.get("contributors", ())],
-        "note_sha256": hashlib.sha256(note).hexdigest() if note else "",
         "note_chars": len(input.note),
         **({"single_user": True} if judged.single_user else {}),
         **({"self_published": True} if judged.self_published else {}),
@@ -333,7 +330,7 @@ async def _rehearse(input: SkillDecideInput, actor: str) -> SkillDecideOutput:
     """A dry run: the rows read with sequential consistency and no claim, judged as the
     decision would be, and the state its row would leave. Nothing is written."""
     with sequential_reads():
-        rows = await repo.skill_acts(input.org, input.namespace, input.name)
+        rows = await repo.held_skill_acts(input.org, input.namespace, input.name)
     judged = await _judge(input, rows, actor)
     plan = judged.plan
     state = fold([*rows, _row(input, plan, actor)]) if plan is not None else judged.state
@@ -353,7 +350,7 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
         if not held:
             raise OverloadedError("another skill of this namespace is being written; retry shortly")
         with own_write_reads():
-            rows = await repo.skill_acts(input.org, input.namespace, input.name)
+            rows = await repo.held_skill_acts(input.org, input.namespace, input.name)
         judged = await _judge(input, rows, actor)
         state = judged.state
         if judged.plan is not None:

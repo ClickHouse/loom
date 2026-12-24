@@ -23,6 +23,7 @@ from server.core.hashing import hash_text
 from server.memory.domain import trust
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
 
 SaidBy = Literal["", "user", "assistant", "mixed"]
@@ -84,11 +85,12 @@ def _field(row: Any, name: str) -> Any:
     return row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
 
 
-def row_stage(row: Any) -> MemoryStage:
+def row_stage(row: Any, *, unpinned: bool = False) -> MemoryStage:
     """`stage_of` for a selected row dict (a search head, a bulk row, a committed Postgres
     row), a served row that already carries its `verification` state (memory.for_file's
     hits, which hold no attestation columns) or a `MemoryRow`. The stored `content_sha256`
-    decides the attestation, as the SQL twin reads it."""
+    decides the attestation, as the SQL twin reads it. `unpinned`: the stage the row would
+    hold without its pin."""
     state = _field(row, "verification")
     if state is not None:
         attested = state == "human"
@@ -102,8 +104,25 @@ def row_stage(row: Any) -> MemoryStage:
         str(_field(row, "memory_type") or ""),
         _field(row, "tags") or (),
         person_attested=attested,
-        pinned=bool(_field(row, "pinned")),
+        pinned=not unpinned and bool(_field(row, "pinned")),
     )
+
+
+def unread_type(hit: Any) -> str:
+    """The memory type a search hit's stage is judged on while its head is unread. A hit
+    that shows a passage carries the passage's type (`_chunk_typed`), so its row's is taken
+    to read as a rule."""
+    return RULE_TYPES[0] if getattr(hit, "_chunk_typed", False) else str(hit.memory_type)
+
+
+def may_be_undecided(hit: Any) -> bool:
+    """Whether a search hit reads undecided on the tags its leg read, before the head read
+    that may show a pin or an attestation. A promoted copy holds no tags, so it may be
+    undecided until its source is read."""
+    if is_shared_row(hit):
+        return True
+    tags = getattr(hit, "_row_tags", None) or ()
+    return stage_of(unread_type(hit), tags, person_attested=False) == "undecided"
 
 
 def is_distilled_event(source_trace: Any) -> bool:

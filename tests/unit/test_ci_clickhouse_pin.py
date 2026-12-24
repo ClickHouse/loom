@@ -104,10 +104,30 @@ def test_every_line_named_in_the_patch_map_is_at_or_above_the_floor_line() -> No
 
 def test_a_failed_lookup_fails_its_step() -> None:
     """`echo "image=$(…)"` exits 0 when the lookup fails; an assignment does not."""
-    for name in ("ci.yml", "release.yml", "docker-smoke.yml", "cell-nightly.yml"):
+    for name in (
+        "ci.yml",
+        "release.yml",
+        "docker-smoke.yml",
+        "cell-nightly.yml",
+        "clickhouse-nightly.yml",
+    ):
         for line in (WORKFLOWS / name).read_text().splitlines():
             if '>> "$GITHUB_OUTPUT"' in line:
                 assert "$(" not in line, (name, line)
+
+
+def test_the_mixed_pair_takes_the_oldest_and_the_resolved_release() -> None:
+    """Fails when the nightly mixed pair runs other releases than the run resolved, or
+    stops nothing after a failed step."""
+    jobs = _jobs("clickhouse-nightly.yml")
+    job = jobs["mixed-versions"]
+    assert (
+        jobs["clickhouse"]["outputs"]["oldest_image"] == "${{ steps.resolve.outputs.oldest_image }}"
+    )
+    assert "clickhouse" in _needs(job)
+    assert (_env(job)["LOOM_CH_IMAGE_A"], _env(job)["LOOM_CH_IMAGE_B"]) == (OLDEST, RESOLVED)
+    (down,) = [s for s in job["steps"] if "clickhouse_mixed_pair.sh down" in s.get("run", "")]
+    assert down["if"] == "always()"
 
 
 def test_the_release_checks_its_clickhouse_before_pinning_it() -> None:

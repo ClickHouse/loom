@@ -519,6 +519,33 @@ def test_several_account_claims_are_taken_sorted_and_all_released(
     assert claims.held == {'account:["dev", "tracker-b"]'}
 
 
+def test_several_account_claims_with_no_wait_are_each_tried_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`wait_s=0` waits for no holder: each claim is tried once, the second too though
+    the first take spent the wait, and a busy one refuses and releases those held."""
+    claims = MemoryClaims()
+    waits: list[float] = []
+
+    async def _take(name: str, *, wait_s: float, **k: Any) -> Any:
+        waits.append(wait_s)
+        await asyncio.sleep(0.01)
+        return await claims.take(name, wait_s=wait_s, **k)
+
+    monkeypatch.setattr(grant_claims, "take", _take)
+
+    async def _run() -> None:
+        async with grant_claims.accounts_change("dev", ["b", "a"], wait_s=0):
+            assert len(claims.held) == 2
+
+    asyncio.run(_run())
+    assert waits == [0.0, 0.0] and claims.held == set()
+    claims.held.add('account:["dev", "b"]')
+    with pytest.raises(GrantBusyError):
+        asyncio.run(_run())
+    assert claims.held == {'account:["dev", "b"]'}
+
+
 def test_no_claim_is_attempted_once_the_wait_is_spent(monkeypatch: pytest.MonkeyPatch) -> None:
     """A slow first take spends the wait: the next claim is not attempted, and the one
     held is released."""

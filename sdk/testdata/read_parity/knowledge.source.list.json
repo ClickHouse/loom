@@ -5,7 +5,84 @@
     "namespace": "team"
   },
   "answer": {
-    "sources": [],
+    "sources": [
+      {
+        "name": "issues",
+        "kind": "github",
+        "sync": {
+          "status": "failed",
+          "repositories": [
+            {
+              "repository": "acme/api",
+              "status": "no_access",
+              "reason": "http_403",
+              "documents": 12
+            },
+            {
+              "repository": "acme/app",
+              "status": "no_access",
+              "reason": "http_502",
+              "stuck_since": "2026-12-14T08:00:00+00:00",
+              "stuck_size": 1,
+              "documents": 694
+            },
+            {
+              "repository": "acme/web",
+              "status": "withdrawn_pending",
+              "reason": "withdrawn",
+              "documents": 3
+            }
+          ]
+        }
+      },
+      {
+        "name": "wiki",
+        "kind": "notion",
+        "items": [
+          {
+            "type": "workspace"
+          },
+          {
+            "type": "exclude_data_source",
+            "id": "33333333-3333-4333-8333-333333333333"
+          },
+          {
+            "type": "exclude_creator",
+            "id": "66666666-6666-4666-8666-666666666666"
+          }
+        ],
+        "kind_options": {
+          "unshare_bound_s": 21600
+        },
+        "sync": {
+          "traversal": {
+            "generation": 2,
+            "phase": "listing",
+            "started_at": "2026-01-02T10:00:00.000Z",
+            "done_at": "",
+            "queue": 120,
+            "checkpoint_at": "2026-01-02T10:05:00.000Z",
+            "incomplete": false,
+            "search_incomplete": 1,
+            "partitioned_queries": 3,
+            "excluded": 4,
+            "ancestry_unknown": 0
+          },
+          "unshare": {
+            "bound_s": 21600,
+            "last_pass_at": "2026-01-02T09:40:00.000Z",
+            "pass_age_s": 1500,
+            "listed": 600000,
+            "pages": 1200,
+            "smallest_bound_s": 16080,
+            "binds": "rate",
+            "deferred": 2,
+            "missed": 1
+          }
+        }
+      }
+    ],
+    "applied": [],
     "copy_counts": {
       "expired_sources_week": 0,
       "silent_sources": 0,

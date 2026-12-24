@@ -41,6 +41,7 @@ from server.memory.domain import curator as codes
 from server.memory.domain import curator_prompts as prompts
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import learnings as learnings_store
+from server.memory.store import refusals
 from server.settings.catalog import LLM_MAX_TOKENS
 from server.tasks.domain.session_runs import PASS_AGENT, pass_run_id
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -953,6 +954,35 @@ async def test_each_gate_is_read_again_before_every_call(world: _World) -> None:
         assert (work.code, work.mode_changed) == (model, mode_changed)
 
 
+async def test_none_applied_after_the_gate_leaves_the_question_draftable(
+    world: _World,
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied after the gate read a provider, so the client is
+    refused at the second question: it and the one after stay `draftable`, the model
+    work ends `no_provider` counting only the call it sent, and no failure is noted.
+    Fails when the refusal is a model error, which ends the question for the pass and
+    notes a failure, or the refused client counts as a call."""
+    from server.core.errors import LLMDisabledError
+
+    answering = world.model
+
+    def model() -> Any:
+        if world.prompts:
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        return answering()
+
+    world.model = model
+    walked = world.walk(*[(_gap(n), [_hit()]) for n in range(3)])
+    work = await world.step(walked)
+    assert _codes(walked) == ["drafted", "draftable", "draftable"]
+    assert (work.code, len(world.prompts), work.llm_calls, world.failures) == (
+        "no_provider",
+        1,
+        1,
+        [],
+    )
+
+
 async def test_a_busy_fence_does_not_suppress_the_question(world: _World) -> None:
     """Fails when a writer fence an erasure holds ends the question for good: the code
     is `store_busy`, no hash is kept, and the next pass drafts it. An erasure that may
@@ -978,6 +1008,20 @@ async def test_a_busy_fence_does_not_suppress_the_question(world: _World) -> Non
     third = world.walk((gap, [_hit()]), (other, [_hit()]))
     await world.step(third)
     assert _codes(third) == ["drafted", "drafted"] and len(world.queue) == 2
+
+
+async def test_a_dry_run_that_waits_for_an_erasure_ends_the_drafting_of_the_pass(
+    world: _World,
+) -> None:
+    """Fails when the dry run's 503 for an unfinished erasure reads as a busy store: the
+    step would go on to the next question and spend its calls in a namespace an erasure
+    may reach. The question ends `erasure`, as when the evidence read finds one."""
+    gap, other = _gap(1), _gap(2)
+    world.dry_run = refusals.ErasureUnfinished("an erasure is unfinished")
+    walked = world.walk((gap, [_hit()]), (other, [_hit()]))
+    await world.step(walked)
+    assert _codes(walked) == ["erasure", "draftable"] and walked.shown == {}
+    assert world.queue == {} and len(world.prompts) == 1
 
 
 async def test_a_gap_an_erasure_reached_is_not_drafted_from(world: _World) -> None:

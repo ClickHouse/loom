@@ -27,7 +27,7 @@ from server.code.api.models_common import (
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -235,6 +235,13 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
         self.namespaces = _lead_namespaces(self.namespace, self.namespaces)
         return self
 
+    def splits_audience(self) -> bool:
+        """Whether the search names a namespace list or a repository group, which its
+        handler cuts to what the request's audience reads (`Operation.audience_split`):
+        a list or group of one is checked under the audience, as a one-namespace search
+        is."""
+        return bool(self.namespaces or self.repo_group.strip())
+
 
 class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # File lessons omitted by symbol focus, a token budget, truncation or supersession.
@@ -242,11 +249,12 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
 
     @model_serializer(mode="wrap")
     def _drop_empty_fanout(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # fanout, legs_timed_out and epistemic are on the wire only when they
-        # fired, so a plain single-namespace response carries none of them
+        # fanout, coverage, legs_timed_out and epistemic are on the wire only when
+        # they fired, so a plain single-namespace response carries none of them
         data: dict[str, Any] = handler(self)
         for name in (
             "fanout",
+            "coverage",
             "legs_timed_out",
             "epistemic",
             "partial",
@@ -358,6 +366,11 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # `repo_group` when the request named one. Empty (and off the wire) unless the
     # request named several namespaces or a repository group of several members.
     fanout: dict[str, Any] = Field(default_factory=dict)
+    # Set when an audience cut namespaces the request named: the code leg read partly
+    # (`audience`), and `withheld.audience` their lexical candidates, at most 200 each,
+    # unless zero or uncounted (`code_index: audience_uncounted` in `degraded`). Absent
+    # (off the wire) otherwise.
+    coverage: Coverage | None = None
     # Caller-facing warning when retrieval is unavailable or vector indexing is
     # incomplete; empty when neither limitation applies.
     note: str = ""
@@ -376,6 +389,10 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # The ranked pool the results were served from (`search_cursor.ServedPool`), where a
     # reply budget's cut continues; None for an answer served from no pool.
     _pool: Any = PrivateAttr(default=None)
+    # The code namespace a single-namespace search read, set on its answer: a repository
+    # group left with one member is searched on that member; '' for a fanned-out answer,
+    # whose units each name theirs.
+    _served_namespace: str = PrivateAttr(default="")
 
 
 # ============================================================
@@ -419,8 +436,8 @@ class CodeAskOutput(AudienceEcho):
     # end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized.
     citations: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # cached = served from the answer cache | synthesized = answered now, or with no answer
-    # when synthesize=false or the namespace is over its cost cap | abstained = no grounded
-    # answer (`abstain_reason` says why).
+    # when synthesize=false, the namespace is over its cost cap or LOOM_LLM_PROVIDER=none
+    # (`degraded` names it) | abstained = no grounded answer (`abstain_reason` says why).
     source: Literal["cached", "synthesized", "abstained"]
     # Cosine between this question and the served cached question; 0.0 unless source=cached.
     cache_similarity: float = 0.0
@@ -454,3 +471,7 @@ class CodeAskOutput(AudienceEcho):
     # Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1
     # unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS).
     as_of: dict[str, Any] = Field(default_factory=dict)
+    # Off the wire: the namespace the citations' read receipts are filed in: the trunk a
+    # cached copy's answer was synthesized on, when the caller reads it, else the
+    # namespace read (`answers_cache.cited_namespace`).
+    _cited_namespace: str = PrivateAttr(default="")

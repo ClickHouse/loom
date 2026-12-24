@@ -478,6 +478,12 @@ class ExtractionCoverage(BaseModel):
     complete: bool
 
 
+# `InspectDocument` names `SourceJobs` and `ExtractionCoverage`, defined below it. Built
+# here, a reader of its fields finds their types and tags before the first call
+# validates one.
+InspectDocument.model_rebuild()
+
+
 class DecisionTotals(BaseModel):
     """Decision rows that cite the namespace's documents."""
 

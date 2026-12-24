@@ -1,16 +1,9 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import {
-  ASSISTANT_ROUTE,
-  type AskInput,
-  type AssistantChat,
-  type AssistantCitation,
-  type AssistantEvent,
-  type AssistantTurn,
-} from "./assistant.js";
+import type { AskInput, AssistantChat, AssistantCitation, AssistantEvent, AssistantTurn } from "./assistant.js";
 import { LoomClient } from "./client.js";
 import { AnswerAlreadyStarted, AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
 import type { TokenProvider } from "./machine.js";
-import { Transport } from "./transport.js";
+import { ASSISTANT_ROUTE, Transport } from "./transport.js";
 
 const CITED = [
   { kind: "memory", text: "[memory:a/b/c@v3]", verified: true, reason: "", ref: "a/b/c", anchor: "" },
@@ -294,6 +287,7 @@ describe("loom.assistant.stream", () => {
       run_id: "chatcmpl-1",
       model: "m",
       request_id: "req-1",
+      effort_applied: true,
       outcome: "ok",
     };
     const done = { object: "loom.done", id: "chatcmpl-1", completion, ignored_args: ["loom.colour"] };
@@ -314,6 +308,7 @@ describe("loom.assistant.stream", () => {
       runId: "chatcmpl-1",
       model: "m",
       requestId: "req-1",
+      effortApplied: true,
       outcome: "ok",
     });
     expect(last?.type === "answer" && last.answer.ignoredArgs).toEqual(["loom.colour"]);
@@ -338,13 +333,15 @@ describe("loom.assistant.stream", () => {
     expect((await answerWith(0, "reported"))?.costUsd).toBe(0);
   });
 
-  it("sends the length hint in the loom object, and no loom object without one", async () => {
+  it("sends the length hint and the effort in the loom object, and no loom object without them", async () => {
     const { loom, sent } = client(() => new Response(body(ANSWER)));
     await collect(loom, { namespace: "handbook", question: "q", answerChars: 400 });
+    await collect(loom, { namespace: "handbook", question: "q", effort: "high" });
     await collect(loom, { namespace: "handbook", question: "q" });
     await collect(loom, { namespace: "handbook", question: "q", answerChars: 400, historyBudgetChars: 5000 });
-    const [hinted, plain, budgeted] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    const [hinted, effort, plain, budgeted] = sent.map(({ init }) => JSON.parse(String(init.body)));
     expect(hinted.loom).toEqual({ answer_chars: 400 });
+    expect(effort.loom).toEqual({ effort: "high" });
     expect(plain).not.toHaveProperty("loom");
     expect(budgeted.loom).toEqual({ answer_chars: 400, history_budget_chars: 5000 });
   });

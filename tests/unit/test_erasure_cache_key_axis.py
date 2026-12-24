@@ -357,6 +357,12 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         redacted.append((key, mid, version, head))
         return [12]  # a later copy of the version's text on the key, scrubbed with it
 
+    traced: list[tuple[Any, ...]] = []
+
+    async def _copy_traces(key, mid, first, last):
+        traced.append((key, mid, first, last))
+        return {""}
+
     deleted: list[tuple[str, str, str]] = []
 
     async def _cache(org, key, *, ch=None):
@@ -372,7 +378,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         return 3
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
-    monkeypatch.setattr(memory_repo, "get_by_key", _head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
 
     scrubbed: list[tuple[Any, ...]] = []
 
@@ -408,6 +414,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", _profiles)
     monkeypatch.setattr(memory_repo, "shared_copies", _no_shared_copies)
     monkeypatch.setattr(memory_repo, "redact_versions", _redact_versions)
+    monkeypatch.setattr(memory_repo, "copy_traces", _copy_traces)
     monkeypatch.setattr(memory_repo, "next_version", _stamp)
     announced: list[tuple[str, int]] = []
 
@@ -439,6 +446,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
+    assert traced == [(key, inp.memory_id, 12, 12)]  # the copy's trace, for a plan item
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.
     assert events[:2] == ["stamp", "read"]
@@ -476,13 +484,14 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         )
         for key in (
             "memory_key",
-            "memory_keys",
             "memory_id",
             "thread_id",
             "block_key",
-            "handoff_id",
             "entity",
             "subject",
+            "out_memory_key",
+            "_sha256",
+            "recall_cause",
         ):
             assert f"'{key}'" in sql, key
         # A gateway's end user is named by its subject too, and a call answered to the

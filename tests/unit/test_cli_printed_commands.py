@@ -76,10 +76,13 @@ _HELP = "a parser's help, passed by name"
 _LABEL = "the label stored with a status row"
 _FILE = "the text of a file `loom install` writes"
 _OTHER_PROGRAM = "the words of another program's command"
+_PROG = "a parser's `prog`: the words its usage line opens with"
 _NO_OPTIONS = {
     "_client.<module>": _SENTENCE,
     "code_backfill._record_manual_pass": _LABEL,
+    "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
+    "evaluate._erased": "the requester stored with an erasure",
     "init._cmd_init": _SENTENCE,
     "init.connect_lines": _SENTENCE,
     "install._cmd_remove": _SENTENCE,
@@ -90,8 +93,10 @@ _NO_OPTIONS = {
     "install_hooks._opencode_plugin": _FILE,
     "install_hooks._remove": _SENTENCE,
     "knowledge._record": _LABEL,
+    "knowledge_source.<module>": _HELP,
     "knowledge_source._register_exclude": _HELP,
     "login.<module>": _HELP,
+    "restore._signed": _SENTENCE,
     "up._claude_mcp_add_line": _OTHER_PROGRAM,
     "up.mint_token_via_container": _OTHER_PROGRAM,
 }

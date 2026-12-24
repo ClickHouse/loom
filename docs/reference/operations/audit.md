@@ -23,14 +23,19 @@ Query the audit log (tamper-evident per-row hashes).
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | None: every namespace the caller may read; naming one it cannot read gives an empty page. |
 | `event_type` | `str \| None` | `None` | exact match |
+| `resolver_memory_ids` | `list[str] \| None` | `None` | Only conflict resolver rows whose judged memory is one of these IDs, up to 500. |
 | `actor` | `list[str] \| None` | `None` | Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. |
 | `since` | `datetime \| None` | `None` | only rows ts >= since |
+| `until` | `datetime \| None` | `None` | only rows ts < until |
 | `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
 | `cursor` | `str \| None` | `None` | opaque token from prior page |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 | `document` | `str \| None` | `None` | Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. |
 | `document_source` | `str \| None` | `None` | With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespace` and a namespace admin; not with `document`; default none. |
 | `document_day` | `date \| None` | `None` | The UTC day document_source's documents started on, YYYY-MM-DD; default none. |
+| `term_kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only ontology audit rows of terms of this kind; default every row. |
+| `term_name` | `str \| None` | `None` | Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. |
+| `mirror_purges` | `bool` | `False` | Also the `knowledge.document.purged` rows of the namespace's mirrors, under it with `mirror: true`; needs `namespace` and a platform admin; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

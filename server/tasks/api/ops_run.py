@@ -25,10 +25,10 @@ from server.tasks.api.models_run import (
     RunRetractCreditInput,
     RunRetractCreditOutput,
 )
+from server.tasks.app.read_receipts import receipted_run_get
 from server.tasks.app.run import (
     handle_run_begin,
     handle_run_complete,
-    handle_run_get,
     handle_run_grade,
     handle_run_list,
     handle_run_reliance,
@@ -60,7 +60,8 @@ run_complete = Operation(
     # closes that both read the run active both apply. Of two client closes, or a client's
     # and its MCP session's, the last row to land keeps its status, confidence and
     # memories_used; a client's close stands over the idle sweep's, which takes the version
-    # of the row it read plus 1 s.
+    # of the row it read plus 1 s. An agent's report on a run it does not end is written one
+    # version above the row it read, so a close that lands meanwhile stands.
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
@@ -99,7 +100,7 @@ run_get = Operation(
     name="run.get",
     input_model=RunGetInput,
     output_model=RunGetOutput,
-    handler=handle_run_get,
+    handler=receipted_run_get,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

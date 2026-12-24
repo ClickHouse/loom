@@ -75,7 +75,6 @@ from __future__ import annotations
 import bisect
 import functools
 import itertools
-import json
 import logging
 import math
 import time
@@ -124,6 +123,7 @@ from server.knowledge.domain.sources import (
     follow_item,
     home,
     json_object,
+    mines,
     mirror_uri_suffix,
     private_slack,
     propose_item,
@@ -462,18 +462,31 @@ class _Listed:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """One turn: the token and channels checked, then the legs; each channel's entry
-    written as the sync state keeps it (`slack_domain.stored_entry`). A member-access
-    source's runs in its namespace's mirror (`_mirrored_turn`)."""
+    written as the sync state keeps it (`_kept`). A member-access source's runs in its
+    namespace's mirror (`_mirrored_turn`)."""
     if slack_mirrored(src):
         return await _mirrored_turn(src, state, run)
-    result, _ = await _turn(src, state, run)
-    return _kept(result)
+    detail = json_object(state.get("detail", ""))
+    result, _ = await _turn(src, detail, run)
+    return _kept(result, src, detail)
 
 
-def _kept(result: sync.TurnResult) -> sync.TurnResult:
+def _kept(result: sync.TurnResult, src: KnowledgeSource, detail: dict[str, Any]) -> sync.TurnResult:
+    """`result` with each channel's entry as the sync state keeps it
+    (`slack_domain.stored_entry`), a read channel's mining notice settled from whether
+    the source mines and the mining confirmations `detail` holds
+    (`slack_domain.settled_mining_notice`)."""
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
-        stored = {cid: slack_domain.stored_entry(e) for cid, e in entries.items()}
+        mining = mines(src)
+        confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
+        stored = {}
+        for cid, entry in entries.items():
+            at = c.at if (c := confirmed.get(cid)) is not None else ""
+            settled = slack_domain.settled_mining_notice(
+                entry, source_mines=mining, confirmed_at=at
+            )
+            stored[cid] = slack_domain.stored_entry(settled)
         result.kind_state["slack_channels"] = stored
     return result
 
@@ -496,19 +509,18 @@ async def _mirrored_turn(
         # A head whose row ClickHouse does not have yet is not among the copies the turn
         # reads, so one owed then leaves the listing vouching for nothing.
         owed = await documents.publications_owed(src.org, mirror, mirror_uri_suffix(src.source_id))
-        result, t = await _turn(src, {"detail": json.dumps(detail), "state_value": ""}, run)
+        result, t = await _turn(src, detail, run)
         result.mirror = mirror
         if t is not None:
             await source_sync_mirror.write_listing(
                 t.src, t.cycle, result, owed=owed, vouched=t.vouched
             )
-    return _kept(result)
+    return _kept(result, src, detail)
 
 
 async def _turn(
-    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+    src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass
 ) -> tuple[sync.TurnResult, _Turn | None]:
-    detail = json_object(state.get("detail", ""))
     result = sync.TurnResult()
     sync.start_waits(result, detail)
     entries = _entries(detail, src)
@@ -732,7 +744,8 @@ async def _legs(t: _Turn) -> None:
 
 async def _read_channels(t: _Turn) -> None:
     """The exclusion list (before any channel call), each channel's status, and the
-    source's stored copies."""
+    source's stored copies, each one only a fetch makes whole marked for it
+    (`sync.mark_refetch`)."""
     # Imported here: source_exclusions imports source_sync.
     from server.knowledge.app import source_exclusions
 
@@ -742,6 +755,7 @@ async def _read_channels(t: _Turn) -> None:
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
         t.all = await store.every_copy(t.src.org, *home(t.src))
+    await sync.mark_refetch(t.src, t.all)
     t.archived = {c["source_uri"] for c in t.all if c.get("import_job")}
     t.stored = sync.index_with_room(t.result, t.all)
     # Archived copies stay out of the day map: the walk floor never drops to their days, and
@@ -2297,11 +2311,7 @@ def _skipped_unchanged(
 ) -> bool:
     """`sync_item`'s own unchanged test: a copy at this revision and address, not fetched
     again, is skipped with nothing written."""
-    return (
-        not refetch
-        and prior is not None
-        and (prior["source_revision"], prior["source_uri"]) == (f["modifiedTime"], uri)
-    )
+    return sync.unchanged_copy(prior, f["modifiedTime"], uri, refetch=refetch)
 
 
 # A thread's replies as one read of them answered, and when.
@@ -2641,7 +2651,11 @@ async def _day_item(
     day, kept, drops = got
     f = _day_file(t, cid, d, kept)
     key = slack_domain.listing_sha256(f["name"], kept)
-    if prior is not None and prior["listing_sha256"] == key:
+    if (
+        prior is not None
+        and prior["listing_sha256"] == key
+        and not prior.get("boilerplate_refetch")
+    ):
         return True  # the same messages: no name lookup, no render
     if prior is not None and await _day_held(t, cid, uri, _day_first_ts(prior, d), kept, parents):
         return True  # its older messages may be past Slack's history: written on none
@@ -3177,11 +3191,13 @@ async def _write(
     one that leaves out the stored version's messages before the retention `cutoff` owes
     it in the governance row before it writes (`_owe_purge`). `reactions` (the first
     message's, never stored) feed the write's own rule check. An unchanged text and reply
-    count write nothing unless they carry a new `listing_sha256` to store, or the copy is
-    noted for governance (`Gate.noted`): the write's check then decides the note."""
+    count write nothing unless they carry a new `listing_sha256` to store, the copy lacks
+    text a changed strip rule now keeps (`sync.mark_refetch`), or it is noted for
+    governance (`Gate.noted`): the write's check then decides the note."""
     h = _hash(f, rendered)
     if (
         prior
+        and not prior.get("boilerplate_refetch")
         and prior["text_sha256"] == h
         and prior["reply_count"] == str(reply_count)
         and listing_sha256 in ("", prior["listing_sha256"])
@@ -3609,10 +3625,12 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         return "removed"
     replies = _reply_count(messages)
     # A copy noted for governance is written again: the write's check decides the note.
+    # So is one that lacks text a changed strip rule now keeps.
     unchanged = (
         d["text_sha256"] == _hash(f, rendered)
         and d["reply_count"] == str(replies)
         and not t.gate.noted(uri)
+        and not d.get("boilerplate_refetch")
     )
     if kept := _kept_on_reread(t, f, uri, rendered, d, reactions, final=not unchanged):
         return kept

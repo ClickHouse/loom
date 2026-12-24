@@ -25,6 +25,7 @@ from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
@@ -46,7 +47,7 @@ class MemoryPromoteInput(BaseModel):
     memory_key: str  # source key in loom.memory
     target_key: str | None = None  # default = memory_key
     # Why it was promoted; stored on the shared row and returned by memory.lineage.
-    rationale: str = ""
+    rationale: Annotated[str, LEDGER_WITHHELD] = ""
     # Stored as the shared row's `promoted_by` (None records `explicit`); ignored for a
     # definition, whose promoter is the token's actor, and named in `ignored_args`.
     approver: str | None = None
@@ -79,7 +80,7 @@ class MemoryDemoteInput(BaseModel):
     # The shared memory to tombstone.
     memory_key: str
     # Why it was demoted; stored on the tombstone row (empty keeps the promotion's rationale).
-    rationale: str = ""
+    rationale: Annotated[str, LEDGER_WITHHELD] = ""
 
 
 class MemoryDemoteOutput(BaseModel):
@@ -308,8 +309,8 @@ class MemoryRejectInput(_Identity):
 
     # The memory to mark `rejected`, matched on org, namespace, agent, user and key.
     memory_key: str
-    # Stored as the row's `rejection_reason`; empty stores none.
-    rejection_reason: str = ""
+    # Stored as the row's `rejection_reason`, at most 512 characters; empty stores none.
+    rejection_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
 
 class MemoryRejectOutput(BaseModel):
@@ -328,8 +329,8 @@ class MemoryRejectOutput(BaseModel):
 class MemoryCrossPromoteInput(BaseModel):
     """Cross-namespace promotion with provenance.
 
-    Crosses the namespace boundary entirely, unlike memory.promote (private →
-    shared within one namespace). Caller must hold ADMIN on both source and
+    Crosses the namespace boundary entirely, unlike memory.promote (one of the
+    namespace's own rows → its shared layer). Caller must hold ADMIN on both source and
     target. The target row stores cross_promoted_from_memory_id +
     cross_promoted_from_namespace for lineage. The source's vector is not copied: the
     copy is embedded in the call under the deployment's embedder, so a search finds it
@@ -354,9 +355,9 @@ class MemoryCrossPromoteInput(BaseModel):
         "to '-' so the row reads as namespace-owned, not bound to "
         "any single agent in the target.",
     )
-    rationale: str = Field(
+    rationale: Annotated[str, LEDGER_WITHHELD] = Field(
         default="",
-        description="Human-readable reason; the audit row keeps only its SHA-256 and length.",
+        description="Human-readable reason; the audit and ledger rows keep only its length.",
     )
 
 
@@ -411,9 +412,9 @@ class MemoryCopyToInput(BaseModel):
         default="-",
         description="Attribution in the target; '-' reads as namespace-owned.",
     )
-    rationale: str = Field(
+    rationale: Annotated[str, LEDGER_WITHHELD] = Field(
         default="",
-        description="Human-readable reason; the audit row keeps only its SHA-256 and length.",
+        description="Human-readable reason; the audit and ledger rows keep only its length.",
     )
 
 
@@ -568,8 +569,8 @@ class MemoryProvenanceOutput(AudienceEcho):
 class MemoryStackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     """Compose a token-budgeted recall bundle for agent wake-up.
 
-    Returns profile (profile.render), top pinned memories, recent-recall
-    memories, optional matched procedures (procedure.match when seed_query is
+    Returns profile (profile.render), top pinned memories, the most used and
+    newest memories, optional matched procedures (procedure.match when seed_query is
     set), and optional knowledge top-K, all trimmed to `token_budget`. Pure
     composition over existing planes — no LLM, no new SQL — so a caller building
     a system prompt makes one call instead of 4-5 plus budget arithmetic.
@@ -580,14 +581,14 @@ class MemoryStackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     token_budget: int = Field(default=4000, ge=200, le=32000)
     # At most this many pinned memories, newest version first (0 skips the section).
     pinned_limit: int = Field(default=10, ge=0, le=100)
-    # At most this many recalled, unpinned memories, most recalled first (0 skips the section).
+    # At most this many unpinned memories, most used, then newest (0 skips the section).
     recent_limit: int = Field(default=20, ge=0, le=200)
-    # True adds a knowledge section searched on `seed_query` (or the recent-recall excerpt).
+    # True adds a knowledge section searched on `seed_query` (or the first of those memories).
     include_knowledge: bool = False
     # Knowledge hits to request when `include_knowledge` is set; 0 skips the section.
     knowledge_top_k: int = Field(default=3, ge=0, le=20)
     # Drives the procedure.match query and the knowledge-search query. Without it
-    # the procedure section is skipped and knowledge falls back to the recent-recall excerpt.
+    # the procedure section is skipped and knowledge falls back to the most used memory's text.
     seed_query: str = ""
     # Procedures to match on `seed_query`; 0, or no `seed_query`, skips the section.
     procedure_limit: int = Field(default=3, ge=0, le=20)
@@ -636,7 +637,8 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
 
 
 class MemoryStackOutput(AudienceEcho):
-    # Profile, pinned, recent_recall, procedure, knowledge entries, in that section order.
+    # Profile, pinned, recent_recall (the most used, then the newest), procedure and
+    # knowledge entries, in that section order.
     entries: list[_StackEntry]
     # Estimated tokens the returned entries use (chars / 4 each).
     tokens_used: int

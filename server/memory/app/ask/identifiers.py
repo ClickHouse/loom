@@ -136,8 +136,10 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
         qvec: list[float] = []
         try:
             from server.embedding import get_embedder
+            from server.embedding.bound import fit_search_query
 
-            qvec = list(await get_embedder().embed(question))
+            embedder = get_embedder()
+            qvec = list(await embedder.embed(await fit_search_query(embedder, question)))
         except Exception as exc:  # noqa: BLE001 — length order is the fallback
             degradations.partial("memory.ask", "mention_ranking_dropped", exc)
             qvec = []
@@ -542,10 +544,12 @@ async def _inject_identifier_memories(
         qvec: list[float] = []
         try:
             from server.embedding import get_embedder
+            from server.embedding.bound import fit_search_query
 
             q = getattr(search_input, "query", "") or ""
             if q:
-                qvec = list(await get_embedder().embed(q))
+                embedder = get_embedder()
+                qvec = list(await embedder.embed(await fit_search_query(embedder, q)))
         except Exception as err:  # noqa: BLE001 — relevance ranking is best-effort
             degradations.partial("embedder", "identifier_ranking_dropped", err)
             qvec = []
@@ -593,7 +597,7 @@ async def _inject_identifier_memories(
                         case_insensitive=case_insensitive,
                         # Identity eligibility must match the main retrieval leg — else the
                         # injected rows (prepended to synthesis at rank 1.0) can carry
-                        # another agent's/user's private or expired memories on a shared
+                        # another agent's/user's own or expired memories on a shared
                         # namespace.
                         scope=getattr(search_input, "scope", "private"),
                         agent=getattr(search_input, "agent", "*"),

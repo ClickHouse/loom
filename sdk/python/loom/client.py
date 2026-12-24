@@ -840,6 +840,25 @@ class CollectionOps:
         )
 
 
+class ComplianceOps:
+    """The `compliance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def export(
+        self, body: _ops.ComplianceExportBody | None = None, /, **options: Any
+    ) -> _ops.ComplianceExportOutput:
+        """`compliance.export`."""
+        return cast(
+            "_ops.ComplianceExportOutput",
+            await self._agent.call("compliance.export", body, **options),
+        )
+
+
 class ConflictsOps:
     """The `conflicts.*` operations."""
 
@@ -1396,6 +1415,15 @@ class EntityOps:
             "_ops.EntityHistoryOutput", await self._agent.call("entity.history", body, **options)
         )
 
+    async def suggestions(
+        self, body: _ops.EntitySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.EntitySuggestionsOutput:
+        """`entity.suggestions`."""
+        return cast(
+            "_ops.EntitySuggestionsOutput",
+            await self._agent.call("entity.suggestions", body, **options),
+        )
+
 
 class ErasureOps:
     """The `erasure.*` operations."""
@@ -1642,6 +1670,14 @@ class GrantsOps:
         return cast(
             "_ops.GrantsPendingForMeOutput",
             await self._agent.call("grants.pending_for_me", body, **options),
+        )
+
+    async def resolve(
+        self, body: _ops.GrantsResolveBody | None = None, /, **options: Any
+    ) -> _ops.GrantsResolveOutput:
+        """`grants.resolve`."""
+        return cast(
+            "_ops.GrantsResolveOutput", await self._agent.call("grants.resolve", body, **options)
         )
 
     async def revoke(
@@ -1943,6 +1979,42 @@ class KnowledgeOps:
             await self._agent.call("knowledge.citations.check", body, **options),
         )
 
+    async def composite_approve(
+        self, body: _ops.KnowledgeCompositeApproveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeApproveOutput:
+        """`knowledge.composite.approve`."""
+        return cast(
+            "_ops.KnowledgeCompositeApproveOutput",
+            await self._agent.call("knowledge.composite.approve", body, **options),
+        )
+
+    async def composite_list(
+        self, body: _ops.KnowledgeCompositeListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeListOutput:
+        """`knowledge.composite.list`."""
+        return cast(
+            "_ops.KnowledgeCompositeListOutput",
+            await self._agent.call("knowledge.composite.list", body, **options),
+        )
+
+    async def composite_remove(
+        self, body: _ops.KnowledgeCompositeRemoveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeRemoveOutput:
+        """`knowledge.composite.remove`."""
+        return cast(
+            "_ops.KnowledgeCompositeRemoveOutput",
+            await self._agent.call("knowledge.composite.remove", body, **options),
+        )
+
+    async def composite_set(
+        self, body: _ops.KnowledgeCompositeSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeSetOutput:
+        """`knowledge.composite.set`."""
+        return cast(
+            "_ops.KnowledgeCompositeSetOutput",
+            await self._agent.call("knowledge.composite.set", body, **options),
+        )
+
     async def corrections_apply(
         self, body: _ops.KnowledgeCorrectionsApplyBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCorrectionsApplyOutput:
@@ -2200,6 +2272,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeLegalHoldUpdateOutput",
             await self._agent.call("knowledge.legal_hold.update", body, **options),
+        )
+
+    async def links_audit(
+        self, body: _ops.KnowledgeLinksAuditBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLinksAuditOutput:
+        """`knowledge.links.audit`."""
+        return cast(
+            "_ops.KnowledgeLinksAuditOutput",
+            await self._agent.call("knowledge.links.audit", body, **options),
         )
 
     async def list(
@@ -3056,12 +3137,38 @@ class MemoryOps:
             "_ops.MemoryChainOutput", await self._agent.call("memory.chain", body, **options)
         )
 
+    async def change_request_decide(
+        self, body: _ops.MemoryChangeRequestDecideBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangeRequestDecideOutput:
+        """`memory.change_request_decide`."""
+        return cast(
+            "_ops.MemoryChangeRequestDecideOutput",
+            await self._agent.call("memory.change_request_decide", body, **options),
+        )
+
+    async def change_requests(
+        self, body: _ops.MemoryChangeRequestsBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangeRequestsOutput:
+        """`memory.change_requests`."""
+        return cast(
+            "_ops.MemoryChangeRequestsOutput",
+            await self._agent.call("memory.change_requests", body, **options),
+        )
+
     async def changes(
         self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
     ) -> _ops.MemoryChangesOutput:
         """`memory.changes`."""
         return cast(
             "_ops.MemoryChangesOutput", await self._agent.call("memory.changes", body, **options)
+        )
+
+    async def clean_up(
+        self, body: _ops.MemoryCleanUpBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCleanUpOutput:
+        """`memory.clean_up`."""
+        return cast(
+            "_ops.MemoryCleanUpOutput", await self._agent.call("memory.clean_up", body, **options)
         )
 
     async def clear(
@@ -3411,6 +3518,15 @@ class MemoryOps:
         """`memory.move`."""
         return cast("_ops.MemoryMoveOutput", await self._agent.call("memory.move", body, **options))
 
+    async def move_to_team(
+        self, body: _ops.MemoryMoveToTeamBody | None = None, /, **options: Any
+    ) -> _ops.MemoryMoveToTeamOutput:
+        """`memory.move_to_team`."""
+        return cast(
+            "_ops.MemoryMoveToTeamOutput",
+            await self._agent.call("memory.move_to_team", body, **options),
+        )
+
     async def outcome(
         self, body: _ops.MemoryOutcomeBody | None = None, /, **options: Any
     ) -> _ops.MemoryOutcomeOutput:
@@ -3642,6 +3758,15 @@ class MemoryOps:
         """`memory.statuses`."""
         return cast(
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
+        )
+
+    async def suggest_change(
+        self, body: _ops.MemorySuggestChangeBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestChangeOutput:
+        """`memory.suggest_change`."""
+        return cast(
+            "_ops.MemorySuggestChangeOutput",
+            await self._agent.call("memory.suggest_change", body, **options),
         )
 
     async def suggestion_decide(
@@ -4895,6 +5020,22 @@ class SessionOps:
             await self._agent.call("session.brief_save", body, **options),
         )
 
+    async def list(
+        self, body: _ops.SessionListBody | None = None, /, **options: Any
+    ) -> _ops.SessionListOutput:
+        """`session.list`."""
+        return cast(
+            "_ops.SessionListOutput", await self._agent.call("session.list", body, **options)
+        )
+
+    async def receipt(
+        self, body: _ops.SessionReceiptBody | None = None, /, **options: Any
+    ) -> _ops.SessionReceiptOutput:
+        """`session.receipt`."""
+        return cast(
+            "_ops.SessionReceiptOutput", await self._agent.call("session.receipt", body, **options)
+        )
+
 
 class SkillOps:
     """The `skill.*` operations."""
@@ -5474,6 +5615,7 @@ _GROUPS: dict[str, Any] = {
     "calibration": CalibrationOps,
     "code": CodeOps,
     "collection": CollectionOps,
+    "compliance": ComplianceOps,
     "conflicts": ConflictsOps,
     "connection": ConnectionOps,
     "consolidations": ConsolidationsOps,
@@ -5538,6 +5680,7 @@ class OpsClient:
     calibration: CalibrationOps
     code: CodeOps
     collection: CollectionOps
+    compliance: ComplianceOps
     conflicts: ConflictsOps
     connection: ConnectionOps
     consolidations: ConsolidationsOps

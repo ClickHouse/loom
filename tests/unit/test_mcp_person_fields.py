@@ -54,6 +54,8 @@ def test_a_reads_as_mapping_is_refused_over_mcp_and_names_the_command_to_run() -
     shown = refused["result"]["structuredContent"]
     assert (shown["code"], shown["fields"][0]) == ("OP_NOT_ON_MCP", "reads_as")
     assert "loom call knowledge.source.update" in shown["instead"]
+    # A mapping that adds a target is stored only with its dry run's hash.
+    assert "dry_run:=true" in shown["instead"] and "preview_sha256=" in shown["instead"]
     assert shown["instead"] == mcp_op._PERSON_FIELD_INSTEAD["reads_as"]
 
 

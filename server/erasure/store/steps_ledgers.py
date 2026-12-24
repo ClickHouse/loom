@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -23,8 +24,9 @@ from server.core.lease_writes import fenced
 from server.core.principals import UNMAPPED, USER
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.person_hash import hash_prefix
-from server.erasure.domain.scopes import ERASED
+from server.erasure.domain.scopes import ERASED, SESSION_NAMESPACE_COLUMNS
 from server.erasure.store import mutations as erasure_mutations
+from server.erasure.store import removal_markers
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
     count_then_mutate,
@@ -55,6 +57,7 @@ from server.erasure.store.predicates import (
     REPORT_REASON_BY,
     REPORT_TAKEN,
     REPORT_WRITER,
+    RUN_READ_READER,
     SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
@@ -70,6 +73,7 @@ from server.erasure.store.steps_pg import (
 )
 from server.identity.domain import transfer_jobs
 from server.identity.domain.instance_map import DELETED_VERSION
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
@@ -477,10 +481,29 @@ async def delete_memory_exposures_by_user(
 # runs both steps unbounded; a re-verify of a completed erasure runs them bounded, so a
 # receipt written after the erasure stays, and its count reads the same predicate. Each
 # step covers both stores: the ordinary one and the private one, which holds the receipts
-# of mirrored and reserved items and of reads made while diagnostics were private. The
-# erasure store may not import the memory store: the names are literals, which a unit test
-# ties to `read_receipts.TABLE` and `read_receipts.PRIVATE_TABLE`.
-RECEIPT_TABLES = ("loom.read_receipts", "loom.read_receipts_private")
+# of mirrored and reserved items and of reads made while diagnostics were private. Every
+# delete writes the audit chain's erased markers first (`_delete_receipts`). The names are
+# the audit chain's (`audit_chain.RECEIPT_TABLES`).
+
+
+async def _delete_receipts(
+    org: str, where: str, params: dict[str, Any], ch: _CHClient | None
+) -> int:
+    """Each receipt table's rows of the org that `where` takes, deleted once the audit
+    chain's erased markers for them are written (`removal_markers.mark_erased`, run only
+    when the count finds a row), so a recount of a sealed window reads the removal as an
+    erasure. A failed marker insert raises before the delete."""
+    total = 0
+    for table in RECEIPT_TABLES:
+        total += await delete_scoped(
+            table,
+            org=org,
+            scope_where=where,
+            params=params,
+            ch=ch,
+            before_delete=partial(removal_markers.mark_erased, table, ch=ch),
+        )
+    return total
 
 
 def _namespace_receipts(
@@ -509,10 +532,7 @@ async def delete_read_receipts_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     where, params = _namespace_receipts(namespace, before)
-    total = 0
-    for table in RECEIPT_TABLES:
-        total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
-    return total
+    return await _delete_receipts(org, where, params, ch)
 
 
 async def delete_read_receipts_by_user(
@@ -532,11 +552,52 @@ async def delete_read_receipts_by_user(
     # of the org: it takes the DDL class's deadline, as the delete after it does, where
     # the read deadline would fail the step on a large org. With `ch_timeout_ddl_s` 0 the
     # scope sets nothing and the read deadline stands.
-    total = 0
     with statement_timeout(class_timeout_s("ddl")):
-        for table in RECEIPT_TABLES:
-            total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
-    return total
+        return await _delete_receipts(org, where, params, ch)
+
+
+# A run's record of the namespaces it read (`server.memory.store.run_reads.TABLE`). A
+# namespace's, a user's or a session's rows sit in every monthly part, so each step is a
+# lightweight delete (`LIGHTWEIGHT_PURGE_TABLES`), as the receipt steps are.
+RUN_READS_TABLE = "loom.run_reads"
+
+
+async def delete_run_reads_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The runs' reads of the namespace (`ns_bloom` prunes the scan)."""
+    return await delete_scoped(
+        RUN_READS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_run_reads_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The runs' reads that name any of `spellings` in `subjects`: the reads the user
+    made, and those made for the user. The sort key does not order a user's rows
+    (`user_bloom` prunes them), so the step takes the DDL class's deadline."""
+    params = {"spellings": sorted({s.lower() for s in spellings})}
+    with statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(
+            RUN_READS_TABLE, org=org, scope_where=RUN_READ_READER, params=params, ch=ch
+        )
+
+
+async def delete_run_reads_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The runs' reads of one session of `namespace`, the namespace its requests named as
+    their own, of every namespace each read (`session_bloom` prunes the scan)."""
+    return await delete_scoped(
+        RUN_READS_TABLE,
+        org=org,
+        scope_where=session_pred(
+            "session_id", namespace_column=SESSION_NAMESPACE_COLUMNS[RUN_READS_TABLE]
+        ),
+        params={"ns": namespace, "sid": session_id},
+        ch=ch,
+    )
 
 
 async def count_late_read_receipts(
@@ -670,12 +731,7 @@ async def delete_speaker_receipts(
     if not spellings or not namespaces:
         return 0
     params = {"ns": list(namespaces), "sp": list(spellings)}
-    total = 0
-    for table in RECEIPT_TABLES:
-        total += await delete_scoped(
-            table, org=org, scope_where=_SPEAKER_RECEIPTS, params=params, ch=ch
-        )
-    return total
+    return await _delete_receipts(org, _SPEAKER_RECEIPTS, params, ch)
 
 
 # What a person erasure's census counts of them: the rows stamped up to the second the
@@ -1448,6 +1504,60 @@ async def scrub_entity_decisions_by_user(
         final=False,
         ch=ch,
     )
+
+
+_PAIRS = "loom.entity_pairs"
+_PAIR_PRINCIPAL = f"({LABEL_ACTOR} OR {DECISION_REVOKER})"
+# The user's entity pair rows, each newest version once more with the user replaced as the
+# principal that wrote or revoked it and their words emptied. The flags are worked out in
+# the inner query: a REPLACE named `actor` would shadow the column for the other
+# expressions.
+ENTITY_PAIRS_SCRUB = (
+    f"INSERT INTO {_PAIRS} SELECT * EXCEPT (_a, _r) REPLACE ("
+    f"if(_a, '{ERASED}', actor) AS actor, if(_a, '', reason) AS reason, "
+    f"if(_r, '{ERASED}', revoked_by) AS revoked_by, "
+    "if(_r, '', revoke_reason) AS revoke_reason, "
+    "toUInt64(toUnixTimestamp64Nano(now64(9))) AS version) "
+    f"FROM (SELECT *, {LABEL_ACTOR} AS _a, {DECISION_REVOKER} AS _r FROM {_PAIRS} FINAL "
+    f"WHERE org = {{org:String}} AND {_PAIR_PRINCIPAL})"
+)
+
+
+async def scrub_entity_pairs_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The entity pair rows the user wrote or revoked under any of their spellings, in
+    every namespace of the org: each newest version written again with the user replaced
+    and their words emptied, then every older version naming them deleted. A decision
+    stays in force or revoked as it was. BackendUnavailableError when the rewrite wrote
+    other than the rows it read, so the step fails and runs again."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "label_actors": label_actors(spellings)}
+    where = f"org = {{org:String}} AND {_PAIR_PRINCIPAL}"
+    with sequential_reads():
+        now = await ch.query_one("SELECT toUInt64(toUnixTimestamp64Nano(now64(9))) AS v")
+        if now is None:  # a SELECT with no FROM answers one row
+            raise BackendUnavailableError("the server clock read answered no row; retry erasure")
+        read = await ch.query_one(f"SELECT count() AS n FROM {_PAIRS} FINAL WHERE {where}", params)
+        expected = int(read["n"]) if read else 0
+        # No deduplication token: a retry after a cut attempt selects other rows, and a
+        # token would drop its first blocks.
+        written = await ch.execute(ENTITY_PAIRS_SCRUB, params, dedup=False) if expected else 0
+    if written != expected:
+        raise BackendUnavailableError(
+            f"the entity pair scrub wrote {written} of {expected} rows; retry erasure"
+        )
+    older = f"{where} AND version < {{cut:UInt64}}"
+    await erasure_mutations.count_then_mutate(
+        _PAIRS,
+        count_where=older,
+        mutation="DELETE",
+        mutation_where=older,
+        params={**params, "cut": int(now["v"])},
+        final=False,
+        ch=ch,
+    )
+    return expected
 
 
 async def delete_skills_by_namespace(

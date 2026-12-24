@@ -264,11 +264,13 @@ async def update(
                 include=source_ops._answered_include(source),
                 config=domain.answered_config(source),
             )
-        change = source_ops._updated(source, plan.added, plan.removed, plan.include)
-        async with accounts.publication_guard(source):
+        async with accounts.publication_guard(source) as current:
             # The guard retains exactly the registration used by the probe, including
             # its items and config; a replacement cannot inherit that result.
             await authority.validate()
+            # Written over the row as it is now, so a pause, a switch or a budget another
+            # write stored during the probe is carried, as a native update carries it.
+            change = source_ops._updated(current, plan.added, plan.removed, plan.include)
             from server.knowledge.app.source_push import retire
 
             await retire(source)

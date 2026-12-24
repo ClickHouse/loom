@@ -85,7 +85,7 @@ async def _run(
         if audits is not None:
             audits.append(kw)
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         calls.append(f"census:{st}")
         if census is not None:
             return census(org, st, sv)
@@ -266,7 +266,7 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
         await h._do_step(step_name="memory.tombstone", step_fn=_boom, completed=completed, row=row)
         return []
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         calls.append(f"{st}:{sv}")
         counted_to.append(erasure_mutations.recorded_at())
         return {"loom.memory": 0}
@@ -940,7 +940,7 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         calls.append(("list", org))
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         calls.append(("census", st, sv, erasure_mutations.recorded_at()))
         return {"loom.entity_edges": 3, "loom.memory": 0}
 
@@ -1013,7 +1013,7 @@ async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, caps
     async def fake_list(*, org=None, ch=None):
         return [_ledger_row(attempts=5)]
 
-    async def no_tables(org, st, sv, *, ch=None, spellings=()):
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None):
         return {"loom.memory": 0}
 
     async def pg_down(*args: Any, **kw: Any) -> dict[str, int]:
@@ -1160,21 +1160,28 @@ def _no_living_documents(monkeypatch) -> None:
 
 
 def _no_lineage_edges(monkeypatch) -> None:
-    """The scope holds no lineage edge written before the census."""
+    """The scope holds no lineage edge written before the census, and no clustered copy
+    whose centroids were named before it."""
+    from server.knowledge.app import vector_ivf_maintenance
 
     async def none_counted(org, st, sv, *, verified_at, ch=None):
         return 0
 
+    async def none_named(org, namespaces, *, before, left, **_):
+        return 0
+
     monkeypatch.setattr(lineage_steps, "count_before", none_counted)
+    monkeypatch.setattr(vector_ivf_maintenance, "count_stale", none_named)
+    monkeypatch.setattr(vector_ivf_maintenance, "reverify", none_named)
 
 
-def _no_verifiers(monkeypatch) -> None:
-    """No memory names the user as its verifier in an attestation made before the census."""
+def _no_principals(monkeypatch) -> None:
+    """No memory names the user as a principal of an act made before the census."""
 
     async def none_naming(org, spellings, *, before=None, ch=None):
-        return dict.fromkeys(memory_steps.VERIFIER_TABLES, 0)
+        return dict.fromkeys(erasure_census.PRINCIPAL_RESIDUE, 0)
 
-    monkeypatch.setattr(memory_steps, "count_verifier", none_naming)
+    monkeypatch.setattr(memory_steps, "count_principals", none_naming)
 
 
 async def _zero_gauges(*, ch=None):
@@ -1265,7 +1272,7 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_user_history_step)
     monkeypatch.setattr(erasure_census, "residue_census", no_census)
@@ -1352,7 +1359,7 @@ async def test_completed_since_bounds_a_users_late_receipts_by_the_recorded_seco
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_ns_step)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
@@ -1404,7 +1411,7 @@ async def test_completed_since_exits_1_while_late_receipts_are_left(monkeypatch)
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", _no_orphan_links)
     monkeypatch.setattr(ledger_steps, "count_late_read_receipts", fake_late)
@@ -1461,7 +1468,7 @@ async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", directory_down)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -1505,9 +1512,9 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     monkeypatch.setattr(living_steps, "delete_drafts_by_user", no_store_call)
     monkeypatch.setattr(living_steps, "count_document_people_before", no_store_call)
     monkeypatch.setattr(living_steps, "scrub_document_people", no_store_call)
-    monkeypatch.setattr(memory_steps, "count_verifier", no_store_call)
-    monkeypatch.setattr(memory_steps, "scrub_verifier_by_user", no_store_call)
-    monkeypatch.setattr(steps_pg, "scrub_pg_verifier", no_store_call)
+    monkeypatch.setattr(memory_steps, "count_principals", no_store_call)
+    monkeypatch.setattr(memory_steps, "scrub_principals_by_user", no_store_call)
+    monkeypatch.setattr(steps_pg, "scrub_pg_principals", no_store_call)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", no_store_call)
     for row in (
         _ledger_row(verified_at=None),
@@ -2425,7 +2432,7 @@ async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_failed)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -2826,7 +2833,7 @@ async def test_re_verify_run_reports_an_unread_directory_and_goes_on(monkeypatch
         user = _ledger_row(id="e1", scope_type="user_id", scope_value="alice")
         return [user, _ledger_row(id="e2", attempts=5)]
 
-    async def no_tables(org, st, sv, *, ch=None, spellings=()):
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None):
         return {"loom.memory": 0}
 
     async def no_pg(*args: Any, **kw: Any) -> dict[str, int]:
@@ -2875,7 +2882,7 @@ async def test_re_verify_counts_session_tables(monkeypatch) -> None:
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         counted.append((st, sv, list(spellings)))
         return {"loom.memory_evidence": 2}
 
@@ -2944,7 +2951,7 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
         "_shared_versions_left",
         "_living_documents_left",
         "_document_drafts_left",
-        "_verifiers_left",
+        "_principals_left",
         "_document_people_left",
         "_decision_sources_left",
         "_discussion_turns_left",

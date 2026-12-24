@@ -157,7 +157,7 @@ async def test_rotate_then_upkeep_past_the_grace_blanks_the_retired_key(
     assert audit_keys.verify_note(note, vkeys)
     # Past the grace: the retired key's time plus a day lies behind the clock.
     monkeypatch.setattr(audit_keys, "_RETIRED_SIGN_GRACE_S", -(10**6))
-    assert await audit_keys.ensure() is None
+    assert await audit_keys.ensure(keep=()) is None
     private = await _private(admin)
     assert private[old] == "" and private[new]
     with pytest.raises(audit_keys.AuditKeyGone):

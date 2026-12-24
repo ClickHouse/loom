@@ -32,13 +32,16 @@ from server.core import (
     write_deadline,
 )
 from server.core.background import create_deferred_task
+from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
+    GovernanceOutboxUnavailable,
     HoldsUnreadableError,
     OverloadedError,
     caller_text,
 )
+from server.core.governance_fields import FiledOn
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
 from server.erasure.api.erasure import (
@@ -55,7 +58,6 @@ from server.erasure.app.saga_steps import (
     DOCUMENT_STEPS,
     HOLD_WAITS_STEP,
     JOB_DELETE_STEPS,
-    KEY_DELETING_STEPS,
     MEDIA_JOBS_CUT,
     NAMESPACE_STEPS,
     PG_ONLY_STEPS,
@@ -93,6 +95,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_mess
 from server.memory.app import webhooks
 from server.memory.app.kind_status import WaitsForErasure
 from server.memory.app.provenance import writer_actor
+from server.memory.domain import protection
 from server.observability import audit
 from server.settings import settings
 
@@ -312,35 +315,91 @@ async def _checkpoint_running(row: RequestRow, completed: set[str]) -> None:
         await erasure_pg_ledger.reopen(row["org"], str(row["id"]))
 
 
+def _filed(input: ErasureRequestInput) -> tuple[str, FiledOn]:
+    """Where an erasure's governance records are filed: on the scope's namespace when its
+    audit rows carry one (`audit_namespace`), else on the org."""
+    namespace = audit_namespace(input.scope_type, input.scope_value)
+    return ("", "org") if namespace == "-" else (namespace, "namespace")
+
+
 def _erasure_change(
     input: ErasureRequestInput, erasure_id: str, actor: str
 ) -> governance_journal.Change:
-    """The erasure's restrictive record, the same for every run of its saga. A long scope
-    (a long namespace list) is named by its SHA-256; the erasure ledger keeps the whole
-    value under the same erasure id."""
+    """The erasure's restrictive record, the same for every run of its saga. Its scope is
+    kept whole up to the kind's bound (`governance_journal.BODY_BOUNDS`), so a replay after
+    a restore runs it again; a longer one is named by its SHA-256, and the erasure ledger
+    keeps the whole value under the same erasure id. It carries the requester, which the
+    journal seals, and the urgency, so an erasure a restore took back before it completed
+    resumes under both; a requester over `TEXT_RECORD_MAX` is named by its SHA-256, sealed
+    too, so the rest of the body stays under BODY_MAX_BYTES (`text_field`)."""
     body = {
         "erasure_id": erasure_id,
         "scope_type": input.scope_type,
-        **governance_journal.text_field("scope_value", input.scope_value),
+        **governance_journal.text_field("requester", input.requester),
+        "urgency": input.urgency,
+        **governance_journal.text_field("scope_value", input.scope_value, "erasure.request"),
     }
-    namespace = audit_namespace(input.scope_type, input.scope_value)
+    namespace, filed_on = _filed(input)
     return governance_journal.removal_change(
         "erasure.request",
         org=input.org,
-        namespace="" if namespace == "-" else namespace,
+        namespace=namespace,
         body=body,
         actor=actor,
-        filed_on="org" if namespace == "-" else "namespace",
-        record_id=governance_journal.stable_record_id("erasure", erasure_id),
+        filed_on=filed_on,
+        record_id=governance_journal.erasure_record_id(erasure_id),
     )
 
 
 async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, actor: str) -> None:
     """Write the record of erasure `erasure_id` for a run outside its saga (`loom
-    reconcile` running or requeuing it), before that run's first write: the record
-    `begin_erasure` writes, under the same record id, so an outbox that holds it keeps
-    its one row. GovernanceOutboxUnavailable when it cannot be written."""
+    reconcile` running or requeuing it) or a run again of its abandoned saga under the
+    Postgres authority (`_run_steps`), before that run's first write: the erasure's
+    record under the record id `begin_erasure` used, with the scope value of the run's
+    input, so an outbox that holds it keeps its one row. GovernanceOutboxUnavailable when
+    it cannot be written."""
     await governance_journal.record(_erasure_change(input, erasure_id, actor))
+
+
+def _receipt_change(
+    run: _Run,
+    completed_at: datetime,
+    census: dict[str, int] | None,
+    reach: Sequence[receipts.CopyReached] | None,
+) -> governance_journal.Change:
+    """The erasure's completion record, filed where its request's record is: what a replay
+    after a restore that lost the ledger row needs beside that record, ids, times, counts
+    and the requester, which the journal seals, named by its SHA-256 over
+    `TEXT_RECORD_MAX` as in the request's record, so the body stays under BODY_MAX_BYTES.
+    `residue` and `copies_reached` are None when `census` is, the census having left a
+    store uncounted; each store reached is `[store, rows, residue]`, which keeps a
+    namespace scope's every census table within the body bound. Its id is the erasure's,
+    so the journal keeps the body of the first run that wrote it: a run that stops before
+    its completed row leaves a receipt whose times, steps and counts are its own, not
+    those of the run that completes the ledger row."""
+    input, row = run.input, run.row
+    namespace, filed_on = _filed(input)
+    reached = None if reach is None else [[r.store, r.rows, r.residue] for r in reach]
+    return governance_journal.evidence_change(
+        "erasure.receipt",
+        run.erasure_id,
+        org=input.org,
+        namespace=namespace,
+        filed_on=filed_on,
+        body={
+            "erasure_id": run.erasure_id,
+            "scope_type": input.scope_type,
+            **governance_journal.text_field("requester", input.requester),
+            "urgency": input.urgency,
+            "requested_at": iso_utc_ms(run.requested_at),
+            "completed_at": iso_utc_ms(completed_at),
+            "steps_completed": sorted(run.completed),
+            "residue": None if census is None else sum(census.values()),
+            "mirror_marked": bool(row.get("mirror_marked")),
+            "copies_reached": reached,
+        },
+        actor=audit_actor(row),
+    )
 
 
 async def begin_erasure(
@@ -386,10 +445,10 @@ async def begin_erasure(
 
     # Before the saga's first write, so a restore past this point erases the scope again.
     await governance_journal.record(_erasure_change(input, erasure_id, row["actor"]))
-    if pg.enabled():
-        # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
-        await erasure_pg_ledger.record(row)
     try:
+        if pg.enabled():
+            # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
+            await erasure_pg_ledger.record(row)
         await checkpoint(
             row=row,
             status="in_progress",
@@ -400,8 +459,11 @@ async def begin_erasure(
         if pg.enabled():
             # The request fails: its open ledger row goes, or a reconcile after a
             # ClickHouse restore would find it and run an erasure its caller was told had
-            # failed. Not marked ended: the insert may have landed, and a saga the
-            # recovery worker then resumes records the row again (`run_saga`).
+            # failed. Not marked ended: the checkpoint's insert may have landed, and a saga
+            # the recovery worker then resumes records the row again (`run_saga`). The
+            # delete follows whichever write raised: the ledger write is one statement
+            # sent alone, which reports a commit whose answer was lost as not committed
+            # (`pg.execute`).
             await _forget_ledger_row(input.org, erasure_id)
         raise
 
@@ -488,8 +550,7 @@ async def _reopen_checkpointed_steps(
     document no row waits for. A step that owns a table the last census found rows in
     runs again, and under Postgres its mark in the ledger row is dropped
     (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
-    `pg_memory.delete` does, and `content_keys.rewrite` whenever a step that deletes keys
-    does, its mark dropped too."""
+    `pg_memory.delete` does."""
     always = {"verify.residue", DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
     completed = set(previously_completed) - always
     reopened = erasure_census.steps_to_reopen(residue, census_scope) & completed
@@ -508,11 +569,6 @@ async def _reopen_checkpointed_steps(
         # Its rerun waits out the deliveries it removes again, and only the capture after it
         # finds what lands during that wait.
         completed.discard("memory.refusals.delivered")
-    if KEY_DELETING_STEPS - completed and "content_keys.rewrite" in completed:
-        # A rerun may delete keys, and only a rewrite that starts after it leaves them out.
-        completed.discard("content_keys.rewrite")
-        if pg.enabled():
-            await erasure_pg_ledger.unmark_steps(org, erasure_id, ["content_keys.rewrite"])
     return completed
 
 
@@ -652,11 +708,32 @@ async def _handed_off(run: _Run) -> ErasureRequestOutput:
     return _in_progress(run)
 
 
+# The steps with a Postgres side: the authority's own, the replay answers' (a cache with
+# a Postgres copy) and the attribution opt-out adder's (the registry row it rewrites is a
+# head), which a Postgres restore undoes, and a speaker saga's that write through the
+# memory and knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either
+# authority runs the two named here, and neither marks the ledger row. A run again of an
+# abandoned saga runs those its ledger row does not record (`_run_steps`); a reconcile
+# after a restore replays them or takes them off a checkpoint (`erasure.app.replay`).
+PG_STEPS = (
+    PG_ONLY_STEPS
+    | {"idempotency.delete", "namespaces.forget_optout_adder"}
+    | speaker_saga.SPEAKER_PG_STEPS
+)
+
+
 async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exception | None:
     """`run_saga`'s steps, and the census after a step that failed: what a hand-off stops.
     Returns the failure that stopped the steps, None when they all ran."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
+    if run.resumes_abandoned and pg.enabled():
+        # The erasure's record before this run's first write. Then the marks: a Postgres
+        # step commits its mark with its writes or after its last one, before a checkpoint
+        # names it, so one the ledger row does not record runs in this run, as do the two
+        # that mark nothing.
+        await record_erasure_again(input, erasure_id, row["actor"])
+        run.completed -= PG_STEPS - await erasure_pg_ledger.pg_steps(input.org, erasure_id)
     if pg.enabled():
         # A saga a process of the previous build registered has no Postgres ledger row,
         # and its Postgres steps would mark none (`steps_pg._mark_step`).
@@ -813,9 +890,10 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
-    """The terminal rows of a run whose steps all ran: the webhook event, the completed
-    row, the Postgres ledger row and the audit receipt; then a speaker saga's removal
-    requests."""
+    """The terminal rows of a run whose steps all ran: the webhook event, the governance
+    receipt, the completed row, the Postgres ledger row and the audit receipt; then a
+    speaker saga's removal requests. A refused governance receipt leaves the saga open
+    (`_receipt_refused`)."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
     # which announces again under the same event id. The event names the erasure only,
@@ -826,6 +904,12 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     census = _census(run.verify)
     reach = await _reach(run, census, completed_at)
+    # Before the completed row, so every completed erasure has its record; a run that
+    # stops in between writes the same record id again, and the first body is kept.
+    try:
+        await governance_journal.record(_receipt_change(run, completed_at, census, reach))
+    except GovernanceOutboxUnavailable as e:
+        return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
     await checkpoint(
         row=row,
@@ -856,6 +940,24 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         copies_reached=_reach_out(reach),
         steps_completed=sorted(run.completed),
     )
+
+
+async def _receipt_refused(run: _Run, e: GovernanceOutboxUnavailable) -> ErasureRequestOutput:
+    """Every step ran and the census found nothing, but the outbox refused the receipt:
+    the saga answers `in_progress`, and the recovery worker completes it from the
+    checkpoint written here once the row is stale. The attempt is given back, since an
+    outage never abandons a deletion."""
+    log.warning(
+        "erasure %s: receipt refused, left to recovery: %s", run.erasure_id, error_summary(e)
+    )
+    run.row["attempts"] = max(0, int(run.row["attempts"]) - 1)
+    await checkpoint(
+        row=run.row,
+        status="in_progress",
+        steps_completed=sorted(run.completed),
+        current_step=len(run.completed),
+    )
+    return _in_progress(run)
 
 
 async def _reach(
@@ -941,8 +1043,9 @@ async def _audit_completed(
 
 
 async def _forget_ledger_row(org: str, erasure_id: str) -> None:
-    """The open Postgres ledger row of a request that failed before its first checkpoint,
-    deleted; never raises, since the request's own error is what it reports."""
+    """The open Postgres ledger row of a request whose registration failed, at its ledger
+    write or its first checkpoint, deleted; never raises, since the request's own error is
+    what it reports."""
     try:
         await erasure_pg_ledger.forget(org, erasure_id)
     except Exception as e:  # noqa: BLE001 — the request already fails with its own error
@@ -1115,7 +1218,8 @@ async def _do_step(
     # step: the reason on the ledger says which step stopped the saga, whatever the
     # cause's own message.
     try:
-        with erasure_mutations.step_scope(step_name):
+        # An erasure is asked by an administrator and by law: it takes a protected memory.
+        with erasure_mutations.step_scope(step_name), protection.exempt("erasure"):
             n = await step_fn()
     except HoldsUnreadable as e:
         # Unread holds keep every document: the step is not done, and runs again.

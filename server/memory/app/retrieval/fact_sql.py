@@ -6,14 +6,14 @@ from typing import Any
 
 from server.core.vectors import codes_state, patch_parts
 from server.core.vectors.patch_parts import fact_codes_first
-from server.core.vectors.search_settings import vector_search_settings
+from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
 from server.memory.app import scan_ceiling
 from server.memory.app.retrieval.fact_rank import (
     NEIGHBOUR_WITHIN,
     _FactRankTerms,
     token_or_neighbour,
 )
-from server.memory.domain.search_sql import reads_whole_namespace
+from server.memory.domain.search_sql import names_key_sql, reads_whole_namespace
 from server.memory.domain.search_types import SearchQuery, _CHClient
 
 
@@ -45,15 +45,15 @@ def _fact_distance_expr(key_axis: bool) -> str:
     )
 
 
-def _neighbours_from_codes(q: SearchQuery, codes_sql: str, settings_obj: Any) -> bool:
+def _neighbours_from_codes(q: SearchQuery, codes: bool, settings_obj: Any) -> bool:
     """Whether bm25_hybrid's fact read asks its neighbour test of the nearest rows
     (`_nearest_within_sql`): a search of today's rows that reads its namespace whole, on a
-    read that is codes first (the statement carries the codes settings, the column carries
-    codes, the last reading of the table found no patch part), in a namespace whose kept
-    count is past `memory_search_bm25_codes_min_rows`. Under that size the two reads cost
-    more time than the one exact read. The count comes last, so a search that fails an
+    read that is codes first (`codes`: the statement carries the codes settings; the column
+    carries codes, the last reading of the table found no patch part), in a namespace whose
+    kept count is past `memory_search_bm25_codes_min_rows`. Under that size the two reads
+    cost more time than the one exact read. The count comes last, so a search that fails an
     earlier test starts none."""
-    if not codes_sql or q.as_of_set is not None or not reads_whole_namespace(q):
+    if not codes or q.as_of_set is not None or not reads_whole_namespace(q):
         return False
     if codes_state.is_coded(patch_parts.TABLE, "embedding") is not True:
         return False
@@ -178,15 +178,12 @@ async def _fact_leg_sql(
 
     # PREWHERE only the identity tuple (stable across versions). PREWHERE runs
     # BEFORE ReplacingMergeTree FINAL collapses parts, so a state-of-the-row
-    # predicate (tombstoned_at, status) in PREWHERE would drop the tombstone
-    # row and let FINAL return the original as if undeleted. Those filters
-    # MUST stay in WHERE (post-merge).
-    prewhere_keys = {
-        "e.org = {org:String}",
-        "e.namespace = {ns:String}",
-        "e.scope = {scope:String}",
-    }
+    # predicate (tombstoned_at, status, the label scope's removals) in PREWHERE would
+    # drop the tombstone row and let FINAL return the original as if undeleted. Those
+    # filters MUST stay in WHERE (post-merge); the PREWHERE takes the namespace names.
+    prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
+    prewhere_clauses.insert(1, names_key_sql(q, params))
     rest_clauses = [w for w in where if w not in prewhere_keys]
 
     from server.settings import settings as _vs_settings
@@ -199,21 +196,22 @@ async def _fact_leg_sql(
     # `fact_codes_first` says yes only under `on`, or under `auto` when the
     # 60 s probe of system.parts read zero patch parts; the shortlist is then
     # LIMIT x `memory_search_fact_codes_fetch_multiplier`.
-    # Off, the statement carries no vector settings: an exact scan. No table
-    # has a vector index; the identity PREWHERE keeps the read to the tenant's
-    # granules, and ClickHouse sorts their distances exactly.
-    codes_first = await fact_codes_first(ch, settings_obj=_vs_settings)
+    # Off, the statement is an exact scan whose fragment carries only the
+    # concurrent-read threshold. No table has a vector index; the identity PREWHERE
+    # keeps the read to the tenant's granules, and ClickHouse sorts their distances
+    # exactly.
+    codes = codes_first_applies(quantized=await fact_codes_first(ch, settings_obj=_vs_settings))
     codes_sql = vector_search_settings(
         limit=internal_limit,
         fetch_multiplier=float(_vs_settings.memory_search_fact_codes_fetch_multiplier),
-        quantized=codes_first,
+        quantized=codes,
     )
     # bm25_hybrid's predicate tests a distance. In the WHERE that is the exact distance of
     # every row of the scope, so the read takes nothing from the codes: the vector column
     # whole. Where `_neighbours_from_codes` says so, the test is asked of the nearest rows
     # instead (`_nearest_within_sql`): two reads the codes serve, for the rows of the one.
     neighbour = token_or_neighbour()
-    if neighbour in rest_clauses and _neighbours_from_codes(q, codes_sql, _vs_settings):
+    if neighbour in rest_clauses and _neighbours_from_codes(q, codes, _vs_settings):
         scope_clauses = [w for w in rest_clauses if w != neighbour]
         rest_clauses[rest_clauses.index(neighbour)] = token_or_neighbour(
             _nearest_within_sql(prewhere_clauses, scope_clauses)

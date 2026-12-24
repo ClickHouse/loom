@@ -12,8 +12,13 @@ from server.assistant.api.models import AssistantCitation
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
-from server.assistant.domain.citations import Citation, parse, section_path, statement_ran
-from server.assistant.domain.quotes import quote_in
+from server.assistant.domain.citations import (
+    Citation,
+    parse,
+    plan_params,
+    query_statement,
+    section_path,
+)
 from server.knowledge.api.models_docset import DocSetSpec
 from server.llm.agent import CitationSpan
 from server.observability.event_args import project_result
@@ -24,6 +29,13 @@ log = logging.getLogger(__name__)
 _DOC_SETS = TypeAdapter(dict[str, DocSetSpec])
 
 
+def call_row(receipt: Receipt) -> rule.CallRow:
+    """`receipt` as its ledger row records whether it found anything (`out_found`,
+    `out_hits`): a miss, an empty found list and an abstention found nothing."""
+    projected = project_result(receipt.result, op_name=receipt.op)
+    return rule.CallRow(receipt.op, projected.get("out_found", ""), projected.get("out_hits", ""))
+
+
 def support(
     text: str,
     receipts: list[Receipt],
@@ -31,16 +43,10 @@ def support(
     *,
     unknown_names: list[str] | None = None,
 ) -> str:
-    rows = []
-    for receipt in receipts:
-        projected = project_result(receipt.result, op_name=receipt.op)
-        rows.append(
-            rule.CallRow(receipt.op, projected.get("out_found", ""), projected.get("out_hits", ""))
-        )
     return rule.support_of(
         [rule.VERIFIED if c.verified else rule.UNREAD for c in citations],
         text=text,
-        calls=rule.derive(rows),
+        calls=rule.derive([call_row(r) for r in receipts]),
         citable=ASSISTANT_CITABLE_OPS,
         no_data=ASSISTANT_NO_NAMESPACE_DATA_OPS,
         unknown_names=unknown_names,
@@ -159,7 +165,11 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             if _memory_node(citation, node, key):
                 return node
         if citation.kind == "doc" and op in ("knowledge.search", "knowledge.get"):
-            if op == "knowledge.get" and result.get("found") is not True:
+            # A read that names `fields`, a links read's `next` that asks for the graph
+            # alone, holds no text of its document to cite.
+            if op == "knowledge.get" and (
+                result.get("found") is not True or "fields" in receipt.arguments
+            ):
                 continue
             if _doc_node(citation, node, result):
                 # A read's sections carry no fields of their document: its result does.
@@ -225,28 +235,37 @@ def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | None, str]:
-    """The one `insights.query` receipt a sql citation binds to, or None and why not.
+    """The one query receipt (`query_statement`) a sql citation binds to, or None and why
+    not.
 
     Only calls that ran count: a refused call read nothing and left no receipt. A citation
-    whose text is a statement a call returned binds to that call. Otherwise one whose text
-    is the SQL a call sent binds only when every call that sent it ran the same statement:
-    the same SQL run with different document sets is ambiguous. Texts compare exactly once
-    their outer whitespace is stripped, so a statement with a comment line reordered or
-    rewritten, or with only some of them dropped, matches nothing; with all of them dropped
-    it is the SQL the call sent."""
+    whose text is a statement a call returned binds to that call: an `insights.query`
+    statement, or the one a `knowledge.query` plan ran (`receipt.sql`). That statement
+    writes its values as parameters, so it binds only when every call that returned it
+    ran with the same ones (`plan_params`): the same plan shape run with different values
+    is ambiguous. Otherwise one whose text is the SQL an `insights.query` call sent binds
+    only when every call that sent it ran the same statement: the same SQL run with
+    different document sets is ambiguous. Texts compare exactly once their outer
+    whitespace is stripped, so a statement with a comment line reordered or rewritten, or
+    with only some of them dropped, matches nothing; with all of them dropped it is the
+    SQL the call sent."""
     text = citation.sql.strip()
+    # Another op's receipt, or a result whose statement could not be read (an empty one),
+    # binds no citation.
     runs = [
-        (receipt, statement_ran(receipt.arguments, receipt.result).strip())
+        (receipt, statement)
         for receipt in receipts
-        if receipt.op == "insights.query"
+        if (statement := query_statement(receipt.op, receipt.arguments, receipt.result).strip())
     ]
-    for receipt, statement in runs:
-        if statement == text:
-            return receipt, ""
+    ran = [receipt for receipt, statement in runs if statement == text]
+    if ran:
+        if len({plan_params(r.result) for r in ran if r.op == "knowledge.query"}) > 1:
+            return None, _PARAMS_AMBIGUOUS
+        return ran[0], ""
     sent = [
         (receipt, statement)
         for receipt, statement in runs
-        if str(receipt.arguments.get("sql", "")).strip() == text
+        if receipt.op == "insights.query" and str(receipt.arguments.get("sql", "")).strip() == text
     ]
     if not sent:
         return None, _UNREAD
@@ -300,20 +319,19 @@ _SQL_AMBIGUOUS = (
     "this SQL ran more than once with different document sets; cite the statement the "
     "result returned, comment lines included"
 )
+_PARAMS_AMBIGUOUS = (
+    "this statement ran more than once with different parameters, which its text does not "
+    "show; count them in one call"
+)
 
 
 def _cited_text(span: CitationSpan) -> str | None:
     """The read text of the blocks the span cites, when it names the address of a result
     its request sent, a block range inside it, and text those blocks hold; else None."""
     result = span.result
-    if (
-        result is None
-        or span.source != result.source
-        or not 0 <= span.start_block < span.end_block <= len(result.blocks)
-    ):
+    if result is None or span.source != result.source:
         return None
-    cited = "".join(result.blocks[span.start_block : span.end_block])
-    return cited if quote_in(span.cited_text, cited) else None
+    return result.quoted(span.start_block, span.end_block, span.cited_text)
 
 
 def verify(

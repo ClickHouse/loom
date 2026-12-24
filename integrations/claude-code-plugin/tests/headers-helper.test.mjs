@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
 import {
+  HELPER_LOOKUP_MS,
   checkoutScope,
   connectionHeaders,
   connectionScope,
@@ -23,9 +24,8 @@ import {
   repoDir,
   runHeader,
 } from "../bin/loom-mcp-headers.mjs";
-import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
-import { projectContextOn, repoContextOn, sessionContextOn } from "../lib/plugin-options.mjs";
+import { projectContextOn, sessionContextOn } from "../lib/plugin-options.mjs";
 import { loomConfigPath, repoIdentity, resolveServerUrl } from "../lib/loom-client.mjs";
 import { cachePathFor, headerCarries, scopeHeader, writeCache } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
@@ -218,18 +218,19 @@ function pluginEntry(mode = "", extra = {}) {
   return { LOOM_CLIENT: "claude-code", CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_CODE_MCP_SERVER_URL: url, ...extra };
 }
 
+const INDEXED = { indexed: true, org: "clickhouse", namespace: "code-example-private" };
+
 /** The headers the helper builds under `env` for a session whose SessionStart
- *  published a checkout of gitRepo()'s repository, which the cached lookup
+ *  published a checkout of gitRepo()'s repository, which the cached `lookup`
  *  finds indexed. In process, with the client's identity given (as above). */
-async function sessionHeaders(env, repo = gitRepo()) {
+async function sessionHeaders(env, repo = gitRepo(), lookup = INDEXED) {
   const { tmp } = sandbox();
   const client = { pid: 10, parent: 1, born: "client", name: "claude" };
   publishProject({ cwd: repo, session_id: "repo" }, { pid: client.pid, identity: () => client, tmp });
   const project = await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 });
-  const indexed = { ts: Date.now(), indexed: true, org: "clickhouse", namespace: "code-example-private" };
   fs.writeFileSync(
     cachePathFor(repo, tmp, { serverUrl: resolveServerUrl(), token: "env.tok" }),
-    JSON.stringify(indexed),
+    JSON.stringify({ ts: Date.now(), ...lookup }),
   );
   return withTmpdir(tmp, () => connectionHeaders("env.tok", project, { fixed: false, env }));
 }
@@ -255,6 +256,7 @@ test("the connection names its session unless LOOM_SHUNT_REPORT is off, and its 
   assert.deepEqual(await sessionHeaders(pluginEntry("code")), {
     ...BEARER,
     ...CODE_SCOPE,
+    ...REPO_HEADER,
     ...CLIENT,
     ...SESSION,
     ...RUN,
@@ -262,6 +264,7 @@ test("the connection names its session unless LOOM_SHUNT_REPORT is off, and its 
   assert.deepEqual(await sessionHeaders(pluginEntry("code", { LOOM_SHUNT_REPORT: "off" })), {
     ...BEARER,
     ...CODE_SCOPE,
+    ...REPO_HEADER,
     ...CLIENT,
     ...RUN,
   });
@@ -312,10 +315,28 @@ test("LOOM_MCP_CODE_SCOPE=false keeps X-Loom-Repo", async () => {
   });
 });
 
-test("code mode sends no X-Loom-Repo: its listing holds no memory tool", async () => {
+test("code mode names the repository of a checkout with no index, and none while the lookup is unanswered", async () => {
   const env = pluginEntry("code");
-  assert.equal(repoDir({ cwd: gitRepo() }, { fixed: false, env }), "");
-  assert.deepEqual(await sessionHeaders(env), { ...BEARER, ...CODE_SCOPE, ...CLIENT, ...SESSION, ...RUN });
+  assert.deepEqual(await sessionHeaders(env, gitRepo(), { indexed: false }), {
+    ...BEARER,
+    ...REPO_HEADER,
+    ...CLIENT,
+    ...SESSION,
+    ...RUN,
+  });
+  // The helper waits HELPER_LOOKUP_MS: an entry that had as long stands for it.
+  const unanswered = { indexed: false, unresolved: true, boundMs: HELPER_LOOKUP_MS };
+  for (const mode of ["code", ""]) {
+    assert.deepEqual(await sessionHeaders(pluginEntry(mode), gitRepo(), unanswered), {
+      ...BEARER,
+      ...CLIENT,
+      ...SESSION,
+      ...RUN,
+    });
+  }
+  // The code scope's switch turns both off where nothing else needs the checkout.
+  const off = pluginEntry("code", { LOOM_MCP_CODE_SCOPE: "off" });
+  assert.equal(repoDir({ cwd: gitRepo() }, { fixed: false, env: off }), "");
 });
 
 test("neither repository header without session context", async () => {
@@ -399,14 +420,6 @@ test("the helper waits for a session context only where SessionStart publishes o
   );
   // A hand-wired client: no plugin root and no plugin endpoint.
   assert.equal(sessionContextOn({ LOOM_CLIENT: "claude-code" }), false);
-  // The repository header follows the memory plane, whatever the code scope says.
-  const at = (mode) => `${entry.CLAUDE_CODE_MCP_SERVER_URL}&mode=${mode}`;
-  assert.equal(repoContextOn(entry), true);
-  assert.equal(repoContextOn({ ...entry, LOOM_MCP_CODE_SCOPE: "off" }), true);
-  assert.equal(repoContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("memory") }), true);
-  assert.equal(repoContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("code") }), false);
-  assert.equal(repoContextOn({ ...entry, LOOM_CLIENT: "cursor" }), false);
-  assert.equal(repoContextOn({ LOOM_CLIENT: "claude-code" }), false);
 });
 
 test("memory mode publishes the project: SessionStart and the helper's wait follow one predicate", () => {
@@ -427,6 +440,7 @@ test("memory mode publishes the project: SessionStart and the helper's wait foll
   );
   // A hand-wired client runs no SessionStart that publishes one; an invalid endpoint has no plane.
   assert.equal(projectContextOn({ LOOM_CLIENT: "claude-code" }), false);
+  assert.equal(projectContextOn({ ...entry, LOOM_CLIENT: "cursor" }), false);
   assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }), false);
   // The two callers name the one predicate, so they cannot drift apart.
   const hook = fs.readFileSync(fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url)), "utf8");

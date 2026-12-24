@@ -10,6 +10,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
@@ -44,6 +45,7 @@ from server.operations.base import Role
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 from tests.unit.test_consent import (  # noqa: F401 — the fixtures
+    CHALLENGE,
     RETURN,
     Store,
     _bot,
@@ -174,7 +176,7 @@ def test_with_an_identity_provider_the_link_starts_a_delegation_sign_in_in_its_o
     )
 
 
-def test_the_page_names_the_bot_what_it_reads_and_the_expiry(
+def test_the_page_names_the_bot_what_it_reads_whom_for_and_the_expiry(
     site: dict[str, Any], store: Store
 ) -> None:
     page = _sign_in(_client(), _link())
@@ -185,6 +187,9 @@ def test_the_page_names_the_bot_what_it_reads_and_the_expiry(
     # It lists a writer role, so it asks to act, not to read.
     assert "Let <b>helpdesk</b> act as you?" in text and "asks to act as you" in text
     assert "Until: " in text and "Audiences" not in text and "nor more than" not in text
+    # A link that names no audience binds nothing: the one line says what the bot reads.
+    assert "Reads what you can read, within the bot's own access" in text
+    assert "It reads for you only what you can read yourself." not in text
     assert "helpdesk.example.com" in text
     assert store.rows == []
 
@@ -340,6 +345,75 @@ def test_deny_records_nothing_and_sends_access_denied_with_the_bots_state(
     query = parse_qs(urlsplit(r.headers["location"]).query)
     assert query == {"error": ["access_denied"], "state": ["s-1"]}
     assert store.rows == [] and site["outcomes"] == ["denied"]
+
+
+def _bound_link(*audiences: str) -> str:
+    state, _ = consent.link(
+        "acme",
+        "helpdesk",
+        hint="ada@example.com",
+        return_url=RETURN,
+        client_state="s-1",
+        code_challenge=CHALLENGE,
+        now=datetime.now(UTC),
+        audiences=audiences,
+    )
+    return state
+
+
+@pytest.fixture
+def groups(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The display names of the org's live groups, by id, as the page reads them."""
+    from server.auth import sharing
+
+    names = {"eng": "Engineering"}
+
+    async def group_names(org: str, group_ids: list[str]) -> dict[str, str]:
+        assert org == "acme"
+        return {g: names[g] for g in group_ids if g in names}
+
+    monkeypatch.setattr(sharing, "group_names", group_names)
+    return names
+
+
+def test_a_link_bound_to_a_group_names_it_by_its_display_name_and_both_bounds(
+    site: dict[str, Any], groups: dict[str, str]
+) -> None:
+    text = _sign_in(_client(), _bound_link("group:eng")).text
+    assert "Reads for you only what group Engineering may also read" in text
+    assert "It reads for you only what you can read yourself." in text
+    assert "group:eng" not in text and "within the bot's own access" not in text
+
+
+def test_several_audiences_are_named_in_words_and_a_deleted_group_by_none_of_its_names(
+    site: dict[str, Any], groups: dict[str, str]
+) -> None:
+    text = _sign_in(_client(), _bound_link("everyone", "group:gone", "public")).text
+    assert (
+        "Reads for you only what everyone in the org, a group no longer in the org or anyone "
+        "outside the org may also read"
+    ) in text
+    assert "gone" not in text.replace("no longer", "")
+
+
+def test_groups_that_cannot_be_read_show_the_unrecorded_page_and_save_no_ticket(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import sharing
+
+    monkeypatch.setattr(sharing, "group_names", AsyncMock(side_effect=RuntimeError("CH away")))
+    page = _sign_in(_client(), _bound_link("group:eng"))
+    assert page.status_code == 503 and "req-1" in page.text and 'name="ticket"' not in page.text
+
+
+def test_approve_records_the_audiences_the_signed_link_names(
+    site: dict[str, Any], store: Store, groups: dict[str, str]
+) -> None:
+    client = _client()
+    ticket = _ticket(_sign_in(client, _bound_link("everyone", "group:eng")))
+    assert _decide(client, ticket, "approve").status_code == 303
+    (row,) = store.rows
+    assert row["audiences"] == ["everyone", "group:eng"]
 
 
 def test_a_denied_link_is_refused_an_approval(site: dict[str, Any], store: Store) -> None:
@@ -688,7 +762,10 @@ async def test_the_longest_link_fits_a_sign_in_at_the_identity_provider(
 async def _renewal(store: Store, **over: Any) -> tuple[consent.Consent, str]:
     seen = consent.Seen()
     roles = [("support", "viewer"), ("secret", "viewer")]
-    await consent.record("acme", "helpdesk", "ada", roles=roles, days=3, seen=seen)
+    audiences = over.get("audiences", ())
+    await consent.record(
+        "acme", "helpdesk", "ada", roles=roles, days=3, seen=seen, audiences=audiences
+    )
     assert seen.consent is not None
     url = consent.renewal_link(
         "acme", "helpdesk", "ada", seen.consent.consent_id, now=over.get("now") or consent._now()
@@ -719,6 +796,7 @@ async def test_a_renewal_shows_the_consent_and_approve_extends_it_with_no_code(
     assert "Keep letting <b>helpdesk</b> read as you?" in page.text
     # A namespace the person's view hides is not named.
     assert "<td>support</td><td>viewer</td>" in page.text and "secret" not in page.text
+    assert "Reads what you can read, within the bot's own access" in page.text
     assert "Until: " in page.text and "Loom sends your answer" not in page.text
     assert len(store.rows) == 1
     r = _decide(client, _ticket(page), "approve")
@@ -771,6 +849,17 @@ async def test_a_failure_noted_before_the_renewal_view_does_not_cut_it(
     page = _sign_in(_client(), state)
     assert page.status_code == 200 and 'name="ticket"' in page.text
     assert "<td>support</td><td>viewer</td>" in page.text
+
+
+async def test_a_renewal_of_a_bound_consent_names_its_audience_and_keeps_it(
+    site: dict[str, Any], store: Store, issuer: None, groups: dict[str, str]
+) -> None:
+    _, state = await _renewal(store, audiences=["group:eng"])
+    client = _client()
+    page = _sign_in(client, state)
+    assert "Reads for you only what group Engineering may also read" in page.text
+    assert _decide(client, _ticket(page), "approve").status_code == 200
+    assert [row["audiences"] for row in store.rows] == [["group:eng"]] * 2
 
 
 async def test_deny_of_a_renewal_changes_nothing(

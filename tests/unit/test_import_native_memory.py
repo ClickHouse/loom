@@ -404,7 +404,7 @@ def test_dry_run_lists_entries_and_target(env: Env, capsys: pytest.CaptureFixtur
         "Importing Claude Code auto memory (dry run)",
         f"  from:    ~/.claude/projects/{rel}/memory (2 files)",
         "  into:    acme on http://x as agent claude-code; project notes tagged project:acme",
-        "  readers: only you can read acme",
+        "  readers: you and the organisation's admins can read acme",
     ]
     assert f"  new        {env.key('build')}  (build.md)" in out
     assert f"  new        {env.key('layout')}  (layout.md)" in out
@@ -1025,7 +1025,7 @@ def test_undo_removes_exactly_the_batch(env: Env, capsys: pytest.CaptureFixture[
     assert undo(first) == 0
     out = out_of(capsys)
     assert f"  removed    {env.key('a')}" in out
-    assert f"Undo of {first}: 1 removed, 0 withdrawn, 0 restored, 0 kept." in out
+    assert f"Undo of {first}: 1 removed, 0 retracted, 0 restored, 0 kept." in out
     assert out.rstrip().splitlines()[-1].startswith("With --apply, Loom then refuses the")
     assert env.loom.posted("memory.delete_version") == []
     assert undo(first, "--apply") == 0
@@ -1134,10 +1134,10 @@ def test_undo_of_a_revision_whose_earlier_text_another_row_holds(
     ]
     if readable:
         line = f"  removed    {env.key('a')} — its earlier text is held under team/first\n"
-        total = f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 0 kept."
+        total = f"Undo of {batch}: 1 removed, 0 retracted, 0 restored, 0 kept."
     else:
         line = f"  kept       {env.key('a')} — its earlier text is {inm.OUT_OF_SCOPE}\n"
-        total = f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept."
+        total = f"Undo of {batch}: 0 removed, 0 retracted, 0 restored, 1 kept."
     for argv in ((), ("--apply",)):
         sent = len(env.loom.requests)
         assert undo(batch, *argv) == 0
@@ -1187,7 +1187,7 @@ def test_undo_keeps_a_revision_whose_earlier_text_the_import_also_wrote(
     answers = [(200, {**merge, "dry_run": True})] + ([(200, merge)] if revised < moved else [])
     env.loom.scripted[("memory.set", env.key(revised))] = answers
     held = f"its earlier text is what this import wrote under {env.key(moved)}"
-    total = f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 1 kept."
+    total = f"Undo of {batch}: 1 removed, 0 retracted, 0 restored, 1 kept."
     assert undo(batch) == 0
     out = out_of(capsys)
     assert f"  kept       {env.key(revised)} — {held}\n" in out
@@ -1224,7 +1224,7 @@ def test_undo_keeps_a_revision_a_pin_refuses_to_restore(
             (409, {"code": "PINNED_CONFLICT", "message": "write conflicts with a pinned memory"}),
         ]
     line = f"  kept       {env.key('a')} — {inm.PINNED_REFUSAL}\n"
-    total = f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept."
+    total = f"Undo of {batch}: 0 removed, 0 retracted, 0 restored, 1 kept."
     for argv in ((), ("--apply",)):
         assert undo(batch, *argv) == 0
         out = out_of(capsys)
@@ -1251,7 +1251,7 @@ def test_undo_keeps_rows_edited_since(env: Env, capsys: pytest.CaptureFixture[st
     assert env.loom.live() == {env.key("a"): "edited in Loom", env.key("b"): "two"}
 
 
-def test_undo_withdraws_proposals(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+def test_undo_retracts_proposals(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
     env.loom.review = True
     note(env.folder, "a.md", "one")
     assert imp(env, "--apply") == 0
@@ -1259,8 +1259,8 @@ def test_undo_withdraws_proposals(env: Env, capsys: pytest.CaptureFixture[str]) 
     assert env.loom.head(env.key("a"))["status"] == "proposed"
     assert undo(batch, "--apply") == 0
     out = out_of(capsys)
-    assert f"  withdrawn  {env.key('a')} — proposal withdrawn" in out
-    assert f"Undo of {batch}: 0 removed, 1 withdrawn, 0 restored, 0 kept." in out
+    assert f"  retracted  {env.key('a')} — proposal retracted" in out
+    assert f"Undo of {batch}: 0 removed, 1 retracted, 0 restored, 0 kept." in out
     assert env.loom.live() == {}
 
 
@@ -1398,7 +1398,7 @@ def test_personal_skipped_unless_alone_or_flag(
         assert written == {env.key("fact")}
     readers = next(line for line in out.splitlines() if line.startswith("  readers:"))
     if case == "alone":
-        assert readers == "  readers: only you can read acme"
+        assert readers == "  readers: you and the organisation's admins can read acme"
     elif case == "shared":
         assert readers == (
             "  readers: 2 people and agents with a grant can read acme; personal notes are skipped"

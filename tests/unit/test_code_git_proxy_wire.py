@@ -29,7 +29,7 @@ from server.code.app.index import repo_registry as reg
 from server.code.app.index.git_proxy import NetworkGit
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import tier_health
-from server.code.domain.index.remote import remote_host
+from server.code.domain.index.remote import remote_host, without_user_info
 from server.code.domain.index.state import GIT_PROXY_REFUSED, UNREAD_REMOTE_REFUSAL
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -129,7 +129,7 @@ async def test_git_authenticates_to_the_proxy_on_its_first_request(
         started.append(argv)
         return await spawn(*argv, **kw)
 
-    monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _recorded)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _recorded)
     async with _Proxy(status) as proxy:
         _set_proxy(monkeypatch, tmp_path, proxy.url)
         with pytest.raises(gitrepo.GitError) as failed:
@@ -287,7 +287,7 @@ async def test_git_verifies_an_https_proxy_by_a_bundle_of_its_own(
         started.append(argv)
         return await spawn(*argv, **kw)
 
-    monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _recorded)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _recorded)
     listener, _authority, _other = _terminating_as("127.0.0.1", tmp_path)
     async with _Proxy(403, listener=listener) as proxy:
         assert proxy.url.startswith("https://")
@@ -388,7 +388,7 @@ async def test_a_clone_made_with_the_proxy_settings_stores_none_of_them(
         assert secret.encode() not in kept
 
 
-# `https://` URLs that hold user info and that a repository job starts for: a user name,
+# `https://` URLs that hold user info and nothing else the parser refuses: a user name,
 # a token, both, percent-encoded characters, a percent-encoded percent sign before `2F`
 # (decoded once it holds no `/`), a port, an address in brackets.
 _USER_INFO_FORMS = [
@@ -403,6 +403,9 @@ _USER_INFO_FORMS = [
     "https://ci:made-up@[2001:db8::1]/acme/api.git",
     "https://ci:made-up@[2001:db8::1]:8443/acme/api.git",
 ]
+# The same URLs without their user info, which a job starts for: a host name and an
+# address in brackets, each with a port and without one.
+_HTTPS_FORMS = list(dict.fromkeys(without_user_info(remote) for remote in _USER_INFO_FORMS))
 
 
 async def _asked_of_the_proxy(remote: str, tmp_path: Path, ssh: str = "false") -> set[str]:
@@ -431,13 +434,22 @@ def _refusal(remote: str) -> str:
 
 
 @pytest.mark.parametrize("remote", _USER_INFO_FORMS)
-async def test_git_asks_for_the_host_and_port_read_from_an_https_remote_with_user_info(
+def test_no_job_starts_for_an_https_remote_that_holds_user_info(remote: str) -> None:
+    """Fails when a job starts for an `https://` remote that holds user info, whatever
+    its form: git, given one, sends the user info to the host as its credential, and
+    no entry is read or stored with such a URL. An entry's token reaches git as a
+    header."""
+    assert _refusal(remote) == UNREAD_REMOTE_REFUSAL
+
+
+@pytest.mark.parametrize("remote", _HTTPS_FORMS)
+async def test_git_asks_for_the_host_and_port_read_from_an_https_remote(
     remote: str, tmp_path: Path
 ) -> None:
-    """Fails when a job starts for an `https://` remote that holds user info and git,
-    given that remote, asks the proxy for another host or port than `remote_host` and
-    `remote_port` read from it: the outbound host check and the port a job may reach
-    are read from the same text. Only the proxy the test starts is contacted."""
+    """Fails when git, given an `https://` remote a job starts for, asks the proxy for
+    another host or port than `remote_host` and `remote_port` read from it: the outbound
+    host check and the port a job may reach are read from the same text. Only the proxy
+    the test starts is contacted."""
     assert _refusal(remote) == ""
     host = remote_host(remote)
     authority = f"[{host}]" if ":" in host else host
@@ -449,15 +461,18 @@ async def test_git_asks_for_the_host_and_port_read_from_an_https_remote_with_use
 @pytest.mark.parametrize(
     "remote", ["HTTPS://ci@git.example/acme/api.git", " https://ci@git.example/acme/api.git"]
 )
-async def test_git_reads_no_https_url_from_a_scheme_in_upper_case_or_after_white_space(
-    remote: str, tmp_path: Path
+async def test_a_job_refuses_user_info_with_an_upper_case_scheme_or_leading_space(
+    remote: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a job starts for a remote with user info whose `https://` is written in
-    upper case or stands after white space, or when git, given that remote, asks the
-    proxy for a host: git names its transport by the scheme as written, so the refusal
-    stops no clone or fetch that would connect."""
     assert _refusal(remote) == UNREAD_REMOTE_REFUSAL
-    assert await _asked_of_the_proxy(remote, tmp_path) == set()
+
+    # Git looks up the helper by the scheme as written. On a case-insensitive
+    # filesystem git-remote-HTTPS can name the installed git-remote-https.
+    monkeypatch.delenv("GIT_EXEC_PATH", raising=False)  # ls-remote runs without this override
+    helpers = os.pathsep.join((git(tmp_path, "--exec-path").strip(), os.environ.get("PATH", "")))
+    connects = remote.startswith("HTTPS://") and shutil.which("git-remote-HTTPS", path=helpers)
+    expected = {"CONNECT git.example:443 HTTP/1.1"} if connects else set()
+    assert await _asked_of_the_proxy(remote, tmp_path) == expected
 
 
 @pytest.mark.parametrize(
@@ -469,8 +484,17 @@ async def test_git_reads_no_https_url_from_a_scheme_in_upper_case_or_after_white
         "srv/git.example:acme/api.git",
         "file://{root}/srv/git/api.git",
         "file://git.example/srv/git/api.git",
+        "acme/api",
     ],
-    ids=["absolute", "relative", "host-like", "a colon after a slash", "file", "file, a host"],
+    ids=[
+        "absolute",
+        "relative",
+        "host-like",
+        "a colon after a slash",
+        "file",
+        "file, a host",
+        "two-part name",
+    ],
 )
 async def test_a_job_of_a_remote_sorted_as_a_path_asks_for_no_host(
     written: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -45,7 +45,7 @@ from urllib.parse import quote
 from server.cli import _client
 from server.cli.code_run import _local_entry, _repo_cfg, _run
 from server.code.app.index import gitrepo, paths_ship
-from server.code.app.index.repo_modes import lock_file_mode
+from server.code.app.index.repo_modes import lock_file_mode, open_lock_file
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
@@ -226,7 +226,7 @@ class Spool:
         OSError when the spool or its lock file cannot be made or opened."""
         self.root.mkdir(parents=True, exist_ok=True)
         path = str(self.root / "lock")
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, lock_file_mode(path))
+        fd = open_lock_file(path, lock_file_mode(path))
         try:
             lock_exclusive(fd)
         except BlockingIOError:
@@ -718,7 +718,8 @@ async def _started(args: argparse.Namespace) -> int:
     from server.code.app.index.repo_registry import REGISTRY_UNREAD_MESSAGE
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
-    from server.embedding.embedder import get_embedder
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
 
     token = os.environ.get(SHIP_TOKEN_ENV, "").strip()
     to = str(args.to).rstrip("/")
@@ -728,8 +729,9 @@ async def _started(args: argparse.Namespace) -> int:
         raise Stop(REFUSED, f"--to: {why}")
     listed = _listed(args.paths_file)
     try:
-        await connect_code_plane(get_client(), args)
+        # Before declaring the org: an unconfigured entry records nothing.
         cfg = _local_entry(_repo_cfg(args))
+        await connect_code_plane(get_client(), args)
     except SystemExit as e:  # an entry not shipped from here; an unread registry is retried
         raise Stop(RETRY if e.code == REGISTRY_UNREAD_MESSAGE else REFUSED, str(e.code)) from None
     git_dir = await mirrors.dir_on_disk(cfg)
@@ -746,7 +748,8 @@ async def _started(args: argparse.Namespace) -> int:
         serving=serving,
         org=org,
         spool=Spool.of(Path(args.spool), cfg, to, org),
-        model=get_embedder().model_name,
+        # The served model's label, not its embedder: a ship sends stored rows, embeds none.
+        model=served_model_label(settings.embedding_model),
         forced=bool(args.complete),
         listed=listed,
     )

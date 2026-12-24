@@ -23,6 +23,7 @@ import {
   decideRecordSchema,
   getProfileSchema,
   listCategories,
+  listDerivedRules,
   listOntology,
   listRecordSchemas,
   queryRecords,
@@ -33,8 +34,10 @@ import {
   registerRecordSchema,
   setProfileSchema,
   STALE_STATES,
+  termMoved,
   type Category,
   type ConfirmAnswer,
+  type DerivedRulesRead,
   type OntologyEntry,
   type OntologyList,
   type OntologyStatus,
@@ -76,10 +79,12 @@ import { EntityIdentityPanel } from "./EntityIdentityPanel";
 import { EntityKindEditor, entityKindNamed, entitySummary } from "./EntityKindEditor";
 import { TermDialog, kindLabel, pastCap, statusWord, termKey } from "../flows/TermDialog";
 import { docsCount, docsText, shortCommit, type DocsTextKey } from "../lib/docsText";
+import { DerivedRuleDialog } from "../flows/DerivedRuleDialog";
 import { fmtInt } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { CodeRefChip, namesakeRepos, refParts } from "./structure/CodeRefChip";
+import { movedWords } from "./structure/MovedNotice";
 import { StaleTermPanel, confirmedLine, lastConfirmation } from "./structure/StaleTermPanel";
 import { TryPrompt } from "./structure/TryPrompt";
 
@@ -105,6 +110,7 @@ export function StructureTab() {
         registerReason={why("namespace.register_ontology")}
         confirmReason={why("namespace.confirm_ontology")}
       />
+      <DerivedRules registerReason={why("namespace.register_ontology")} />
       <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
       <Categories addReason={why("namespace.register_category")} />
     </div>
@@ -821,7 +827,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const busy = useRef(new Set<string>());
   // "What changed" opened or closed by hand, by term: open under Possibly stale otherwise.
-  const [disclosed, setDisclosed] = useState<Readonly<Record<string, boolean>>>({});
+  const [disclosed, setDisclosed] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // The status line's sentence (a confirmation, a link to a term its filter does not list),
   // kept until the next status replaces it: a re-read of the list does not.
   const [notice, setNotice] = useState("");
@@ -832,7 +838,17 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const { entries, delivery } = vocab;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
-  const rows = useMemo(() => termsUnder(entries, filter, query, settled?.key), [entries, filter, query, settled]);
+  const rows = useMemo(
+    // A derived rule is listed under Derived rules, and edited there.
+    () =>
+      termsUnder(
+        entries.filter((e) => !e.derived),
+        filter,
+        query,
+        settled?.key,
+      ),
+    [entries, filter, query, settled],
+  );
   const heading = () => document.getElementById(headingId);
   const revealed = rows.find((e) => termKey(e) === reveal) ?? null;
   const { shown, list, moreLabel, showMore } = useShowMore<OntologyEntry>(
@@ -908,7 +924,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     setFind("");
     if (listed) {
       setReveal(term);
-      setDisclosed((d) => ({ ...d, [term]: true }));
+      setDisclosed((d) => new Map(d).set(term, true));
     } else setNotice(notListed(term, next));
   });
 
@@ -944,7 +960,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   };
   const toggle = (key: string) => {
     settle();
-    setDisclosed((d) => ({ ...d, [key]: !(d[key] ?? filter === "stale") }));
+    setDisclosed((d) => new Map(d).set(key, !(d.get(key) ?? filter === "stale")));
   };
   const edit = (e: OntologyEntry) => {
     settle();
@@ -963,9 +979,20 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       const name = e.name;
+      // A change refused because the term changed after the list was read says who changed
+      // it, and the list is read again, so a retry sends the term's new digest.
+      const failed = (err: unknown) => {
+        const moved = termMoved(err);
+        if (!moved) return toastError(docsText("ui.structure.change_failed", { name }), err);
+        toast(movedWords("ui.structure.moved_row", moved, name), "info");
+        refresh();
+      };
       try {
         const answer = await registerOntologyTerm(identity, e, { status: ACTION_STATUS[action] });
-        if (action === "accept") {
+        // Nothing was written: the term already stood so, by a change made after the list was
+        // read. There is nothing to undo, and an Undo would write over that change.
+        if (answer.written === false) toast(docsText("ui.structure.unchanged", { name }), "info");
+        else if (action === "accept") {
           const told = answer.entry?.delivered && !pastCap(e, latest.current.entries, latest.current.delivery);
           toast(docsText(told ? "ui.structure.accepted_delivered" : "ui.structure.accepted", { name }), "ok");
         } else if (action === "restore") toast(docsText("ui.structure.restored", { name }), "ok");
@@ -973,10 +1000,13 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
         else {
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
+          // Over the term as the list last read it, and only as this change left it.
           const undo = () =>
-            void registerOntologyTerm(identity, latest.current.entries.find((x) => termKey(x) === key) ?? e, {
-              status: e.status,
-            })
+            void registerOntologyTerm(
+              identity,
+              { ...(latest.current.entries.find((x) => termKey(x) === key) ?? e), sha256: answer.sha256 },
+              { status: e.status },
+            )
               .then(() => {
                 toast(
                   docsText(e.status === "pending" ? "ui.structure.restored_pending" : "ui.structure.restored", {
@@ -986,12 +1016,12 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
                 );
                 refresh();
               })
-              .catch((err: unknown) => toastError(docsText("ui.structure.change_failed", { name }), err));
+              .catch(failed);
           toast(docsText(said, { name }), "ok", { action: { label: docsText("ui.structure.undo"), run: undo } });
         }
         refresh();
       } catch (err) {
-        toastError(docsText("ui.structure.change_failed", { name }), err);
+        failed(err);
       } finally {
         busy.current.delete(key);
         setBusyKeys(new Set(busy.current));
@@ -1000,13 +1030,26 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     [identity, refresh, settle],
   );
 
-  // "Open {other}" in the dialog's name check: an accepted or pending term opens in the
-  // dialog, a retired or rejected one is shown with the focus on Restore. Either row is
-  // drawn, so it can take the focus: under the filter that lists it, with a Find that would
-  // hide it cleared, and even past Show more.
+  // "Open {other}" in the dialog's name check, or Reload after a save refused because the
+  // term changed: an accepted or pending term opens in the dialog, a retired or rejected one
+  // is shown with the focus on Restore. Either row is drawn, so it can take the focus: as
+  // the dialog read it, which can be after the list was (a retire since), under the filter
+  // that lists it, with a Find that would hide it cleared, and even past Show more. The
+  // rest of the list is read again, as it may have changed too.
   const opened = useRef<OntologyEntry | null>(null);
   const openOther = (other: OntologyEntry) => {
     opened.current = other;
+    const key = termKey(other);
+    setData(
+      (all) =>
+        all && {
+          ...all,
+          entries: all.entries.some((x) => termKey(x) === key)
+            ? all.entries.map((x) => (termKey(x) === key ? other : x))
+            : [...all.entries, other],
+        },
+    );
+    refresh();
     changeFilter(other.status === "tombstoned" ? "retired" : "live");
     if (!found(other, findable(find.trim()))) setFind("");
     setReveal(termKey(other));
@@ -1020,7 +1063,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     if (!entry?.possibly_stale) return;
     const key = termKey(entry);
     toStill.current = key;
-    setDisclosed((d) => ({ ...d, [key]: true }));
+    setDisclosed((d) => new Map(d).set(key, true));
   };
   const afterDialog = (ev: Event) => {
     const still = toStill.current;
@@ -1112,7 +1155,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
               registerReason={registerReason}
               confirmReason={confirmReason}
               busy={busyKeys.has(termKey(e))}
-              expanded={disclosed[termKey(e)] ?? filter === "stale"}
+              expanded={disclosed.get(termKey(e)) ?? filter === "stale"}
               settled={settled?.key === termKey(e) ? settled : null}
               onEdit={edit}
               onEditKind={editKind}
@@ -1159,6 +1202,129 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
           onSaved={saved}
           onOpenOther={openOther}
           onCloseAutoFocus={afterDialog}
+        />
+      )}
+    </Panel>
+  );
+}
+
+/** A derived rule's path as read: each step's relation, with its direction when followed
+ *  against it and whether the path may end before it. */
+export function pathWords(path: readonly { relation: string; direction: string; optional: boolean }[]): string {
+  return path
+    .map((s) => {
+      const marks = [s.direction === "in" ? "in" : "", s.optional ? "optional" : ""].filter(Boolean);
+      return marks.length ? `${s.relation} (${marks.join(", ")})` : s.relation;
+    })
+    .join(" → ");
+}
+
+/**
+ * The namespace's derived rules: relations computed at read from a path of stored
+ * relations. Each row shows the rule's path, the facet it returns and its status, and,
+ * when its path is longer than this deployment's limit, that reads skip it. Add and Edit
+ * open DerivedRuleDialog; Tombstone asks first. Each sits behind the register's role.
+ */
+function DerivedRules({ registerReason }: { registerReason: Reason }) {
+  const identity = useIdentity();
+  const { data, error, refresh } = useSection<DerivedRulesRead>((signal) => listDerivedRules(identity, { signal }));
+  // The rule the dialog edits: null for a new one, undefined while it is closed.
+  const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
+  const [busy, setBusy] = useState<string | null>(null);
+  const retire = async (e: OntologyEntry) => {
+    const asked = await confirmAction({
+      title: `Tombstone ${e.name}?`,
+      message: "Reads stop returning its links.",
+      confirmLabel: "Tombstone",
+      danger: true,
+    });
+    if (!asked) return;
+    setBusy(e.name);
+    try {
+      await registerOntologyTerm(identity, e, { status: "tombstoned" });
+      toast(`Tombstoned ${e.name}`, "ok");
+      refresh();
+    } catch (err) {
+      toastError(`Couldn't tombstone ${e.name}`, err);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const maxPath = data?.maxPath ?? null;
+  return (
+    <Panel>
+      <SectionHeading
+        label="Derived rules"
+        level={2}
+        caption="Links computed at read from a path of stored relations."
+        actions={
+          <Unavailable reason={registerReason}>
+            <Button type="secondary" htmlType="button" iconLeft="plus" onClick={() => setEditing(null)}>
+              Add rule
+            </Button>
+          </Unavailable>
+        }
+      />
+      <SectionState error={error} loading={data === null} things="derived rules" onRetry={refresh} />
+      {data?.rules.length === 0 && (
+        <p className="mt-2 text-sm text-text-muted">
+          No derived rule yet. A derived rule computes links at read from a path of stored relations.
+        </p>
+      )}
+      <ul aria-label="Derived rules" className="mt-2 divide-y divide-border">
+        {data?.rules.map((e) => {
+          const path = e.derived?.path ?? [];
+          const skipped = maxPath !== null && path.length > maxPath;
+          return (
+            <li key={e.name} className="flex flex-wrap items-center gap-2 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-sm">{e.name}</span>
+                  {e.status !== "accepted" && <Badge text={statusWord(e)} state="neutral" size="sm" />}
+                </div>
+                <div className="text-xs text-text-muted">{pathWords(path)}</div>
+                {e.derived?.project && <div className="text-xs text-text-muted">Facet: {e.derived.project}</div>}
+                {skipped && (
+                  <div className="text-xs text-warn">
+                    Skipped: longer than this deployment's limit of {maxPath} steps
+                  </div>
+                )}
+              </div>
+              <Unavailable reason={registerReason}>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  aria-label={`Edit ${e.name}`}
+                  onClick={() => setEditing(e)}
+                  disabled={busy === e.name}
+                >
+                  Edit
+                </Button>
+              </Unavailable>
+              {e.status !== "tombstoned" && (
+                <Unavailable reason={registerReason}>
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    aria-label={`Tombstone ${e.name}`}
+                    onClick={() => void retire(e)}
+                    disabled={busy === e.name}
+                  >
+                    Tombstone
+                  </Button>
+                </Unavailable>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {editing !== undefined && data && (
+        <DerivedRuleDialog
+          rule={editing}
+          relations={data.relations}
+          maxPath={maxPath}
+          onClose={() => setEditing(undefined)}
+          onSaved={refresh}
         />
       )}
     </Panel>

@@ -94,6 +94,9 @@ class CardUpdate:
     # The column changes for the sent fields of this entry, from `ctx.stored`; raises the
     # entry's 422 refusals and writes nothing.
     changes: Callable[[CardContext, Mapping[str, Any]], Mapping[str, Any]]
+    # A check of the sent fields of this entry that reads, run before `changes` under the
+    # sources lease; raises the entry's 422 refusals.
+    check: Callable[[CardContext, Mapping[str, Any]], Awaitable[None]] | None = None
     # What runs once a write changed one of the entry's columns, after the sources lease.
     after: Callable[[KnowledgeSource], None] | None = None
     # The card columns whose change runs `after`; empty for the columns its fields name.
@@ -159,24 +162,39 @@ def _text_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     return {name: columns[name] for name in sent}
 
 
-def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> None:
-    """Each expected call as the probe sends it (`catalog_probe.call_input`): 422
-    `BAD_CONFIG` with reason `example_call_arguments` and the field for one whose
-    arguments its op does not take or refuses, naming the first problem and no value."""
+async def _call_problem(src: KnowledgeSource, example: card.CardExample) -> str | None:
+    """The first problem of the example's expected call as the probe sends it
+    (`catalog_probe.call_input`), as its handler checks it before any read
+    (`catalog_probe.check_before_read`) and as that handler refuses it once it reads, as
+    the probe's viewer, the card its address names (`catalog_probe.check_shown`); None
+    when it fits. An error of the card's read is not the call's: it raises."""
     from server.knowledge.app import catalog_probe  # catalog_probe imports this module
 
-    for i, example in enumerate(examples):
-        if example.expected_call is None:
+    try:
+        _op, payload = catalog_probe.call_input(src, example)
+        catalog_probe.check_before_read(payload)
+    except ValidationError as e:
+        return e.message
+    except ModelError as e:
+        first = e.errors(include_input=False)[0]
+        said = first["msg"] if first["type"] in _RULE_ERRORS else "holds a value the op refuses"
+        return f"{'.'.join(map(str, first['loc']))} {said}"
+    try:
+        await catalog_probe.check_shown(src, payload)
+    except ValidationError as e:
+        return e.message
+    return None
+
+
+async def _check_examples(ctx: CardContext, sent: Mapping[str, Any]) -> None:
+    """Each sent example's expected call checked (`_call_problem`): the first one refused
+    answers 422 `BAD_CONFIG` with reason `example_call_arguments` and the example's field,
+    naming the first problem and no value sent."""
+    src = ctx.src
+    assert src is not None  # a repository set writes through _place_card, which takes none
+    for i, example in enumerate(sent["examples"]):
+        if example.expected_call is None or (problem := await _call_problem(src, example)) is None:
             continue
-        try:
-            catalog_probe.call_input(src, example)
-            continue
-        except ValidationError as e:
-            problem = e.message
-        except ModelError as e:
-            first = e.errors(include_input=False)[0]
-            said = first["msg"] if first["type"] in _RULE_ERRORS else "holds a value the op refuses"
-            problem = f"{'.'.join(map(str, first['loc']))} {said}"
         field = f"examples[{i}].expected_call.arguments"
         raise BadConfigError(
             f"{field} do not fit {example.expected_call.op}: {problem}",
@@ -186,10 +204,8 @@ def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> 
 
 
 def _example_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
-    """The sent examples, which replace the stored ones whole, once each expected call
-    fits its op."""
-    assert ctx.src is not None  # a repository set writes through _place_card, which takes none
-    _check_calls(ctx.src, sent["examples"])
+    """The sent examples, which replace the stored ones whole, once their check passed
+    (`_check_examples`)."""
     return {"examples": card.examples_json(sent["examples"])}
 
 
@@ -269,7 +285,7 @@ CARD_UPDATES: tuple[CardUpdate, ...] = (
         _lifecycle_changes,
         needs_names=("preferred_sources",),
     ),
-    CardUpdate(("examples",), _example_changes, after=_start_probe),
+    CardUpdate(("examples",), _example_changes, check=_check_examples, after=_start_probe),
     # A contract change moves the mode and tier the card's index line shows.
     CardUpdate(
         contract_admin.CONTRACT_FIELDS,
@@ -693,11 +709,14 @@ async def write_changes(
     return await _write_card(src.org, src.namespace, src.name, src.source_id, stored, changes)
 
 
-def _changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
-    """The column changes of every entry with a sent field; the first refusal wins."""
+async def _changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """The column changes of every entry with a sent field, each entry's check first; the
+    first refusal wins."""
     changes: dict[str, Any] = {}
     for u in CARD_UPDATES:
         if asked := {f: sent[f] for f in u.fields if f in sent}:
+            if u.check is not None:
+                await u.check(ctx, asked)
             changes |= u.changes(ctx, asked)
     return changes
 
@@ -764,7 +783,7 @@ async def update_card(
             )
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
         ctx = await _context(live, stored, sent)
-        row = await write_changes(live, stored, _changes(ctx, sent))
+        row = await write_changes(live, stored, await _changes(ctx, sent))
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
     if modes := sent.get("modes"):
@@ -820,7 +839,7 @@ async def check_add_card(
 async def add_card_changes(src: KnowledgeSource, sent: Mapping[str, Any]) -> dict[str, Any]:
     """An add's card columns, checked again under the add's sources lease before it writes
     anything, so a refusal leaves no row."""
-    return _changes(await _context(src, None, sent), sent)
+    return await _changes(await _context(src, None, sent), sent)
 
 
 async def insert_add_card(src: KnowledgeSource, changes: Mapping[str, Any]) -> None:

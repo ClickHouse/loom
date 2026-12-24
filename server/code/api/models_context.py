@@ -13,14 +13,15 @@ from server.code.api.models_search import QUERY_MAX_CHARS
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars, ReplyResume
+from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.context_pack / code.map
 # ============================================================
 
 
-class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput, AudienceInput):
+class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     # Indexed merged PR -> precomputed pack; 0 -> orientation map; unknown PR
     # -> explicit abstention. ge=0 because a negative number would reach
     # ClickHouse as a UInt32 bind and surface as a 500.
@@ -45,10 +46,16 @@ class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInp
     sections: list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]] = (
         Field(default_factory=list, fail_fast=True)
     )
+    # Sent by a `cut.next`, never set by a caller: the page of the search hits a reply
+    # budget's cut of a task briefing parked, from which the briefing is built again with
+    # no search. An unknown or expired page answers an empty briefing, and `degraded` says
+    # `page_expired`: call again without it.
+    page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
 
 
 class CodeContextPackOutput(_LessonsOut, AudienceEcho):
-    # The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet.
+    # The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack
+    # yet; '' on a `page` that expired.
     context: Annotated[str, CONTENT]
     # Estimated tokens of `context`.
     tokens_used: int
@@ -63,6 +70,9 @@ class CodeContextPackOutput(_LessonsOut, AudienceEcho):
     trace_run_id: str = ""
     # The files a task briefing names, best first: what its `lessons` are read for.
     _paths: list[str] = PrivateAttr(default_factory=list)
+    # The hits the call's search for its task found (`task_hits.Searched`), which a reply
+    # budget's cut parks for its replays; None when the call ran no search.
+    _searched: Any = PrivateAttr(default=None)
 
 
 class CodeMapInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):

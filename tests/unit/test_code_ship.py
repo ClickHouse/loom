@@ -686,23 +686,115 @@ async def test_a_failure_of_this_instances_store_git_or_spool_has_its_exit_code(
 
 
 @pytest.mark.parametrize(
-    ("why", "exit"),
+    ("configured", "why", "exit"),
     [
-        (REGISTRY_UNREAD_MESSAGE, code_ship.RETRY),
-        ("no code namespace addressed", code_ship.REFUSED),
+        ("unread", REGISTRY_UNREAD_MESSAGE, code_ship.RETRY),
+        ("none", "no code namespace addressed", code_ship.REFUSED),
+        (
+            "another",
+            "o/code-o is not a configured code repo entry: pass --namespace code-a, or "
+            "configure o/code-o",
+            code_ship.REFUSED,
+        ),
     ],
 )
 async def test_an_unread_registry_exits_75_and_an_entry_not_shipped_from_here_2(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], why: str, exit: int
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    configured: str,
+    why: str,
+    exit: int,
 ) -> None:
-    async def connect(ch: Any, args: Any) -> None:
-        raise SystemExit(why)
+    """A ship with no `--namespace` resolves the default one's entry before it connects:
+    an unread registry is retried, and no namespace or a default namespace no entry
+    holds is refused. Fails when the command declares its org first, or ships another
+    entry of the org under the default name."""
+    from server.code.domain.index import repos
 
+    connected: list[Any] = []
+
+    async def connect(ch: Any, args: Any) -> None:
+        connected.append(args)
+
+    addressed = "" if configured == "none" else "o"
+    monkeypatch.setattr(settings, "code_org", addressed)
+    monkeypatch.setattr(settings, "code_namespace", addressed and "code-o")
+    entries = [{"namespace": "code-a", "repo": "acme/a"}] if configured == "another" else []
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(repos, "_registry_loaded", configured != "unread")
     monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
     monkeypatch.setattr(_ch, "connect_code_plane", connect)
-    args = SimpleNamespace(to="https://serving.example", paths_file="")
+    args = SimpleNamespace(to="https://serving.example", paths_file="", org=None, namespace=None)
     assert await code_ship._ship_command(args) == exit
     assert f"loom code ship: {why}" in capsys.readouterr().err
+    assert connected == []
+
+
+async def test_a_ship_whose_connect_refuses_its_org_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an exit `connect_code_plane` raises for a resolved entry, as a cell does
+    for an org it does not hold, leaves `loom code ship` with another code than its
+    refusal's."""
+
+    async def connect(ch: Any, args: Any) -> None:
+        raise SystemExit("refusing: this cell does not hold org o")
+
+    monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
+    monkeypatch.setattr(code_ship, "_repo_cfg", lambda args: SimpleNamespace(label="o/repo"))
+    monkeypatch.setattr(code_ship, "_local_entry", lambda entry: entry)
+    monkeypatch.setattr(_ch, "connect_code_plane", connect)
+    args = SimpleNamespace(to="https://serving.example", paths_file="")
+    assert await code_ship._ship_command(args) == code_ship.REFUSED
+    assert "loom code ship: refusing: this cell does not hold org o" in capsys.readouterr().err
+
+
+async def test_a_ship_takes_the_served_models_label_without_building_its_embedder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`loom code ship` sends the rows stored under the served model's label and embeds
+    nothing, so it runs where building that embedder refuses for a missing key. Fails
+    while the run's model comes from `get_embedder()`."""
+    from server.code.app.index import mirrors
+    from server.embedding import embedder
+
+    def refused() -> Any:
+        raise embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+
+    async def connect(ch: Any, args: Any) -> None:
+        return None
+
+    async def on_disk(cfg: Any) -> str:
+        return str(tmp_path)
+
+    async def serving_org(serving: Any) -> str:
+        return "acme"
+
+    shipped: list[Run] = []
+
+    async def ship(run: Run) -> int:
+        shipped.append(run)
+        return 0
+
+    cfg = SimpleNamespace(label="acme/repo")
+    monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(embedder, "get_embedder", refused)
+    monkeypatch.setattr(_ch, "connect_code_plane", connect)
+    monkeypatch.setattr(code_ship, "_repo_cfg", lambda args: cfg)
+    monkeypatch.setattr(code_ship, "_local_entry", lambda entry: entry)
+    monkeypatch.setattr(mirrors, "dir_on_disk", on_disk)
+    monkeypatch.setattr(code_ship, "serving_org", serving_org)
+    monkeypatch.setattr(Spool, "of", lambda *_: None)
+    monkeypatch.setattr(code_ship, "_ship", ship)
+    args = SimpleNamespace(
+        to="https://serving.example", paths_file="", spool=str(tmp_path), complete=False
+    )
+    assert await code_ship._ship_command(args) == 0
+    assert [run.model for run in shipped] == ["text-embedding-3-large"]
 
 
 @pytest.mark.parametrize(

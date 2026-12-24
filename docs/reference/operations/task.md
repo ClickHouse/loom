@@ -22,7 +22,7 @@ Accept a triaged task into the inbox's backlog (owner side), optionally setting 
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `triage` task to accept; its poster may not accept it (403). |
 | `priority` | `int \| None` | `None` | Optional edits the approver makes while accepting. |
-| `constraints` | `str \| None` | `None` | Text stored in the brief as `constraints`, replacing any there; None leaves the brief alone. |
+| `constraints` | `str \| None` | `None` | Text stored in the brief as `constraints`, replacing any there, refused (422) when it takes the brief past 256 KiB; None leaves the brief alone. |
 | `note` | `str` | `''` | Free text stored on the `accepted` event. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -115,7 +115,7 @@ WHAT: Finish a task you claimed: pass the fence from task.pull and an outcome (l
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `in_progress` task this owner write addresses. |
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
-| `outcome` | `dict[str, Any]` | *(computed)* | The result as a JSON object, stored on the task. |
+| `outcome` | `dict[str, Any]` | *(computed)* | The result as a JSON object of at most 256 KiB, stored on the task. |
 | `note` | `str` | `''` | Free text stored on the `done` event. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -165,7 +165,7 @@ Count tasks by status for one inbox or every inbox of a namespace.
 | `inbox` | `str` | required | The target inbox; one the caller may neither post to nor read answers 404. |
 | `kind` | `str` | required | The task type, chosen by the poster; policies and pull filters match on it. |
 | `title` | `str` | required | One-line summary shown in lists. |
-| `brief` | `dict[str, Any]` | *(computed)* | The task body as a JSON object; every `require_evidence` path of the matching policy must be non-empty here (else 422). |
+| `brief` | `dict[str, Any]` | *(computed)* | The task body as a JSON object of at most 256 KiB; every `require_evidence` path of the matching policy must be non-empty here (else 422). |
 | `priority` | `int` | `3` | 1 (most urgent) to 4; pulls take lower numbers first, then the oldest. |
 | `disclosure` | `Literal['confidential', 'internal', 'public_ok']` | `'internal'` | How sensitive the brief is: `confidential`, `internal` or `public_ok`; the inbox must list it in `accept_disclosure`. |
 | `not_before` | `datetime \| None` | `None` | Pulls and claims skip the task until this time (naive = UTC); None makes it available at once. |
@@ -223,7 +223,7 @@ WHAT: Mark a claimed task failed with a reason; the owner side may reopen it, an
 | `task_id` | `str` | required | The `in_progress` task this owner write addresses. |
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `reason` | `str` | required | Why it failed; stored on the row and the event. |
-| `outcome` | `dict[str, Any]` | *(computed)* | Any partial result as a JSON object, stored on the task. |
+| `outcome` | `dict[str, Any]` | *(computed)* | Any partial result as a JSON object of at most 256 KiB, stored on the task. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -297,6 +297,7 @@ Return a task's event history (posted, accepted, claimed, progress, finished, ..
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task whose events to read. |
+| `since_seq` | `int` | `0` | Return the events stored after this seq: pass the last seq of the previous page (0 starts at the task's first event), and follow a running task with `task.updates`, since a page can pass over an event still landing. |
 | `limit` | `int` | `200` | At most this many events, 1-1000, oldest first. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -305,6 +306,7 @@ Return a task's event history (posted, accepted, claimed, progress, finished, ..
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the task does not exist or the caller may not read it. |
 | `events` | `list[TaskEventPayload]` | The task's events in seq order. |
+| `truncated` | `bool` | True when the task has events after the last one listed: pass its seq as `since_seq` to read them. |
 
 ## `task.list`
 
@@ -496,7 +498,7 @@ Edit the brief.
 | `task_id` | `str` | required | The task to edit; allowed while it is `triage`, `todo`, `blocked` or `deferred`. |
 | `if_match_version` | `int` | required | The task `version` the edit is based on; a mismatch answers 409 with the current row. |
 | `title` | `str \| None` | `None` | New title; None keeps it. |
-| `brief` | `dict[str, Any] \| None` | `None` | Replaces the whole brief; None keeps it. |
+| `brief` | `dict[str, Any] \| None` | `None` | Replaces the whole brief with a JSON object of at most 256 KiB; None keeps it. |
 | `priority` | `int \| None` | `None` | New priority, 1-4; None keeps it. |
 | `deadline` | `datetime \| None` | `None` | New deadline; None keeps it (see `clear_deadline`). |
 | `not_before` | `datetime \| None` | `None` | New earliest start; None keeps it (see `clear_not_before`). |

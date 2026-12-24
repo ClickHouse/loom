@@ -36,7 +36,7 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
   const calls = [];
   const post = async (op, body, bound) => {
     calls.push({ op, body, bound });
-    return {
+    const answer = {
       total: 2,
       rendered:
         "Loom: 2 memories anchored to src/Interpreters/GraceHashJoin.cpp — read before editing:\n" +
@@ -44,6 +44,7 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
         "- my/grace_notes: I traced the spill path last week.\n" +
         '- A team rule wrong or outdated? memory.delete(namespace="code-clickhouse", memory_key=<id>) removes it if you wrote it or are a maintainer; otherwise write a corrected rule for the file and tell its author.',
     };
+    return { status: 200, body: answer };
   };
   const out = await lookupFileContext({
     scope,
@@ -79,7 +80,7 @@ test("each lookup names its own scope's repository: nothing is left over from an
   const sent = [];
   const post = async (_op, _body, opts) => {
     sent.push(opts.headers);
-    return null;
+    return { status: 0, body: null };
   };
   const ask = (repo) =>
     lookupFileContext({ scope: { ...scope, repo }, rel: "a.cpp", tokenBudget: 300, entry: null, repoIds, post });
@@ -97,7 +98,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
   const bodies = [];
   const post = async (_op, body) => {
     bodies.push(body);
-    return null;
+    return { status: 0, body: null };
   };
   const out = await lookupFileContext({ scope, rel: "a.cpp", tokenBudget: 300, entry: null, repoIds, post });
   assert.equal(out, null, "no answer is told apart from an answer with nothing in it");
@@ -116,7 +117,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     tokenBudget: 300,
     entry,
     repoIds,
-    post: async () => ({ total: 0, rendered: "" }),
+    post: async () => ({ status: 200, body: { total: 0, rendered: "" } }),
   });
   assert.deepEqual({ rendered: empty.rendered, rows: empty.rows }, { rendered: "", rows: [] });
 });

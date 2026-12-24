@@ -45,7 +45,7 @@ What you get once it is installed:
   (`LOOM_SHUNT_REPORT=off` records none).
 - **Blast radius, file context, test gate, working memory, run ledger** — as
   in the Claude Code plugin; the README there documents every knob. The run
-  the ledger keeps is not graded and names no memory as relied on; a pipeline
+  the ledger keeps is not graded and names no memory as used; a pipeline
   that starts a session can grade it
   ([grade runs from CI](../../docs/guides/grade-runs-from-ci.md)).
 
@@ -57,8 +57,13 @@ last action in a few words and, where the namespace has conversation logging on,
 first sentence of the reply that ended the turn), the checks the session's shell calls
 ran (name, result, summary line and the redacted command), the commits and pull request
 numbers the session made, the paths of the files the run changes and the outlines of their
-diffs (`run.intent`), session summaries and outlines of
-uncommitted diffs to the configured Loom server. Readers of the run's namespace see the
+diffs (`run.intent`), at the run's end the keys of the memories the session likely used
+(compared on this machine with the commands the agent ran and the files it opened;
+`LOOM_LIKELY_USED=off` stops it), session summaries and outlines of
+uncommitted diffs to the configured Loom server. With `LOOM_WORKING_TREE=send` in your
+own environment, and only then, the text of the source files you changed goes with each
+code question they affect ([code answers and your
+edits](https://github.com/ClickHouse/loom/tree/main/integrations/claude-code-plugin#code-answers-and-your-edits)). Readers of the run's namespace see the
 paths and outlines, and so do the people who see the run's presence (the repository's
 maintainers by default). Once a session start told you who sees it, those people see
 your active runs on a repository in the code index, without goals, summaries, replies or
@@ -99,7 +104,8 @@ with the same name replaces the plugin's, and one under another name lists
 every tool twice. The helper also names the repository of Codex's working
 directory (`X-Loom-Repo: repo:<id>`, `X-Loom-Client: codex`), as the hooks do
 on the primer, the prompt recall and the file lookup: the server then leaves
-out the memories that the repository's `AGENTS.md` already carries.
+out the memories that the repository's `AGENTS.md` already carries, reads the
+repository for a code call that names none, and says so when it is not indexed.
 
 The helper and the hooks read the token from `LOOM_API_KEY`; then, for an
 agent (`LOOM_CLIENT_ID` with `LOOM_WORKLOAD_TOKEN` or
@@ -162,6 +168,7 @@ stops the team vocabulary alone.
 | `transcript_path` may be null, or point at a file in Codex's own shape                                         | The hooks keep a **turn journal**: `loom-run` records each prompt, `loom-conversation` records each reply from `last_assistant_message` at `Stop`; the working-memory note, the run's final text, the conversation plane and the session memory read it.                                                                                                                                                                                                                                                                          |
 | No per-turn token counters in a payload                                                                        | `loom-usage` is not wired; cost rows come from the server's own accounting.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | No transcript in Claude Code's shape to read a subagent's task from                                            | `loom-subagent-recall` is not wired; a Codex subagent starts with no recall.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| No hook event for a command that failed; a `PostToolUse` result carries the output text alone                  | `loom-error-recall` is not wired, so `LOOM_ERROR_RECALL` has no effect: a failed command brings no [note about its error](../../docs/features/integrations/claude-code.md#recall-after-a-failed-command).                                                                                                                                                                                                                                                                                                                         |
 | `SessionEnd` hooks get one second                                                                              | Only fire-and-forget scripts run there; the conversation hook does its work at `Stop`.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | No launcher                                                                                                    | `loom-run` reports the run's live state (`run.progress`) from its hook at each prompt and at `Stop`, waiting at most 1.5 s, and at `PermissionRequest` and `Interrupt` (from Codex 0.150), waiting at most 700 ms; `loom-capture` reports after a tool call.                                                                                                                                                                                                                                                                      |
 | A shell call's result carries no exit status                                                                   | A check is reported only from a runner's summary line (pytest, unittest, vitest, ruff, mypy); a command known only by its exit status (`go test`, `cargo test`, `make lint`, a `LOOM_CHECK_COMMANDS` prefix) is not reported. `HEAD` is read back after every `git commit`, whether or not it made a commit, and sent only when it was made since the run began.                                                                                                                                                                  |

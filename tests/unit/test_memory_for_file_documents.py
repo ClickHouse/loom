@@ -56,6 +56,8 @@ _ROW = {
     "pinned": 0,
     "status": "active",
     "agent": "claude-code",
+    "user_id": "-",
+    "session_id": "-",
     "namespace": "ns",
     "matched_files": [PATH],
 }
@@ -113,6 +115,24 @@ async def test_off_by_default_answer_unchanged(
     out = await mff.handle_memory_for_file(_input(include_documents=False))
     assert called == [] and not _DOCUMENT_KEYS & set(out.model_dump(mode="json"))
     assert not out.rendered.endswith("x")
+
+
+@pytest.mark.asyncio
+async def test_a_code_namespace_reads_its_own_documents(
+    monkeypatch: pytest.MonkeyPatch, memory: list[dict[str, Any]]
+) -> None:
+    """Fails when a request in a code namespace that names no other repository reads no
+    documents."""
+    asked: list[str] = []
+
+    async def documents(**kw: Any) -> HookDocuments:
+        asked.append(kw["repo"])
+        return _part("x")
+
+    monkeypatch.setattr(covering, "hook_documents", documents)
+    await mff.handle_memory_for_file(_input(namespace=TRUNK, extra_namespaces=[]))
+    await mff.handle_memory_for_file(_input(extra_namespaces=[]))  # a memory namespace
+    assert asked == [TRUNK]
 
 
 @pytest.mark.asyncio

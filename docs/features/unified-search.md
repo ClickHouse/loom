@@ -116,7 +116,7 @@ that answered, and their matches stay.
 | `match`              | `any` (default) or `all`: keep only the documents holding every word of the query, at most 32 words.                                                                                                                                                                                                                     |
 | `uri_prefix`         | Up to 8 address prefixes: keep only the documents under one of them.                                                                                                                                                                                                                                                     |
 | `sources`            | Up to `search_sources_max` source names (32 by default): keep only the documents of these sources, their mirrored copies included. The sections that hold no source's documents are skipped ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                      |
-| `kinds`              | Up to `search_sources_max` source kinds: keep only the documents of sources of these kinds. Sent with `sources`, a source must hold both.                                                                                                                                                                                |
+| `kinds`              | Up to `search_sources_max` source kinds: keep only the documents of sources of these kinds, or the chunks that hold a term of the query under a key kind a source declares ([searching by key kind](./knowledge.md#searching-by-key-kind)). Sent with `sources`, a source must hold both.                                |
 | `date`               | `modified` (default) or `created`: the date `since` and `until` compare. Under `created` a document that records no creation time is left out and counted in `coverage.trimmed.no_created_at`.                                                                                                                           |
 | `order`              | `relevance` or `recent` (newest first). Unset, a query with a word is ranked by relevance, and one with no word is listed newest first under `contains` or a filter ([the order by date](#an-empty-query-and-the-order-by-date)).                                                                                        |
 | `literal`            | `auto` (default) or `off`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
@@ -138,6 +138,7 @@ that answered, and their matches stay.
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
 | `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
+| `expand`             | `{"links": {}}` adds each knowledge hit's readable links under `linked`, `relations` and `limit` choosing which; the ranking is unchanged ([linked items](#linked-items)).                                                                                                                                               |
 
 ### Live connected sources
 
@@ -302,14 +303,16 @@ those of the card read most. A card the query names exactly stays first at any w
 keeps its place. An item's hit counts its source's card's reads, and an operation's its live source's card's.
 
 - Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
-  the org it searches that name its token's subject and no end user, person, audience or bot. Another caller's reads,
-  another org's and those a trusted caller made for a person it named never move its order.
+  the org it searches that name what a receipt of the call itself would name, its token's subject, the bot behind
+  it, the person it reads for and its audience, and no end user. Another caller's reads, a bot's reads for another
+  person and another org's never move its order.
 - Only the cards the section showed the caller are asked for, so a card it cannot read is neither counted nor
   served, and its key never reaches the statement.
-- Only a read the token's subject makes alone leaves a receipt, and only such a call reads the prior. A delegated
-  token, a bearer acting for another subject, an end user's agent, a token that reads as an end user or under a read
-  scope, and a request that names an end user or a person leave no `catalog_card` receipt and read no prior, so
-  another party's reads under the subject never lift the subject's cards.
+- A call whose receipts would not tell its reads from another caller's leaves no `catalog_card` receipt and reads no
+  prior: the assistant's per-answer token, whichever token it was minted from, any other delegated token but a
+  person's delegation to a bot, a bearer acting for another subject unless the bearer is a bot and the subject a
+  person, an end user's agent, a token that reads as an end user or under a read scope, and a request that names an
+  end user other than its subject or an unmapped person.
 - With read receipts off, the order is the one without the prior. A read of the receipts that fails serves that order
   too, named in `degraded` as `search.query: catalog_usage_unread`.
 - A card read while the request reads a mirror, as in a namespace with an active mirrored source, is filed in the
@@ -334,7 +337,7 @@ ordered it in `ranked_by`. The MCP listing leaves the field out. A server a rele
 The memory section has one paragraph per hit, `[date] [key] (type) excerpt`, in the order `memory.ask` would read
 them. A decision from the scoped repository names its namespace beside its type, `(decision, <namespace>)`, and is
 placed by similarity among the home hits its search did not rank down, then moved down like a home hit when its code
-changed. A home hit ranked down for stale code (moved, or left in place with nothing below it to pass) holds no place
+changed, or when it is undecided or applies elsewhere. A home hit ranked down (moved, or left in place with nothing below it to pass) holds no place
 for a decision: a decision lands after it only when a hit below it that the search did not rank down is at least as
 similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit served
 by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
@@ -442,10 +445,12 @@ answer holds or their order:
 - `fields` keeps only the named hit fields, in every section. Each hit also keeps what
   addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
-  `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them.
-  A name that no section's hits carry answers 422 `VALIDATION_FAILED` with reason
-  `unknown_field`, before any section runs. Profile hits and the live section's
-  `op_results` stay whole, and a field name only they carry is refused.
+  `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them,
+  and a knowledge hit under `expand` its `linked` and `linked_cut`
+  ([linked items](#linked-items)). A name that no section's hits carry answers 422
+  `VALIDATION_FAILED` with reason `unknown_field`, before any section runs. Profile hits
+  and the live section's `op_results` stay whole, and a field name only they carry is
+  refused.
 - `format: "table"` sends each section's hits as `columns`, `rows` and `constants` in
   place of `results`; a section with no hit keeps `results: []`. Each section's
   coverage, cut and reader block, and the live section's `op_results`, stay as they
@@ -742,9 +747,10 @@ sections that read then: per kind the level of the one that answered it, their g
 and what is today's (the ranking, the vectors and the access check). The text of the
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
-"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions` and
-a `sections` list that names no section answering then are refused beside a time field with
-`PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
+"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions`,
+`expand` and a `sections` list that names no section answering then are refused beside a
+time field with `PAST_TIME_UNSUPPORTED`
+([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
 
@@ -779,6 +785,23 @@ knowledge section answered them:
     ]
   }
 }
+```
+
+### Linked items
+
+`expand.links` makes each knowledge hit of `search.query` carry, under `linked`, the
+links of its document you may read and the item at each one's other end, once the
+answer is ranked: no hit moves, and no score, cut or count changes. A hit with more
+links than the limit carries `linked_cut` with the `knowledge.get` that reads the rest,
+and `coverage` holds a `links_expand` leg
+([expanding hits with links](./knowledge.md#expanding-hits-with-links)). A reply budget
+takes the linked items out before it leaves out any hit of any section. `loom_search`
+lists `expand` on every toolset but `context` alone, which hides it, and those with a
+`coding` or `tasks` part, whose listings sit at their token ceilings; a call that sends
+it is served there too.
+
+```bash
+loom call search.query query="rotate the signing key" expand.links.limit:=5
 ```
 
 ### A date window
@@ -822,7 +845,10 @@ cannot make the answer incomplete. Under a code scope the scoped repository's do
 which belong to no source, are left out of the knowledge section. A request whose
 `sections` names neither `knowledge` nor `catalog` and that does not ask for `live` is
 refused with 422 `VALIDATION_FAILED`, `reason` `sources_without_section` and `field`
-naming `sources`, or `kinds` when only that was sent.
+naming `sources`, or `kinds` when only that was sent. A
+[key kind](./knowledge.md#searching-by-key-kind) in `kinds` keeps the knowledge chunks
+that hold a term of the query as its key, and skips the catalogue and live sections
+with `filtered_out`, since neither holds keys.
 
 Each list holds at most `search_sources_max` names (32 by default) and `top_k` is at most
 `search_top_k_max` (100 by default): a larger value is refused with `reason`
@@ -845,34 +871,50 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 `order: "recent"` lists newest first by each document's date. A query with no word (no
 run of letters or digits) is ordered by date when the request sends `contains` or a
-filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since` or `until`), and the answer
-names it in `applied` (`field: order`, `reason: no_query`); with neither it is refused
-with 422 `ORDER_RECENT_NEEDS_A_WORD`, whose `detail.admits` names those filters and whose
-`detail.list_op` names `knowledge.list`. Each section answers the order on its own terms:
+filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
+`linked_to` or `not_linked`), and the answer names it in `applied` (`field: order`,
+`reason: no_query`); with neither it is refused with 422 `ORDER_RECENT_NEEDS_A_WORD`,
+whose `detail.admits` names those filters and whose `detail.list_op` names
+`knowledge.list`. `namespaces`, `sections`, `lifecycle`, `tags_every`, `facet_counts` and
+the document filters (`formats`, `block_types`, `source_classes`, `session_ids`, `date`)
+list nothing alone. Each section answers the order on its own terms, and checks the
+filters first: one that cannot apply `sources`, `kinds`, `facets`, `linked_to` or
+`not_linked` is skipped with `filtered_out`, whatever the query holds:
 
-| Section                  | Under `sources` or `kinds`          | No word in the query                                                   | `order: "recent"` with a word                          |
-| ------------------------ | ----------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
-| Knowledge                | Applied                             | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
-| Conversations            | `skipped`, `filtered_out`           | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
-| Memory, profile, tracker | `skipped`, `filtered_out`           | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
-| Live                     | Only the selected sources are asked | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Section                  | Under `sources`, `kinds`, `facets` or a link filter                                            | No word in the query                                                   | `order: "recent"` with a word                          |
+| ------------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| Knowledge                | Applied                                                                                        | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
+| Conversations            | `skipped`, `filtered_out`                                                                      | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
+| Memory, profile, tracker | `skipped`, `filtered_out`                                                                      | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Live                     | Only the selected sources are asked; `skipped`, `filtered_out` under `facets` or a link filter | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
 
 Ordered by date, the knowledge section reads by words alone, as `knowledge.search` does
 ([ordering by date](./knowledge.md#ordering-by-date)): no vector, no reranker, no
-similarity floor, and its leg names the reranker `skipped` with `order_recent`. Under a
-code scope the scoped repository's documents do not join it: their search ranks by
-relevance and reads no cursor. The conversations section reads by words alone too, and
-matches them as `conversation.search` does, so a query whose every word is shorter than
-three bytes finds no turn there. Each skipped leg leaves the answer `complete`. The
-knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)), and such a
-search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither the order
-nor the filters of this section apply at another time: beside `known_as_of` or `as_of`
-they are refused with 422 `PAST_TIME_UNSUPPORTED`.
+similarity floor, and its leg names the reranker `skipped` with `order_recent`. With no
+word and no `contains` it lists every document its filters keep, one hit per document,
+each unscored with `matched_by: ["filter"]`. Under `facet_counts` the counts cover every
+readable item the filters keep, whatever `top_k` and the page (`coverage.facet_counts_scope`
+is `filters`). Under a code scope the scoped repository's documents do not join it: their
+search ranks by relevance and reads no cursor. The conversations section reads by words
+alone too, and matches them as `conversation.search` does, so a query whose every word is
+shorter than three bytes finds no turn there. Each skipped leg leaves the answer
+`complete`. The knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)),
+and such a search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither
+the order nor the filters of this section apply at another time: beside `known_as_of` or
+`as_of` they are refused with 422 `PAST_TIME_UNSUPPORTED`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "", "kinds": ["notion"], "top_k": 50}'
+```
+
+The open issues no change fixes yet, with their count per component:
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "", "facets": {"type": "issue", "state": "open"}, "not_linked": {"relations": ["fixes"], "direction": "in"}, "facet_counts": ["component"]}'
 ```
 
 ### Tag filters
@@ -935,6 +977,50 @@ answer.
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "quota error", "contains": "ERR_QUOTA_EXCEEDED"}'
+```
+
+### Link filters
+
+`linked_to` keeps the documents a link reaches from one item, and `not_linked` leaves out
+the documents that hold a link of the relations it names, as they filter
+`knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
+applies them before it ranks; memory, profile, conversations, tracker, catalogue cards
+and live sources hold no links a filter reads, so each is `skipped` with `filtered_out`,
+which leaves the answer `complete`. The filters are compiled before any section runs:
+a filter refused for an unknown relation, an address no link can name, or past its
+bound (`limit_exceeded`, `link_filter_candidates`) refuses the whole request with 422
+`VALIDATION_FAILED`, the message naming the narrowing to send. Beside `known_as_of` or
+`as_of` they are refused with 422 `PAST_TIME_UNSUPPORTED`. A server that does not know
+the filters names them in `ignored_args` and serves every section unfiltered; the SDKs
+raise their not-applied error on such an answer.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "login timeout", "tags": ["state:closed"], "not_linked": {"relations": ["fixes"], "direction": "in"}}'
+```
+
+### Facet filters and counts
+
+`facets`, `facet_counts` and `facet_values` filter and count the knowledge section as
+they do on `knowledge.search` ([facets](./knowledge.md#facets)). Only knowledge items
+carry facets, so under `facets` memory, profile, conversations, tracker, catalogue cards
+and live sources are not searched: each leg is `skipped` with `filtered_out`. `facet_counts`
+alone filters nothing and skips no section. The counts are the answer's top-level
+`facet_counts`, over every readable item that passes the filters and exact-text
+predicates, whatever the ranking; a count that left items out, could not be read or ran
+past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
+facet that `knowledge.search` would refuse fails the call with the same 422 and reason
+before any section runs, and a time field beside either is refused with 422
+`facet_past_time`. `fields` naming `facets` serves each knowledge hit's facet values. The
+coding and tasks tiers' `loom_search` schemas do not list the fields; a call that sends
+them is served. `loom_search`'s text prints each counted field's first values fenced as
+data, since the values come from the items' own text.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "checkout outage", "facets": {"severity": "high"}, "facet_counts": ["component"]}'
 ```
 
 ### Reviewed rows only
@@ -1000,23 +1086,23 @@ documents, line by line, is `knowledge.grep`, which an agent also calls through 
 `context.pack` (viewer) builds the context an agent loads near the start of a task, within a token budget. The coding
 plugins' session primer and per-prompt recall call it.
 
-| Field                                                                          | Default     | Meaning                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                |
-| `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                      |
-| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces`, `taken_up_memories` and `vocabulary` sections are served on top of it: `rendered` is longer by them, at most 200, 400 (plus 500 its guides share), 300 and 250 tokens and their tags.            |
-| `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                      |
-| `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching). |
-| `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
-| `only_sections`                                                                | all         | Restrict the pack, e.g. `memories`, `decisions`, `procedures` for a per-prompt call.                                                                                                                                                                                                     |
-| `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                |
-| `namespace_scope`                                                              | unset       | `taken_up` adds a `taken_up_memories` section: the accepted memories that match `query` in the first three namespaces the caller took up. Any other value is a 422. Unset, the pack's memory search reads the deployment's default scope.                                                |
-| `reviewed_only`                                                                | off         | Keep only the memory rows a person other than their writer verified, and leave out every section that holds anything else ([below](#a-pack-of-reviewed-rows-only)).                                                                                                                      |
-| `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
+| Field                                                                          | Default     | Meaning                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                                                |
+| `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                                                      |
+| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and `vocabulary` sections are served on top of it: `rendered` is longer by them, at most 200, 400 (plus 500 its guides share), 300, 250 (plus its head line) and 250 tokens and their tags. |
+| `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                                                      |
+| `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching).                                 |
+| `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                                                 |
+| `only_sections`                                                                | all         | Restrict the pack, e.g. `memories`, `decisions`, `procedures` for a per-prompt call.                                                                                                                                                                                                                                     |
+| `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                                                |
+| `namespace_scope`                                                              | unset       | `taken_up` adds a `taken_up_memories` section: the accepted memories that match `query` in the first three namespaces the caller took up. Any other value is a 422. Unset, the pack's memory search reads the deployment's default scope.                                                                                |
+| `reviewed_only`                                                                | off         | Keep only the memory rows a person other than their writer verified, and leave out every section that holds anything else ([below](#a-pack-of-reviewed-rows-only)).                                                                                                                                                      |
+| `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                                                   |
 
 Section order: `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`,
-`mentor`, `vocabulary`, `memory_stack`, `memories`, `taken_up_memories`, `procedures`, `decisions`, `knowledge`,
-`conversations`, `runs`. The query-independent sections lead, so the start of `rendered` is the same bytes for every question until
+`mentor`, `vocabulary`, `memory_stack`, `memories`, `taken_up_memories`, `private_notes`, `procedures`, `decisions`,
+`knowledge`, `conversations`, `runs`. The query-independent sections lead, so the start of `rendered` is the same bytes for every question until
 working memory, profile, pins or a guide change.
 
 - `skills` lists the published skills of the pack's namespace and of the other namespaces the caller has taken
@@ -1060,7 +1146,28 @@ working memory, profile, pins or a guide change.
   same bytes with and without it, and no section is shorter with it than without. When the sections fit
   `token_budget`, each is the same bytes. When the pack's cut falls after the section, the sections after it are
   cut where they are without it. When the cut falls before the section's end, the text before it keeps more.
+- `private_notes` holds the caller's own
+  [private notes](namespaces-and-sharing.md#private-notes) about the pack's namespace. Only their owner's pack has
+  the section: anybody else's is, byte for byte, the one without notes. It opens with the line
+  `Private notes (only for PERSON; do not repeat them in team notes)`, and a note reads
+  `- [memory:<home>/<key> by=<writer>] (private) <text>`; one kept for a branch reads
+  `(branch feat/x only, private)`. With a `query` it prints at most three notes in 150 tokens, those the pack's
+  memory search answers in `private_results`, and `section_meta.private_notes` has that search's own `abstain` and
+  `retrieval_confidence`: a search of the notes that abstains prints no section, whatever the namespace's found. A
+  `startup` pack without a query prints at most five in 250 tokens, the pinned ones, then the newest. A note longer
+  than its share of the section is cut, and one that has no room is left out, with
+  `section_meta.private_notes.evidence_truncated` true, both as in `taken_up_memories`. An undecided note, one of
+  another repository and one off the request's line of work are left out, as they are from `memories`.
+  Where the deployment's default scope is `all_mine`, the pack's search reads the caller's own namespace too, but
+  not the private notes there: this section alone prints them, and no section prints one about another team.
+  The request brings the section by wanting `memories` or by naming it in `only_sections`. It follows `memories` and
+  is served on top of `token_budget`, head line included, so the stable prefix and the other sections are the same
+  bytes with and without it. A read that fails or takes more than 300 ms prints none, and `degraded` says
+  `private_notes_unread`.
 
+- What a line says of [a replaced decision its memory
+  names](./memory/history-and-provenance.md#a-name-a-replaced-decision-was-about), and the legend of those words, are
+  served on top of the section's budget and of `token_budget`, so they push no line out and cut no text.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
@@ -1083,8 +1190,9 @@ working memory, profile, pins or a guide change.
   `[cut here: <call> reads the whole record]`, naming the `memory.get` in its `next`, which names the row's namespace,
   key and agent, and its user and session where they are not `-`.
 - `tokens_estimate` and `fill_ratio` report budget pressure. `tokens_estimate` counts all of `rendered`;
-  `fill_ratio` is the tokens without the `skills`, `other_namespaces` and `taken_up_memories` sections over
-  `token_budget`, so it is the same figure with and without them.
+  `fill_ratio` is the tokens without the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and
+  `vocabulary` sections over `token_budget`, so it is the same figure with and without them. Nor does it count what
+  the lines say of a replaced decision.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
@@ -1203,7 +1311,7 @@ configuration.
 Every other section is left out, since nothing in it records a review by another person:
 `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`,
 `namespace_guide`, `mentor`, `memory_stack`, `procedures`, `knowledge`, `conversations`
-and `runs`. Their producers do not run. A pack with no `query` has no search to filter,
+and `runs`; and so are the caller's `private_notes`, unnamed. Their producers do not run. A pack with no `query` has no search to filter,
 so its `memories` section is left out too, the startup recall included.
 
 The answer names each section it left out that the request asked for (a section
@@ -1262,7 +1370,9 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 ## Limits
 
 - **An empty `loom_search` is not "nothing in Loom".** The memory leg may have abstained or rows may have been
-  withheld; the text says which.
+  withheld; the text says which. Its first line, `searched` in the answer, says
+  [where the search looked](./memory/search-and-ask.md#where-an-empty-answer-looked) and never mentions what the
+  caller may not read.
 - **Memory fan-out excludes code and tracker namespaces.** The scoped repository's decisions and documents join
   under a code scope; a separate tracker leg searches authorized tracker records. For code, use the code tools, or
   `memory.search` with that namespace.

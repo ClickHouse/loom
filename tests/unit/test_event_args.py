@@ -393,6 +393,148 @@ def test_an_assistant_op_records_how_many_rows_it_found() -> None:
     assert miss["out_found"] == "false" and "out_hits" not in miss
 
 
+def test_a_read_records_what_it_served_whatever_it_abstained_on() -> None:
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.observability.event_args import project_result
+    from tests.unit._search_plan import SEARCHED
+
+    # An abstention keeps its hits in the answer: none found, two served.
+    abstained = project_result(
+        {"abstain": True, "results": [{"memory_key": "a"}, {"memory_key": "b"}]},
+        op_name="memory.search",
+    )
+    assert (abstained["out_hits"], abstained["out_served_n"]) == ("0", "2")
+    for op in ("memory.ask", "knowledge.search", "code.search"):
+        served = project_result({"abstain": True, "results": [{}, {}, {}]}, op_name=op)
+        assert served["out_served_n"] == "3", op
+    listed = project_result({"entries": []}, op_name="memory.list")
+    assert listed["out_served_n"] == "0"
+    # A sectioned search serves every section's hits, each abstaining or not, its profile
+    # sections among them, where `out_section_hits` counts the recall sections that answered.
+    sectioned = SearchOutput(
+        memory={"abstain": True, "results": [{"memory_key": "a"}]},
+        knowledge={"abstain": True, "results": [{"source_uri": "doc.md"}]},
+        profile={"results": [{"label": "role"}]},
+        conversations={"results": []},
+        coverage=SEARCHED,
+    )
+    projected = project_result(sectioned, op_name="search.query")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "3")
+    # A read of several documents serves those it found; one of a document keeps its flag.
+    items = [{"found": True}, {"found": False}, {"found": None, "deferred": True}]
+    several = project_result({"found": True, "items": items}, op_name="knowledge.get")
+    assert (several["out_found"], several["out_served_n"]) == ("true", "1")
+    assert "out_served_n" not in project_result({"found": True}, op_name="knowledge.get")
+    # A count only; an op that serves no such list, or a write's `found`, records none.
+    assert abstained["out_served_n"].isdigit()
+    assert "out_served_n" not in project_result({"found": True}, op_name="memory.delete")
+    assert "out_served_n" not in project_result({"results": [{}]}, op_name="memory.bulk_get")
+
+
+def test_a_read_counts_the_items_its_reply_carried() -> None:
+    from server.observability.event_args import project_result
+
+    # `carried` names the answer's items a cut reply, or a continued page, carried.
+    entries = {"entries": [{"memory_key": f"k{i}"} for i in range(200)]}
+    cut = project_result(entries, op_name="memory.list", carried={"entries": (0, 60, 200)})
+    page = project_result(entries, op_name="memory.list", carried={"entries": (60, 120, 200)})
+    assert (cut["out_served_n"], page["out_served_n"]) == ("60", "60")
+    # `out_hits` counts the handler's answer either way.
+    assert cut["out_hits"] == page["out_hits"] == "200"
+    sections = {
+        "memory": {"results": [{}, {}, {}], "abstain": False},
+        "knowledge": {"results": [{}, {}], "abstain": True},
+        "conversations": {"results": [{}]},
+    }
+    carried = {"memory.results": (0, 3, 3), "knowledge.results": (0, 1, 2)}
+    sectioned = project_result(sections, op_name="search.query", carried=carried)
+    # A list the page served nothing of counts 0.
+    later = project_result(
+        sections,
+        op_name="search.query",
+        carried={"memory.results": (3, 3, 3), "knowledge.results": (1, 2, 2)},
+    )
+    assert (sectioned["out_served_n"], later["out_served_n"]) == ("5", "2")
+    items = {"found": True, "items": [{"found": True}, {"found": False}, {"found": True}]}
+    several = project_result(items, op_name="knowledge.get", carried={"items": (0, 2, 3)})
+    assert several["out_served_n"] == "1"
+    # A search whose recall sections are empty still carried its live sources' rows, its
+    # tracker's records and its profile sections: a count, never a 0 that reads as an
+    # empty read.
+    elsewhere = {
+        "memory": {"results": []},
+        "knowledge": {"results": []},
+        "profile": {"results": [{}]},
+        "tracker": {"results": [{}], "closest": [{}], "nearest": [{}, {}], "signals": ["s"]},
+        "live": {"live": True, "results": [], "op_results": [{}, {}]},
+    }
+    projected = project_result(elsewhere, op_name="search.query")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "7")
+    # An empty index, and three hits of the asker's live sources.
+    live = {"results": [], "live": {"results": [{}, {}, {}], "sources": [{}]}}
+    knowledge = project_result(live, op_name="knowledge.search")
+    assert (knowledge["out_hits"], knowledge["out_served_n"]) == ("0", "3")
+    cut = project_result(live, op_name="knowledge.search", carried={"live.results": (0, 2, 3)})
+    assert cut["out_served_n"] == "2"
+
+
+def test_a_memory_search_counts_the_hits_of_the_namespaces_its_caller_took_up() -> None:
+    from server.observability.event_args import project_result
+
+    # Under `namespace_scope: "taken_up"` the home namespace can answer nothing while the
+    # taken-up namespaces answer: the reply carried those hits.
+    hit = {"memory_key": "a", "namespace": "other", "author": "b"}
+    taken_up = {"results": [], "taken_up_results": [hit, {**hit, "memory_key": "b"}]}
+    assert project_result(taken_up, op_name="memory.search")["out_served_n"] == "2"
+    both = {"results": [{"memory_key": "c"}], "taken_up_results": [{"memory_key": "a"}]}
+    assert project_result(both, op_name="memory.search")["out_served_n"] == "2"
+    # The fit cuts `results` alone, so a cut reply carries every taken-up hit.
+    cut = project_result(both, op_name="memory.search", carried={"results": (0, 0, 1)})
+    assert cut["out_served_n"] == "1"
+
+
+def test_a_count_of_finds_reads_0_for_an_answer_of_rows_that_are_no_find() -> None:
+    from server.observability.event_args import project_result
+
+    def served(op: str, answer: dict[str, object]) -> str:
+        return project_result(answer, op_name=op)["out_served_n"]
+
+    # Fuzzy candidates, and presence verdicts that are not `present`, are no find.
+    assert served("code.symbol", {"definitions": [], "candidates": [{"name": "f"}]}) == "0"
+    assert served("code.symbol", {"presence": [{"verdict": "absent"}]}) == "0"
+    assert served("code.symbol", {"presence": [{"verdict": "present"}]}) == "1"
+    # A report's clean check, a finding that flagged no row, is no find.
+    clean = {"healthy": True, "findings": [{"code": "a", "count": 0}, {"code": "b", "count": 0}]}
+    for op in ("namespace.validate", "namespace.audit"):
+        assert served(op, clean) == "0", op
+        flagged = {"findings": [{"code": "a", "count": 0}, {"code": "b", "count": 4}]}
+        assert served(op, flagged) == "1", op
+        # `out_hits`, which the support label reads, still counts every finding.
+        assert project_result(clean, op_name=op)["out_hits"] == "2", op
+
+
+def test_a_worklist_counts_the_rows_it_listed_and_a_taxonomy_its_tags_and_entities() -> None:
+    from server.observability.event_args import project_result
+
+    def read(op: str, answer: dict[str, object]) -> dict[str, str]:
+        return project_result(answer, op_name=op)
+
+    # The rows a worklist lists count, memory rows and other things alike, never its kinds.
+    kinds = [{"kind": "stale", "total": 30}, {"kind": "upstream_changed", "total": 3}]
+    listed = {"kinds": kinds, "items": [{"memory_key": "a"}] * 30, "entries": [{}] * 3}
+    assert read("namespace.worklist", listed)["out_served_n"] == "33"
+    # A call that names no kind, or asks for counts alone, lists no row: 0, whatever waits.
+    totals = read("namespace.worklist", {"kinds": kinds, "items": [], "entries": []})
+    assert (totals["out_hits"], totals["out_served_n"]) == ("2", "0")
+    # A worklist's `items` are rows, not documents a read found.
+    assert read("namespace.worklist", {"items": [{"found": False}]})["out_served_n"] == "1"
+    taxonomy = {"tags": [{}, {}], "entities": [{}], "memory_types": [{}], "communities": [{}]}
+    assert read("namespace.taxonomy", taxonomy)["out_served_n"] == "3"
+    # A summary is counts: it records none, and its row reads NULL.
+    summary = {"type_counts": [{"memory_type": "fact", "count": 4}], "top_entities": [{}]}
+    assert "out_served_n" not in read("namespace.summary", summary)
+
+
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
     from server.observability.event_args import project_result
 
@@ -772,3 +914,24 @@ def test_the_live_sources_a_document_search_asks_are_stored_as_their_count():
     sources = [{"namespace": "acme", "name": "tickets"}, {"namespace": "acme", "name": "wiki"}]
     out = project_args({"query": "export owner", "live_sources": sources}, None)
     assert out["live_sources"] == "2" and "tickets" not in json.dumps(out)
+
+
+def test_a_facet_search_names_its_counted_fields_and_never_the_values() -> None:
+    args = project_args(
+        {"query": "q", "facet_counts": ["component", "severity"],
+         "facets": {"assignee": "a@example.com"}},
+        None,
+    )  # fmt: skip
+    assert args["facet_counts"] == "component,severity"
+    assert "facets" not in args and "a@example.com" not in json.dumps(args)
+    answer = {
+        "facet_counts": {
+            "component": {
+                "values": [{"value": "billing", "count": 3}],
+                "other_count": 0,
+                "missing": 1,
+            }
+        }
+    }
+    out = project_result(answer, op_name="knowledge.search")
+    assert not any("facet" in key for key in out) and "billing" not in json.dumps(out)

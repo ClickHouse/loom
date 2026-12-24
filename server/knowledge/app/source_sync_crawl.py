@@ -255,6 +255,7 @@ async def _publish(
     owed = await documents.publications_owed(source.org, source.mirror, suffix)
     with sequential_reads():
         copies = await store.every_copy(source.org, *home(source))
+    await sync.mark_refetch(source, copies)
     stored = sync.index_with_room(result, copies)
     people = {person.id: person for person in expansion.people}
     # Newest first, as every kind's turn writes: a turn cut at its bound leaves the oldest.
@@ -272,11 +273,8 @@ async def _publish(
     for uri, file in listed.items():
         prior = stored.get(file.id)
         revision = str(file.metadata.get("modifiedTime") or "")
-        if (
-            prior is not None
-            and prior["source_revision"] == revision
-            and prior["source_uri"] == uri
-            and not sync.rederive_due(result, prior, uri, revision)
+        if sync.unchanged_copy(prior, revision, uri) and not sync.rederive_due(
+            result, prior, uri, revision
         ):
             # Unchanged, and not due to be derived again: `sync_item` would skip it, so it
             # needs no checkout or Drive grant.

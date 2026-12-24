@@ -54,11 +54,17 @@ and --alias replace a list, --add-... and --remove-... change the stored one, an
 --no-code-refs and --no-aliases clear it (refs in repositories you cannot read are
 kept). `retire` of a pending term rejects it,
 and `restore` brings a rejected term back as pending and any other retired term back as
-accepted.
+accepted. With --apply each saves only over the term as it read it: a term someone changed
+or added since is refused, naming who and when, and a save that would leave the term as it
+stands changes nothing.
 
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
-the chain of facts behind it.
+the chain of facts behind it. An alias of the relation walks as its name does, and its
+inverse walks the relation's facts the other way. Each arrow names the relation as the
+closure serves its fact, the verb's name for an alias, and a fact stored under the
+inverse is written as the closure reads it, its arrow naming the inverse:
+`cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
 `--json` prints the operation's answer: the term as listed for `show`, for a run without
 --apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
@@ -67,10 +73,11 @@ for the term, null from a server that cannot try one) and `new` for `set`, and f
 `confirm_command`, or null and the `confirm_refusal` that says why the server would refuse
 it.
 
-Exit 0 when the command did what it printed, a run without --apply and a prompt that
-delivers nothing included; 1 when the server refused or did not apply the call, no term
-has the name, or the listing could not read every code ref a code ref change sends back,
-a run without --apply included; 2 for a usage error.
+Exit 0 when the command did what it printed, a run without --apply, a save that changes
+nothing and a prompt that delivers nothing included; 1 when the server refused or did not
+apply the call, the term changed after it was read, no term has the name, or the listing
+could not read every code ref a code ref change sends back, a run without --apply
+included; 2 for a usage error.
 """
 
 from __future__ import annotations
@@ -88,6 +95,8 @@ from loom import _checkout, cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs_marks import known_roles
+from loom.cli_facts import relation_cell
+from loom.cli_person import ago
 from loom.errors import NotAppliedError, NotFound, Overloaded, PreconditionFailed, ValidationError
 
 LIST_OP = "namespace.list_ontology"
@@ -287,6 +296,16 @@ def _name_arguments(p: argparse.ArgumentParser, help: str) -> None:
     p.add_argument("--kind", choices=KINDS, metavar="KIND", help=_KIND_HELP)
 
 
+def split_term(name: str, kind: str | None) -> tuple[str | None, str]:
+    """(kind, name) a term argument names: with no `--kind`, KIND/NAME split at its first
+    `/` when the part before it is a kind, since an entity type's name may hold a `/`;
+    else `kind` and the whole argument."""
+    prefix, slash, rest = name.partition("/")
+    if not kind and slash and prefix in KINDS:
+        return prefix, rest
+    return kind, name
+
+
 def _set_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--description",
@@ -340,7 +359,12 @@ def _nodes_max(text: str) -> int:
 
 
 def _closure_arguments(p: argparse.ArgumentParser) -> None:
-    p.add_argument("relation", metavar="RELATION", help="a relation marked transitive")
+    p.add_argument(
+        "relation",
+        metavar="RELATION",
+        help="a relation marked transitive, an alias of it, or its inverse, which walks the "
+        "other way",
+    )
     p.add_argument(
         "--from", dest="seed", metavar="ENTITY", required=True, help="the entity to start at"
     )
@@ -631,16 +655,16 @@ async def _existing(agent: Any, args: argparse.Namespace) -> tuple[str, Mapping[
     kind, term, _answer = await _resolved(agent, args.name, args.kind)
     if kind is None or term is None:
         raise _Stop(1, f"no term {_line(args.name)} in {_line(agent.namespace)}")
-    _using(args, term)
+    _using(args, args.name, term)
     return kind, term
 
 
-def _using(args: argparse.Namespace, term: Mapping[str, Any]) -> None:
-    """Which term the command reached, when the name given is not the stored one, before
-    anything else it prints: on standard error under --json."""
-    if term.get("name") == args.name:
+def _using(args: argparse.Namespace, name: str, term: Mapping[str, Any]) -> None:
+    """Which term the command reached, when `name`, as given, is not the stored one,
+    before anything else it prints: on standard error under --json."""
+    if term.get("name") == name:
         return
-    said = f"{_line(args.name)}: using {_kind_word(term.get('kind'))} "
+    said = f"{_line(name)}: using {_kind_word(term.get('kind'))} "
     said += f"{_line(term.get('name'))} ({status_word(term)})."
     print(said, file=sys.stderr if args.json else sys.stdout)
 
@@ -662,10 +686,7 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
 
 
 async def _show(args: argparse.Namespace, agent: Any) -> int:
-    name, kind = args.name, args.kind
-    prefix, slash, rest = name.partition("/")
-    if not kind and slash and prefix in KINDS:
-        name, kind = rest, prefix
+    kind, name = split_term(args.name, args.kind)
     _kind, term, answer = await _resolved(agent, name, kind)
     if term is None:
         raise _Stop(1, f"no term {_line(name)} in {_line(agent.namespace)}")
@@ -745,7 +766,7 @@ async def _confirm(args: argparse.Namespace, agent: Any) -> int:
             )
             await asyncio.sleep(wait)
         except NotFound as e:
-            if e.code == "UNKNOWN_OP":  # a server a release behind
+            if cli_output.op_not_served(e):  # a server a release behind
                 raise _Stop(1, _OLDER_SERVER_CONFIRM) from e
             raise
         except PreconditionFailed as e:
@@ -833,6 +854,13 @@ def _set_body(
         body["aliases"] = aliases
     if args.transitive is not None:
         body["transitive"] = args.transitive
+    # Saved only over the term as read: one changed or added since is refused. A term a
+    # server a release behind listed has no digest, so none is sent; a new term always
+    # sends `absent`, which that server ignores and names in `ignored_args`: it stores the
+    # term without the check, and the call exits 1 saying so.
+    sha = stored.get("sha256") if term else "absent"
+    if sha:
+        body["if_match_sha256"] = sha
     return body
 
 
@@ -884,12 +912,21 @@ async def _new_term_lines(args: argparse.Namespace, agent: Any, kind: str) -> li
     return lines
 
 
-async def _registered(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
+async def _registered(
+    agent: Any, args: argparse.Namespace, body: Mapping[str, Any]
+) -> dict[str, Any]:
     """The register's answer. An older server refuses an entity type's aliases as it does
     a relation's fields on another kind: said as what it is. A refused code ref is named
-    as sent: its position counts the stored refs too, and a long ref is not quoted."""
+    as sent: its position counts the stored refs too, and a long ref is not quoted. A term
+    changed after the command read it stops with who changed it and the command that shows
+    it as it is now."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
+    except PreconditionFailed as e:
+        detail = e.detail or {}
+        if detail.get("reason") != "ontology_entry_moved":
+            raise
+        raise _Stop(1, _moved(args, agent, body, detail)) from e
     except ValidationError as e:
         detail = e.detail or {}
         reason, index = str(detail.get("reason") or ""), detail.get("index")
@@ -903,15 +940,37 @@ async def _registered(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
     return answer
 
 
+def _moved(
+    args: argparse.Namespace, agent: Any, body: Mapping[str, Any], detail: Mapping[str, Any]
+) -> str:
+    """The line of a save refused because the term `body` saves changed after the command
+    read it: who changed it, and `show` for the term as it is now. The edit is the person's
+    command, run again once they have read the change: it reads the term afresh."""
+    name, at = str(body["name"]), detail.get("changed_at")
+    who = ", ".join(w for w in (_line(detail.get("changed_by") or ""), at and ago(at)) if w)
+    show = ["loom", "ontology", "show", name, "--kind", str(body["kind"])]
+    command = cli_output.printed_command(
+        show, cli_output.session_words(args), ["--namespace", agent.namespace]
+    )
+    said = f"{_line(name)} changed in {_line(agent.namespace)} after it was read"
+    return (
+        f"{said}{f' ({who})' if who else ''}; read it with `{command}`, then run this command again"
+    )
+
+
+def _unchanged(name: str) -> str:
+    return f"{_line(name)} is already stored this way; nothing changed."
+
+
 async def _tried(agent: Any, body: Mapping[str, Any]) -> dict[str, Any] | None:
     """The try answer for the term as `body` would leave it, with its refs checked as a
     register checks them (a refusal raises, as --apply would); None from a server without
-    the op, which answers its route's 404 with no code."""
+    the op (`cli_output.op_not_served`)."""
     entry = {key: body[key] for key in _TRY_FIELDS if key in body}
     try:
         answer: dict[str, Any] = await agent.call(TRY_OP, {"entry": entry})
     except NotFound as e:
-        if (e.detail or {}).get("code"):
+        if not cli_output.op_not_served(e):
             raise
         return None
     return answer
@@ -951,7 +1010,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
     kind, term, listing = await _resolved(agent, args.name, args.kind)
     kind = kind or "entity_type"
     if term is not None:
-        _using(args, term)
+        _using(args, args.name, term)
     edits_refs = args.code_ref is not None or args.no_code_refs
     edits_refs = edits_refs or args.add_code_ref or args.remove_code_ref
     hid = term is not None and term.get("code_refs_hidden") and listing.get("degraded")
@@ -981,9 +1040,11 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
         print("\n".join([*lines, APPLY_HINT]))
         cli_output.print_notes(listing)
         return 0
-    answer = await _registered(agent, body)
+    answer = await _registered(agent, args, body)
     if args.json:
         print(_dump({"new": term is None, **answer}))
+    elif answer.get("written") is False:
+        print(_unchanged(str(body["name"])))
     else:
         entry = answer.get("entry") or answer
         verb = "Added" if term is None else "Registered"
@@ -1034,13 +1095,17 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     }
     if term.get("cardinality"):
         body["cardinality"] = term["cardinality"]
+    if term.get("sha256"):
+        body["if_match_sha256"] = term["sha256"]
     if args.dry_run:
         said = f"status: {status_word(term)} -> {status_word(body)}\n{APPLY_HINT}"
         print(_dump({"register_ontology": body}) if args.json else said)
         return 0
-    answer = await _registered(agent, body)
+    answer = await _registered(agent, args, body)
     if args.json:
         print(_dump(answer))
+    elif answer.get("written") is False:
+        print(_unchanged(name))
     elif not restore:
         rejected = (answer.get("entry") or {}).get("rejected")
         then = " (it was pending; restore brings it back as pending)" if rejected else ""
@@ -1058,7 +1123,10 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
 
 def render_closure(answer: Mapping[str, Any], seed: str, relation: str, direction: str) -> str:
     """What a closure reached, as a tree: each entity under the one it was reached from,
-    with the chain of facts behind it, written in the facts' own direction."""
+    with the chain of facts behind it, written in the direction the closure serves them.
+    Each arrow names its fact's relation as the closure serves it (the verb's name when
+    `relation` is an alias) and the inverse the fact is read from, as `loom facts` does, so
+    an arrow holds registered names alone. The head line keeps the spelling asked."""
     seed, relation = _line(seed), _line(relation)
     nodes = [n for n in answer.get("nodes") or () if isinstance(n, Mapping)]
     if not nodes:
@@ -1067,11 +1135,20 @@ def render_closure(answer: Mapping[str, Any], seed: str, relation: str, directio
         return f"Nothing reaches {seed} by {relation}."
     head = f"What {seed} reaches" if direction == "out" else f"What reaches {seed}"
     lines = [f"{head} by {relation} (facts recorded in memories):"]
-    arrow = f" -{relation}-> "
     for node in _tree(nodes):
         path = [_line(name) for name in node.get("path") or ()]
-        chain = arrow.join(path if direction == "out" else reversed(path))
-        lines.append(f"{'  ' * int(node.get('hop') or 1)}{_line(node.get('entity'))}  via: {chain}")
+        # The fact from path[i] to path[i + 1] is chain[i].
+        chain = node.get("chain") or []
+        facts = [chain[i] if i < len(chain) else {} for i in range(len(path) - 1)]
+        arrows = [
+            relation_cell(f.get("relation") or relation, f.get("via_inverse"), f.get("read_from"))
+            for f in facts
+        ]
+        if direction != "out":
+            path.reverse()
+            arrows.reverse()
+        via = "".join([*path[:1], *(f" -{a}-> {n}" for a, n in zip(arrows, path[1:], strict=True))])
+        lines.append(f"{'  ' * int(node.get('hop') or 1)}{_line(node.get('entity'))}  via: {via}")
     if answer.get("truncated"):
         lines.append(f"Stopped at {len(nodes)} nodes; raise --max-nodes (up to {_NODES_MAX}).")
     return "\n".join(lines)
@@ -1250,7 +1327,7 @@ async def _try(args: argparse.Namespace, agent: Any) -> int:
     try:
         answer = await agent.call(TRY_OP, body)
     except NotFound as e:
-        if (e.detail or {}).get("code"):
+        if not cli_output.op_not_served(e):
             raise
         raise _Stop(1, _NO_TRY) from e
     session = cli_output.session_words(args)

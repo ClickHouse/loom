@@ -13,6 +13,16 @@ then nothing is left out. A search whose hits are not served to the agent runs u
 none on the default branch) name the line of work the automatic surfaces serve scoped
 rows on (`server.memory.app.serve_line`). A missing or malformed one reads as "", which
 serves no row scoped to a session or a branch.
+
+``X-Loom-Repo-Ids`` holds every repository tag the checkout answers to, comma-separated:
+a fork's memories may carry the upstream's. The automatic surfaces leave out the memories
+tagged only with other repositories (`fact_scope.same_repository`); with no id read,
+nothing is left out.
+
+memory.search and search.query rank the memories of another line or of other repositories
+lower instead of leaving them out (`server.memory.app.search.settled_first`). With no id
+read they take ``X-Loom-Repo``, and with no lineage the search's session, else the
+conversation the client declared.
 """
 
 from __future__ import annotations
@@ -22,16 +32,20 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
-from server.memory.domain.fact_scope import normalize_branch
+from server.memory.domain.fact_scope import REPO_PREFIX, normalize_branch
 
 _REPO = re.compile(r"^repo:([0-9a-f]{10})$")
 # A letter or digit first: `-`, the identity's "none", would put every session row
 # written under no session on the line.
 _LINEAGE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
 _CLIENTS = frozenset({"claude-code", "codex"})
+# not a setting: the repository ids one request names, as many as the plugins send
+# (FOR_FILE_TAGS_MAX) and memory.for_file's tags take; later ids are dropped
+_MAX_REPOS = 16
 
 # One ContextVar each, so a reader of the repository alone never sees the client.
 _REQUEST_REPO: ContextVar[str] = ContextVar("loom_request_repo", default="")
+_REQUEST_REPOS: ContextVar[tuple[str, ...]] = ContextVar("loom_request_repos", default=())
 _REQUEST_CLIENT: ContextVar[str] = ContextVar("loom_request_client", default="")
 _REQUEST_LINEAGE: ContextVar[str] = ContextVar("loom_request_lineage", default="")
 _REQUEST_BRANCH: ContextVar[str] = ContextVar("loom_request_branch", default="")
@@ -53,16 +67,29 @@ def current_request_repo() -> str:
     return _REQUEST_REPO.get()
 
 
+def set_request_repos(value: object) -> Token[tuple[str, ...]]:
+    """Publish the repositories of a comma-separated header, at most `_MAX_REPOS`; a
+    malformed id is skipped."""
+    ids = [repo for part in str(value or "").split(",") if (repo := parse_request_repo(part))]
+    return _REQUEST_REPOS.set(tuple(REPO_PREFIX + repo for repo in ids[:_MAX_REPOS]))
+
+
+def current_request_repos() -> tuple[str, ...]:
+    """The ``repo:<10 hex>`` tags the request's checkout answers to; () when it named none."""
+    return _REQUEST_REPOS.get()
+
+
 @contextmanager
 def without_request_repo() -> Iterator[None]:
     """Run the block as a request that names no repository, so nothing is left out: for a
     search that picks the rows a write acts on, or the evidence Loom's own model reads,
     which never saw the instruction file."""
-    token = _REQUEST_REPO.set("")
+    repo, repos = _REQUEST_REPO.set(""), _REQUEST_REPOS.set(())
     try:
         yield
     finally:
-        _REQUEST_REPO.reset(token)
+        _REQUEST_REPO.reset(repo)
+        _REQUEST_REPOS.reset(repos)
 
 
 def parse_request_client(value: object) -> str:

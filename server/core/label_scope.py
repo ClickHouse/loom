@@ -10,18 +10,33 @@ knows is one of the two or is listed in `UNLABELLED_TABLES` with the reason it n
 No build writes a value other than the defaults below yet; every version write carries the
 columns from the row it replaces, so a row a later build labels keeps its label through this
 build's rewrites.
+
+A read of a labelled or dependent table takes its whole namespace condition from here
+(`where`, `namespaces_sql`, `admits`): the namespaces the request reads, and the rows whose
+removals lapsed for a reader that does not hold them left out. The request's `LabelScope`
+comes from the loader the platform installs at boot (`namespace_labels.request_scope`);
+without one, as in the CLI and unit tests, a scope is the plain namespace filter.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal
+
+from server.core import ch_params, naming, readiness
 
 # The migration that adds the columns and the label state tables
 # (schemas/migrations/350_label_state.sql). A default label is written only once every live
 # build reads it: this build's gate refuses a namespace that has one to every caller.
 LABEL_READER_MIGRATION: Final = 350
+# The migration that records which namespaces each run read (schemas/migrations/373_run_reads.sql),
+# and the label-write gate: reads are recorded, and a write is labelled from them, only once
+# every live build runs it. Every build at or above it reads every labelled table through
+# this module.
+LABEL_MIGRATION: Final = 373
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -46,6 +61,8 @@ DEPENDENT_TABLES: Final = frozenset(
         "loom.memory_chunks",
         "loom.conversation_embeddings",
         "loom.memory_record_fields",
+        # the narrow coded copy of each chunk's vector, which a vector scan reads
+        "loom.chunk_ivf",
     }
 )
 # A table that holds every version of a head table carries the head columns too.
@@ -70,6 +87,24 @@ DEPENDENT_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
 DEPENDENT_COLUMNS_DDL: Final = (
     "`label_set_id` UInt64 DEFAULT 0, `reach_removed` Array(String) DEFAULT []"
 )
+# What starts a person entry of a label, as against a namespace entry.
+PERSON_ENTRY_PREFIX: Final = "user:"
+
+
+def is_person_entry(entry: str) -> bool:
+    """Whether a label entry names a person ('user:<subject>') rather than a namespace."""
+    return entry.startswith(PERSON_ENTRY_PREFIX)
+
+
+def newest_label(order: str = "version") -> str:
+    """The label columns of a group's row with the greatest `order` (its newest version),
+    each under its column's name: a read that resolves versions with argMax tests the label
+    condition (`namespaces_sql`) in its HAVING, where these names stand for the
+    aggregates."""
+    return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
+
+
+NEWEST_LABEL: Final = newest_label()
 
 
 def head_defaults() -> dict[str, Any]:
@@ -82,11 +117,19 @@ def as_bigint(label_set_id: int) -> int:
     return label_set_id - (1 << 64) if label_set_id >= 1 << 63 else label_set_id
 
 
+def _getter(row: object) -> Callable[[str, Any], Any]:
+    """The column reader of `row`, a mapping of column to value or an object with the
+    columns as attributes: `get(column, default)`."""
+    if isinstance(row, Mapping):
+        return row.get
+    return lambda column, default: getattr(row, column, default)
+
+
 def carried(row: object, columns: Mapping[str, Any] = HEAD_COLUMNS) -> dict[str, Any]:
     """The label `columns` of `row`, the row a write replaces or the head a dependent row is
     built from, each as it is stored: a column the row lacks takes its default. `row` is a
     mapping of column to value, or an object with the columns as attributes."""
-    get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
+    get = _getter(row)
     out: dict[str, Any] = {}
     for column, default in columns.items():
         value = get(column, None)
@@ -102,6 +145,528 @@ def carried(row: object, columns: Mapping[str, Any] = HEAD_COLUMNS) -> dict[str,
 def is_labelled(row: object) -> bool:
     """Whether `row` (as `carried` reads it) holds a head column other than its default."""
     return carried(row) != head_defaults()
+
+
+# --- Reading labelled rows ------------------------------------------------------------
+
+# Why a row's label dropped a namespace it read: the target's default label holds it, or
+# every reader of the target reaches it (granted to the public, to everyone in the org, or
+# org-readable code). The removal lapses once its rule no longer holds (`lapsed`).
+RemovalRule = Literal["default_label", "public", "everyone", "org_readable"]
+# What a removal entry adds to the namespace it names: its rule.
+_RULE_TAIL: Final = ":[a-z_]+$"
+_RULE_TAIL_RE: Final = re.compile(_RULE_TAIL)
+
+
+@dataclass(frozen=True, slots=True)
+class Removal:
+    """One `label_removals` entry: rows of `target`, and of its shadow, written while
+    `rule` held carry `entry` in `reach_removed`."""
+
+    target: str
+    namespace: str
+    incarnation: int
+    rule: RemovalRule
+    est_rows: int = 0
+    cleared: bool = False
+
+    @property
+    def entry(self) -> str:
+        """What a row carries in `reach_removed`: `<namespace>#<incarnation>:<rule>`."""
+        return f"{self.namespace}#{self.incarnation}:{self.rule}"
+
+    @property
+    def holder(self) -> str:
+        """What a reader holds to read past the entry: `<namespace>#<incarnation>`."""
+        return f"{self.namespace}#{self.incarnation}"
+
+
+@dataclass(frozen=True, slots=True)
+class GrantFacts:
+    """What holds now for one target's removals: its default label, whether the public
+    reaches it, each removed namespace's incarnation (absent: 0), the removed namespaces
+    granted to the public and to everyone in the org (org-readable code included), and
+    those of the latter that are org-readable code, the rule a write records for them."""
+
+    target: str
+    default_label: frozenset[str] = frozenset()
+    public_reachable: bool = False
+    incarnations: Mapping[str, int] = field(default_factory=dict)
+    granted_public: frozenset[str] = frozenset()
+    granted_everyone: frozenset[str] = frozenset()
+    org_readable: frozenset[str] = frozenset()
+
+
+def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
+    """The entries of `entries` whose rule no longer holds under `facts`: the one lapse
+    rule. An entry of an earlier incarnation of its namespace (one erased since) always
+    lapses; otherwise a `default_label` entry lapses once the target's default label
+    leaves the namespace out, a `public` one once the namespace is not granted to the
+    public, and an `everyone` or `org_readable` one once it is not granted to everyone
+    in the org, or once the public reaches the target."""
+    out: set[str] = set()
+    for r in entries:
+        if r.incarnation != facts.incarnations.get(r.namespace, 0):
+            gone = True
+        elif r.rule == "default_label":
+            gone = r.namespace not in facts.default_label
+        elif r.rule == "public":
+            gone = r.namespace not in facts.granted_public
+        else:
+            gone = r.namespace not in facts.granted_everyone or facts.public_reachable
+        if gone:
+            out.add(r.entry)
+    return frozenset(out)
+
+
+@dataclass(frozen=True, slots=True)
+class LabelScope:
+    """What one request may read of one set of targets. `targets` are the namespaces the
+    gate authorized, sorted, or None for an org-wide read. `unheld` maps a target to the
+    lapsed entries its rows may carry that the request does not hold; `summary_unread`
+    says the removals could not be read, so a row carrying any entry the request does not
+    hold (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the
+    request may read there."""
+
+    targets: tuple[str, ...] | None
+    unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    summary_unread: bool = False
+    shadows: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    allowed: frozenset[str] = frozenset()
+
+    @property
+    def narrows(self) -> bool:
+        """Whether the condition leaves out rows of the targets themselves, beyond their
+        names: a read that ranks from a copy without the label columns (postings) applies
+        it to the rows it ranks."""
+        return bool(self.unheld) or self.summary_unread
+
+    @property
+    def plain(self) -> bool:
+        """Whether the condition is the plain namespace filter, so every reader of the
+        targets reads the same rows: only then may what one reader was served be kept for
+        another."""
+        return not (self.narrows or self.shadows)
+
+    def leaves_out(self, target: str) -> bool:
+        """Whether the condition leaves out rows of `target` itself, beyond its name: a
+        vector index read, which filters only the rows its graph returned, scans it."""
+        return self.summary_unread or bool(self.unheld.get(target))
+
+    @property
+    def reads_labels(self) -> bool:
+        """Whether the condition reads a label column of the row (a removal, or the label
+        set of a readable shadow), so it holds of one version of a key and not another: a
+        read that applies it merges versions first (`FINAL`). A read that selects those
+        columns to test them selects them only then, so a scope with nothing to leave out
+        renders the statement the plain filter had."""
+        return self.narrows or bool(_readable_shadows(self, self.targets or ()))
+
+    @property
+    def cache_key(self) -> tuple[Any, ...]:
+        """The scope as one hashable value, the same whatever order its mappings were built
+        in: what a cache of a read's answer keys on beside the read's own arguments, since a
+        grant change moves the scope and leaves the rows as they were. Two scopes with one
+        key render one condition. Two that render one condition can still differ in key (an
+        `allowed` set the condition does not read), which costs a cache entry, never another
+        reader's answer."""
+        return (
+            self.targets,
+            tuple(sorted(self.unheld.items())),
+            self.summary_unread,
+            tuple(sorted(self.shadows.items())),
+            tuple(sorted(self.allowed)),
+        )
+
+
+def _column(column: str, alias: str) -> tuple[str, str]:
+    """The namespace column and the prefix of the label columns, under `alias`."""
+    return (f"{alias}.{column}", f"{alias}.") if alias else (column, "")
+
+
+def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
+    """The targets grouped by the entries they leave out, in target order; one group
+    with no target for a scope of none, which reads nothing."""
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for target in scope.targets or ():
+        groups.setdefault(tuple(scope.unheld.get(target, ())), []).append(target)
+    return groups or {(): []}
+
+
+def _readable_shadows(scope: LabelScope, targets: Iterable[str]) -> list[tuple[str, list[int]]]:
+    """Each shadow of `targets` holding a label set the request may read, with those sets."""
+    out = []
+    for target in targets:
+        shadow = naming.shadow_of(target)
+        if ids := scope.shadows.get(shadow):
+            out.append((shadow, list(ids)))
+    return out
+
+
+def namespaces_sql(
+    scope: LabelScope,
+    params: dict[str, Any],
+    *,
+    column: str = "namespace",
+    alias: str = "",
+    prefix: str = "ls",
+) -> str:
+    """The whole namespace condition of a read under `scope`, as one parenthesized term
+    over `column` (and the label columns beside it under `alias`), each value bound in
+    `params` under a name that starts with `prefix`. With nothing to leave out it is the
+    plain filter: `namespace = {..}` for one target, `namespace IN {..}` for several, and
+    for an org-wide read every name but the reserved ones. It holds a label column only
+    where a removal lapsed for the request, a shadow is readable, or the removals were not
+    read. Applied where version resolution has already happened (a `FINAL` WHERE, the
+    outer level of an `argMax` read), never before it."""
+    col, a = _column(column, alias)
+    if scope.targets is None:
+        params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
+        condition = f"NOT match({col}, {{{prefix}_r:String}})"
+        hidden = []
+        for i, (target, entries) in enumerate(sorted(scope.unheld.items())):
+            params[f"{prefix}_p{i}"], params[f"{prefix}_u{i}"] = target, list(entries)
+            hidden.append(
+                f"({col} = {{{prefix}_p{i}:String}}"
+                f" AND hasAny({a}reach_removed, {{{prefix}_u{i}:Array(String)}}))"
+            )
+        if hidden:
+            condition += f" AND NOT ({' OR '.join(hidden)})"
+    else:
+        alternatives, slot = [], 0
+        for i, (entries, members) in enumerate(_groups(scope).items()):
+            if len(members) == 1:
+                params[f"{prefix}_t{i}"] = members[0]
+                names = [f"{col} = {{{prefix}_t{i}:String}}"]
+            else:
+                params[f"{prefix}_g{i}"] = members
+                names = [f"{col} IN {{{prefix}_g{i}:Array(String)}}"]
+            for shadow, ids in _readable_shadows(scope, members):
+                params[f"{prefix}_s{slot}"], params[f"{prefix}_l{slot}"] = shadow, ids
+                names.append(
+                    f"({col} = {{{prefix}_s{slot}:String}}"
+                    f" AND {a}label_set_id IN {{{prefix}_l{slot}:Array(UInt64)}})"
+                )
+                slot += 1
+            part = " OR ".join(names)
+            if entries:
+                params[f"{prefix}_u{i}"] = list(entries)
+                part = (
+                    f"(({part}) AND NOT hasAny({a}reach_removed, {{{prefix}_u{i}:Array(String)}}))"
+                )
+            alternatives.append(part)
+        condition = " OR ".join(alternatives)
+    if scope.summary_unread:
+        unread = f"empty({a}reach_removed)"
+        if scope.allowed:
+            params[f"{prefix}_a"] = sorted(scope.allowed)
+            unread = (
+                f"({unread} OR arrayAll(e -> has({{{prefix}_a:Array(String)}},"
+                f" replaceRegexpOne(e, '{_RULE_TAIL}', '')), {a}reach_removed))"
+            )
+        condition = f"({condition}) AND {unread}"
+    return f"({condition})"
+
+
+def key_sql(
+    scope: LabelScope,
+    params: dict[str, Any],
+    *,
+    column: str = "namespace",
+    alias: str = "",
+    prefix: str = "lk",
+) -> str:
+    """The namespace names alone of `scope`'s condition, the same for every version of a
+    key: the targets and their readable shadows, or for an org-wide read every name but
+    the reserved ones. The pruning term of a read that resolves versions after its WHERE,
+    and the form for a statement that holds no label column."""
+    col, _ = _column(column, alias)
+    if scope.targets is None:
+        params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
+        return f"NOT match({col}, {{{prefix}_r:String}})"
+    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
+    params[names_param(prefix)] = [*scope.targets, *shadows]
+    return f"{col} IN {{{names_param(prefix)}:Array(String)}}"
+
+
+def names_param(prefix: str = "lk") -> str:
+    """The parameter `key_sql` binds a scope's list of namespaces under, for a read that
+    cuts a long list across statements."""
+    return f"{prefix}_n"
+
+
+def pieces(targets: Iterable[str]) -> Iterator[list[str]]:
+    """`targets`, sorted and once each, in pieces whose scope binds each of its lists in
+    one ClickHouse form field (`ch_params`). `key_sql` binds a target beside its shadow,
+    which the scope may read, so a target counts for both. A read over more targets than
+    one piece runs once per piece, under that piece's scope."""
+    return ch_params.chunks_multi(sorted(set(targets)), widths=_key_width)
+
+
+def _key_width(target: str) -> tuple[int]:
+    """What `target` and its shadow add to `key_sql`'s list."""
+    return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
+
+
+# A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
+# condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
+# `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,
+# or by the column after a colon), and `/*label_columns*/` for the columns themselves.
+_PLACE: Final = re.compile(r"/\*(label_columns|newest_label|label|key)(?::(\w+))?\*/")
+
+
+def fill(sql: str, scope: LabelScope, params: dict[str, Any]) -> str:
+    """`sql` with `scope`'s condition in each of its places, every value bound in `params`:
+    the whole condition (`namespaces_sql`) at `/*label*/`, where versions are resolved (the
+    `WHERE` after `FINAL`, the outer level or `HAVING` of an `argMax` read, each row of an
+    append-only table), and the names alone (`key_sql`) at `/*key*/`, before that or on a
+    table that holds no label column. `/*label:m*/` and `/*key:m*/` render over the alias
+    `m`. A select list whose outer level or `HAVING` tests the condition carries the label
+    columns it tests only while the condition reads them (`reads_labels`), so a scope with
+    nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
+    of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`), and
+    `/*label_columns*/` the columns of the row itself."""
+    rendered: dict[str, str] = {}
+
+    def term(place: re.Match[str]) -> str:
+        if place[0] not in rendered:
+            kind, arg = place[1], place[2] or ""
+            if kind in ("label", "key"):
+                render = namespaces_sql if kind == "label" else key_sql
+                rendered[place[0]] = render(scope, params, alias=arg)
+            elif not scope.reads_labels:
+                rendered[place[0]] = ""
+            elif kind == "newest_label":
+                rendered[place[0]] = f", {newest_label(arg or 'version')}"
+            else:
+                rendered[place[0]] = f", {', '.join(DEPENDENT_COLUMNS)}"
+        return rendered[place[0]]
+
+    return _PLACE.sub(term, sql)
+
+
+def pg_namespaces(
+    scope: LabelScope,
+    bind: Callable[[Any], str],
+    *,
+    column: str = "namespace",
+    row: str = "row",
+    alias: str = "",
+) -> str:
+    """`namespaces_sql` for Postgres, over a head whose label fields sit in the `jsonb`
+    column `row`: `bind` binds each value and returns its placeholder. A row with no
+    removal field reads as one that carries none."""
+    col, a = _column(column, alias)
+    removed = f"({a}{row}->'reach_removed')"
+
+    def carries(entries: Iterable[str]) -> str:
+        return f"coalesce({removed} ?| {bind(list(entries))}::text[], false)"
+
+    if scope.targets is None:
+        condition = f"{col} !~ {bind(naming.RESERVED_NAME_PATTERN)}::text"
+        hidden = [
+            f"({col} = {bind(target)}::text AND {carries(entries)})"
+            for target, entries in sorted(scope.unheld.items())
+        ]
+        if hidden:
+            condition += f" AND NOT ({' OR '.join(hidden)})"
+    else:
+        alternatives = []
+        for entries, members in _groups(scope).items():
+            names = [f"{col} = ANY({bind(members)}::text[])"]
+            names += [
+                f"({col} = {bind(shadow)}::text"
+                f" AND ({a}{row}->>'label_set_id')::numeric = ANY({bind(ids)}::numeric[]))"
+                for shadow, ids in _readable_shadows(scope, members)
+            ]
+            part = " OR ".join(names)
+            if entries:
+                part = f"(({part}) AND NOT {carries(entries)})"
+            alternatives.append(part)
+        condition = " OR ".join(alternatives)
+    if scope.summary_unread:
+        unread = f"coalesce(jsonb_array_length({removed}), 0) = 0"
+        if scope.allowed:
+            unread = (
+                f"({unread} OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text({removed})"
+                f" AS e(v) WHERE NOT (regexp_replace(e.v, '{_RULE_TAIL}', '')"
+                f" = ANY({bind(sorted(scope.allowed))}::text[]))))"
+            )
+        condition = f"({condition}) AND {unread}"
+    return f"({condition})"
+
+
+def pg_key(
+    scope: LabelScope, bind: Callable[[Any], str], *, column: str = "namespace", alias: str = ""
+) -> str:
+    """`key_sql` for Postgres, `bind` binding each value and returning its placeholder: the
+    namespace names alone, for a read that judges each head it fetched by its label fields
+    (`admits`)."""
+    col, _ = _column(column, alias)
+    if scope.targets is None:
+        return f"{col} !~ {bind(naming.RESERVED_NAME_PATTERN)}::text"
+    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
+    return f"{col} = ANY({bind([*scope.targets, *shadows])}::text[])"
+
+
+def admits(row: object, scope: LabelScope) -> bool:
+    """Whether `scope`'s condition keeps `row`, one row already fetched (a mapping, or an
+    object with the columns as attributes): its namespace is a target (for an org-wide
+    read, any name but a reserved one) or a readable shadow of one, and it carries no
+    entry the request leaves out."""
+    get = _getter(row)
+    namespace = str(get("namespace", "") or "")
+    target = naming.target_of(namespace)
+    if scope.targets is None:
+        if naming.is_reserved_name(namespace):
+            return False
+    elif namespace not in scope.targets:
+        ids = scope.shadows.get(namespace, ())
+        if target not in scope.targets or int(get("label_set_id", 0) or 0) not in ids:
+            return False
+    removed = [str(e) for e in get("reach_removed", ()) or ()]
+    unheld = scope.unheld.get(target, ())
+    if any(e in unheld for e in removed):
+        return False
+    return not scope.summary_unread or all(
+        _RULE_TAIL_RE.sub("", e) in scope.allowed for e in removed
+    )
+
+
+def present(namespace: str) -> str:
+    """The namespace a reply names for a row served from `namespace`: its target, never
+    its shadow."""
+    return naming.target_of(namespace)
+
+
+# The request binding: the platform installs the loader at boot.
+Loader = Callable[[str, tuple[str, ...] | None], Awaitable[LabelScope]]
+_loader: Loader | None = None
+
+
+def install(loader: Loader) -> None:
+    """Set the loader every `scope` call of this process asks."""
+    global _loader
+    _loader = loader
+
+
+def installed() -> bool:
+    return _loader is not None
+
+
+def readiness_check() -> readiness.CheckResult:
+    """A process that serves requests has its loader: without one, every read would take
+    the plain namespace filter and serve rows whose removal lapsed."""
+    return readiness.result(installed(), "the label scope loader is not installed")
+
+
+async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
+    """The current request's scope over `targets` (None: every namespace of `org`); the
+    plain namespace filter when no loader is installed."""
+    key = None if targets is None else tuple(sorted(set(targets)))
+    if _loader is None:
+        return LabelScope(targets=key)
+    return await _loader(org, key)
+
+
+def every_row(*namespaces: str) -> LabelScope:
+    """The plain filter of `namespaces`, which leaves out no row of them: what a write reads
+    of the rows it decides on, whatever its caller may read, so each rewrite carries the
+    row's label columns into its versions and no row is skipped, written over blind or left
+    out of a refusal or scrub; and what a read takes where no loader is installed. A read
+    that serves rows takes the request's `scope`. Every function that calls it is listed
+    with its reason beside the label scope check's exemptions."""
+    return LabelScope(targets=tuple(sorted(set(namespaces))))
+
+
+async def admits_row(org: str, namespace: str, row: object) -> bool:
+    """`admits` of `row`, one row a keyed read of `namespace` fetched, under the current
+    request's `scope(org, [namespace])`."""
+    return admits(row, await scope(org, [namespace]))
+
+
+async def kept_rows[R](org: str, namespace: str, rows: Iterable[R]) -> list[R]:
+    """Those of `rows`, fetched by a keyed read of `namespace`, that `admits` keeps under
+    the current request's `scope(org, [namespace])`."""
+    held = await scope(org, [namespace])
+    return [row for row in rows if admits(row, held)]
+
+
+async def hides(org: str, namespace: str, row: object) -> bool:
+    """Whether `admits_row` leaves out `row`, a row of `namespace` that a write read
+    whatever its caller may read; False for no row (None). A read answers such a row as
+    missing, so a refusal over it names none of its content, and of the row at most the id
+    a write that lands above it answers too."""
+    return row is not None and not await admits_row(org, namespace, row)
+
+
+async def where(
+    params: dict[str, Any],
+    *,
+    org: str,
+    targets: Iterable[str] | None,
+    column: str = "namespace",
+    alias: str = "",
+    prefix: str = "ls",
+) -> str:
+    """`namespaces_sql` of the current request's `scope(org, targets)`."""
+    return namespaces_sql(
+        await scope(org, targets), params, column=column, alias=alias, prefix=prefix
+    )
+
+
+async def terms(
+    params: dict[str, Any],
+    *,
+    org: str,
+    targets: Iterable[str] | None,
+    column: str = "namespace",
+    alias: str = "",
+) -> tuple[str, str]:
+    """The whole condition and the names alone of the current request's `scope(org,
+    targets)`, as `fill` renders them at `/*label*/` and `/*key*/`: the first
+    (`namespaces_sql`) for the labelled rows a statement reads where versions are resolved,
+    the second (`key_sql`) for a step before version resolution or a table beside them that
+    holds no label column (a ledger, a projection, a link table)."""
+    current = await scope(org, targets)
+    return (
+        namespaces_sql(current, params, column=column, alias=alias),
+        key_sql(current, params, column=column, alias=alias),
+    )
+
+
+async def filled(
+    sql: str, params: dict[str, Any], *, org: str, targets: Iterable[str] | None
+) -> str:
+    """`fill` of the current request's `scope(org, targets)`."""
+    return fill(sql, await scope(org, targets), params)
+
+
+async def where_pg(
+    args: list[Any],
+    *,
+    org: str,
+    targets: Iterable[str] | None,
+    column: str = "namespace",
+    row: str = "row",
+    alias: str = "",
+) -> str:
+    """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
+    to `args` and named by its `$n`."""
+    return pg_namespaces(
+        await scope(org, targets), binder(args), column=column, row=row, alias=alias
+    )
+
+
+def binder(args: list[Any]) -> Callable[[Any], str]:
+    """The `bind` of `pg_namespaces` for a statement whose values are `args`: it appends
+    each value and names it by its `$n`."""
+
+    def bind(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    return bind
 
 
 # --- Content tables that carry no label column, each with its reason ---------------------
@@ -146,7 +711,7 @@ _SOURCE_STATE = (
 )
 _CONFIG = (
     "the registry and configuration of namespaces, sources, grants, rules and live "
-    "registrations, which an admin or the sync writes"
+    "registrations, which an admin, the operator's configuration or the sync writes"
 )
 _ADMIN_TEXT = (
     "text a namespace's writers or admins write about it (guides, schema checks, suites, "
@@ -165,6 +730,10 @@ _LABEL_STATE = (
     "the label entries of the label sets and the removal records: namespace names, "
     "subjects and rules, read only to decide a label"
 )
+_RUN_READS = (
+    "the namespaces each run read and the people it read as or for: names and subjects, "
+    "no content, read only to label the run's writes"
+)
 
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -172,10 +741,16 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.shared_versions": _PROMOTED,
         "loom.chunk_vectors": _INDEX_COPY,
         "loom.memory_vectors": _INDEX_COPY,
+        "loom.vector_centroids": (
+            "the cluster centres a vector read routes a query by, each the mean of a cluster "
+            "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
+            "them and serves none"
+        ),
         **dict.fromkeys(
             (
                 "loom.item_links",
                 "loom.item_link_ends",
+                "loom.link_target_checks",
                 "loom.address_aliases",
                 "loom.address_alias_owners",
                 "loom.document_facets",
@@ -206,6 +781,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_pr_decision_reads",
                 "loom.code_pr_history",
                 "loom.code_pr_reviews",
+                "loom.code_registrations",
                 "loom.code_repair_done",
                 "loom.code_review_briefs",
                 "loom.code_scip_batches",
@@ -248,6 +824,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_run_links",
                 "loom.code_search_outcome",
                 "loom.code_search_trace",
+                "loom.compliance_exports",
                 "loom.consolidation_runs",
                 "loom.delete_version_checks",
                 "loom.document_mark_events",
@@ -317,6 +894,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_edge_rows",
                 "loom.entity_edges",
                 "loom.entity_name_keys",
+                "loom.entity_pairs",
                 "loom.entity_summaries",
                 "loom.entity_triple_memories",
                 "loom.entity_triple_rows",
@@ -325,6 +903,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_vectors",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
+                "loom.memory_change_requests",
                 "loom.memory_doc_stats",
                 "loom.memory_evidence",
                 "loom.memory_record_conflicts",
@@ -377,6 +956,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         **dict.fromkeys(
             (
                 "loom.chunk_vector_state",
+                "loom.code_repo_audience",
                 "loom.collections",
                 "loom.document_rules",
                 "loom.knowledge_source_cards",
@@ -423,5 +1003,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.entity_records": _ENTITY_RECORD,
         "loom.label_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
+        "loom.run_reads": _RUN_READS,
     }
 )

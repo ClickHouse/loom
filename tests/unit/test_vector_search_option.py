@@ -1,405 +1,845 @@
-"""A namespace's document vector search method as its admin sets it
+"""A namespace's vector search method per class and scope as its admin sets it
 (`server/knowledge/app/vector_search_option.py`): what `knowledge.vector_search_set`
-writes and refuses, and what `knowledge.vector_search_status` answers.
+writes, weighs and refuses, and what `knowledge.vector_search_status` answers.
 
-A defect these fail on: a `method` row that says `hnsw` written before its reset or
-without one; a refused, repeated or dry-run call that writes a row; a refusal with
-another sentence, or one that an unreadable fact lets through; `brute_force` refused; a
-failed build that setting `hnsw` again does not start; a status whose `serving`
-disagrees with what a search does; a method outside the closed set accepted; an index
-that is served, or offered, while the deployment has it turned off; a process that
-keeps the state it held of an org after it changed a method there; a status that drops a
-vector class's default or the tables it reads exactly; a status that reports a graph
-figure the release before this one recorded, which can sum every org's graphs; and a
-`brute_force` set that leaves a method a newer build stored in place.
+A defect these fail on: a refusal with another status, reason or sentence, or one that an
+unreadable fact lets through; a refused or dry-run call that writes a row; a `method`
+row written before the build row that keeps the old method serving, or a graph queued
+with no reset before it; a set that plans from, or answers with, state rows read
+without sequential consistency; a method set again that writes, or a failed build set
+again that is not queued; `brute_force` or `default`
+served as another method than the class's scan or default, or not named in `applied`; a
+memory set that writes the documents row; a class without its default, or a class that
+lists scopes where the namespace holds none of its vectors; a dry run's answer with
+another class; a deployment share shown to anyone but a platform admin; a budget
+refusal answered as a deployment state, or one of a router of no bytes; `ivf` set over a
+graph nothing would drop; a dry run that prices a build no change starts, or another
+table's parts; a set that reads the budget again for its answer, or a failed write that
+leaves the cached state; a graph that follows the class default reported as coming; a
+status field left outside its one home; a
+reason without its sentence, or a sentence that names a method by its id; a status whose
+`serving` disagrees with what a search does; and a copy whose progress is another figure
+than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
 
 import json
-import math
-import time
+import re
+import string
+from datetime import UTC, datetime
 from typing import Any
 
 import pydantic
 import pytest
 
-from server.auth.fanout import AudienceCut
-from server.core import naming
-from server.core.errors import PreconditionFailedError
-from server.core.schema import preflight
+from server.core.ch import sequential_reads_active
+from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
-from server.core.vectors.index import budget
+from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.api.models_vector_search import (
+    DryRun,
+    ScopeStatus,
     VectorSearchSetInput,
     VectorSearchStatusInput,
+    VectorSearchStatusOutput,
 )
 from server.knowledge.app import (
     copy_freshness,
     knowledge_search,
     search,
-    search_legs,
+    vector_copy_backfill,
     vector_index_read,
+    vector_ivf_build,
 )
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_index as repo
-from server.settings import settings
-from tests.unit.fusion_fake import DEFAULT_FUSION
+from server.memory.domain.vector_index import MEMORY_INDEX
+from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
+from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embedder, World, install
 
-ORG, NS, MODEL, WIDTH = "acme", "docs", "m", 3072
-GIB = 1 << 30
-
-
-class _Embedder:
-    model_name = MODEL
-    dim = WIDTH
-
-
-class _World:
-    """The facts the two ops read, and every state row they write, in order."""
-
-    def __init__(self) -> None:
-        self.row: dict[str, Any] = {"org": ORG, "namespace": NS}
-        self.written: list[tuple[str, str, str, str]] = []  # namespace, slot, value, actor
-        self.chunks = 300_000
-        self.fleet = True
-        self.version: str | Exception = "26.11.2.1"
-        self.namespace_retention_days = 0
-        # The setting the memory budget refuses a graph of this namespace by ('' when it
-        # fits), and each build it was asked about.
-        self.refused: str | Exception = ""
-        self.asked: list[budget.BuildRequest] = []
-        self.parts = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
-
-    def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
-        """The namespace's method is `hnsw`, with a build row of the newest reset, the
-        model and the width; the process's caches hold that state."""
-        held = {"reset": 7, "model": MODEL, "width": WIDTH, "estimate": 2560, **detail}
-        self.row.update(
-            method=vi.HNSW,
-            method_age_ms=3_600_000,
-            reset=7,
-            reset_pending=0,
-            build=build,
-            build_age_ms=int(age_s * 1000),
-            build_detail=json.dumps(held),
-        )
-        state = vi.index_state(self.row)
-        now = time.monotonic()
-        index_state._cache[(DOCUMENT_INDEX, ORG)] = (
-            math.inf,
-            index_state._State([], frozenset({NS}), WIDTH),
-        )
-        index_state._fleet[DOCUMENT_INDEX] = (now, 10**12)
-        index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-            {NS: state}, 10**12, now
-        )
-        return state
-
-    def slots(self, namespace: str = NS) -> list[tuple[str, str]]:
-        return [(slot, value) for ns, slot, value, _ in self.written if ns == namespace]
+# The state reads themselves, before `install` replaces them with the world's.
+_SLOT_VALUES, _NAMESPACE_SLOTS = index_state.slot_values, index_state.namespace_slots
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> _World:
-    w = _World()
-
-    async def build_state(spec: vi.IndexSpec, org: str, namespace: str) -> vi.IndexState:
-        return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})
-
-    async def write_method(
-        spec: vi.IndexSpec, org: str, namespace: str, value: str, *, actor: str
-    ) -> None:
-        w.written.append((namespace, vi.METHOD, value, actor))
-        if namespace == NS:
-            w.row["method"] = value
-
-    async def write_reset(
-        spec: vi.IndexSpec, org: str, namespaces: Any, *, detail: str, actor: str, ch: Any
-    ) -> None:
-        for namespace in namespaces:
-            w.written.append((namespace, vi.RESET, detail, actor))
-            if namespace == NS:
-                w.row["reset"] = int(w.row.get("reset") or 0) + 1
-
-    async def value(of: Any) -> Any:
-        if isinstance(of, Exception):
-            raise of
-        return of
-
-    async def refusal(build: budget.BuildRequest, *, specs: Any, ch: Any = None) -> Any:
-        assert {s.index_table for s in specs} == {"loom.chunk_vectors", "loom.memory_vectors"}
-        w.asked.append(build)
-        return await value(w.refused)
-
-    async def build_states(spec: vi.IndexSpec, **_: Any) -> Any:
-        raise AssertionError("a build waiting for a slot is no refusal: no op reads them")
-
-    async def fleet_at(ch: Any, migration: int) -> bool:
-        assert migration == DOCUMENT_INDEX.migration
-        return w.fleet
-
-    async def retention_days(org: str, namespace: str) -> int:
-        return w.namespace_retention_days
-
-    async def declared_width(spec: vi.IndexSpec) -> int:
-        return WIDTH
-
-    monkeypatch.setattr(index_state, "build_state", build_state)
-    monkeypatch.setattr(index_state, "build_states", build_states)
-    monkeypatch.setattr(index_state, "write_method", write_method)
-    monkeypatch.setattr(index_state, "write_reset", write_reset)
-    monkeypatch.setattr(index_state, "declared_width", declared_width)
-    monkeypatch.setattr(repo, "live_chunks", lambda *a, **k: value(w.chunks))
-    monkeypatch.setattr(repo, "parts", lambda *a, **k: value(w.parts))
-    monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: value(w.version))
-    monkeypatch.setattr(budget, "refusal", refusal)
-    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
-    monkeypatch.setattr(option, "fleet_at", fleet_at)
-    monkeypatch.setattr(option, "namespace_retention_days", retention_days)
-    monkeypatch.setattr(option, "get_embedder", lambda: _Embedder())
-    monkeypatch.setattr(option, "get_client", lambda: object())
-    monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")
-    vector_index_read.reset_skips()
-    return w
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    return install(monkeypatch)
 
 
-async def _set(method: str = vi.HNSW, *, namespace: str = NS, dry_run: bool = False) -> Any:
-    asked = VectorSearchSetInput(org=ORG, namespace=namespace, method=method, dry_run=dry_run)  # type: ignore[arg-type]
-    return await option.handle_vector_search_set(asked)
+async def _set(method: str = vi.HNSW, **asked: Any) -> Any:
+    body = {"org": ORG, "namespace": NS, "method": method, **asked}
+    return await option.handle_vector_search_set(VectorSearchSetInput(**body))
 
 
-async def _status() -> Any:
-    return await option.handle_vector_search_status(VectorSearchStatusInput(org=ORG, namespace=NS))
+async def _status(**asked: Any) -> VectorSearchStatusOutput:
+    return await option.handle_vector_search_status(
+        VectorSearchStatusInput(org=ORG, namespace=NS, **asked)
+    )
 
 
-async def _refused(world: _World, sentence: str, **asked: Any) -> None:
-    """The call is refused with `sentence` and writes no row. A write through the
-    same recorder then lands, so the empty record is not a recorder that sees nothing."""
-    with pytest.raises(PreconditionFailedError) as refused:
-        await _set(**asked)
-    assert refused.value.message == sentence
-    assert refused.value.extra["reason"] == "not_eligible"
+def _scope(
+    answer: VectorSearchStatusOutput, cls: str = "documents", scope: str = ""
+) -> ScopeStatus:
+    block = next(c for c in answer.classes if c.vector_class == cls)
+    return next(s for s in block.scopes if s.scope == scope)
+
+
+async def _refused(world: World, error: type[Exception], reason: str, **asked: Any) -> Any:
+    """The call is refused with `error` and `reason`, as a dry run and as a write, and
+    writes no row."""
+    for dry_run in (True, False):
+        with pytest.raises(error) as refused:
+            await _set(**{**asked, "dry_run": dry_run})
+        assert refused.value.extra["reason"] == reason  # type: ignore[attr-defined]
     assert world.written == []
-    await index_state.write_method(DOCUMENT_INDEX, ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
-    assert world.written == [("sentinel", vi.METHOD, vi.BRUTE_FORCE, "test")]
+    return refused.value
 
 
-async def test_setting_hnsw_writes_the_method_and_a_reset(world: _World) -> None:
-    """An eligible namespace: the reset is written first, then the method row, both by
-    the caller, and the answer says the index is building."""
+# --- What a set writes ---
+
+
+async def test_setting_hnsw_writes_a_reset_and_a_queued_build_then_the_method(
+    world: World,
+) -> None:
+    """The build row goes first and names the method and what serves until it is built,
+    so no pass finds `hnsw` without a build, and a reset before it leaves a `ready` row
+    a pass already under way stamps vouching for nothing; the answer is the status after
+    it."""
+    world.row["method"] = "codes_first"
     answer = await _set()
 
-    assert world.written == [
-        (NS, vi.RESET, json.dumps({"reason": "set"}), "user:ada"),
-        (NS, vi.METHOD, vi.HNSW, "user:ada"),
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, vi.HNSW),
     ]
-    assert (answer.changed, answer.method, answer.state) == (True, "hnsw", "building")
-    assert answer.serving is False and answer.reason == "building"
-    assert answer.detail == rules.DETAIL["building"]
+    assert world.written[0][4] == {"reason": vi.RESET_SET}
+    assert world.written[1][4] == {"method": "hnsw", "serving": "codes_first"}
+    assert {w[5] for w in world.written} == {"user:ada"}
+    assert answer.changed is True and answer.applied == []
+    scope = _scope(answer)
+    assert (scope.configured, scope.serving, scope.source) == ("hnsw", "codes_first", "override")
+    assert scope.phase == "queued" and answer.dry_run is not None
 
 
-async def test_a_set_drops_what_the_process_held_of_the_orgs_state(world: _World) -> None:
-    """The process that changed a method reads the rows at its next write and search:
-    its copy of that org's state is gone, another org's stays, and a call that writes
-    nothing drops nothing."""
-    world.indexed()
-    other = index_state._State([], frozenset(), 0)
-    index_state._cache[(DOCUMENT_INDEX, "other")] = (math.inf, other)
-    try:
-        await _set(dry_run=True)
-        await _set()  # the method the namespace holds
-        assert (DOCUMENT_INDEX, ORG) in index_state._cache and (
-            DOCUMENT_INDEX,
-            ORG,
-        ) in index_state._verified
-
-        await _set(vi.BRUTE_FORCE)
-
-        assert (DOCUMENT_INDEX, ORG) not in index_state._cache
-        assert (DOCUMENT_INDEX, ORG) not in index_state._verified
-        assert index_state._cache[(DOCUMENT_INDEX, "other")] == (math.inf, other)
-    finally:
-        index_state.reset_cache()
+async def test_hnsw_over_the_hnsw_default_queues_a_build_first(world: World) -> None:
+    """The documents default is `hnsw`, which no build reads: a row that newly names
+    `hnsw` queues a build before it, so no `ready` row an earlier build left is stamped
+    beside it."""
+    world.indexed(vi.READY)
+    world.row["method"] = vi.DEFAULT
+    answer = await _set()
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, vi.HNSW),
+    ]
+    assert answer.changed and _scope(answer).source == "override"
+    # The same row again writes nothing.
+    world.written.clear()
+    world.row["method"] = vi.HNSW
+    assert (await _set()).changed is False and world.wrote() == []
 
 
-async def test_a_live_process_below_the_migration_refuses_hnsw(world: _World) -> None:
-    world.fleet = False  # also what an unread fleet answers
-    await _refused(world, "Every server must run this release before an index can be built.")
+async def test_a_dry_run_writes_nothing_and_answers_every_figure(world: World) -> None:
+    world.row["method"] = "codes_first"
+    answer = await _set(dry_run=True)
 
-
-@pytest.mark.parametrize("version", ["26.8.12.3", "26.4.3.1"])
-async def test_a_clickhouse_replica_below_looms_floor_refuses_hnsw(
-    world: _World, version: str
-) -> None:
-    """The floor is the one a server refuses to start below, in the sentence every
-    refusal of it uses: a replica below it joined after the start. A patch below its
-    line's floor is refused as a line below the floor is."""
-    world.version = version
-    await _refused(
-        world,
-        f"ClickHouse {version} is older than 26.8.66.20, the oldest release Loom runs on: "
-        "upgrade ClickHouse",
+    assert world.written == [] and answer.changed is False
+    assert answer.dry_run is not None
+    assert set(answer.dry_run.model_fields_set) >= set(DryRun.model_fields) - {
+        "dead_row_rebuild_seconds",
+        "p95_ms",
+        "cpu_ms_per_search",
+        "deployment_share",
+        "clusters",
+    }
+    assert (answer.dry_run.method, answer.dry_run.parts, answer.dry_run.partitions) == (
+        "hnsw",
+        1,
+        1,
     )
+    assert answer.dry_run.memory_bytes > 0 and answer.dry_run.build_seconds > 0
+    # A dry run answers its own class alone.
+    assert [c.vector_class for c in answer.classes] == ["documents"]
+    assert _scope(answer).configured == "codes_first"
 
 
-async def test_an_unreadable_clickhouse_version_refuses_hnsw(world: _World) -> None:
-    world.version = RuntimeError("a replica did not answer")
-    await _refused(world, "The version of every ClickHouse replica could not be read.")
+async def test_setting_the_configured_method_again_writes_nothing(world: World) -> None:
+    world.indexed(vi.READY)
+    answer = await _set()
+    assert (answer.changed, world.written) == (False, [])
 
 
-async def test_an_access_mirror_refuses_hnsw(world: _World) -> None:
-    mirror = naming.new_mirror_name()
-    with pytest.raises(PreconditionFailedError) as refused:
-        await _set(namespace=mirror)
-    assert refused.value.message == rules.RESERVED
-    assert "an access mirror or a code store" in rules.RESERVED and world.written == []
-    await index_state.write_method(DOCUMENT_INDEX, ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
-    assert world.slots(mirror) == [] and world.slots("sentinel") == [(vi.METHOD, vi.BRUTE_FORCE)]
+async def test_a_failed_build_set_again_is_queued_once(world: World) -> None:
+    world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED, checked_recall=0.91)
+
+    answer = await _set()
+
+    assert world.wrote() == [(NS, vi.RESET, ""), (NS, vi.BUILD, vi.QUEUED)]
+    assert answer.changed is True
 
 
-async def test_a_namespace_below_the_minimum_size_refuses_hnsw(world: _World) -> None:
-    world.chunks = 41_200
-    await _refused(world, "This namespace has 41,200 chunks. The index is offered from 200,000.")
+async def test_a_set_on_the_release_befores_state_writes_the_new_method(world: World) -> None:
+    """A namespace the release before set to `brute_force`, with an `off` build: the
+    stored word reads as the scan, so `codes_first` changes no method and writes the
+    row alone, and `hnsw` queues its build."""
+    world.row.update(method=vi.BRUTE_FORCE, build=vi.OFF, build_detail="{}")
 
+    answer = await _set("codes_first")
+    assert world.wrote() == [(NS, vi.METHOD, "codes_first")] and answer.changed
 
-@pytest.mark.parametrize("scope", ["deployment", "namespace"])
-async def test_a_chunk_retention_refuses_hnsw(
-    world: _World, monkeypatch: pytest.MonkeyPatch, scope: str
-) -> None:
-    if scope == "deployment":
-        monkeypatch.setattr(settings, "retention_chunks_days", 30)
-    else:
-        world.namespace_retention_days = 30
-    await _refused(
-        world,
-        "A chunk retention applies to this namespace. The index table has no expiry, so "
-        "a vector would outlive its chunk.",
-    )
-
-
-async def test_the_budget_is_asked_about_this_namespaces_own_build(world: _World) -> None:
-    assert (await _set(dry_run=True)).eligible is True
-    assert world.asked == [budget.BuildRequest(ORG, NS, "documents", rows=300_000, dim=WIDTH)]
+    world.written.clear()
+    await _set(vi.HNSW)
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, vi.HNSW),
+    ]
 
 
 @pytest.mark.parametrize(
-    "setting", ["vector_index_memory_budget_bytes", "vector_index_memory_org_share_max"]
+    ("cls", "coded", "served"),
+    [("documents", True, "codes_first"), ("other", False, "exact")],
 )
-async def test_a_graph_past_the_budget_or_the_share_refuses_hnsw(
-    world: _World, setting: str
+async def test_brute_force_is_the_classs_scan_named_in_applied(
+    world: World, cls: str, coded: bool, served: str
 ) -> None:
-    """The sentence names the setting and this namespace's own figure, and no other
-    namespace's or org's."""
-    need = reference.estimate(
-        chunks=300_000, dims=WIDTH, quantization="b1", connections=32
-    ).memory_bytes
-    world.refused = setting
-    sentence = (
-        f"This index needs about {rules.size(need)} of vector index memory, more than "
-        f"{setting} leaves free for it. Ask a platform admin to raise {setting}, or free "
-        "memory by setting another namespace to brute_force."
+    """`brute_force` is the scan method of the class's base column: `exact` where it
+    carries no codec. The word stored is that method."""
+    columns = {f"loom.{t}.{c}" for t, (cols, _) in CODED_TABLES.items() for c in cols}
+    codes_state.set_coded(columns if coded else columns - {"loom.categories.embedding"})
+    try:
+        answer = await _set(vi.BRUTE_FORCE, vector_class=cls)
+    finally:
+        codes_state.reset()
+
+    assert [(a.field, a.requested, a.served) for a in answer.applied] == [
+        ("method", "brute_force", served)
+    ]
+    assert (world.wrote()[-1][1], world.wrote()[-1][2]) == (methods.slot("method", cls), served)
+
+
+async def test_a_memory_set_writes_the_bare_memory_row(world: World) -> None:
+    answer = await _set("exact", vector_class="memory")
+
+    assert [(w[0], w[2], w[3]) for w in world.written] == [
+        (MEMORY_INDEX.state_table, vi.BUILD, vi.QUEUED),
+        (MEMORY_INDEX.state_table, vi.METHOD, "exact"),
+    ]
+    assert _scope(answer, "memory").configured == "exact"
+
+
+@pytest.mark.parametrize("method", ["hnsw", "ivf"])
+async def test_a_method_the_class_is_not_served_is_unavailable(world: World, method: str) -> None:
+    refused = await _refused(
+        world, ValidationError, "method_unavailable", method=method, vector_class="memory"
     )
-    await _refused(world, sentence)
-    assert rules.size(need) == "242.3 MiB"
+    assert refused.message == f"The memory class cannot use {rules.words(method)} yet."
 
 
-async def test_the_ops_read_no_builds_in_flight(world: _World) -> None:
-    """A build that would wait for a slot is no refusal, so neither the status, which
-    the dashboard polls while a build waits, nor the set reads the deployment's build
-    rows: the `build_states` fake fails the test when called."""
-    assert (await _status()).eligible is True
-    answer = await _set()
-    assert answer.eligible is True and answer.changed is True
-    assert world.slots() == [(vi.RESET, json.dumps({"reason": "set"})), (vi.METHOD, vi.HNSW)]
-
-
-async def test_an_unreadable_budget_refuses_hnsw(world: _World) -> None:
-    world.refused = RuntimeError("no cache size")
-    await _refused(world, "The vector index memory budget could not be read.")
-
-
-async def test_a_dry_run_writes_nothing_and_returns_the_estimate_and_the_refusal(
-    world: _World,
+async def test_default_clears_the_override_and_follows_the_class_default(
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.chunks = 41_200
-    answer = await _set(dry_run=True)
-
-    assert (answer.changed, answer.method, answer.state) == (False, "brute_force", "off")
-    assert answer.eligible is False
-    assert answer.refusal == "This namespace has 41,200 chunks. The index is offered from 200,000."
-    cost = reference.estimate(chunks=41_200, dims=WIDTH, quantization="b1", connections=32)
-    assert answer.estimate.model_dump() == cost._asdict() and cost.storage_bytes > 0
-    assert answer.reference is None
-    # An eligible dry run changes nothing either.
-    world.chunks = 300_000
-    assert (await _set(dry_run=True)).eligible is True
-    assert world.written == []
-    await index_state.write_method(DOCUMENT_INDEX, ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
-    assert len(world.written) == 1
-
-
-async def test_setting_the_held_method_writes_nothing(world: _World) -> None:
-    """`brute_force` on a namespace that never set the method, and `hnsw` on one whose
-    index is ready or building."""
-    assert (await _set(vi.BRUTE_FORCE)).changed is False
+    """`default` stores the word `default`, names the class default in `applied`, and the
+    scope reads the class default from then on, a later change of it included."""
     world.indexed(vi.READY)
-    assert (await _set(vi.HNSW)).changed is False
-    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL)
-    assert (await _set(vi.HNSW)).changed is False
-    assert world.written == []
-    await index_state.write_method(DOCUMENT_INDEX, ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
-    assert len(world.written) == 1
+
+    answer = await _set(vi.DEFAULT, vector_class="documents")
+
+    # The default is `hnsw`, the method configured: the row alone is written.
+    assert world.wrote() == [(NS, vi.METHOD, "default")]
+    assert [(a.requested, a.served) for a in answer.applied] == [("default", "hnsw")]
+    scope = _scope(answer)
+    assert (scope.configured, scope.source) == ("hnsw", "default")
+    # No build reads a cleared override yet: the dry run prices the scan, and says so.
+    dry = answer.dry_run
+    assert dry is not None and (dry.method, dry.memory_bytes, dry.build_seconds) == ("hnsw", 0, 0)
+    assert (dry.parts, dry.cold_load_seconds, dry.dead_row_rebuild_seconds) == (0, 0, None)
+    assert dry.warnings[0].code == "default_not_built" and "HNSW" in dry.warnings[0].text
+    monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
+    later = await methods.method_for(ORG, NS, "documents", spec=DOCUMENT_INDEX)
+    assert (later.configured, later.source) == ("exact", "default")
 
 
-async def test_hnsw_on_a_failed_build_writes_a_reset(world: _World) -> None:
-    """The reset alone: the method row already says `hnsw`. The failed row then names
-    an older reset, so the answer says the index is building."""
-    world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED, checked_recall=0.91)
-    before = await _status()
-    assert (before.state, before.reason) == ("failed", "recall_check_failed")
-    assert before.checked_recall == 0.91 and before.detail == rules.DETAIL["recall_check_failed"]
-
-    answer = await _set(vi.HNSW)
-
-    assert world.written == [(NS, vi.RESET, json.dumps({"reason": "set"}), "user:ada")]
-    assert (answer.changed, answer.state, answer.reason) == (True, "building", "building")
+async def test_default_over_another_method_queues_the_default(world: World) -> None:
+    world.row.update(method="exact", build="", build_detail="{}")
+    await _set(vi.DEFAULT)
+    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "default")]
+    assert world.written[0][4]["method"] == "hnsw"
 
 
-async def test_a_failed_build_of_another_model_stays_failed_and_starts_again(
-    world: _World,
+async def test_an_agent_scope_writes_its_own_slots(world: World) -> None:
+    await _set("exact", vector_class="conversations", scope="agent:bot-1")
+    assert world.wrote() == [
+        (NS, "build/conversations/agent:bot-1", vi.QUEUED),
+        (NS, "method/conversations/agent:bot-1", "exact"),
+    ]
+
+
+# --- Refusals ---
+
+
+@pytest.mark.parametrize(
+    ("cls", "scope"),
+    [
+        ("documents", "agent:bot-1"),
+        ("memory", "private"),
+        ("conversations", "agent:"),
+        ("code", "x"),
+    ],
+)
+async def test_a_scope_the_class_does_not_take_is_invalid(
+    world: World, cls: str, scope: str
 ) -> None:
-    """The index build leaves a failed row as it is whatever model it names, so the
-    status says `failed` and a set to `hnsw` writes the reset."""
-    world.indexed(vi.FAILED, model="another", reason=vi.RECALL_CHECK_FAILED)
-    before = await _status()
-    assert (before.state, before.reason) == ("failed", "recall_check_failed")
-
-    answer = await _set(vi.HNSW)
-
-    assert world.written == [(NS, vi.RESET, json.dumps({"reason": "set"}), "user:ada")]
-    assert (answer.changed, answer.state) == (True, "building")
+    refused = await _refused(world, ValidationError, "invalid_scope", vector_class=cls, scope=scope)
+    assert refused.message.startswith(f"{scope} is not a scope of the {cls} class, which takes")
 
 
-async def test_brute_force_is_never_refused(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every fact that refuses `hnsw` holds, and the method row is written alone."""
+@pytest.mark.parametrize("version", ["26.8.12.3", "26.4.3.1"])
+async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
+    world: World, version: str
+) -> None:
+    from server.core.schema import preflight
+
+    world.version = version
+    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    assert refused.message == preflight.floor_refusal(version)
+
+
+@pytest.mark.parametrize(
+    ("change", "method", "sentence"),
+    [
+        ({"version": RuntimeError("down")}, "hnsw", rules.VERSION_UNREAD),
+        ({"namespace_retention_days": 30}, "hnsw", rules.RETENTION),
+        ({"weight": RuntimeError("down")}, "hnsw", rules.BUDGET_UNREAD),
+        ({"weight": RuntimeError("down")}, "ivf", rules.BUDGET_UNREAD),
+    ],
+)
+async def test_a_deployment_state_refuses_a_graph_or_clusters(
+    world: World, change: dict[str, Any], method: str, sentence: str
+) -> None:
+    for name, value in change.items():
+        setattr(world, name, value)
+    refused = await _refused(world, PreconditionFailedError, "not_eligible", method=method)
+    assert refused.message == sentence
+
+
+async def test_an_access_mirror_is_not_eligible(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(option, "is_reserved_name", lambda ns: True)
+    for method in ("hnsw", "ivf"):
+        refused = await _refused(world, PreconditionFailedError, "not_eligible", method=method)
+        assert refused.message == rules.RESERVED
+
+
+@pytest.mark.parametrize(
+    ("method", "build"),
+    [
+        (vi.HNSW, vi.READY),
+        (vi.HNSW, vi.BUILDING),
+        ("codes_first", vi.READY),
+        (vi.DEFAULT, vi.FAILED),
+        ("exact", ""),
+    ],
+)
+async def test_clusters_over_a_graph_in_place_are_not_eligible(
+    world: World, method: str, build: str
+) -> None:
+    """Nothing drops a graph's partitions once the method row names `ivf`, and an erasure
+    leaves a raced write's index row to a drop still to come: `ivf` is refused while a
+    graph is set, or turned off and not yet dropped (no `off` build row), and the status
+    names the refusal."""
+    world.row.update(method=method, build=build, build_detail="{}")
+    refused = await _refused(world, PreconditionFailedError, "not_eligible", method=vi.IVF)
+    assert refused.message == rules.GRAPH_IN_PLACE
+    assert _scope(await _status()).refused == {"ivf": rules.GRAPH_IN_PLACE}
+
+
+async def test_the_status_refuses_clusters_while_the_state_is_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A state that cannot be read may hide a graph in place: the status's refusal of
+    `ivf` says the state was not read, never that a graph is in place."""
+
+    async def unread(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(index_state, "slot_values", unread)
+    assert _scope(await _status()).refused == {"ivf": rules.INDEX_STATE_UNREAD}
+
+
+@pytest.mark.parametrize(
+    ("method", "build"),
+    [("", ""), ("codes_first", vi.OFF), (vi.BRUTE_FORCE, vi.OFF), (vi.IVF, vi.FAILED)],
+)
+async def test_clusters_are_set_where_no_graph_is_in_place(
+    world: World, method: str, build: str
+) -> None:
+    world.row.update(method=method, build=build, build_detail="{}")
+    answer = await _set(vi.IVF)
+    assert answer.changed and (NS, vi.BUILD, vi.QUEUED) in world.wrote()
+    assert _scope(answer).refused == {}
+
+
+@pytest.mark.parametrize(
+    ("method", "build", "held"),
+    [
+        (None, None, False),
+        (None, vi.READY, False),
+        (vi.HNSW, vi.OFF, False),
+        (vi.HNSW, None, True),
+        (vi.HNSW, vi.READY, True),
+        (vi.BRUTE_FORCE, vi.READY, True),
+        (vi.DEFAULT, None, True),
+        (vi.BRUTE_FORCE, vi.OFF, False),
+        (vi.IVF, vi.READY, False),
+        (vi.IVF, None, False),
+    ],
+)
+def test_a_graph_is_in_place_until_its_build_is_off(
+    method: str | None, build: str | None, held: bool
+) -> None:
+    assert vi.graph_in_place(method, build) is held
+
+
+async def test_a_scan_is_never_refused_by_a_deployment_state(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     world.indexed(vi.READY)
-    world.fleet, world.version, world.chunks = False, RuntimeError("down"), 0
-    world.refused, world.namespace_retention_days = RuntimeError("down"), 30
+    world.version, world.weight = RuntimeError("down"), RuntimeError("down")
+    world.namespace_retention_days = 30
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
 
-    answer = await _set(vi.BRUTE_FORCE)
+    answer = await _set("codes_first")
 
-    assert world.written == [(NS, vi.METHOD, vi.BRUTE_FORCE, "user:ada")]
-    assert (answer.changed, answer.method, answer.state) == (True, "brute_force", "off")
-    assert (answer.serving, answer.reason, answer.eligible) == (False, "", False)
+    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "codes_first")]
+    assert answer.dry_run is not None and answer.dry_run.org_share is None
+
+
+async def test_a_write_waits_for_every_server_to_read_the_slots(world: World) -> None:
+    """A dry run is answered; a write is refused with the fleet gate's one refusal."""
+    world.fleet = False
+    assert (await _set(dry_run=True)).changed is False
+    with pytest.raises(OverloadedError) as refused:
+        await _set()
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert world.written == []
+
+
+async def test_a_graph_past_the_budget_names_the_setting_and_its_own_need(world: World) -> None:
+    world.weight = budget.Weight(limit=GIB, deployment=GIB - MIB, org=0, own=0)
+    refused = await _refused(world, ValidationError, "budget_exceeded")
+    assert (
+        VECTOR_BUDGET_SETTING in refused.message
+        and "move another scope off a graph" in refused.message
+    )
+    need = reference.dry_run(
+        "hnsw",
+        reference.Scope("documents", "", 300_000, 0, WIDTH, "b1", 32, 0, 40, 0.2, None),
+        budget=None,
+        platform_admin=False,
+        part_budget=2500,
+        min_chunks=200_000,
+        scan_rows=2_200_000,
+        scan_setting="x",
+        target_cluster_rows=10_000,
+    ).memory_bytes
+    assert rules.size(need) in refused.message
+    # Nothing of the deployment's own use is named.
+    assert rules.size(GIB - MIB) not in refused.message and "1023" not in refused.message
+
+
+async def test_a_graph_past_the_orgs_share_names_its_setting(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 0.1)
+    world.weight = budget.Weight(limit=10 * GIB, deployment=GIB, org=GIB, own=0)
+    refused = await _refused(world, ValidationError, "org_share_exceeded")
+    assert VECTOR_ORG_SHARE_SETTING in refused.message and "is 0.1)" in refused.message
+
+
+@pytest.mark.parametrize("method", ["hnsw", "ivf"])
+async def test_at_budget_zero_a_graph_or_clusters_are_switched_off(
+    world: World, method: str
+) -> None:
+    world.weight = budget.Weight(limit=0, deployment=0, org=0, own=0)
+    refused = await _refused(world, ValidationError, "budget_exceeded", method=method)
+    assert refused.message == rules.SWITCHED_OFF
+    assert "off a graph" not in refused.message
+
+
+async def test_a_build_past_the_budget_is_no_refused_entry_of_the_status(world: World) -> None:
+    """A budget refusal depends on the change: the status's `refused` holds the
+    deployment states alone, and the set answers the 422."""
+    world.weight = budget.Weight(limit=GIB, deployment=GIB, org=0, own=0)
+    assert _scope(await _status()).refused == {}
+    await _refused(world, ValidationError, "budget_exceeded")
+    assert not hasattr(rules, "BUDGET_REFUSAL")
+
+
+async def test_refused_holds_the_deployment_states_of_each_method(world: World) -> None:
+    world.namespace_retention_days = 30
+    assert _scope(await _status()).refused == {"hnsw": rules.RETENTION}
+    world.weight = RuntimeError("down")
+    assert _scope(await _status()).refused == {
+        "hnsw": rules.RETENTION,
+        "ivf": rules.BUDGET_UNREAD,
+    }
+
+
+def test_the_methods_and_scopes_are_closed() -> None:
+    for word in ("HNSW", "", "graph"):
+        with pytest.raises(pydantic.ValidationError):
+            VectorSearchSetInput(org=ORG, namespace=NS, method=word)  # type: ignore[arg-type]
+    with pytest.raises(pydantic.ValidationError):
+        VectorSearchSetInput(org=ORG, namespace=NS, method="ivf", vector_class="files")  # type: ignore[arg-type]
+    asked = VectorSearchSetInput(org=ORG, namespace=NS, method="ivf")
+    assert (asked.vector_class, asked.scope, asked.dry_run) == ("documents", "", False)
+
+
+# --- The dry run's shares ---
+
+
+async def test_only_a_platform_admin_reads_the_deployments_share(world: World) -> None:
+    world.weight = budget.Weight(limit=GIB, deployment=GIB * 9 // 10, org=0, own=0)
+    # A small graph of its own, so the budget passes 80% and not 100%.
+    world.chunks = 1000
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None and answer.dry_run.deployment_share is None
+    warned = {w.code: w for w in answer.dry_run.warnings}
+    assert warned["budget_share"].text == reference.BUDGET_MOST
+    assert not re.search(r"\d", warned["budget_share"].text)
+
+    world.platform = True
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None and answer.dry_run.deployment_share is not None
+    warned = {w.code: w for w in answer.dry_run.warnings}
+    assert re.search(r"\d+%", warned["budget_share"].text)
+    assert warned["budget_share"].setting == VECTOR_BUDGET_SETTING
+
+
+@pytest.mark.parametrize("rows", [1000, 0])
+async def test_a_router_of_no_bytes_is_refused_by_a_budget_of_zero_alone(
+    world: World, rows: int
+) -> None:
+    """An `ivf` scope below the class's threshold trains no router, so ready graphs past
+    the budget refuse it nothing; a budget of 0 switches it off. So with a graph of no
+    rows."""
+    world.chunks = rows
+    world.weight = budget.Weight(limit=GIB, deployment=2 * GIB, org=2 * GIB, own=0)
+    dry = (await _set(vi.IVF, dry_run=True)).dry_run
+    assert dry is not None and (dry.memory_bytes, dry.clusters) == (0, None)
+    if not rows:
+        assert (await _set(vi.HNSW, dry_run=True)).dry_run is not None
+    world.weight = budget.Weight(limit=0, deployment=0, org=0, own=0)
+    refused = await _refused(world, ValidationError, "budget_exceeded", method=vi.IVF)
+    assert refused.message == rules.SWITCHED_OFF
+
+
+async def test_a_change_to_clusters_counts_the_copy_tables_parts_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A graph's parts are in another table than the coded copy's: a change to clusters
+    adds the clusters' parts to the copy table's, whatever the graph table holds, and a
+    graph built again replaces its own parts in its table."""
+    monkeypatch.setattr(settings, "vector_method_threshold_documents", 100_000)
+    world.row.update(method="codes_first", build=vi.OFF, build_detail="{}")
+    world.parts = {**world.parts, "parts": 30}
+    dry = (await _set(vi.IVF, dry_run=True)).dry_run
+    assert dry is not None and dry.table_parts == world.table_parts + 8
+    world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED)
+    dry = (await _set(vi.HNSW, dry_run=True)).dry_run
+    assert dry is not None and dry.table_parts == world.table_parts - 30 + 1
+
+
+async def test_a_set_reads_the_budget_and_the_deployment_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer of a set reuses the budget and the deployment states the set read, which
+    no write changes, and a dry run, which answers its own class alone, reads no other
+    class's presence. The deployment states are read only for a graph or clusters, or an
+    answer that holds the documents class's refusals."""
+    calls: list[str] = []
+    weigh, present, retention = (
+        budget.weigh,
+        methods.classes_present,
+        option.namespace_retention_days,
+    )
+
+    def counted(name: str, read: Any) -> Any:
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            calls.append(name)
+            return await read(*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(budget, "weigh", counted("weigh", weigh))
+    monkeypatch.setattr(methods, "classes_present", counted("present", present))
+    monkeypatch.setattr(option, "namespace_retention_days", counted("retention", retention))
+    world.row["method"] = "codes_first"
+
+    await _set(dry_run=True)
+    assert calls == ["weigh", "retention"]
+    calls.clear()
+    await _set()
+    assert calls == ["weigh", "retention", "present"]
+    calls.clear()
+    await _set("exact", vector_class="memory", dry_run=True)
+    assert calls == ["weigh"]
+    calls.clear()
+    await _set("exact", vector_class="memory")
+    assert calls == ["weigh", "present", "retention"]
+
+
+async def test_a_write_that_fails_part_way_drops_the_cached_state(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each row is live once written: a set whose `method` write fails after its build
+    row was written drops the process's cached state all the same, so the next read
+    plans from the rows the table holds."""
+    forgotten: list[tuple[vi.IndexSpec, str]] = []
+
+    async def down(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(index_state, "forget", lambda spec, org: forgotten.append((spec, org)))
+    monkeypatch.setattr(index_state, "write_method", down)
+    world.row["method"] = "codes_first"
+
+    with pytest.raises(RuntimeError):
+        await _set()
+
+    assert world.wrote() == [(NS, vi.RESET, ""), (NS, vi.BUILD, vi.QUEUED)]
+    assert forgotten == [(DOCUMENT_INDEX, ORG)]
+
+
+async def test_a_set_reads_the_state_with_sequential_consistency(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan reads the scope's rows now, and the answer of a write the rows it wrote,
+    each with sequential consistency: a call rarely lands on the replica that took the
+    write before it. A set planned from an older row would answer `changed: false` and
+    write nothing."""
+    from server.core import ch
+
+    reads: list[bool] = []
+
+    async def read_state(spec: vi.IndexSpec, org: str, **_: Any) -> list[dict[str, Any]]:
+        reads.append(sequential_reads_active())
+        held = world.values(spec).items()
+        return [{"namespace": n, "slot": k, "value": v, "detail": "{}"} for (n, k), v in held]
+
+    monkeypatch.setattr(index_state, "slot_values", _SLOT_VALUES)
+    monkeypatch.setattr(index_state, "namespace_slots", _NAMESPACE_SLOTS)
+    monkeypatch.setattr(index_state, "read_state", read_state)
+    monkeypatch.setattr(ch, "get_client", lambda: object())
+    world.row["method"] = "codes_first"
+
+    answer = await _set()
+
+    assert answer.changed and _scope(answer).configured == "hnsw"
+    assert len(reads) >= 2 and all(reads)
+
+
+# --- What the status lists ---
+
+
+async def test_every_class_carries_its_default_and_the_present_ones_their_scopes(
+    world: World,
+) -> None:
+    world.present = frozenset({"documents", "memory"})
+    answer = await _status()
+
+    assert [c.vector_class for c in answer.classes] == list(VECTOR_CLASSES)
+    assert [c.default for c in answer.classes] == ["hnsw"] + ["codes_first"] * 6
+    listed = {c.vector_class: [s.scope for s in c.scopes] for c in answer.classes}
+    assert listed == {
+        "documents": [""],
+        "memory": [""],
+        **{c: [] for c in VECTOR_CLASSES[2:]},
+    }
+
+
+async def test_an_empty_namespace_lists_no_scope_but_the_class_asked_for(world: World) -> None:
+    world.present = frozenset()
+    assert all(not c.scopes for c in (await _status()).classes)
+    # A status that names a class answers that class alone, with its scopes.
+    asked = await _status(vector_class="tracker")
+    assert [(c.vector_class, [s.scope for s in c.scopes]) for c in asked.classes] == [
+        ("tracker", [""])
+    ]
+    # An unread existence read lists every class's scopes: none is taken for empty.
+    world.present = RuntimeError("down")
+    world.slots[(NS, "method/conversations/agent:bot-1")] = "exact"
+    listed = {c.vector_class: [s.scope for s in c.scopes] for c in (await _status()).classes}
+    assert listed["conversations"] == ["", "agent:bot-1"]
+    assert all(listed[c] == [""] for c in VECTOR_CLASSES if c != "conversations")
+
+
+async def test_a_status_that_names_a_class_reads_no_other_class(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A status that names a class answers that class alone, with its scopes, and skips
+    the read of which classes the namespace holds."""
+    asked: list[str] = []
+
+    async def classes_present(org: str, ns: str, **_: Any) -> frozenset[str]:
+        asked.append(ns)
+        return frozenset({"documents"})
+
+    monkeypatch.setattr(methods, "classes_present", classes_present)
+    answer = await _status(vector_class="memory")
+    assert [(c.vector_class, [s.scope for s in c.scopes]) for c in answer.classes] == [
+        ("memory", [""])
+    ]
+    assert asked == []
+    # Without a class, the status reads it once.
+    assert len((await _status()).classes) == len(VECTOR_CLASSES) and asked == [NS]
+
+
+async def test_a_class_default_change_is_read_at_the_next_status(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `codes_first` class lists its tables whose column the last probe found without
+    a codec."""
+    codes_state.set_coded(
+        {f"loom.{t}.{c}" for t, (cols, _) in CODED_TABLES.items() for c in cols}
+        - {"loom.categories.embedding"}
+    )
+    try:
+        answer = await _status()
+    finally:
+        codes_state.reset()
+    assert {c.vector_class: c.exact_tables for c in answer.classes}["other"] == [
+        "categories",
+        "events",
+        "query_nodes",
+    ]
+    monkeypatch.setattr(settings, "vector_method_default_code", "exact")
+    code = next(c for c in (await _status()).classes if c.vector_class == "code")
+    assert (code.default, code.exact_tables) == ("exact", [])
+
+
+async def test_the_status_has_no_flat_field(world: World) -> None:
+    """Every fact of the documents status lives in its one home: the class or the
+    scope."""
+    world.indexed(vi.READY, dead=30, checked_recall=0.99, ready_at="2031-03-04 05:06:07.089")
+    world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
+    world.parts = {
+        "parts": 3,
+        "n": 300,
+        "estimate": 9,
+        "disk_bytes": 5678,
+        "part_rows": [300],
+        "partitions": 1,
+    }
+    answer = await _status()
+
+    assert set(VectorSearchStatusOutput.model_fields) == {
+        "classes",
+        "can_change_defaults",
+        "org_budget",
+    }
+    block = answer.classes[0]
+    assert (block.embedding_model, block.embedding_dim) == (MODEL, WIDTH)
+    scope = _scope(answer)
+    assert (scope.configured, scope.serving, scope.phase, scope.reason) == (
+        "hnsw",
+        "hnsw",
+        "ready",
+        "",
+    )
+    assert (scope.rows, scope.indexed_rows, scope.dead_share, scope.parts) == (300_000, 300, 0.1, 3)
+    assert (scope.storage_bytes, scope.recall, scope.partitions) == (5678, 0.99, 1)
+    assert scope.built_at == datetime(2031, 3, 4, 5, 6, 7, 89000, tzinfo=UTC)
+    assert scope.verified_at == datetime(2031, 3, 4, 6, 0, 0, tzinfo=UTC)
+
+
+# --- The documents namespace-wide scope's reasons ---
+
+
+async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The documents default is `hnsw`, which no build reads: the status of a namespace
+    that follows it says a set begins its graph, never that one is coming or ready, with
+    no phase, progress, build time, verification or recall from a build row an earlier
+    graph left."""
+    scope = _scope(await _status())
+    assert (scope.configured, scope.serving, scope.source, scope.phase) == (
+        "hnsw",
+        "codes_first",
+        "default",
+        "queued",
+    )
+    assert scope.reason == rules.REASON_DEFAULT_NOT_BUILT and scope.progress is None
+    assert scope.detail == (
+        "No build begins for a scope that follows the class default, HNSW; compressed scan "
+        "serves until HNSW is set for it."
+    )
+    world.parts = {**world.parts, "n": 123_456}
+    for build in (vi.BUILDING, vi.READY):
+        world.indexed(
+            build, phase=vi.PHASE_FILL, checked_recall=0.99, ready_at="2031-03-04 05:06:07.089"
+        )
+        world.row.update(method=vi.DEFAULT, build_written_at=datetime(2031, 3, 4, 6, 0, 0))
+        scope = _scope(await _status())
+        assert (scope.reason, scope.serving, scope.phase, scope.progress) == (
+            rules.REASON_DEFAULT_NOT_BUILT,
+            "codes_first",
+            "queued",
+            None,
+        ), build
+        assert (scope.recall, scope.built_at, scope.verified_at) == (None, None, None), build
+    # With every index switched off, that is what the status says.
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    scope = _scope(await _status())
+    assert (scope.reason, scope.phase) == (rules.REASON_DISABLED, "queued")
+
+
+@pytest.mark.parametrize("method", ["", vi.DEFAULT])
+async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
+    world: World, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A search reads clusters only for a `method` row that names `ivf`: a scope that
+    follows an `ivf` default is scanned, with no generation, clusters, recall or phase
+    from the rows an earlier `ivf` method left."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    measured = {"method": vi.IVF, "recall": 0.98, "recall_strict": 0.97}
+    world.row.update(method=method, build=vi.CLUSTERING, build_detail=json.dumps(measured))
+    world.slots[(NS, "generation")] = "3:a1"
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": {"clusters": 220}}]
+    scope = _scope(await _status())
+    assert (scope.configured, scope.serving, scope.source, scope.phase) == (
+        "ivf",
+        "codes_first",
+        "default",
+        "queued",
+    )
+    assert scope.reason == rules.REASON_DEFAULT_NOT_BUILT and scope.progress is None
+    assert (scope.generation, scope.clusters, scope.recall, scope.ivf) == (None, None, None, None)
+    assert scope.detail == (
+        "No build begins for a scope that follows the class default, IVF; compressed scan "
+        "serves until IVF is set for it."
+    )
+    # With every index switched off, a set of `ivf` begins no build either.
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    scope = _scope(await _status())
+    assert (scope.reason, scope.serving, scope.phase) == (
+        rules.REASON_DISABLED,
+        "codes_first",
+        "queued",
+    )
+    assert scope.detail.startswith("Graph and cluster indexes are switched off")
 
 
 def _default_search() -> search.HybridSearchQuery:
@@ -413,416 +853,430 @@ def _default_search() -> search.HybridSearchQuery:
     )
 
 
-@pytest.mark.parametrize(("reranker", "rows"), [("", 45), ("builtin:openai", 90)])
-async def test_the_status_plans_for_the_rows_a_default_search_asks_its_vector_leg_for(
-    monkeypatch: pytest.MonkeyPatch, reranker: str, rows: int
-) -> None:
-    """A search that sets no field but its query is hybrid and collapses sections: it
-    asks its vector leg for nine times its page, or three times the head the
-    deployment's reranker takes, and the status asks the plan for as many."""
-    legs: list[int] = []
-
-    async def vector_leg(q: search.HybridSearchQuery) -> list[search.ChunkHit]:
-        legs.append(q.top_k)
-        return []
-
-    async def no_hits(q: search.HybridSearchQuery) -> list[search.ChunkHit]:
-        return []
-
-    async def stats(*a: Any, **k: Any) -> tuple[float, dict[str, float]]:
-        return 1.0, {}
-
-    monkeypatch.setattr(search, "hybrid_search", vector_leg)
-    monkeypatch.setattr(search, "lexical_search", no_hits)
-    monkeypatch.setattr(search, "keys_search", no_hits)
-    monkeypatch.setattr(search_legs.knowledge_bm25, "lexical_stats", stats)
-    monkeypatch.setattr(search_legs.ch, "get_client", lambda: object())
-    monkeypatch.setattr(settings, "knowledge_search_rerank_default", reranker)
-    asked = KnowledgeSearchInput(org=ORG, namespace=NS, query="how the index is built")
-    pool = knowledge_search._rerank_pool(knowledge_search._rerank_endpoint(asked))
-    run = knowledge_search._namespaces_search(
-        asked,
-        _Embedder(),  # type: ignore[arg-type]
-        [0.0] * WIDTH,
-        pool,
-        knowledge_search._Dropped(),
-        rewrite_vec=[],
-        fusion=DEFAULT_FUSION,
-        audience_cut=AudienceCut(),
-    )
-
-    await run([NS])
-
-    assert legs == [rows]
-    assert _default_search().top_k == rows
-
-
 @pytest.mark.parametrize(
-    ("build", "over", "reason"),
+    ("build", "over", "reason", "phase"),
     [
-        (vi.READY, {}, ""),
-        (vi.READY, {"age_s": 601}, "unverified"),
-        (vi.READY, {"estimate": vi.RESCORING_BOUND_ROWS}, "merging"),
-        (vi.READY, {"estimate": 20_000}, "merging"),
-        (vi.READY, {"model": "another"}, "building"),
-        (vi.BUILDING, {"phase": vi.PHASE_FILL}, "building"),
-        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL}, "held"),
-        (vi.HELD, {"reason": vi.REASON_BUDGET, "limit": "x"}, "held"),
-        (vi.QUEUED, {"limit": "x"}, "queued"),
+        (vi.READY, {}, "", "ready"),
+        (vi.READY, {"age_s": 601}, "unverified", "ready"),
+        (vi.READY, {"estimate": vi.RESCORING_BOUND_ROWS}, "merging", "ready"),
+        (vi.READY, {"model": "another"}, "building", "ready"),
+        (vi.BUILDING, {"phase": vi.PHASE_FILL}, "building", "building"),
+        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL}, "held", "held"),
+        (vi.HELD, {"reason": vi.REASON_BUDGET, "limit": "x"}, "held", "held"),
+        (vi.QUEUED, {"limit": "x"}, "queued", "queued"),
     ],
 )
-async def test_status_serving_is_the_read_paths_test(
-    world: _World, build: str, over: dict[str, Any], reason: str
+async def test_the_scope_serves_the_graph_when_the_read_path_does(
+    world: World, build: str, over: dict[str, Any], reason: str, phase: str
 ) -> None:
-    """`serving` is what the search's own plan decides for a search that sets only its
-    query, and the reason is that plan's, in the status's words. An estimate of 20,000
-    rows is under the bound for 160 candidates and over it for the 360 that search
-    asks for."""
+    """The scope serves `hnsw` when the search's own plan reads the graph for a search
+    that sets only its query, and the reason is that plan's, in the status's words."""
     world.indexed(build, **over)
     plan = await vector_index_read.plan(_default_search(), object())
 
-    answer = await _status()
+    scope = _scope(await _status())
 
-    assert answer.serving is (NS in plan.indexed)
-    assert answer.serving is (reason == "") and answer.reason == reason
-    assert answer.detail == rules.detail(reason, over.get("limit", ""))
-    # A ready row a search does not read as the index of its model is not `ready`, and
-    # a queued or held build is still on its way.
-    waiting = reason in ("building", "queued", "held")
-    assert answer.state == (vi.BUILDING if waiting else build)
-    assert (answer.method, answer.embedding_dim) == ("hnsw", WIDTH)
-    assert answer.budget_limit == over.get("limit", "")
+    assert (scope.serving == "hnsw") is (NS in plan.indexed) is (reason == "")
+    assert (scope.reason, scope.phase) == (reason, phase)
+    assert scope.detail == rules.detail(reason, serving=scope.serving, limit=over.get("limit", ""))
+    assert scope.budget_limit == over.get("limit", "")
+
+
+async def test_a_build_reports_its_progress_in_whole_percent(world: World) -> None:
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL)
+    world.parts = {**world.parts, "n": 123_456}
+    scope = _scope(await _status())
+    assert scope.progress == 41 and "41" not in scope.detail
 
 
 @pytest.mark.parametrize(
-    ("build", "over"),
+    ("held", "reason"),
     [
-        (vi.HELD, {"reason": vi.REASON_BUDGET, "limit": "vector_index_memory_budget_bytes"}),
-        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL}),
+        (copy_freshness.Withheld(unread=frozenset({NS})), "filtered"),
+        (copy_freshness.Withheld(pairs=frozenset({("other", "s1")})), ""),
     ],
 )
-async def test_a_held_build_of_an_older_reset_reads_as_building(
-    world: _World, build: str, over: dict[str, Any]
+async def test_a_withheld_source_is_the_reason_of_a_ready_graph(
+    world: World, monkeypatch: pytest.MonkeyPatch, held: copy_freshness.Withheld, reason: str
 ) -> None:
-    """A set to `hnsw` writes a reset, and the next pass begins the build of that reset
-    again from a held row of an older one: until then the status names no hold."""
-    world.indexed(build, reset=6, **over)
+    world.indexed(vi.READY)
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        return held
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    scope = _scope(await _status())
+    assert (scope.reason, scope.serving == "hnsw") == (reason, not reason)
+
+
+async def test_a_graph_of_another_width_than_the_embedders_is_not_served(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.indexed(vi.READY)
+    assert _scope(await _status()).serving == "hnsw"
+
+    class Narrow(Embedder):
+        dim = WIDTH // 3
+
+    monkeypatch.setattr(option, "get_embedder", lambda: Narrow())
+    vector_index_read.reset_skips()
+    scope = _scope(await _status())
+    assert (scope.serving, scope.reason, scope.verified_at) == ("codes_first", "building", None)
+
+
+async def test_the_budget_at_zero_reports_the_graph_switched_off(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    world.weight = budget.Weight(0, 0, 0, 0)
+    world.indexed(vi.READY)
 
     answer = await _status()
 
-    assert (answer.state, answer.reason, answer.budget_limit) == ("building", "building", "")
-    assert answer.detail == rules.DETAIL["building"]
+    scope = _scope(answer)
+    assert (scope.serving, scope.reason) == ("codes_first", "disabled")
+    assert scope.detail == rules.detail("disabled", serving="codes_first")
+    assert answer.org_budget is not None and answer.org_budget.memory_share is None
+
+
+async def test_a_failed_recall_check_names_the_measure_and_the_serving_method(world: World) -> None:
+    world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED, checked_recall=0.912)
+    scope = _scope(await _status())
+    assert scope.reason == vi.RECALL_CHECK_FAILED
+    assert scope.detail == (
+        "The recall check measured 0.91 (needs 0.97); compressed scan keeps serving."
+    )
+
+
+async def test_a_row_of_the_release_before_reports_the_namespaces_own_model(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row that failed for the index cache under the release before records the sum
+    of every org's graphs: the status reports the block model of the namespace's own
+    parts in its place."""
+    deployment = 9_876_543_210
+    world.indexed(vi.FAILED, reason=vi.CACHE_TOO_SMALL, cache_bytes=1000, graph_bytes=deployment)
+    world.parts = {**world.parts, "parts": 2, "n": 500, "part_rows": [300, 200]}
+    monkeypatch.setattr(budget, "graph_model_bytes", lambda rows, dim: 4321)
+
+    scope = _scope(await _status())
+
+    assert (scope.memory_bytes, scope.memory_counted_by) == (4321, budget.BLOCK_CAPACITY)
+    assert str(deployment) not in (await _status()).model_dump_json()
+
+
+# --- ivf ---
+
+
+async def test_an_ivf_scope_read_as_one_cluster_says_so(world: World) -> None:
+    world.row.update(
+        method=vi.IVF,
+        build=vi.READY,
+        build_detail=json.dumps({"method": vi.IVF, "reason": "one_cluster"}),
+    )
+    scope = _scope(await _status())
+    assert (scope.configured, scope.serving, scope.phase) == ("ivf", "ivf", "ready")
+    assert (scope.generation, scope.clusters, scope.reason) == (0, None, "one_cluster")
+    assert "2,200,000 rows (vector_method_threshold_documents)" in scope.detail
+
+
+async def test_an_ivf_scope_reports_its_generation_and_band(world: World) -> None:
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
+    served = {
+        "clusters": 220,
+        "probes": 128,
+        "codes_multiplier": 100,
+        "fresh_rows": 12,
+        "recall": 0.97,
+        "recall_strict": 0.96,
+    }
+    world.generation = [
+        {"slot": "generation", "value": "3:a1", "detail": served},
+        {"slot": "table/documents", "value": "loom.chunk_ivf", "detail": {"band": 64}},
+    ]
+    scope = _scope(await _status())
+    assert (scope.generation, scope.clusters, scope.recall, scope.fresh_rows) == (3, 220, 0.97, 12)
+    assert scope.partitions == 8 and scope.memory_bytes == 220 * WIDTH * 4
+    assert scope.ivf is not None
+    assert (scope.ivf.probes, scope.ivf.codes_multiplier, scope.ivf.band) == (128, 100, 64)
+    assert scope.ivf.checked_recall_strict == 0.96 and scope.detail == ""
+
+
+async def test_an_ivf_scope_reports_when_its_upkeep_is_due(world: World) -> None:
+    """The upkeep is due with an oversized cluster, or a cluster a delete took rows from
+    that is not re-centred yet."""
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
+    served = {"clusters": 4, "fresh_rows": 12, "trained_at": "2026-05-01 00:00:00.000"}
+    counted = {"fresh_rows": 40, "oversized": 0, "counted_at": "2026-05-01 01:00:00.000"}
+    upkeep = {"slot": "maintenance", "value": "", "detail": counted}
+    recentre = {"slot": "recentre", "value": "", "detail": {}}
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": served}, upkeep, recentre]
+    world.oldest = 3
+    scope = _scope(await _status())
+    assert (scope.fresh_rows, scope.recentre_due) == (40, False)
+    counted["oversized"] = 1
+    assert _scope(await _status()).recentre_due is True
+    counted["oversized"], recentre["value"] = 0, "[7]"
+    assert _scope(await _status()).recentre_due is True
+
+
+async def test_an_ivf_scope_a_user_erasure_emptied_reports_no_recall(world: World) -> None:
+    """A user erasure empties the `generation` row and leaves the build `ready` until the
+    next pass: its recall was measured on the deleted generation, so none is reported.
+    A failed check's recall is reported over the same row."""
+    measured = {"method": vi.IVF, "recall": 0.981, "recall_strict": 0.975}
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps(measured))
+    world.generation = [{"slot": "generation", "value": "", "detail": {"ids": [1, 4]}}]
+    scope = _scope(await _status())
+    assert scope.ivf is not None and (scope.generation, scope.phase) == (0, "ready")
+    assert (scope.recall, scope.ivf.checked_recall_strict) == (None, None)
+
+    failed = {**measured, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert scope.ivf is not None and (scope.recall, scope.ivf.checked_recall_strict) == (
+        0.981,
+        0.975,
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "detail", "reason", "said"),
+    [
+        (vi.FAILED, {"reason": vi.RECALL_CHECK_FAILED}, vi.RECALL_CHECK_FAILED, "recall check"),
+        (vi.FAILED, {"reason": vi.DELETES_UNAPPLIED}, vi.DELETES_UNAPPLIED, "for an hour"),
+        (vi.VERIFYING, {"unapplied_deletes": 1200}, "deletes_pending", "apply 1,200 deletes"),
+        (vi.CLUSTERING, {"unapplied_deletes": 8}, "deletes_pending", "apply 8 deletes"),
+        (vi.CLUSTERING, {}, "", ""),
+    ],
+)
+async def test_an_ivf_build_says_why_it_failed_or_what_it_waits_for(
+    world: World, build: str, detail: dict[str, Any], reason: str, said: str
+) -> None:
+    world.row.update(
+        method=vi.IVF, build=build, build_detail=json.dumps({"method": vi.IVF, **detail})
+    )
+    scope = _scope(await _status())
+    assert (scope.phase, scope.reason) == (build, reason)
+    assert said in scope.detail and bool(scope.detail) == bool(said)
+
+
+async def test_a_failed_ivf_build_says_what_its_searches_read(world: World) -> None:
+    """A failed retrain leaves the generation that served: the sentence names it, and a
+    namespace that served none is read as one cluster."""
+    failed = {"method": vi.IVF, "reason": vi.RECALL_CHECK_FAILED, "recall": 0.81}
+    world.row.update(method=vi.IVF, build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert scope.detail.endswith("searches read its coded copy as one cluster.")
+
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": {"clusters": 220}}]
+    scope = _scope(await _status())
+    assert scope.generation == 3
+    assert scope.detail == (
+        f"The clusters' recall check measured 0.81 (needs {vi.RECALL_FLOOR_METHOD:.2f}); "
+        "searches read the clusters of generation 3."
+    )
+
+
+async def test_a_scope_of_another_method_has_no_ivf_block(world: World) -> None:
+    world.row["method"] = "codes_first"
+    assert _scope(await _status()).ivf is None
+
+
+# --- The coded copy ---
+
+
+def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
+    return {"slot": "copy/documents", "value": value, "detail": detail}
+
+
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    held = [True]
+
+    async def gate_open() -> bool:
+        return held[0]
+
+    monkeypatch.setattr(vector_copy_backfill, "gate_open", gate_open)
+    return held
+
+
+async def test_the_copy_lives_on_its_class_with_the_one_progress_figure(
+    world: World, gate: list[bool]
+) -> None:
+    world.generation = [
+        _copy_row(
+            vi.BACKFILLING,
+            model=MODEL,
+            copied=1_234_567,
+            total=2_939_445,
+            started_at="2026-12-01 10:00:00.000",
+        )
+    ]
+    block = (await _status()).classes[0].vector_copy
+    assert block is not None
+    assert (block.state, block.copied, block.total, block.progress) == (
+        vi.BACKFILLING,
+        1_234_567,
+        2_939_445,
+        rules.progress(1_234_567, 2_939_445),
+    )
+    assert block.started_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+
+
+async def test_a_copy_not_begun_is_queued_and_none_without_rows(
+    world: World, gate: list[bool]
+) -> None:
+    block = (await _status()).classes[0].vector_copy
+    assert block is not None and (block.state, block.total) == (vi.QUEUED, world.chunks)
+    world.chunks = 0
+    assert (await _status()).classes[0].vector_copy is None
+
+
+# --- The org's budget ---
+
+
+async def test_org_budget_is_an_admins_and_sums_the_orgs_graphs(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 0.5)
+    world.weight = budget.Weight(limit=10 * GIB, deployment=8 * GIB, org=2 * GIB, own=0)
+    answer = await _status()
+    assert answer.org_budget is not None and answer.org_budget.memory_share == 0.4
+    assert answer.org_budget.parts_share is None
+    world.admin = False
+    assert (await _status()).org_budget is None
+    world.admin, world.weight = True, RuntimeError("down")
+    assert (await _status()).org_budget is None
+
+
+async def test_weigh_sums_the_orgs_graphs_of_every_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget reads one sum per index of the deployment, the org's and the
+    namespace's: another org's graphs count toward the deployment alone."""
+    from server.core.vectors.index import state as index_state
+
+    held = {
+        DOCUMENT_INDEX.index_table: vi.HeldBytes(deployment=10, org=4, namespace=1),
+        MEMORY_INDEX.index_table: vi.HeldBytes(deployment=6, org=2, namespace=2),
+    }
+
+    async def graph_bytes_held(spec: vi.IndexSpec, org: str, ns: str, **_: Any) -> vi.HeldBytes:
+        return held[spec.index_table]
+
+    async def limit_bytes(**_: Any) -> int:
+        return 100
+
+    monkeypatch.setattr(index_state, "graph_bytes_held", graph_bytes_held)
+    monkeypatch.setattr(budget, "limit_bytes", limit_bytes)
+    weight = await budget.weigh(
+        ORG, NS, DOCUMENT_INDEX.index_table, specs=(DOCUMENT_INDEX, MEMORY_INDEX)
+    )
+    assert weight == budget.Weight(limit=100, deployment=16, org=6, own=1)
+    assert rules.memory_share(100, 0.5, weight.org) == 0.12
+    assert rules.memory_share(0, 0.5, weight.org) is None
+
+
+# --- The sentences ---
+
+
+def _placeholders(template: str) -> set[str]:
+    return {f for _, f, _, _ in string.Formatter().parse(template) if f}
+
+
+_TEMPLATES = [
+    *rules.DETAIL.values(),
+    *rules.IVF_FAILED.values(),
+    rules.QUEUED_FOR_PASS,
+    rules.HELD_UNNAMED,
+    rules.HELD_FOR_SLOT,
+    rules.INVALID_SCOPE,
+    rules.METHOD_UNAVAILABLE,
+    rules.BUDGET_EXCEEDED,
+    rules.SWITCHED_OFF,
+    rules.ORG_SHARE_EXCEEDED,
+    rules.VERSION_UNREAD,
+    rules.RESERVED,
+    rules.RETENTION,
+    rules.BUDGET_UNREAD,
+    rules.GRAPH_IN_PLACE,
+    rules.INDEX_STATE_UNREAD,
+    reference.BELOW_MIN_SIZE,
+    reference.BUDGET_SHARE,
+    reference.BUDGET_MOST,
+    reference.ORG_SHARE,
+    reference.PART_BUDGET,
+    reference.COLD_LOAD,
+    reference.NO_REFERENCE,
+    reference.ONE_CLUSTER,
+    reference.SCOPED_GRAPH,
+    reference.DEFAULT_NOT_BUILT,
+]
+_METHOD_ID = re.compile(r"codes_first|\bhnsw\b|\bivf\b")
+
+
+@pytest.mark.parametrize("method", ["exact", "codes_first", "hnsw", "ivf"])
+def test_no_sentence_names_a_method_by_its_id(method: str) -> None:
+    for template in _TEMPLATES:
+        facts = {f: "x" for f in _placeholders(template)}
+        for key in ("serving", "configured", "method", "default"):
+            if key in facts:
+                facts[key] = rules.words(method)
+        text = template.format_map(facts)
+        assert not _METHOD_ID.search(text), text
+
+
+def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
+    reasons = set(methods.Reason.__args__)  # type: ignore[attr-defined]
+    reasons |= {
+        vi.SKIP_BUILDING,
+        vi.SKIP_MERGING,
+        vi.SKIP_PAGE_SIZE,
+        vi.SKIP_FILTERED,
+        vi.SKIP_UNVERIFIED,
+        vi.RECALL_CHECK_FAILED,
+        vi.QUEUED,
+        vi.HELD,
+        rules.REASON_ERASURE,
+        rules.REASON_FLEET,
+        rules.REASON_DISABLED,
+        rules.REASON_DEFAULT_NOT_BUILT,
+        vector_ivf_build.ONE_CLUSTER,
+        vi.DELETES_UNAPPLIED,
+        rules.REASON_DELETES_PENDING,
+    }
+    for reason in reasons:
+        assert rules.detail(reason, serving="codes_first", limit="x"), reason
+    # A failed `ivf` build's reason also has the sentence that says what its searches read.
+    for reason in rules.IVF_FAILED:
+        assert rules.detail(reason, read="x").endswith("; searches read x."), reason
 
 
 @pytest.mark.parametrize(
     ("limit", "said"),
     [
         ("vector_index_memory_budget_bytes", "its loaded bytes would pass"),
-        ("vector_index_memory_org_share_max", "its loaded bytes would pass"),
         ("vector_index_builds_in_flight", "fit the vector index memory budget"),
-        ("vector_index_builds_in_flight_per_org", "fit the vector index memory budget"),
+        ("", "queued for the index worker's next pass"),
     ],
 )
-def test_a_held_builds_sentence_says_whether_memory_or_a_slot_holds_it(
-    limit: str, said: str
-) -> None:
-    """A held build names the setting its row holds it behind: past the budget or the
-    share its graphs do not fit, and behind a bound in flight they fit and the recall
-    check waits for a slot, which no sentence calls a memory limit."""
-    sentence = rules.detail(vi.HELD, limit)
-    assert said in sentence and limit in sentence
-    assert ("would pass" in sentence) is ("memory" in limit)
-
-
-@pytest.mark.parametrize(("reranker", "rows"), [("", 45), ("builtin:openai", 90)])
-async def test_status_asks_the_plan_a_search_runs(
-    world: _World, monkeypatch: pytest.MonkeyPatch, reranker: str, rows: int
-) -> None:
-    """A ready index the plan would not read is not reported as serving, and the plan
-    is asked for the rows of the reranker in force."""
-    monkeypatch.setattr(settings, "knowledge_search_rerank_default", reranker)
-    world.indexed(vi.READY)
-    asked: list[search.HybridSearchQuery] = []
-
-    async def plan(q: search.HybridSearchQuery, ch: Any) -> vector_index_read.Plan:
-        asked.append(q)
-        return vector_index_read.Plan((), {NS: vi.SKIP_FAILED})
-
-    monkeypatch.setattr(vector_index_read, "plan", plan)
-
-    answer = await _status()
-
-    assert (answer.serving, answer.reason, answer.state) == (False, "unverified", "ready")
-    assert asked == [_default_search()]
-    assert asked[0].top_k == rows
-    assert not search.filtered(asked[0]) and not asked[0].brute_force
+def test_a_waiting_builds_sentence_says_what_holds_it(limit: str, said: str) -> None:
+    reason = vi.QUEUED if not limit else vi.HELD
+    assert said in rules.detail(reason, serving="codes_first", limit=limit)
 
 
 @pytest.mark.parametrize(
-    ("head", "build", "state", "reason"),
-    [
-        (41, vi.READY, "ready", ""),
-        (42, vi.READY, "ready", "page_size"),
-        (42, vi.BUILDING, "building", "page_size"),
-        (42, vi.FAILED, "failed", "building"),
-    ],
+    ("seconds", "text"),
+    [(45, "45 s"), (12 * 60, "12 min"), (4 * 3600, "4 h"), (7 * 86400, "7 days"), (86400, "1 day")],
 )
-async def test_a_reranker_head_too_large_for_the_index_is_the_status_reason(
-    world: _World, monkeypatch: pytest.MonkeyPatch, head: int, build: str, state: str, reason: str
-) -> None:
-    """A deployment reranker whose head is 42 or more makes a search that sets only
-    its query ask for over 1,000 candidates, which no index read serves: the status
-    answers the word that search is skipped with, whatever the build holds, except a
-    failed build, whose own reason comes first."""
-    monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:openai")
-    monkeypatch.setattr(settings, "knowledge_search_rerank_top", head)
-    world.indexed(build)
-    plan = await vector_index_read.plan(_default_search(), object())
-
-    answer = await _status()
-
-    assert (answer.state, answer.serving, answer.reason) == (state, not reason, reason)
-    assert answer.detail == rules.DETAIL.get(reason, "")
-    if head == 42:
-        assert plan.skipped == {NS: vi.SKIP_PAGE_SIZE}
+def test_a_duration_is_one_rounded_unit(seconds: int, text: str) -> None:
+    assert rules.duration_text(seconds) == text
 
 
-@pytest.mark.parametrize(
-    ("held", "build", "state", "reason"),
-    [
-        (copy_freshness.Withheld(unread=frozenset({NS})), vi.READY, "ready", "filtered"),
-        (copy_freshness.Withheld(pairs=frozenset({(NS, "s1")})), vi.READY, "ready", "filtered"),
-        (copy_freshness.Withheld(pairs=frozenset({("other", "s1")})), vi.READY, "ready", ""),
-        (copy_freshness.Withheld(unread=frozenset({NS})), vi.BUILDING, "building", "building"),
-    ],
-)
-async def test_a_withheld_source_is_the_status_reason_of_a_ready_index(
-    world: _World,
-    monkeypatch: pytest.MonkeyPatch,
-    held: copy_freshness.Withheld,
-    build: str,
-    state: str,
-    reason: str,
-) -> None:
-    """A namespace with a source past the withhold bound, or whose stamps could not be
-    read, is scanned by a search that sets only its query, and skipped with
-    `filtered`: the status of its ready index answers that word and its sentence. An
-    index that is not ready keeps its own reason, and another namespace's source
-    changes nothing."""
-    world.indexed(build)
-    client = object()
-    monkeypatch.setattr(option, "get_client", lambda: client)
-    read: list[Any] = []
-
-    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
-        read.append((org, tuple(namespaces), ch))
-        return held
-
-    monkeypatch.setattr(copy_freshness, "withheld", withheld)
-    plan = await vector_index_read.plan(_default_search(), client)
-
-    answer = await _status()
-
-    assert (answer.state, answer.serving, answer.reason) == (state, not reason, reason)
-    assert answer.detail == rules.DETAIL.get(reason, "")
-    assert plan.skipped == ({NS: reason} if reason else {})
-    # The status reads the sources through the handler's client, as the search does.
-    assert read == [(ORG, (NS,), client)] * 2
-
-
-async def test_an_index_of_another_width_than_the_embedders_is_not_serving(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A search's query vector has the serving embedder's width, so an index that is
-    ready at the width the table declares, and not at the embedder's, serves nothing:
-    the status asks the plan at the embedder's width and says so."""
+def test_a_reason_names_what_keeps_a_graph_from_serving(world: World) -> None:
     world.indexed(vi.READY)
-    assert (await _status()).serving is True
-
-    class Narrow(_Embedder):
-        dim = WIDTH // 3
-
-    monkeypatch.setattr(option, "get_embedder", lambda: Narrow())
-    vector_index_read.reset_skips()
-
-    answer = await _status()
-
-    assert (answer.serving, answer.state, answer.reason) == (False, "building", "building")
-    assert answer.detail == rules.DETAIL["building"] and answer.verified_at is None
-
-
-@pytest.mark.parametrize(
-    ("change", "fleet_ready", "reason"),
-    [
-        ({"reset_pending": 1}, True, "erasure"),
-        ({}, False, "fleet_upgrading"),
-        ({"build_age_ms": 500_000}, True, "fleet_upgrading"),  # stamped before the beat
-        (
-            {"build": vi.FAILED, "build_detail": '{"reset": 7, "reason": "recall_check_failed"}'},
-            True,
-            "recall_check_failed",
-        ),
-    ],
-)
-def test_the_reason_names_what_keeps_an_index_from_serving(
-    world: _World, change: dict[str, Any], fleet_ready: bool, reason: str
-) -> None:
-    world.indexed(vi.READY)
-    index = vi.index_state({**world.row, **change})
+    index = vi.index_state({**world.row, "reset_pending": 1})
     said = rules.not_serving(
-        index, vi.SKIP_UNVERIFIED, disabled=False, fleet_ready=fleet_ready, below_age_ms=400_000
+        index, vi.SKIP_UNVERIFIED, disabled=False, fleet_ready=True, below_age_ms=None
     )
-    assert said == reason and rules.DETAIL[said]
+    assert said == "erasure"
     assert rules.not_serving(index, "", disabled=False, fleet_ready=True, below_age_ms=None) == ""
-
-
-def test_an_unknown_method_is_refused_as_invalid() -> None:
-    """The set is closed: `ivf` is no method, nor is any other word."""
-    for word in ("ivf", "exact", "HNSW", ""):
-        with pytest.raises(pydantic.ValidationError):
-            VectorSearchSetInput(org=ORG, namespace=NS, method=word)  # type: ignore[arg-type]
-    assert VectorSearchSetInput(org=ORG, namespace=NS, method="hnsw").dry_run is False
-
-
-async def test_the_budget_at_zero_refuses_and_reports_disabled(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With the budget at 0 `hnsw` is refused, a ready index is not served and its status
-    says so, and no writer and no search finds an indexed namespace."""
-    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
-    await _refused(world, rules.DISABLED)
-    assert world.asked == []
-    world.written.clear()
-
-    world.indexed(vi.READY)
-    answer = await _status()
-
-    assert (answer.method, answer.state, answer.serving) == ("hnsw", "off", False)
-    assert (answer.reason, answer.detail) == ("disabled", rules.DISABLED)
-    assert (answer.eligible, answer.refusal) == (False, rules.DISABLED)
-    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == frozenset()
-    assert await index_state.index_width(DOCUMENT_INDEX, ORG) == 0
-    assert await vector_index_read.plan(_default_search(), object()) == vector_index_read.Plan(
-        (), {}
-    )
-    # At any other budget the same state is served.
-    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1)
-    assert (await _status()).serving is True
-    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == frozenset({NS})
-
-
-async def test_a_namespace_that_never_set_the_method_reads_as_brute_force(world: _World) -> None:
-    answer = await _status()
-
-    assert (answer.method, answer.state, answer.serving) == ("brute_force", "off", False)
-    assert (answer.reason, answer.detail) == ("", "")
-    assert (answer.embedding_model, answer.embedding_dim, answer.chunks_live) == (
-        MODEL,
-        WIDTH,
-        300_000,
-    )
-    assert (answer.eligible, answer.refusal, answer.reference) == (True, "", None)
-    assert answer.estimate.storage_bytes > answer.estimate.memory_bytes > 0
-    assert answer.estimate.build_seconds > 0
-
-
-async def test_the_status_of_an_index_holds_what_the_build_and_the_parts_say(
-    world: _World,
-) -> None:
-    from datetime import UTC, datetime
-
-    world.indexed(
-        vi.READY,
-        dead=30,
-        checked_recall=0.99,
-        ready_at="2031-03-04 05:06:07.089",
-        graph_bytes=1234,
-        loaded_by="observed",
-    )
-    world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
-    world.parts = {"parts": 3, "n": 300, "estimate": 9, "disk_bytes": 5678, "part_rows": [300]}
-
-    answer = await _status()
-
-    assert (answer.chunks_indexed, answer.parts, answer.dead_share) == (300, 3, 0.1)
-    assert (answer.index_bytes, answer.memory_bytes) == (5678, 1234)
-    assert (answer.memory_counted_by, answer.budget_limit) == ("observed", "")
-    assert answer.checked_recall == 0.99
-    assert answer.built_at == datetime(2031, 3, 4, 5, 6, 7, 89000, tzinfo=UTC)
-    assert answer.verified_at == datetime(2031, 3, 4, 6, 0, 0, tzinfo=UTC)
-
-
-@pytest.mark.parametrize(
-    ("build", "over"),
-    [
-        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL, "cache_bytes": 1000}),
-        (vi.READY, {}),
-    ],
-)
-async def test_a_row_of_the_release_before_reports_the_namespaces_own_model(
-    world: _World, monkeypatch: pytest.MonkeyPatch, build: str, over: dict[str, Any]
-) -> None:
-    """The release before this one recorded a graph's serialized bytes, and in a row it
-    failed for the index cache the sum of every org's graphs. The status reports the
-    block model of the namespace's own parts at the declared width in place of that
-    figure."""
-    deployment = 9_876_543_210
-    world.indexed(build, graph_bytes=deployment, **over)
-    world.parts = {"parts": 2, "n": 500, "estimate": 9, "disk_bytes": 1, "part_rows": [300, 200]}
-    modelled: list[tuple[list[int], int]] = []
-
-    def graph_model_bytes(part_rows: list[int], dim: int) -> int:
-        modelled.append((list(part_rows), dim))
-        return 4321
-
-    monkeypatch.setattr(budget, "graph_model_bytes", graph_model_bytes)
-
-    answer = await _status()
-
-    assert (answer.memory_bytes, answer.memory_counted_by) == (4321, budget.BLOCK_CAPACITY)
-    assert modelled == [([300, 200], WIDTH)]
-    assert str(deployment) not in answer.model_dump_json()
-
-
-async def test_status_reports_every_class_default(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Every class with its default, in the class order; a `codes_first` class lists the
-    tables whose column the last probe found without a codec."""
-    codes_state.set_coded(
-        {f"loom.{t}.{c}" for t, (cols, _) in CODED_TABLES.items() for c in cols}
-        - {"loom.categories.embedding"}
-    )
-    try:
-        answer = await _status()
-    finally:
-        codes_state.reset()
-    assert [(d.vector_class, d.method, d.exact_tables) for d in answer.class_defaults] == [
-        ("documents", "hnsw", []),
-        ("memory", "codes_first", []),
-        ("code", "codes_first", ["code_chunks_prefix"]),
-        ("conversations", "codes_first", []),
-        ("entities", "codes_first", []),
-        ("tracker", "codes_first", []),
-        ("other", "codes_first", ["categories", "events", "query_nodes"]),
-    ]
-    # A platform admin's change of a default is read at the next status.
-    monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
-    monkeypatch.setattr(settings, "vector_method_default_code", "exact")
-    changed = {d.vector_class: (d.method, d.exact_tables) for d in (await _status()).class_defaults}
-    assert changed["documents"] == ("exact", []) and changed["code"] == ("exact", [])
-
-
-async def test_brute_force_on_a_stored_ivf_writes_a_row(world: _World) -> None:
-    """A method a newer build stored is no `brute_force`: the set writes the row, which
-    the newer build reads as the admin's choice."""
-    world.row["method"] = "ivf"
-    answer = await _set(vi.BRUTE_FORCE)
-    assert world.written == [(NS, vi.METHOD, vi.BRUTE_FORCE, "user:ada")]
-    assert (answer.changed, answer.method) == (True, "brute_force")
-
-
-async def test_brute_force_on_brute_force_writes_nothing(world: _World) -> None:
-    world.row["method"] = vi.BRUTE_FORCE
-    assert (await _set(vi.BRUTE_FORCE)).changed is False
-    assert world.written == []
