@@ -1727,8 +1727,9 @@ or block the source credits to another author, the code-host and tracker kinds n
 "edits by others not checked" (`unattributed`), the same on every receipt, and what it
 covered, worded for the kind of view its requester confirmed it from, a namespace admin's,
 an org admin's or a platform admin's, the same on every receipt of that kind whoever reads
-it (`scope_sentence`). Every preview carries `derived_line`, and so does every receipt
-with the derived counts, with `held_sentence`: the same words for every person
+it, with how rows found by the identifier search join an erasure (`scope_sentence`). Every
+preview carries `derived_line`, and so does every receipt with the derived counts, with
+`held_sentence`: the same words for every person
 ([derived rows](../../architecture/speaker-erasure.md#derived-rows)).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold

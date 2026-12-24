@@ -364,34 +364,25 @@ async def version_above(
 
 
 # The same read for many memories at once, each by its key and its id: each one's
-# versions (VERSIONS_PAGE at most), oldest first, a version held redacted by any copy as
-# redacted. The key leads the tuple, so the sort key bounds the read, and another memory
-# written at a key since is never read.
+# versions no copy holds redacted, from `since`, oldest first, `lim` at most. Only what a
+# redaction names leaves the server, never a version's text. The key leads the tuple, so
+# the sort key bounds the read, and another memory written at a key since is never read.
 _KEY_COLUMNS = "namespace, agent, user_id, session_id, memory_key"
 _AT_MEMORIES = (
     "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key, memory_id)"
     " IN {memories:Array(Tuple(String, String, String, String, String, UUID))}"
 )
-# The id is made text above the filters: an alias of its own name would stand in for the
-# column in their WHERE, and match no UUID.
-_MEMORY_VERSIONS_BY_IDS = """
-    SELECT * FROM (
-        SELECT @KEYS, toString(memory_id) AS memory_id, version, value, redacted, tombstoned
-        FROM (
-            SELECT @KEYS, memory_id, version, value,
-                   redacted_at IS NOT NULL AS redacted,
-                   tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
-            FROM loom.memory_versions WHERE @AT
-            UNION ALL
-            SELECT @KEYS, memory_id, version, value,
-                   redacted_at IS NOT NULL AS redacted,
-                   tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
-            FROM loom.memory WHERE @AT
-        )
-        ORDER BY @KEYS, version, redacted DESC
-        LIMIT 1 BY @KEYS, memory_id, version
+_UNREDACTED_BY_IDS = """
+    SELECT @KEYS, toString(memory_id) AS id, version FROM (
+        SELECT @KEYS, memory_id, version, redacted_at IS NOT NULL AS redacted
+        FROM loom.memory_versions WHERE @AT AND version >= {since:UInt64}
+        UNION ALL
+        SELECT @KEYS, memory_id, version, redacted_at IS NOT NULL AS redacted
+        FROM loom.memory WHERE @AT AND version >= {since:UInt64}
     )
-    ORDER BY @KEYS, version
+    GROUP BY @KEYS, memory_id, version
+    HAVING NOT max(redacted)
+    ORDER BY @KEYS, memory_id, version
     LIMIT {lim:UInt32} BY @KEYS, memory_id
 """.replace("@KEYS", _KEY_COLUMNS).replace("@AT", _AT_MEMORIES)
 
@@ -413,28 +404,43 @@ def _bound(memories: Sequence[MemoryAt]) -> list[tuple[str, ...]]:
     return sorted({(*key, memory_id) for key, memory_id in memories})
 
 
-async def memory_versions_by_ids(
+async def _unredacted_page(
+    client: _CHClient, org: str, memories: Sequence[MemoryAt], since: int, limit: int
+) -> dict[MemoryAt, list[int]]:
+    params = {"org": org, "memories": _bound(memories), "since": since, "lim": limit}
+    with sequential_reads():
+        rows = await query_all_sliced(client, _UNREDACTED_BY_IDS, params, "memories")
+    out: dict[MemoryAt, list[int]] = {}
+    for r in rows:
+        out.setdefault((_key_of(r), str(r["id"])), []).append(int(r["version"]))
+    return out
+
+
+async def unredacted_versions_by_ids(
     org: str,
     memories: Sequence[MemoryAt],
     *,
     limit: int = VERSIONS_PAGE,
     ch: _CHClient | None = None,
-) -> dict[MemoryAt, list[MemoryVersion]]:
-    """The stored versions of each of `memories`, read together: (key, memory id) -> its
-    versions, oldest first, a redacted one as redacted; one with none is absent. A key
-    deleted and written again holds another memory under another id, which is not
-    read."""
+) -> AsyncIterator[dict[MemoryAt, list[int]]]:
+    """Every version of each of `memories` that no copy holds redacted, read with
+    sequential consistency, a page at a time: (key, memory id) -> up to `limit` of its
+    versions, oldest first; one with none is absent. The first page reads every memory
+    together; each memory that filled its page is read on alone from its next version
+    until a page comes back short. A key deleted and written again holds another memory
+    under another id, which is not read."""
     if not memories:
-        return {}
-    params = {"org": org, "memories": _bound(memories), "lim": limit}
-    with sequential_reads():
-        rows = await query_all_sliced(
-            ch or _default_client(), _MEMORY_VERSIONS_BY_IDS, params, "memories"
-        )
-    out: dict[MemoryAt, list[MemoryVersion]] = {}
-    for r in rows:
-        out.setdefault((_key_of(r), str(r["memory_id"])), []).append(_version(r))
-    return out
+        return
+    client = ch or _default_client()
+    first = await _unredacted_page(client, org, memories, 0, limit)
+    if first:
+        yield first
+    for at, versions in first.items():
+        page = versions
+        while len(page) == limit:
+            page = (await _unredacted_page(client, org, [at], page[-1] + 1, limit)).get(at, [])
+            if page:
+                yield {at: page}
 
 
 # The unredacted versions of the memories `{at}` names, by key and then oldest first, a
@@ -752,11 +758,11 @@ __all__ = [
     "memory_key_text",
     "memory_left_by_ids",
     "memory_versions",
-    "memory_versions_by_ids",
     "parse_key",
     "revision_numbers_below",
     "revisions_below",
     "stored_versions",
+    "unredacted_versions_by_ids",
     "version_above",
     "versions_left",
 ]

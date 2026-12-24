@@ -1089,7 +1089,10 @@ whose role was withdrawn since, erases nothing. A row in a namespace the preview
 search shows `not_searched_line`: the person's other items there are not erased. The
 receipt names those namespaces in `scope.added_namespaces` under
 `ADDED_NAMESPACES_LABEL`, each one as the reader's view shows it, as the namespaces
-reached past the scope are.
+reached past the scope are. Every view's `scope_sentence` ends with the same two sentences
+(`scope_sentences.SCOPE_TAIL`): rows the search finds join only when the requester adds
+them from the search's file, and an added row in a namespace the preview did not search
+takes only itself and the derived records quoting the person there.
 
 The request leaves a row with `added_left_out` (NS/ADDRESS or NS/memory_id); every other
 recorded row is changed as its label says. A leave-out only narrows, so it is not hashed;

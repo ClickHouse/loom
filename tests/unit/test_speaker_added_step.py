@@ -25,7 +25,7 @@ memory written at a recorded memory's key since tombstoned, redacted or counted.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -53,11 +53,19 @@ MKEY = ["agent", "-", "-", "fact"]  # the memory's key in its namespace
 REWRITTEN = "22222222-2222-4222-8222-222222222222"
 # The real reads, before the fixture replaces them.
 _TOMBSTONE = derived_erasure.tombstone_id
-_VERSIONS_BY_IDS = derived_rows.memory_versions_by_ids
+_UNREDACTED = derived_rows.unredacted_versions_by_ids
 UPLOAD, SYNCED, HELD = "upload://ops/notes", "drive://ops/sheet", "drive://ops/held"
 ITEM, REPO, CLEAR = "zoom://ops/standup", "repo-doc:r1:README.md", "repo-doc:r1:NOTES.md"
 LEFT, STAYS = "drive://ops/left", "drive://ops/stays"
 REMOVAL = "finance#0:default_label"
+
+
+async def _no_versions(
+    org: str, memories: Sequence[Any], **kw: Any
+) -> AsyncIterator[dict[Any, list[int]]]:
+    """No version of any memory left to redact."""
+    for page in ():
+        yield page
 
 
 def _head(uri: str, *, deleted: bool = False) -> HeadFacts:
@@ -113,8 +121,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         text = {REPO: f"maintainer: {EMAIL}", CLEAR: "maintainer: someone else"}
         return {u: SimpleNamespace(content=text[u]) for u in uris if u in text}
 
-    async def memory_versions_by_ids(org: str, memories: Sequence[Any], **kw: Any) -> Any:
-        return {(k, m): [derived_rows.MemoryVersion(m, 1, "v", False, False)] for k, m in memories}
+    async def unredacted_versions_by_ids(
+        org: str, memories: Sequence[Any], **kw: Any
+    ) -> AsyncIterator[dict[Any, list[int]]]:
+        yield {at: [1] for at in memories}
 
     async def tombstone(org: str, key: Any, *, trace: str, memory_id: str) -> bool:
         writes.append(f"{unrecorded([MEMORY])}tombstone:{key[4]}")
@@ -143,10 +153,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(docs, "version_heads", version_heads)
     monkeypatch.setattr(docs, "purge_older_versions", purge_older_versions)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
-    monkeypatch.setattr(derived_rows, "memory_versions_by_ids", memory_versions_by_ids)
+    monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", unredacted_versions_by_ids)
     monkeypatch.setattr(derived_erasure, "tombstone_id", tombstone)
     monkeypatch.setattr(derived_erasure, "redact", redact)
-    monkeypatch.setattr(speaker_saga, "_rewrite_page", rewrite_page)
+    monkeypatch.setattr(speaker_saga, "rewrite_page", rewrite_page)
     monkeypatch.setattr(hold_waits, "record_waits", record_waits)
     _copy(w)
     return w
@@ -397,10 +407,7 @@ async def test_a_memory_is_tombstoned_from_its_authority_whatever_clickhouse_hol
     """ClickHouse holds no unredacted version of the memory yet (a delivery owed by the
     Postgres authority): the authority's live head is tombstoned and the memory erased."""
 
-    async def none_yet(org: str, memories: Sequence[Any], **kw: Any) -> Any:
-        return {}
-
-    monkeypatch.setattr(derived_rows, "memory_versions_by_ids", none_yet)
+    monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", _no_versions)
     await speaker_added.step(_run())
     assert _outcomes(world)[MEMORY] == ("erased_whole", "erased")
     assert "tombstone:fact" in world.writes  # type: ignore[attr-defined]
@@ -412,11 +419,8 @@ async def test_a_memory_with_no_live_head_and_nothing_to_redact_is_already_remov
     async def gone(org: str, key: Any, **kw: Any) -> bool:
         return False
 
-    async def redacted(org: str, memories: Sequence[Any], **kw: Any) -> Any:
-        return {at: [derived_rows.MemoryVersion(MEMORY, 1, "", True, True)] for at in memories}
-
     monkeypatch.setattr(derived_erasure, "tombstone_id", gone)
-    monkeypatch.setattr(derived_rows, "memory_versions_by_ids", redacted)
+    monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", _no_versions)
     run = _run()
     await speaker_added.step(run)
     assert _outcomes(world)[MEMORY] == ("erased_whole", "already_removed")
@@ -451,11 +455,12 @@ async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(
                 {**at, "id": REWRITTEN, "n": 1, "live": True},
             ]
             return [r for r in rows if (*at.values(), r["id"]) in params[slice_key]]
-        versions = [(MEMORY, 1, True, False), (MEMORY, 2, True, True), (REWRITTEN, 3, False, False)]
+        assert sql == derived_rows._UNREDACTED_BY_IDS
+        versions = [(MEMORY, 1, True), (MEMORY, 2, True), (REWRITTEN, 3, False)]
         return [
-            {**at, "memory_id": m, "version": n, "value": "", "redacted": r, "tombstoned": t}
-            for m, n, r, t in versions
-            if (*at.values(), m) in params[slice_key]
+            {**at, "id": m, "version": n}
+            for m, n, redacted in versions
+            if not redacted and (*at.values(), m) in params[slice_key]
         ]
 
     redacted: list[Any] = []
@@ -474,7 +479,7 @@ async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(handlers, "_write_tombstone_row", write_tombstone_row)
     monkeypatch.setattr(derived_erasure, "redact", redact)
-    monkeypatch.setattr(derived_rows, "memory_versions_by_ids", _VERSIONS_BY_IDS)
+    monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", _UNREDACTED)
     monkeypatch.setattr(derived_rows, "query_all_sliced", query_all_sliced)
     monkeypatch.setattr(derived_rows, "_default_client", lambda: None)
     run = _run()
@@ -485,6 +490,67 @@ async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(
     monkeypatch.setattr(docs, "version_residue", no_residue)
     monkeypatch.setattr(speaker_added, "_units_left", no_units)
     assert "added:loom.memory" not in await speaker_added.residue(run)
+
+
+async def test_a_memory_with_more_versions_than_a_page_has_every_version_redacted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first read takes a page of every memory's versions; a memory that filled its
+    page is read on from its next version until a page comes back short, and each page
+    is redacted as it is read. A version a copy holds redacted is never read."""
+    columns = ("namespace", "agent", "user_id", "session_id", "memory_key")
+    at = dict(zip(columns, ("ops", *MKEY), strict=True))
+    stored = range(1, 2 * derived_rows.VERSIONS_PAGE + 2)
+    sinces: list[int] = []
+
+    async def query_all_sliced(ch: Any, sql: str, params: Any, slice_key: str) -> Any:
+        assert sql == derived_rows._UNREDACTED_BY_IDS
+        assert params[slice_key] == [("ops", *MKEY, MEMORY)]
+        sinces.append(params["since"])
+        found = [n for n in stored if n >= params["since"] and n != 5][: params["lim"]]
+        return [{**at, "id": MEMORY, "version": n} for n in found]
+
+    redacted: list[Any] = []
+
+    async def redact(org: str, versions: Any, **kw: Any) -> int:
+        redacted.extend(versions)
+        return len(versions)
+
+    monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", _UNREDACTED)
+    monkeypatch.setattr(derived_rows, "query_all_sliced", query_all_sliced)
+    monkeypatch.setattr(derived_rows, "_default_client", lambda: None)
+    monkeypatch.setattr(derived_erasure, "redact", redact)
+    await speaker_added.step(_run())
+    assert redacted == [(MEMORY, n) for n in stored if n != 5]
+    page = derived_rows.VERSIONS_PAGE
+    assert sinces == [0, page + 2, 2 * page + 2]
+    assert _outcomes(world)[MEMORY] == ("erased_whole", "erased")
+
+
+async def test_the_cached_answers_go_where_only_added_documents_were_written(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace the preview did not search where the step erased, rewrote or purged
+    below the heads of added documents alone, with no added memory, has its cached
+    answers dropped; one where it wrote nothing keeps them."""
+    del world.item_store[(ERASURE_ID, speaker_items.PREVIEW_ADDED, "ops", MEMORY)]
+    dropped: list[set[str]] = []
+
+    async def drop_answer_caches(org: str, namespaces: Any) -> None:
+        dropped.append(set(namespaces))
+
+    monkeypatch.setattr(speaker_saga, "drop_answer_caches", drop_answer_caches)
+    await speaker_added.step(_run())
+    assert dropped == [{"ops"}]
+    # Each document held now: the step only records their waits.
+    world.on_hold = {UPLOAD, SYNCED, HELD, ITEM, REPO, CLEAR}  # type: ignore[attr-defined]
+    for key in list(world.item_store):
+        if key[1] == speaker_added.ITEM:
+            del world.item_store[key]
+    world.writes.clear()  # type: ignore[attr-defined]
+    await speaker_added.step(_run())
+    assert dropped[1:] == [set()]
+    assert not any(w.startswith(("erase:", "below:")) for w in world.writes)  # type: ignore[attr-defined]
 
 
 async def test_the_census_counts_what_each_outcome_left(
@@ -534,14 +600,11 @@ async def test_the_census_reads_a_memory_found_already_removed(
     async def gone(org: str, key: Any, **kw: Any) -> bool:
         return False
 
-    async def nothing(org: str, memories: Sequence[Any], **kw: Any) -> Any:
-        return {}
-
     async def memory_left_by_ids(org: str, memories: Sequence[Any]) -> Any:
         return {at: derived_rows.MemoryLeft(versions=1, live_head=False) for at in memories}
 
     monkeypatch.setattr(derived_erasure, "tombstone_id", gone)
-    monkeypatch.setattr(derived_rows, "memory_versions_by_ids", nothing)
+    monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", _no_versions)
     run = _run()
     await speaker_added.step(run)
     assert _outcomes(world)[MEMORY] == ("erased_whole", "already_removed")

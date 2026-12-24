@@ -1085,30 +1085,34 @@ async def _forms(run: saga.SpeakerRun) -> Mapping[str, FormKind]:
 
 async def step(run: saga.SpeakerRun) -> int:
     """`speaker.added`: each kept added row erased by its label and kind, a namespace's
-    page at a time. A row the saga recorded keeps its outcome and only has its writes
-    done again, so a resume never judges it twice; any other one is recorded with its
-    outcome before its write. Counts read from the record. Answers the rows erased."""
+    page at a time, then the cached answers of each namespace it changed dropped. A row
+    the saga recorded keeps its outcome and only has its writes done again, so a resume
+    never judges it twice; any other one is recorded with its outcome before its write.
+    Counts read from the record. Answers the rows erased. Decision statements: a short
+    read skips a kept row, records a live document `already_removed` with no write, or
+    leaves a memory's version unredacted."""
     left = set(run.scope.added_left_out)
     touched: set[str] = set()
-    async for rows in _added_pages(run.org, run.erasure_id, saga_run=run):
-        by_ns: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
-        for ns, key, v in rows:
-            if _changes(ns, key, v, left):
-                by_ns[ns].append((key, v))
-        for ns, items in sorted(by_ns.items()):
-            recorded = {
-                k: json.loads(v or "{}")
-                for k, v in (await run.values(ITEM, ns, [k for k, _v in items])).items()
-            }
-            documents = [(k, v) for k, v in items if v.get("kind") == "document"]
-            memories = [(k, v) for k, v in items if v.get("kind") != "document"]
-            if documents:
-                await _documents(run, ns, documents, recorded)
-            if memories:
-                await _memories(run, ns, memories, recorded)
-                touched.add(ns)
-    await saga.drop_answer_caches(run.org, touched)
-    counts = await _counts(run)
+    with ch.decision_reads():
+        async for rows in _added_pages(run.org, run.erasure_id, saga_run=run):
+            by_ns: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+            for ns, key, v in rows:
+                if _changes(ns, key, v, left):
+                    by_ns[ns].append((key, v))
+            for ns, items in sorted(by_ns.items()):
+                recorded = {
+                    k: json.loads(v or "{}")
+                    for k, v in (await run.values(ITEM, ns, [k for k, _v in items])).items()
+                }
+                documents = [(k, v) for k, v in items if v.get("kind") == "document"]
+                memories = [(k, v) for k, v in items if v.get("kind") != "document"]
+                if documents and await _documents(run, ns, documents, recorded):
+                    touched.add(ns)
+                if memories:
+                    await _memories(run, ns, memories, recorded)
+                    touched.add(ns)
+        await saga.drop_answer_caches(run.org, touched)
+        counts = await _counts(run)
     if not run.replay:
         run.counts.update(counts)
     await run.save()
@@ -1176,14 +1180,15 @@ async def _documents(
     ns: str,
     items: Sequence[tuple[str, dict[str, Any]]],
     recorded: Mapping[str, Mapping[str, Any]],
-) -> None:
+) -> bool:
     """Each kept document by its label (`_judged`), or by its recorded outcome and the
     holds now (`_rejudged`), every new outcome recorded before the writes. Then the writes
     of every outcome, each one idempotent: a held one's wait row (the person's item
     through the rewrite's own); the person's item rewritten without their units; one
     erased whole or deleted since erased with every version; a repository's document
     purged below its head. A held one is never written: a removal defers it and a purge
-    below its head reads no hold."""
+    below its head reads no hold. Answers whether it wrote a document (again, on a
+    resume)."""
     facts = await document_state.head_facts(run.org, ns, [k for k, _v in items])
     held, on_hold = await legal_holds.held_now(run.org, ns, sorted(facts))
     plans: dict[str, Plan] = {}
@@ -1229,11 +1234,13 @@ async def _documents(
             u for u, (o, _v) in plans.items() if o == "units_removed" or u in held_items
         )
     for i in range(0, len(rewrite), PAGE):
-        await saga._rewrite_page(run, ns, {}, rewrite[i : i + PAGE], held, set())
+        await saga.rewrite_page(run, ns, {}, rewrite[i : i + PAGE], held, set())
     kept = sorted(u for u, (o, _v) in plans.items() if o == "head_kept")
     clear = [u for u, (o, v) in plans.items() if o == "erased" and v.get("label") == "head_clear"]
-    await _purge_below(run, ns, [*kept, *clear, *(u for u in rewrite if u not in held_items)])
+    below = [*kept, *clear, *(u for u in rewrite if u not in held_items)]
+    await _purge_below(run, ns, below)
     await _settle_heads(run, ns, kept, plans)
+    return bool(erase or below)
 
 
 async def _erase(org: str, ns: str, uris: Sequence[str], erasure_id: str, held: HeldSet) -> None:
@@ -1310,7 +1317,8 @@ async def _memories(
     preview showed: it is left. One not recorded yet is recorded `erased` before the
     writes, and again `already_removed` when its id had no live head and no version left
     to redact; a recorded one keeps its outcome. The versions to redact are read for the
-    page's memories at once, after the tombstones."""
+    page's memories at once, after the tombstones, and each page of them redacted as it is
+    read, oldest first."""
     reason = f"person erasure {run.erasure_id}"
     memories = {key: _memory_at(ns, v) for key, v in items}
     values = {
@@ -1329,16 +1337,16 @@ async def _memories(
         key: await derived_erasure.tombstone_id(run.org, mkey, memory_id=memory_id, trace=reason)
         for key, (mkey, memory_id) in memories.items()
     }
-    with ch.decision_reads():
-        versions = await derived_rows.memory_versions_by_ids(run.org, list(memories.values()))
-    gone: list[str] = []
-    for key, at in sorted(memories.items()):
-        pairs = [(x.memory_id, x.version) for x in versions.get(at, ()) if not x.redacted]
-        redacted = await derived_erasure.redact(
-            run.org, pairs, reason=reason, redacted_by=SPEAKER_ERASURE_ACTOR
-        )
-        if key not in recorded and not live[key] and not redacted:
-            gone.append(key)
+    keys = {at: key for key, at in memories.items()}
+    redacted: set[str] = set()
+    async for page in derived_rows.unredacted_versions_by_ids(run.org, list(keys)):
+        for at, versions in sorted(page.items()):
+            pairs = [(at[1], version) for version in versions]
+            if await derived_erasure.redact(
+                run.org, pairs, reason=reason, redacted_by=SPEAKER_ERASURE_ACTOR
+            ):
+                redacted.add(keys[at])
+    gone = [key for key in new if not live[key] and key not in redacted]
     await run.record(
         [(ITEM, ns, key, dumps({**values[key], "outcome": "already_removed"})) for key in gone]
     )

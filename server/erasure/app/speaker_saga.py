@@ -1730,7 +1730,7 @@ async def step_rewrite(run: SpeakerRun) -> int:
         # those with none at all.
         not_live: set[str] = set()
         async for page in listed_pages(run, ns):
-            written += await _rewrite_page(run, ns, sel, page, held, not_live)
+            written += await rewrite_page(run, ns, sel, page, held, not_live)
         written += await _rewrite_versions(run, ns, sel, held)
         # Before `_retitle_notes`, which reads the records' `retitled`.
         await _record_kept(run, ns, sel)
@@ -1758,7 +1758,7 @@ async def _rewrite_versions(
     written = 0
     async for page in version_pages(run, ns):
         not_live: set[str] = set()
-        written += await _rewrite_page(run, ns, sel, page, held, not_live)
+        written += await rewrite_page(run, ns, sel, page, held, not_live)
         await _remove_deleted(run, ns, sel, sorted(not_live), held, not_live)
     return written
 
@@ -1887,7 +1887,7 @@ async def _record_kept(run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ..
             await run.record(kept)
 
 
-async def _rewrite_page(
+async def rewrite_page(
     run: SpeakerRun,
     ns: str,
     sel: Mapping[str, tuple[str, ...]],
@@ -1895,6 +1895,10 @@ async def _rewrite_page(
     held: HeldSet,
     not_live: set[str],
 ) -> int:
+    """`page`'s live documents in `ns` rewritten without the person's turns, participants
+    and the titles that name them, each recorded before its write; a held one is listed
+    and waits for its hold, and one that names them no more is recorded gone. Adds the
+    addresses with no live head to `not_live`. Answers the documents written."""
     loaded = await speaker_documents.load_current(run.org, ns, page)
     not_live.update(u for u in page if u not in loaded)
     held_docs = await legal_holds.held_documents(run.org, ns, list(loaded), held=held)
@@ -1937,7 +1941,7 @@ async def _rewrite_retrying(
     """The rewrite, and once more over a fresh head when the head moved since the load.
     When the fresh head still has something to change, the second try reads the holds and
     that head's source tags again before any record or write, and lists and leaves a head a
-    hold covers as `_rewrite_page` does. No hold is read for a fresh head with nothing to
+    hold covers as `rewrite_page` does. No hold is read for a fresh head with nothing to
     change: nothing is written for it, and `speaker.purge_versions` reads the holds before
     it purges below it.
     When the fresh head has nothing to change, the planned head is recorded again with no

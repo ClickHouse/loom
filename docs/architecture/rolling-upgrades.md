@@ -19063,6 +19063,7 @@ in ClickHouse as before.
      status fields are additions an N-1 client ignores; an N dashboard or CLI reading an
      N-1 preview, which answers no `decisions_reach` or `outside_line`, promises no later
      preview. A rollback leaves the table in place for N to read again.
+
 797. **What the memory reads fence of a copied record** (no migration, no stored form). N's
      answers name a `source_class` on `memory.evidence` (the answer and each item), on each
      entry of `memory.definitions.list`, on a `memory.change_requests` card's `current`, on
