@@ -47,8 +47,8 @@ class _Seeding:
         return root / name, f"head-{name}"
 
     async def register(self, *args: Any, **kwargs: Any) -> None:
-        # Bound to the real signature: a call the function would refuse
-        # fails here, not first in the Docker smoke.
+        # Bound to the real signature: an argument it does not take, or one it
+        # needs and is not given, fails here, not first in the Docker smoke.
         call = inspect.signature(repo_admin.register_local_checkout).bind(*args, **kwargs)
         self.wanted[call.arguments["namespace"]] = call.arguments["head"]
 
