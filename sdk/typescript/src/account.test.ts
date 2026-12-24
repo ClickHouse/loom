@@ -110,23 +110,23 @@ describe("AccountClient", () => {
   });
 
   it("sends a toolset, and a personal token goes to the personal route", async () => {
-    const { loom, sent } = client(() => json({ token: "jwt", toolset: "coding+context" }));
+    const { loom, sent } = client(() => json({ token: "jwt", toolset: "coding+context", live_accounts: true }));
     const out = await loom.account.createToken(["app"], { toolset: "Coding context", personal: true });
     expect(out.toolset).toBe("coding+context");
     expect(sent[0].url).toBe("http://x/v1/me/personal_tokens.create");
-    expect(sent[0].body).toEqual({ namespaces: ["app"], ttl_days: 90, toolset: "Coding context" });
+    expect(sent[0].body).toEqual({ namespaces: ["app"], ttl_days: 90, toolset: "Coding context", live_accounts: true });
     await loom.account.createToken(["app"]);
     expect(sent[1].url).toBe("http://x/v1/me/service_accounts.create");
     expect(sent[1].body).toEqual({ namespaces: ["app"], ttl_days: 90 });
   });
 
-  it("sends a personal token's live accounts choice only when given", async () => {
-    const { loom, sent } = client(() => json({ token: "jwt", live_accounts: false }));
+  it("sends a personal token's live accounts choice, on unless turned off", async () => {
+    const { loom, sent } = client(() => json({ token: "jwt", live_accounts: true }));
     const out = await loom.account.createToken("*", { personal: true, liveAccounts: false });
-    expect(out.live_accounts).toBe(false);
+    expect(out.live_accounts).toBe(true);
     expect(sent[0].body).toEqual({ namespaces: "*", ttl_days: 90, live_accounts: false });
     await loom.account.createToken("*", { personal: true });
-    expect(sent[1].body).toEqual({ namespaces: "*", ttl_days: 90 });
+    expect(sent[1].body).toEqual({ namespaces: "*", ttl_days: 90, live_accounts: true });
     // Only a personal token reads them: a Standard token's call is refused, unsent.
     await expect(loom.account.createToken("*", { liveAccounts: true })).rejects.toThrow(TypeError);
     expect(sent).toHaveLength(2);
@@ -149,11 +149,12 @@ describe("AccountClient", () => {
 
   it.each([
     ["absent", true, { token: "jwt" }, ["live_accounts"]],
+    ["absent, left to the default", undefined, { token: "jwt" }, ["live_accounts"]],
     ["false", true, { token: "jwt", live_accounts: false }, ["live_accounts"]],
     ["true", true, { token: "jwt", live_accounts: true }, []],
     ["absent, asked off", false, { token: "jwt" }, []],
   ])(
-    "a personal token's live accounts echo %s throws NotAppliedError only when asked on and not echoed on",
+    "a personal token's live accounts echo %s throws NotAppliedError only when on and not echoed on",
     async (_, liveAccounts, answer, dropped) => {
       const { loom } = client(() => json(answer));
       const out = await loom.account.createToken("*", { personal: true, liveAccounts }).catch((e: unknown) => e);

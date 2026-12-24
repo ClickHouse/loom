@@ -67,9 +67,9 @@ class AccountClient:
         the token. `personal`: a "My coding agent" token that acts as you, made from
         the sign-in `loom.login()` stores (a token from elsewhere is refused).
         `live_accounts`: whether that token searches your connected accounts live as
-        you (None: the server's default, on); only a `personal` token takes it, and
-        `ValueError` refuses it on any other before anything is sent. True with an
-        answer that does not echo it true raises `NotAppliedError` as for `toolset`."""
+        you (None: on); only a `personal` token takes it, and `ValueError` refuses it on
+        any other before anything is sent. A personal token's answer that does not echo
+        it on when it was on raises `NotAppliedError` as for `toolset`."""
         if live_accounts is not None and not personal:
             raise ValueError("live_accounts applies to a personal token only")
         body: dict[str, Any] = {"namespaces": namespaces, "ttl_days": ttl_days}
@@ -81,8 +81,9 @@ class AccountClient:
             body["saves_to"] = saves_to
         if toolset is not None:
             body["toolset"] = toolset
-        if live_accounts is not None:
-            body["live_accounts"] = live_accounts
+        if personal:
+            # Sent either way, so an answer that drops it says the token reads none.
+            body["live_accounts"] = live_accounts is not False
         route = "/v1/me/personal_tokens.create" if personal else "/v1/me/service_accounts.create"
         answer = await self._post(route, body)
         # A server a release behind mints the token and leaves `toolset` and
@@ -90,7 +91,7 @@ class AccountClient:
         missing = []
         if toolset is not None and answer.get("toolset") is None:
             missing.append("toolset")
-        if live_accounts and answer.get("live_accounts") is not True:
+        if body.get("live_accounts") and answer.get("live_accounts") is not True:
             missing.append("live_accounts")
         if missing:
             raise not_applied_error("token create", tuple(missing), stored=True, answer=answer)

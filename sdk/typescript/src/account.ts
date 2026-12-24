@@ -39,10 +39,10 @@ export interface CreateTokenOptions {
    *  elsewhere is refused). With `"*"` it reads every namespace you read, at your role in
    *  each. */
   personal?: boolean;
-  /** Whether a `personal` token searches your connected accounts live as you; default: the
-   *  server's, on. Only a `personal` token takes it: on any other it throws a `TypeError`
-   *  before anything is sent. `true` with an answer that does not echo it `true` throws
-   *  `NotAppliedError` as for `toolset`. */
+  /** Whether a `personal` token searches your connected accounts live as you; default: on.
+   *  Only a `personal` token takes it: on any other it throws a `TypeError` before anything
+   *  is sent. On, an answer that does not echo it `true` throws `NotAppliedError` as for
+   *  `toolset`. */
   liveAccounts?: boolean;
 }
 
@@ -153,14 +153,15 @@ export class AccountClient {
     if (options.role !== undefined) body.role = options.role;
     if (options.savesTo !== undefined) body.saves_to = options.savesTo;
     if (options.toolset !== undefined) body.toolset = options.toolset;
-    if (options.liveAccounts !== undefined) body.live_accounts = options.liveAccounts;
+    // Sent either way, so an answer that drops it says the token reads none.
+    if (options.personal) body.live_accounts = options.liveAccounts !== false;
     const route = options.personal ? "me/personal_tokens.create" : "me/service_accounts.create";
     const answer = await this.transport.post<TokenCreated>(route, body, opts);
     // A server a release behind mints the token and leaves `toolset` and `live_accounts`
     // out: the token stands, and the error hands it back.
     const missing: string[] = [];
     if (options.toolset !== undefined && answer.toolset == null) missing.push("toolset");
-    if (options.liveAccounts === true && answer.live_accounts !== true) missing.push("live_accounts");
+    if (body.live_accounts === true && answer.live_accounts !== true) missing.push("live_accounts");
     if (missing.length > 0) {
       throw notAppliedError("token create", missing, true, { answer: { ...answer } });
     }

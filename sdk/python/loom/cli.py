@@ -597,8 +597,7 @@ async def _token(args: argparse.Namespace) -> Any:
             saves_to=saves_to,
             toolset=args.toolset,
             personal=args.personal,
-            # Sent either way, so an answer that drops it says the token reads none.
-            live_accounts=not args.no_live_accounts if args.personal else None,
+            live_accounts=False if args.no_live_accounts else None,
         )
     finally:
         await agent.close()
@@ -608,15 +607,15 @@ async def _token(args: argparse.Namespace) -> Any:
 # with a personal token's live accounts: what each field missing means for it.
 _TOKEN_THEN = {
     "toolset": "add ?toolset=<name> to the MCP URL above",
-    "live_accounts": "it searches no connected account live until you make another",
+    "live_accounts": "it searches no connected account live; make another once the server "
+    "is upgraded",
 }
 
 
 def _token_then(fields: tuple[str, ...]) -> str:
     """What a token minted without `fields` means, after the line that names them."""
-    said = "; ".join(_TOKEN_THEN[f] for f in fields if f in _TOKEN_THEN)
     made = f"the token was made without {'them' if len(fields) > 1 else 'it'}"
-    return f"{made}; {said}" if said else made
+    return "; ".join([made, *(_TOKEN_THEN[f] for f in fields)])
 
 
 def _run_token(args: argparse.Namespace) -> int:

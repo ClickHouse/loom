@@ -1021,7 +1021,22 @@ def test_a_personal_mint_without_live_accounts_prints_the_token_then_says_so(wir
     assert json.loads(out) == wire.body
     assert err == (
         "not applied by this server: live_accounts; the token was made without it; "
-        "it searches no connected account live until you make another\n"
+        "it searches no connected account live; make another once the server is upgraded\n"
+    )
+
+
+def test_a_personal_mint_without_a_toolset_or_live_accounts_names_both(wire, capsys) -> None:
+    """The guide's own command against a server a release behind: one line names both
+    fields and what each missing means."""
+    wire.body = {"token": "jwt"}
+    argv = ["token", "create", "--personal", "--toolset", "coding+context", "--namespace", "app"]
+    assert cli.main(argv) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == wire.body
+    assert err == (
+        "not applied by this server: toolset, live_accounts; the token was made without "
+        "them; add ?toolset=<name> to the MCP URL above; it searches no connected account "
+        "live; make another once the server is upgraded\n"
     )
 
 
@@ -1073,7 +1088,13 @@ def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsy
     assert "try again" not in err
 
 
-@pytest.mark.parametrize("body", [{"token": "jwt", "toolset": None}, {"token": "jwt"}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"token": "jwt", "toolset": None, "live_accounts": True},
+        {"token": "jwt", "live_accounts": True},
+    ],
+)
 def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict[str, Any]) -> None:
     """Fails when an answer whose toolset echo is null or absent returns as if applied, or
     when the error loses the token, which no later call shows again."""
@@ -1104,13 +1125,14 @@ def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict
     ("asked", "body", "dropped"),
     [
         (True, {"token": "jwt"}, ("live_accounts",)),
+        (None, {"token": "jwt"}, ("live_accounts",)),
         (True, {"token": "jwt", "live_accounts": False}, ("live_accounts",)),
         (True, {"token": "jwt", "live_accounts": True}, ()),
         (False, {"token": "jwt"}, ()),
     ],
 )
 def test_a_personal_token_asked_to_read_live_accounts_raises_unless_the_answer_says_so(
-    wire, asked: bool, body: dict[str, Any], dropped: tuple[str, ...]
+    wire, asked: bool | None, body: dict[str, Any], dropped: tuple[str, ...]
 ) -> None:
     """Fails when a server a release behind, which mints a personal token without the
     claim and echoes none, answers `live_accounts=True` as if applied: the token list does

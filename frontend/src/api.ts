@@ -1545,8 +1545,9 @@ export interface TokenCreated {
   capture_origin?: "claude-code" | "codex" | null;
   /** Set by `createToken` for a "My coding agent" token; the server does not send it. */
   personal?: boolean;
-  /** Whether the token searches your connected accounts live as you; absent from the
-   *  previous build's answer, whose token never does. */
+  /** Whether the token searches your connected accounts live as you. Absent: a personal
+   *  token asked on that the previous build minted without it (`createToken` reads that
+   *  answer as false when off was asked). */
   live_accounts?: boolean;
 }
 
