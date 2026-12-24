@@ -1426,7 +1426,7 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_BREAKER_FAILURES` | `int` | `3` | live | Consecutive failures that open a live registration's breaker in a process. |
 | `LOOM_LIVE_BREAKER_COOLDOWN_S` | `float` | `60.0` | live | Seconds an open live breaker refuses before it lets one probe through. |
 | `LOOM_LIVE_LEG_MIN_MS` | `int` | `200` | live | A live leg with less than this many milliseconds left is not started (cut_off: deadline). |
-| `LOOM_LIVE_SOURCES_MAX_PER_NAMESPACE` | `int` | `50` | live | Most live sources one namespace may hold; another add is refused. |
+| `LOOM_LIVE_SOURCES_MAX_PER_NAMESPACE` | `int` | `50` | live | Most live sources one namespace may hold; another add is refused. At most 1,000, the most one `live.source.list` page answers, so one page lists them all. |
 | `LOOM_LIVE_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address). |
 | `LOOM_LIVE_CACHE_TTL_MAX_S` | `float` | `300.0` | live | Seconds a live result may be served from a process's cache at most; an operation's cache time and the registration's permission lag only shorten it. 0 caches nothing, and each identical read calls the source itself. |
 | `LOOM_LIVE_CACHE_MAX_ENTRIES` | `int` | `10000` | live | Live results one process keeps cached at most; the least recently used leaves first. |
@@ -2188,6 +2188,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_AUDIT_VERIFIER_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between audit verifier passes while closed windows wait to be verified (a catch-up), instead of `audit_verifier_interval_seconds`. |
 | `LOOM_COMPLIANCE_EXPORT_MAX_WINDOW_DAYS` | `int` | `366` | live | Most days one evidence pack (`compliance.export`) covers; a wider window is refused with its size and this one, 1 to 1096. |
 | `LOOM_COMPLIANCE_EXPORT_MAX_BYTES` | `int` | `2147483648` | live | Most bytes one evidence pack holds, estimated before it starts and counted while it streams; a larger pack is refused or cut short, 64 MiB to 20 GiB. |
+| `LOOM_DEPLOYMENT_RESIDENCY_STATEMENT` | `str` | `''` | live | The operator's statement of where the deployment keeps its data, written first in every evidence pack's residency file; '' writes an empty statement. |
 | `LOOM_SECURITY_CANARY_ENABLED` | `bool` | `False` | live | The security canary: a round per interval of requests the deployment must refuse, sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs one. |
 | `LOOM_SECURITY_CANARY_ORG` | `str` | `''` | live | The org that holds the canary's principal and its two namespaces. '' with the canary on: no round runs, and Health warns security_canary_org_unset. |
 | `LOOM_SECURITY_CANARY_NAMESPACES` | `str` | `'["loom-canary-a", "loom-canary-b"]'` | live | JSON array of the canary's two namespaces: A, which the principal reads, then B, which it must not. A name that already holds anything not the canary's is never used. |
@@ -2404,7 +2405,7 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_WORKER_BACKOFF_BASE_S` | `float` | `1.0` | live | First wait, in seconds, after a worker's pass fails; it doubles per failure up to worker_backoff_cap_s. |
 | `LOOM_WORKER_BACKOFF_CAP_S` | `float` | `60.0` | live | Longest wait, in seconds, between a failing worker's passes (the wait doubles from worker_backoff_base_s). |
 | `LOOM_WORKER_PARTIAL_RETRY_S` | `float` | `3600.0` | live | A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week. |
-| `LOOM_READINESS_CHECK_TIMEOUT_S` | `float` | `2.0` | live | Seconds one readiness check may take; a slower check fails. |
+| `LOOM_READINESS_CHECK_TIMEOUT_S` | `float` | `2.0` | live | Seconds one readiness check may take; a slower check fails. Also how long the `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be longer than this value, or a check that takes its whole bound counts as a failed probe on every replica at once. |
 
 ## Storage
 

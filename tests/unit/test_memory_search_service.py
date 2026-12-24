@@ -1458,18 +1458,24 @@ async def test_a_record_gives_way_to_a_stronger_fact_of_its_key_whoever_wrote_it
 
 def test_a_record_hit_names_no_memory_row() -> None:
     from server.memory.app.retrieval.side_legs import _record_hits
+    from server.memory.domain.search_types import RecordParent
 
     (hit,) = _record_hits(
         [
             {
                 "record_id": "r1",
                 "parent_memory_key": "k",
+                "cited_memory_id": "",
+                "identity_agent": "a",
+                "user_id": "u1",
                 "session_id": "s1",
             }
         ]
     )
     # read and keyed like any hit that names no row; its session stays as provenance
     assert (hit.identity, hit.session_id) == (None, "s1")
+    # its writer's own row of the key is what it stands for
+    assert hit.record_parent == RecordParent("", "a", "u1", "s1")
 
 
 @pytest.mark.asyncio

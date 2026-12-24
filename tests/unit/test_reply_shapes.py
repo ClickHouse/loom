@@ -154,8 +154,9 @@ NO_MODEL_CALL = {
         "server.tracker.app.loom_reads.similar",
         "server.memory.app.loom_search.handler.handle_search",
     ): (
-        "sends a search with the query rewrite off and no reranker (`similar_request`), the "
-        "search's only model calls"
+        "sends a search that reads the knowledge section alone with the query rewrite off and "
+        "no reranker (`similar_request`, pinned by tests/unit/test_tracker_loom_reads.py); the "
+        "memory and tracker sections, which ask models, are not run"
     ),
 }
 # The ops that continue by replaying a read that costs more than a keyed read, each with
@@ -185,9 +186,13 @@ REPLAYS_A_COSTLY_READ = {
         "id, so a replay over the same categories ranks them alike; it embeds the query again"
     ),
     "tracker.similar": (
-        "fuses its legs in an order that ends on each item's source id, so a replay over the "
-        "same items ranks them alike; it reads the tracker again, and its vector leg embeds "
-        "the query text again unless the item's stored vector serves"
+        "over a tracker database, fuses its legs in an order that ends on each item's source "
+        "id, so a replay over the same items ranks them alike; it reads the tracker again, "
+        "and its vector leg embeds the query text again unless the item's stored vector "
+        "serves. On a binding over Loom's store, each page runs the knowledge search again "
+        "and embeds the query again; the search orders its hits by `relevance_key`, which "
+        "ends on no unique key, so a replay may reorder tied hits, and the page then says "
+        "`set_changed`"
     ),
 }
 # The searches that rank what they read, which an op that replays one is listed for.

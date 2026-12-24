@@ -3025,6 +3025,10 @@ async def test_a_dry_run_on_loom_checks_the_spec_and_writes_nothing(_cfg, monkey
     assert "loom.qa_sources" not in ch.inserted
 
 
+# A mirror's, a code store's and a derived shadow's name.
+_RESERVED = ("acl-0123456789abcdef01234567", "crs-0123456789abcdef01234567", "team~derived")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("over", "code", "says"),
@@ -3032,10 +3036,14 @@ async def test_a_dry_run_on_loom_checks_the_spec_and_writes_nothing(_cfg, monkey
         ({"host": "cs.example.com"}, "BAD_INPUT", "takes no host"),
         ({"password": "x"}, "BAD_INPUT", "takes no host"),
         ({"store_spec": None}, "BAD_INPUT", "store_spec.read_namespaces"),
-        (
-            {"store_spec": {"read_namespaces": ["acl-0123456789abcdef01234567"]}},
-            "BAD_STORE_SPEC",
-            "mirror or derived",
+        # each reserved form, refused by its form while the stubbed grant check admits it
+        *(
+            (
+                {"store_spec": {"read_namespaces": [reserved]}},
+                "BAD_STORE_SPEC",
+                "is a mirror, code store or derived namespace",
+            )
+            for reserved in _RESERVED
         ),
         (
             {
@@ -3086,6 +3094,20 @@ async def test_add_on_loom_refuses_what_it_cannot_bind(
     with pytest.raises(ValidationError, match=re.escape(says)) as refused:
         await handle_tracker_source_add(_loom_input(**over))
     assert refused.value.to_detail()["code"] == code
+    assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reserved", _RESERVED)
+async def test_a_reserved_read_namespace_is_refused_by_its_form_before_the_grant_check(
+    _cfg, monkeypatch, reserved: str
+) -> None:
+    """The real grant check refuses every reserved name (`authz.row_reach`), so a caller is
+    answered BAD_STORE_SPEC only while the form check runs first."""
+    _loom_gates(monkeypatch, admin=False)
+    with pytest.raises(ValidationError, match="is a mirror, code store or derived") as refused:
+        await handle_tracker_source_add(_loom_input(store_spec={"read_namespaces": [reserved]}))
+    assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
     assert "loom.qa_sources" not in _cfg.inserted
 
 

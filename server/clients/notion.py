@@ -31,6 +31,8 @@ from server.clients._vendor import (
 from server.core.upstream_budget import Declared
 
 _API_URL = "https://api.notion.com/v1"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _API_URL
 # The API version the request and response shapes here follow.
 API_VERSION = "2026-03-11"
 # not a setting: the upstream's average of three requests a second per integration, one at
@@ -369,6 +371,7 @@ def title_of(obj: dict[str, Any]) -> str:
 __all__ = [
     "API_VERSION",
     "DOCUMENTED",
+    "ORIGIN",
     "CredentialRefused",
     "NotFound",
     "RateLimited",

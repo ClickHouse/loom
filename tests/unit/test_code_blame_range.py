@@ -236,12 +236,12 @@ def test_a_pr_number_in_a_subject_has_at_most_nine_digits() -> None:
 
 def test_a_pr_number_in_a_subject_starts_with_no_zero() -> None:
     """Fails when a subject's `#0` or a padded `#007` names a pull request: no server
-    numbers one 0, and a padded number would name the one its digits spell."""
-    assert br.pr_number_of("Fix #0") == 0
+    numbers one 0, and a padded number would name the one its digits spell. The next
+    number of the subject is the one read."""
     assert br.pr_number_of("Fix x (#007)") == 0
-    assert br.pr_number_of("Fix #007 (#300)") == 300
+    assert br.pr_number_of("Fix #0, see #12") == 12
+    assert br.pr_number_of("Fix #007 and #300") == 300
     assert br.landed_pr_of("Merge pull request #007 from a/b") == 0
-    assert br.landed_pr_of("Fix x (#0)") == 0
 
 
 def test_a_subject_with_digits_outside_ascii_names_no_pull_request() -> None:
