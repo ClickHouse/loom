@@ -3289,16 +3289,16 @@ After a ClickHouse restore (`loom reconcile`,
 point, or that ClickHouse holds at an older version, is owed again from the delivery still
 held for its version or, past that, from its version's newest copy, with every other field
 from the head. A head with neither was published before the horizon. Where a sequential read
-finds the head's version in the restored ClickHouse, that row holds its text and the head is
-left; otherwise neither store holds its text. Once the erasures ran, a deleted one is owed
-again with every text column empty, so its publication keeps the document deleted and
-retires the chunks the backup serves (`knowledge.restore` then answers `not_restorable`); a
-live one follows ClickHouse's newest row of its source, or is dropped where it holds none,
-and the run prints it with its writer to write again. None of these steps takes the head
-of a document whose privacy removal is purged (above). After a Postgres restore, one scan of
-the `loom.documents` rows written since the restore point finds the heads ClickHouse holds a
-newer row of, and each follows it, owed or not: a restored delivery of the older version
-still publishes, which changes no read, and keeps no copy.
+finds a row at or above the head's version in the restored ClickHouse, that row serves the
+document and the head is left; otherwise neither store holds its text. Once the erasures
+ran, a deleted one is owed again with every text column empty, so its publication keeps the
+document deleted and retires the chunks the backup serves (`knowledge.restore` then answers
+`not_restorable`); a live one follows ClickHouse's newest row of its source, or is dropped
+where it holds none, and the run prints it with its writer to write again. None of these
+steps takes the head of a document whose privacy removal is purged (above). After a Postgres
+restore, one scan of the `loom.documents` rows written since the restore point finds the
+heads ClickHouse holds a newer row of, and each follows it, owed or not: a restored delivery
+of the older version still publishes, which changes no read, and keeps no copy.
 
 The first boot of this build under the Postgres authority, and `loom migrate`, run the
 one-time step `texts_copied:knowledge_published` (`server/knowledge/app/texts_boot.py`)

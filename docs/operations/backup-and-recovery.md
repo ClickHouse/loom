@@ -1291,9 +1291,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   written before the one the record names is. A document written at the address between
   the removal and the purge, whose row ClickHouse holds, or since the purge, is kept;
   under a head committed before the purge that is kept, the deliveries and published
-  copies of older versions are deleted. One written between the removal and the purge whose delivery ClickHouse has
-  not taken carries another id, was committed before the record entered `purged` and
-  has no row in ClickHouse, so its head, that delivery and its key are deleted.
+  copies of older versions are deleted. One written between the removal and the purge whose
+  delivery ClickHouse has not taken carries another id, was committed before the record
+  entered `purged` and has no row in ClickHouse, so its head, that delivery and its key are
+  deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
   restore's reconcile) sends no delivery at such an address whose row carries the
   document id the record names, or a version older than the moment the record entered
@@ -2036,15 +2037,15 @@ knowledge retention worker's partition pass. After a ClickHouse restore `loom re
 publishes again each head committed since the point, or that the restored ClickHouse holds
 at an older version, from the delivery still held for its version or from its version's
 copy. A head with neither was published before the horizon. One the restored ClickHouse
-holds at its version keeps that row; for the others neither store holds the text, and the
-dry run counts them, deleted and live. Once the erasures ran, a deleted one is published
-again without text, so the document stays deleted and `knowledge.restore` answers
+holds at its version or a newer one keeps that row; for the others neither store holds the
+text, and the dry run counts them, deleted and live. Once the erasures ran, a deleted one is
+published again without text, so the document stays deleted and `knowledge.restore` answers
 `not_restorable` for it; a live one moves onto the row the restored ClickHouse holds of its
-source, or is dropped where it holds none, and the run prints it with its writer
-(`to write again: ...`): ingest the file again, or sync its source in full. After a Postgres
-restore, `loom reconcile --restored postgres` moves each head ClickHouse holds a newer row
-of onto that row, whether or not a delivery is still owed for it, read in one scan of the
-rows written since the point (`documents_ahead`).
+source, or is dropped where it holds none, the run counting the two apart, and prints it
+with its writer (`to write again: ...`): ingest the file again, or sync its source in full.
+After a Postgres restore, `loom reconcile --restored postgres` moves each head ClickHouse
+holds a newer row of onto that row, whether or not a delivery is still owed for it, read in
+one scan of the rows written since the point (`documents_ahead`).
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse backup
 starts. The journal keeps a revision for the horizon after its commit, or after its

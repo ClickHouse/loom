@@ -101,7 +101,9 @@ async def _newest_versions(ch: Any, keys: Sequence[Key]) -> dict[Key, int]:
 async def _unpublished(ch: Any, versions: Mapping[Key, int]) -> set[Key]:
     """The heads of `versions` (key to version) of which ClickHouse holds no row at or
     above that version, read with sequential consistency. A decision statement: a row it
-    misses makes a published head the head of a purged document."""
+    misses makes a published head the head of a purged document (`_matched_by_purges`),
+    or a head past the restore horizon one that is published again without text, moved
+    onto an older row or dropped (`past_horizon`)."""
     if not versions:
         return set()
     with sequential_reads(), decision_reads():
@@ -227,23 +229,34 @@ async def past_horizon(
     return past
 
 
-async def settle_past_horizon(past: Sequence[Uncovered], ch: Any) -> tuple[int, int]:
+class Settled(NamedTuple):
+    """What `settle_past_horizon` did: how many heads it held, moved and dropped."""
+
+    held: int  # deleted heads, owed again with no text
+    followed: int  # live heads moved onto ClickHouse's newest row of their source
+    dropped: int  # live heads deleted, as ClickHouse holds no row of their source
+
+
+async def settle_past_horizon(past: Sequence[Uncovered], ch: Any) -> Settled:
     """Once the erasures ran, each head of `past` (`past_horizon`'s, which ClickHouse holds
     an older row of or none): a deleted one is owed again with no text, held
     (`pg_documents.hold_tombstones`), so its publication keeps the document deleted; a live
     one follows ClickHouse's newest row of its source, or is dropped where ClickHouse holds
-    none (`documents.follow_newest`). How many were held, and how many followed."""
+    none (`documents.follow_newest`). A head these steps leave is in no count, so the
+    counts may sum to fewer than `past`."""
     scopes: dict[tuple[str, str], list[Uncovered]] = defaultdict(list)
     for h in past:
         scopes[(h.org, h.namespace)].append(h)
-    held = followed = 0
+    held = followed = dropped = 0
     for (org, namespace), heads in sorted(scopes.items()):
         gone = {h.source_uri: h.version for h in heads if h.deleted}
         live = {h.source_uri: h.version for h in heads if not h.deleted}
         held += await pg_documents.hold_tombstones(org, namespace, gone)
         if live:
-            followed += len(await documents.follow_newest(org, namespace, live, ch))
-    return held, followed
+            moved, deleted = await documents.follow_newest(org, namespace, live, ch)
+            followed += len(moved)
+            dropped += len(deleted)
+    return Settled(held, followed, dropped)
 
 
 async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
@@ -273,7 +286,8 @@ async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
         if not apply:
             found += len(behind)
         elif behind:
-            found += len(await documents.follow_newest(org, namespace, behind, ch))
+            moved, _ = await documents.follow_newest(org, namespace, behind, ch)
+            found += len(moved)
     return found
 
 

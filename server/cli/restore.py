@@ -1318,11 +1318,14 @@ async def _republish(
             timed(steps, "past_horizon") as step,
             governance_journal.not_journalled("knowledge.reconcile"),
         ):
-            gone, followed = await knowledge_reconcile.settle_past_horizon(past, ch)
-            step.rows = gone + followed
+            settled = await knowledge_reconcile.settle_past_horizon(past, ch)
+            step.rows = sum(settled)
+            live = sum(not h.deleted for h in past)
             print(
-                f"  past the restore horizon: {gone} deleted documents published again "
-                f"without text, {followed} heads moved onto ClickHouse's row"
+                f"  past the restore horizon: {settled.held} of {len(past) - live} deleted "
+                f"heads published again without text; of {live} live heads, "
+                f"{settled.followed} moved onto ClickHouse's row of their source and "
+                f"{settled.dropped} deleted where it holds none"
             )
     with timed(steps, "publish") as step:
         step.rows = await knowledge_reconcile.publish_held()

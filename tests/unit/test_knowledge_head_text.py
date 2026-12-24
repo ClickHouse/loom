@@ -309,7 +309,7 @@ def test_a_head_follows_clickhouses_newest_row_or_is_dropped_where_it_holds_none
 ) -> None:
     """The reconcile's move of a head: ClickHouse's newest row of each source, read with
     sequential consistency, which the head follows; a head of a source ClickHouse holds
-    no row of is dropped."""
+    no row of is dropped, and counted only where the drop deleted it."""
     from server.core.ch import sequential_reads_active
 
     seen: list[bool] = []
@@ -320,8 +320,9 @@ def test_a_head_follows_clickhouses_newest_row_or_is_dropped_where_it_holds_none
         seen.append(sequential_reads_active())
         return [{"source_uri": "kept", "version": 9}]
 
-    async def drop_unbacked(org: str, namespace: str, uri: str, version: int) -> None:
+    async def drop_unbacked(org: str, namespace: str, uri: str, version: int) -> bool:
         drops.append((uri, version))
+        return uri == "gone"
 
     async def follow_clickhouse(org: str, namespace: str, rows: dict[str, Any]) -> set[str]:
         follows.append(rows)
@@ -330,10 +331,10 @@ def test_a_head_follows_clickhouses_newest_row_or_is_dropped_where_it_holds_none
     monkeypatch.setattr(documents, "_read", read)
     monkeypatch.setattr(pg_documents, "drop_unbacked", drop_unbacked)
     monkeypatch.setattr(pg_documents, "follow_clickhouse", follow_clickhouse)
-    read_at = {"kept": 4, "gone": 3}
-    assert asyncio.run(documents.follow_newest("o", "n", read_at, None)) == {"kept"}
+    read_at = {"kept": 4, "gone": 3, "moved": 2}
+    assert asyncio.run(documents.follow_newest("o", "n", read_at, None)) == ({"kept"}, {"gone"})
     assert seen == [True]
-    assert drops == [("gone", 3)]
+    assert drops == [("gone", 3), ("moved", 2)]
     assert follows == [{"kept": (4, {"source_uri": "kept", "version": 9})}]
 
 
@@ -549,9 +550,11 @@ def test_a_head_is_past_the_horizon_only_where_clickhouse_holds_an_older_row_or_
     assert asked == [[("o", "n", u) for u in ("a", "b", "older", "purged")]]
 
 
-def test_a_deleted_head_past_the_horizon_is_held_and_a_live_one_follows_clickhouse(
+def test_a_deleted_head_past_the_horizon_is_held_and_a_live_one_follows_or_is_dropped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Past the horizon a deleted head is held and a live one follows ClickHouse's row of
+    its source or is dropped where it holds none; the run counts the three apart."""
     from server.knowledge.app import restore_reconcile
 
     held: list[Any] = []
@@ -561,15 +564,18 @@ def test_a_deleted_head_past_the_horizon_is_held_and_a_live_one_follows_clickhou
         held.append(gone)
         return len(gone)
 
-    async def follow_newest(org: str, namespace: str, live: dict[str, int], ch: Any) -> set[str]:
+    async def follow_newest(
+        org: str, namespace: str, live: dict[str, int], ch: Any
+    ) -> tuple[set[str], set[str]]:
         followed.append(live)
-        return set(live)
+        return {"b"}, {"c"}
 
     monkeypatch.setattr(pg_documents, "hold_tombstones", hold_tombstones)
     monkeypatch.setattr(documents, "follow_newest", follow_newest)
-    past = [_uncovered("a", True), _uncovered("b", False)]
-    assert asyncio.run(restore_reconcile.settle_past_horizon(past, None)) == (1, 1)
-    assert held == [{"a": 3}] and followed == [{"b": 3}]
+    past = [_uncovered("a", True), _uncovered("b", False), _uncovered("c", False)]
+    settled = asyncio.run(restore_reconcile.settle_past_horizon(past, None))
+    assert settled == restore_reconcile.Settled(held=1, followed=1, dropped=1)
+    assert held == [{"a": 3}] and followed == [{"b": 3, "c": 3}]
 
 
 @pytest.mark.parametrize("apply", [False, True])
@@ -596,9 +602,11 @@ def test_after_a_postgres_restore_a_head_behind_clickhouse_follows_it(
             "owed": pg_documents.Head({"version": 4}, owed=True),
         }
 
-    async def follow_newest(org: str, namespace: str, read: dict[str, int], c: Any) -> set[str]:
+    async def follow_newest(
+        org: str, namespace: str, read: dict[str, int], c: Any
+    ) -> tuple[set[str], set[str]]:
         moved.append(read)
-        return set(read)
+        return set(read), set()
 
     monkeypatch.setattr(pg_documents, "heads", heads)
     monkeypatch.setattr(documents, "follow_newest", follow_newest)

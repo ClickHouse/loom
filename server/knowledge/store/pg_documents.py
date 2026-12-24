@@ -542,7 +542,7 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
     }
 
 
-async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> None:
+async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> bool:
     """Delete the source's head at `version` when it owes ClickHouse nothing: the reconcile
     after a ClickHouse restore drops a live head whose text is past the restore horizon
     and of whose source ClickHouse holds no row (`documents.follow_newest`). It holds the
@@ -550,7 +550,7 @@ async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int)
     waits for it and for the rows its deletes take (the org's counter and retirement rows)
     as a commit waits for a lock (`pg.bound_lock_waits`): past that, the head stays for the
     next run. While the namespace's lock waits, the namespace's next commits wait behind
-    it."""
+    it. Whether it deleted the head."""
     import asyncpg
 
     async with pg.transaction() as conn:
@@ -585,7 +585,8 @@ async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int)
                     # Last, so the org's retirement row is held only to the commit.
                     await content_keys.mark_deleted(conn, org)
         except asyncpg.exceptions.LockNotAvailableError:
-            return
+            return False
+    return live is not None
 
 
 async def committed_revision(
@@ -1603,7 +1604,7 @@ async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]
             *args,
         )
         gone = sorted({str(r["source_uri"]) for r in [*heads, *sent]})
-        dropped = await conn.execute(DROP_KEYS, org, [namespace] * len(gone), gone)
+        dropped = await conn.fetchval(DROP_KEYS, org, [namespace] * len(gone), gone)
         left = [float(r["left_s"]) for r in sent]
         # A head that stays may carry the id of an older delivery of its document.
         kept = await conn.fetch(
@@ -1629,7 +1630,7 @@ async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]
         live = sum(1 for r in heads if r["live"])
         if live:
             await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=gone[0])
-        if dropped != "DELETE 0":
+        if dropped:
             await content_keys.mark_deleted(conn, org)
     return len(heads)
 

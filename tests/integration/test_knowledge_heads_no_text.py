@@ -479,8 +479,9 @@ async def test_past_the_horizon_a_head_clickhouse_holds_at_its_version_is_left(
     conn: Any,
 ) -> None:
     """A head committed since the point with no delivery and no copy is settled only where
-    ClickHouse holds an older row of its source: a tombstone is held with no text and a
-    live head follows the older row. One the restored ClickHouse holds at its version,
+    ClickHouse holds an older row of its source or none: a tombstone is held with no text,
+    a live head follows the older row, and a live head of a source ClickHouse holds no row
+    of is deleted and counted apart. One the restored ClickHouse holds at its version,
     text and all, is left as it is."""
     after = await conn.fetchval("SELECT now() - interval '1 hour'")
     restored, lost = [], []
@@ -490,14 +491,18 @@ async def test_past_the_horizon_a_head_clickhouse_holds_at_its_version_is_left(
             await _commit(row)
             await _past_the_horizon(conn, row["source_uri"])
             out.append(row if which == "kept" else {**row, "version": V1, "content": "older"})
+    await _commit(_row("n", "kb://live-none", "u1", content="text", version=V2))
+    await _past_the_horizon(conn, "kb://live-none")
     ch = _ClickHouse(*restored, *lost)
 
     past = await restore_reconcile.past_horizon(after, [], ch)
     assert [(h.source_uri, h.deleted) for h in past] == [
         ("kb://gone-lost", True),
         ("kb://live-lost", False),
+        ("kb://live-none", False),
     ]
-    assert await restore_reconcile.settle_past_horizon(past, ch) == (1, 1)
+    settled = await restore_reconcile.settle_past_horizon(past, ch)
+    assert settled == restore_reconcile.Settled(held=1, followed=1, dropped=1)
     held = await _held(conn)
     assert list(held) == ["kb://gone-lost"]
     assert (held["kb://gone-lost"]["content"], held["kb://gone-lost"]["version"]) == ("", V2)

@@ -761,21 +761,24 @@ async def _head_texts(
 
 async def follow_newest(
     org: str, namespace: str, read: Mapping[str, int], ch: _CHClient | None
-) -> set[str]:
+) -> tuple[set[str], set[str]]:
     """Point each head of `read` (source -> the version its caller read) at ClickHouse's
     newest row of its source, read whole with sequential consistency
     (`pg_documents.follow_clickhouse`); a head whose source ClickHouse holds no row of is
     dropped (`pg_documents.drop_unbacked`). The reconcile's steps call it under their
-    journal path. The sources moved."""
+    journal path. The sources moved, and the sources whose head it dropped."""
     from server.knowledge.store import pg_documents
 
     with sequential_reads():
         rows = {r["source_uri"]: r for r in await _read(org, namespace, sorted(read), True, ch)}
+    dropped: set[str] = set()
     for uri in sorted(set(read) - set(rows)):
-        await pg_documents.drop_unbacked(org, namespace, uri, read[uri])
-    return await pg_documents.follow_clickhouse(
+        if await pg_documents.drop_unbacked(org, namespace, uri, read[uri]):
+            dropped.add(uri)
+    moved = await pg_documents.follow_clickhouse(
         org, namespace, {u: (read[u], rows[u]) for u in rows}
     )
+    return moved, dropped
 
 
 def _erased_names(row: dict[str, Any], head: Mapping[str, Any]) -> dict[str, Any]:
