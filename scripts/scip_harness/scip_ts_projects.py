@@ -2204,7 +2204,12 @@ def sources_moved_for(
     link lies at either end of it (`_relinked_at`), a link retargeted, added or deleted,
     or a file turned into a link or back, moves an alias where a read of the sources the
     rewrite takes at the head passes it (`_reads_through`): the files the base resolved
-    through it are not read here. Any other edit adds or deletes nothing, and a file no
+    through it are not read here. With the rewrite or without it, such a link moves the
+    import of a package's name where it lies on the way from a `node_modules/<name>` a
+    config reads to what that leads to at the head, or at the path of one
+    (`_Links.passed`): retargeting `packages/lib` from one version's tree to another's,
+    where `node_modules/@x` is a link to `packages`, moves it though neither tree
+    changes. Any other edit adds or deletes nothing, and a file no
     resolution reaches, or under the rewrite one it reaches after the file it takes, moves
     no alias. The files of a package also import it by its own name, by its `exports`,
     and a `#` import by its `imports`, with no link and no alias, under the resolutions
@@ -2408,9 +2413,15 @@ def _aliased_moved(
 ) -> bool:
     """Whether a window that adds or deletes `touched`, whose base `at_base` reads, and
     relinks `relinked` moves an alias the rewrite writes or the resolution of a package a
-    config reaches through a link (`reach`, `sources_moved_for`)."""
+    config reaches through a link (`reach`, `sources_moved_for`), or of a package's name
+    through a `node_modules/<name>` on whose way the window changes a link
+    (`_Links.passed`). That last counts with the rewrite or without it: where the rewrite
+    writes an alias of the name, which resolves before the link, it rebuilds more, never
+    less."""
     aliased, linked, suffixes, bare = reach.aliased, reach.linked, reach.suffixes, reach.bare
     patching, unknown, own_at = reach.patching, reach.unknown, reach.own_at
+    if relinked and own_at.links.passed(relinked):
+        return True
     if relinked and aliased:
         read = _ReadPaths()
         asked: list[Path] = []
@@ -3208,7 +3219,8 @@ class _Links:
     which that walk passes over (`_DotWalks`). Each `node_modules`, or its scope
     directory, is listed once (`_listed`), so a name it does not list, which leads
     nowhere, is passed over unresolved, and each one read that is there, or cannot be
-    listed, is kept (`modules`)."""
+    listed, is kept (`modules`), as is each entry read, with its real path (`real`),
+    by which a link a window changes on the way from one counts (`passed`)."""
 
     def __init__(
         self,
@@ -3238,8 +3250,10 @@ class _Links:
         self.read: dict[str, frozenset[Path]] = {}
         self.above: dict[str, frozenset[Path]] = {}
         self.modules: list[str] = []
-        # each `node_modules/<name>` read, with its real path
+        # each `node_modules/<name>` read, with its real path, and each directory that holds
+        # one, with its real path (`straight`)
         self.real: dict[str, str] = {}
+        self.directories: dict[str, str] = {}
 
     def at(self, directory: str) -> frozenset[Path]:
         """The packages the `node_modules` in `directory` leads to by their names."""
@@ -3307,6 +3321,60 @@ class _Links:
         # one set as it is, with no copy: most configs reach through one directory's chain
         return parts.pop() if len(parts) == 1 else frozenset().union(*parts)
 
+    def passed(self, relinked: frozenset[str]) -> bool:
+        """Whether one of the links a window changes (`relinked`) lies on the way from a
+        `node_modules/<name>` read here (`at`) to what it leads to at the head, a package
+        of the checkout or none, or at the path of one, which the head can then list no
+        more: where `node_modules/@x` is a link to `packages`, retargeting `packages/lib`
+        from `versions/v1` to `versions/v2`, or deleting it, moves the import of `@x/lib`
+        though neither version changes (tsc 5.9.3). The compiler reads the `package.json`
+        through the entry, so a link on the walk to it counts (`_reads_through`). An entry
+        straight to its real path (`straight`) passes no link past its own directory, so
+        its walk is read from that real path, and each directory of entries by its own
+        names: a link the window changes on the way to it, or at the last part of a
+        package's name in it, or below one, counts, one the head no longer lists among
+        them. Each directory is read once and each entry by one read of its link, so a
+        `node_modules/@x` pnpm writes, whose links lead straight to the packages, costs
+        little more than its listing."""
+        names_of = _FilesAtBase(Path(self.root), frozenset(), frozenset())._names
+        for directory in self.read:
+            modules = os.path.join(directory, "node_modules")
+            for group, leaves in self.groups.items():
+                for name in names_of(Path(modules, group) if group else Path(modules)):
+                    start = _prefix(name)
+                    if any(
+                        name == path
+                        or name.startswith(_prefix(path))
+                        or (path.startswith(start) and path[len(start) :].split("/")[0] in leaves)
+                        for path in relinked
+                    ):
+                        return True
+        # each path once: the entries of many `node_modules` lead straight to one package
+        walked = {real if self.straight(at, real) else at for at, real in self.real.items()}
+        asked = [Path(path, "package.json") for path in walked]
+        return _reads_through(Path(self.root), relinked, asked)
+
+    def straight(self, path: str, real: str) -> bool:
+        """Whether `path` is a link straight to its real path `real`, so the walk past it
+        reads `real` alone, as pnpm's `packages/<p>/node_modules/@x/lib` lead to
+        `packages/lib`.
+
+        - Its target, joined to the real path of its directory, is `real`.
+        - Its target climbs (`..`) only at its start: after a name, the walk climbs from
+          where a link at that name leads."""
+        try:
+            target = os.readlink(path)
+        except OSError:
+            return False
+        # the target's parts as text, as `passed` reads each entry's; an empty part and `.`
+        # name nothing, as in `PurePosixPath.parts`
+        skipped = ("", ".", "..")
+        named = itertools.dropwhile(lambda part: part in skipped, target.split("/"))
+        scope = os.path.dirname(path)
+        if (directory := self.directories.get(scope)) is None:
+            directory = self.directories[scope] = os.path.realpath(scope)
+        return ".." not in named and os.path.normpath(os.path.join(directory, target)) == real
+
 
 class _OwnAt:
     """Where a window can move a file the compiler tries for a package's own path
@@ -3331,7 +3399,7 @@ class _OwnAt:
     once a window, so a real `node_modules/@x`, which holds the links pnpm writes and no
     module, costs one read, not one for each package and form; where the window changes a
     link, each link in it is read once more for each package and suffix set, for where it
-    leads (`_straight`)."""
+    leads (`_Links.straight`)."""
 
     def __init__(
         self,
@@ -3355,9 +3423,8 @@ class _OwnAt:
         # each package, under some suffixes, with the paths `moving` gives for it
         self.entries: dict[tuple[str, Path, frozenset[str]], tuple[Path, ...]] = {}
         # each scope entry's real path with the names a file there can move by, None for
-        # any (`_moved_in`), and each scope's real path
+        # any (`_moved_in`)
         self.moved: dict[str, frozenset[str] | None] = {}
-        self.real: dict[str, str] = {}
 
     def moving(self, name: str, pkg_dir: Path, suffixes: Collection[str]) -> tuple[Path, ...]:
         """The paths `<nm>/<name>` of the package named `name` in `pkg_dir` where the
@@ -3431,7 +3498,7 @@ class _OwnAt:
         window changes lies on the way to it, so it can move only where:
 
         - such a link lies on the way to the scope or in it (`_near`, read before);
-        - `path` is no link straight to that real path (`_straight`), and such a link lies
+        - `path` is no link straight to that real path (`_Links.straight`), and such a link lies
           past it or below it (`_reads_through`);
         - such a link lies on the way to that real path (`_moved_in`);
         - that real path cannot be listed;
@@ -3441,31 +3508,13 @@ class _OwnAt:
         real = self.links.real.get(path) or os.path.realpath(path)
         if (
             self.relinked
-            and not self._straight(path, real)
+            and not self.links.straight(path, real)
             and _reads_through(self.root, self.relinked, [Path(path)])
         ):
             return True
         listed = _listed(real, self.links.held)
         moved = self._moved_in(real)
         return listed is None or moved is None or not names.isdisjoint(listed | moved)
-
-    def _straight(self, path: str, real: str) -> bool:
-        """Whether `path` is a link straight to its real path `real`, so the walk past it
-        reads `real` alone, as pnpm's `packages/<p>/node_modules/@x/lib` lead to
-        `packages/lib`.
-
-        - Its target, joined to the real path of its directory, is `real`.
-        - Its target climbs (`..`) only at its start: after a name, the walk climbs from
-          where a link at that name leads."""
-        try:
-            target = os.readlink(path)
-        except OSError:
-            return False
-        named = itertools.dropwhile(lambda part: part in ("/", ".."), PurePosixPath(target).parts)
-        scope = os.path.dirname(path)
-        if (directory := self.real.get(scope)) is None:
-            directory = self.real[scope] = os.path.realpath(scope)
-        return ".." not in named and os.path.normpath(os.path.join(directory, target)) == real
 
     def _moved_in(self, real: str) -> frozenset[str] | None:
         """The names a file in the directory `real` can move by, read once.

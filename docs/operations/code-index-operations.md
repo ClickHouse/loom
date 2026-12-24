@@ -1274,7 +1274,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   A link the window changes at such a root or on the way to it counts whether either end
   shows a directory there: for `./*` exported through `./current/*.js`, then
   `./fallback/*.js`, a window that deletes the link `current` or leads it nowhere moves
-  the import to `fallback/`, though neither end lists `current/` as a directory. A subpath
+  the import to `fallback/`, though neither end lists `current/` as a directory. With the
+  rewrite or without it, so does a link the window changes on the way from a
+  `node_modules/<name>` a member reads, for the name of a package of the checkout, to what
+  that leads to at the head, a package or none, or at the path of one: where
+  `node_modules/@x` is a link to `packages/`, retargeting a link `packages/lib` from
+  `versions/v1` to `versions/v2`, or deleting it, moves the import of `@x/lib` though
+  neither tree changes. A subpath
   import of a package with no `exports` names no entry, and one a pattern entry takes
   counts by the entry's target alone, not by the package's own path. The rewrite leaves a
   config whose `extends` chain it cannot follow as it is, and patches no project a config

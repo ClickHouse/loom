@@ -6209,6 +6209,90 @@ def test_a_bare_import_through_a_link_of_a_package_that_exports_subpaths_alone_r
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
+@pytest.mark.parametrize(
+    ("entry", "link", "ends", "moves"),
+    [
+        (None, "packages/lib", ("../versions/v1", "../versions/v2"), True),
+        ("../../links/lib", "links/lib", ("../versions/v1", "../versions/v2"), True),
+        (None, "packages/lib", ("../versions/v1", "../versions/v3"), True),
+        (None, "packages/lib", ("../versions/v1", None), True),
+        ("../../links/lib", "links/lib", ("../versions/v1", None), True),
+        (None, "docs/current", ("../versions/v1", "../versions/v2"), False),
+        (None, "versions/v1/notes.md", ("../../docs/a.md", "../../docs/b.md"), False),
+    ],
+    ids=[
+        "in-the-scope",
+        "past-the-entry",
+        "to-no-package",
+        "deleted",
+        "deleted-past-the-entry",
+        "elsewhere",
+        "in-the-package",
+    ],
+)
+def test_an_import_through_a_link_moves_by_a_link_on_the_way_to_the_package(
+    tmp_path: Path,
+    entry: str | None,
+    link: str,
+    ends: tuple[str, str | None],
+    moves: bool,
+    rewrite: bool,
+) -> None:
+    """`versions/v1` and `versions/v2` each hold an `index.ts` and a `package.json` that
+    names `@x/lib`, at 1.0.0 and 2.0.0, and `versions/v3` an `index.ts` alone. `app`'s
+    `src/use.ts` imports `@x/lib` under Node10 through `node_modules/@x/lib`: through
+    `node_modules/@x`, a link to `packages`, where `packages/lib` is a link to `v1`, or
+    through a link `node_modules/@x/lib` to `links/lib`, a link to `v1`. The window
+    retargets the link `link` from the first of `ends` to the second, or deletes it, and
+    changes no file of either version. Where that link lies on the import's way the import
+    takes `v1/index.ts` at the base and `v2/index.ts`, `v3/index.ts` or no file at the
+    head, under the rewrite, which writes no alias of a package with no entry, or without
+    it (tsc 5.9.3), which moves it; a link no entry passes, `docs/current`, or one in the
+    package past the files the compiler reads there, moves nothing."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    for version in ("1", "2"):
+        manifest = {"name": "@x/lib", "version": f"{version}.0.0"}
+        _write(tmp_path, f"versions/v{version}/package.json", json.dumps(manifest))
+        _write(tmp_path, f"versions/v{version}/index.ts", f"export const v{version} = 1;\n")
+    _write(tmp_path, "versions/v3/index.ts", "export const v3 = 1;\n")
+    for name in ("a", "b"):
+        _write(tmp_path, f"docs/{name}.md", f"{name}\n")
+    if entry:
+        (tmp_path / "node_modules/@x").mkdir(parents=True)
+        (tmp_path / "node_modules/@x/lib").symlink_to(entry)
+    else:
+        (tmp_path / "node_modules").mkdir()
+        (tmp_path / "node_modules/@x").symlink_to("../packages")
+    (before, after), at = ends, tmp_path / link
+    # the link on the import's way, which the window may retarget
+    on_the_way = tmp_path / ("links/lib" if entry else "packages/lib")
+    for path, to in {on_the_way: "../versions/v1", at: before}.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(to)
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
+    base = _commit(tmp_path, "base")
+    at.unlink()
+    if after:
+        at.symlink_to(after)
+    _commit(tmp_path, "head")
+    changed, deleted = ([link], []) if after else ([], [link])
+    moved = _MOD.sources_moved_for(
+        tmp_path, base, changed, deleted, ["packages/app"], paths=rewrite
+    )
+    assert moved == (moves, frozenset())
+    paths = ["--workspace-paths"] if rewrite else []
+    listed_as = "--changed-file-list" if after else "--deleted-file-list"
+    out = _run(
+        "has-config", tmp_path, link, "--base", base, *paths, "packages/app", listed_as=listed_as
+    )
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
 @pytest.mark.parametrize("arbitrary", [False, True], ids=["plain", "arbitrary-extensions"])
 @pytest.mark.parametrize(
     ("key", "added"),
