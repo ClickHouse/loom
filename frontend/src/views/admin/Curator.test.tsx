@@ -1211,6 +1211,7 @@ describe("CuratorPanel's scheduled pass", () => {
     expect(summary.queryByText(/Worth pinning/)).toBeNull();
     await userEvent.click(summary.getByRole("button", { name: "Proposals (3)" }));
     expect(card("Proposals")).toHaveFocus();
+    expect(fireEvent.keyDown(card("Proposals"), { key: "ArrowDown" })).toBe(true);
     summary.getByRole("button", { name: "Out of date (50+)" }).focus();
     await userEvent.keyboard("{Enter}");
     expect(screen.queryByRole("region", { name: "Proposals" })).toBeNull();
@@ -1252,7 +1253,7 @@ describe("CuratorPanel's scheduled pass", () => {
     {
       state: "deployment_off",
       badge: "Not running",
-      says: /^An operator has not turned the curator on for this deployment, so no scheduled pass runs\./,
+      says: /^Scheduled reviews cannot run on this deployment yet\./,
       due: null,
       pass: null,
     },
@@ -1427,6 +1428,18 @@ describe("CuratorPanel's scheduled pass", () => {
     passCard()
       .queryAllByRole("listitem")
       .map((item) => item.textContent);
+
+  it("shows the unmet requirement when scheduling is enabled but replicas are not ready", async () => {
+    const setup = [need("deployment_on", "pass", "operator", true), need("fleet_ready", "pass", "operator", false)];
+    await show({ ...FULL, mode: "findings", state: "deployment_off", setup }, "overview");
+    expect(screen.getByText("Not running")).toBeVisible();
+    expect(screen.queryByText(/operator must enable/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(unmet()).toEqual([
+      "Title of fleet_ready. Needed for a pass. An operator of this deployment can change this.",
+    ]);
+    expect(passCard().queryByText(/operator has not turned/)).toBeNull();
+  });
 
   // Fails when a met entry is listed, when an unmet one is listed without what it is
   // needed for or who can change it, or when a mode that asks no model lists what only

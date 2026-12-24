@@ -733,7 +733,7 @@ export function ReviewQueue() {
   const pick = (t: QueueTab | null) => {
     setChoose(false);
     setTab(t);
-    setMarkedFirst(t === "meetings_chat" && group === "browse");
+    setMarkedFirst(t === "meetings_chat" && browse.some((b) => b.tab === t));
     // Every pick is written: a reload keeps it.
     setViewParam("tab", t);
     // An item's key belongs to the two tabs that read it: Proposals opens the pending

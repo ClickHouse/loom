@@ -263,7 +263,7 @@ const STATES: Record<
     badge: "Not running",
     tone: "neutral",
     say: () =>
-      "An operator has not turned the curator on for this deployment, so no scheduled pass runs. The findings on this page refresh whenever you open it.",
+      "Scheduled reviews cannot run on this deployment yet. The findings on this page refresh whenever you open it.",
   },
   waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
   overdue: {
@@ -1095,10 +1095,7 @@ function CurrentFindings({
             <Badge text={schedule.badge} state={schedule.tone} size="sm" />
           </>
         )}
-        <Line>
-          {status.state === "deployment_off" ? "The deployment operator must enable scheduled reviews. " : ""}The full
-          report includes review history, setup and checks with no findings.
-        </Line>
+        <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
       </div>
     </div>
   );
@@ -1166,10 +1163,14 @@ export function CuratorPanel() {
   // Every finding on the panel is one row list, so the keys are one tab stop (lib/useRowNav).
   // A reported document is a row of that list too. With no row drawn the arrow keys stay
   // the page's.
+  const visible = (title: ActionTitle) => view === "all" || view === title;
+  const hasRows = (section?: CuratorFindings | null) => !section?.unavailable && !!section?.items.length;
   const anyFinding =
-    [status?.flagged, status?.stale, status?.pin, status?.unpin].some((s) => s?.items.length) ||
-    !!status?.flagged?.reports?.documents.length;
-  const nav = useRowNav({ enabled: view !== "overview" && !inspectedMemoryKey && anyFinding });
+    (visible("Needs a second look") && (hasRows(status?.flagged) || !!status?.flagged?.reports?.documents.length)) ||
+    (visible("Out of date") && hasRows(status?.stale)) ||
+    (visible("Worth pinning") && hasRows(status?.pin)) ||
+    (visible("Pins to remove") && hasRows(status?.unpin));
+  const nav = useRowNav({ enabled: !inspectedMemoryKey && anyFinding });
 
   useAbortableEffect(
     (signal, live) => {
@@ -1277,7 +1278,6 @@ export function CuratorPanel() {
     setAsked({ finding, section });
   };
   const list = { onOpen: open, unopened };
-  const visible = (title: ActionTitle) => view === "all" || view === title;
   return (
     <section ref={nav} aria-label="Curator" className="space-y-4">
       <ButtonGroup

@@ -1391,7 +1391,7 @@ describe("ReviewQueue", () => {
 
   // Fails if Meetings and chat is under Browse with no decision marked wrong, or opens there
   // on the empty Waiting list rather than on the marked ones.
-  it("lists Meetings and chat under Browse once a decision is marked wrong, opening on those", async () => {
+  it.each(["tab", "shortcut"])("opens Meetings and chat on decisions marked wrong from the Browse %s", async (from) => {
     vi.mocked(listReviewQueue).mockImplementation(async (_id, f) =>
       f.markedWrong ? { ...EMPTY_QUEUE, rows: [queueRow()], total: 1 } : EMPTY_QUEUE,
     );
@@ -1402,7 +1402,8 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT);
-    await openBrowse(/Meetings and chat/);
+    if (from === "tab") await openBrowse(/Meetings and chat/);
+    else await userEvent.click(await screen.findByRole("button", { name: "Meetings and chat" }, WAIT));
     await waitFor(
       () => expect(screen.getByRole("button", { name: "Marked wrong" })).toHaveAttribute("aria-pressed", "true"),
       WAIT,

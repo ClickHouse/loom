@@ -3449,10 +3449,11 @@ page counts them in a `namespace.worklist` read of the `link_suggestion` kind al
 `count_only`, again each time a worklist answer arrives, the rail's included, so it moves
 with the other counts, with `fresh` after a decision; the rail's badge leaves them out.
 Conflicts are counted as a person decides them: two memories that are flagged against each
-other are one conflict, not two. A queue whose count could not be read, was cut short before it
-found any, or whose kind a server a release behind does not know, shows with no count,
-unless the caller's role is known not to read it, and the page opens on it only when no
-queue has a count above 0. A queue of kinds the caller's role is not shown has no tab,
+other are one conflict, not two. A tab combines the visible counts of its queues. When at least one
+item is known to wait and another count is missing or cut short, a plus sign marks
+the total as a lower bound. If no items are known to wait and a count is missing or
+cut short, the tab appears without a count for a role that can read it. The page
+opens on it only if no queue has a positive count. A queue of kinds the caller's role is not shown has no tab,
 and where the role reads a queue it does not decide, a line under the tabs names who does
 ("An admin of team decides these."), or who decides the rest where the role decides some
 of it: a writer its own captured sessions' proposals, an opener its correction, a
