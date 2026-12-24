@@ -61,7 +61,7 @@ on any other file `transcription` has no effect, and `knowledge.ingest` names it
 deployment's `max_media_seconds` plus 600 seconds (7,200 seconds stand in when
 `knowledge.formats` names no bound), polling less often while the job is in its
 `transcribe` stage. A job that waits for quota or spend may outlast any wait: the
-`TimeoutError` names the job's state and stage, and the job goes on on the server.
+`TimeoutError` names the job's state and stage, and the job continues on the server.
 
 `language` is a tag such as `en` or `pt-BR`, or `auto` (the default) to detect it; a
 transcriber that does not know it detects it. `diarize` labels speakers, on by default

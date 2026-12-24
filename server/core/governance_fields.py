@@ -157,8 +157,8 @@ _INHERITANCE_SINCE: Final = 339
 _REPO_AUDIENCE_SINCE: Final = 354
 # schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
 _SOURCE_PAUSE_SINCE: Final = 365
-# schemas/migrations/398_code_repo_entry_settings.sql, which adds a repository's `org_readable`.
-_ORG_READABLE_SINCE: Final = 398
+# schemas/migrations/403_code_repo_entry_settings.sql, which adds a repository's `org_readable`.
+_ORG_READABLE_SINCE: Final = 403
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -345,6 +345,32 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "knowledge.source.update",
         items="json_pairs",
         json_path=("options_json", "reads_as"),
+    ),
+    # On, the source's identity turns write the org's people, directory aliases and
+    # flattened memberships, which every source declaring `group_evidence: org` reads.
+    ("loom.knowledge_sources", "org_identity"): FieldRule(
+        "flag_off_restrictive",
+        "org",
+        "org.set_identity_source",
+        json_path=("options_json", "org_identity"),
+        default=False,
+    ),
+    # Where the source's group entries find their members: its own evidence, or the org
+    # identity source's; and whether a group entry may match the directory's addresses.
+    ("loom.knowledge_sources", "group_evidence"): FieldRule(
+        "per_value",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "group_evidence", "mode"),
+        values={"source": "restrictive", "org": "widening"},
+        default="source",
+    ),
+    ("loom.knowledge_sources", "group_evidence_authoritative"): FieldRule(
+        "flag_off_restrictive",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "group_evidence", "authoritative_directory"),
+        default=False,
     ),
     # -- directory groups and source groups
     ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
@@ -802,8 +828,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
-        "source options; the discovery switch, the reads_as mapping and a native source's "
-        "pause inside it are governed on their own",
+        "source options; the discovery switch, the reads_as mapping, a native source's "
+        "pause, the org identity designation and the group evidence inside it are governed "
+        "on their own",
         "options_json",
     ),
     **_ordinary(

@@ -260,7 +260,7 @@ DECLARED = {
     ),
     "skill.get": (
         "items",
-        ("files", "unserved_files", "operations", "evidence", "history"),
+        ("files", "unserved_files", "operations", "evidence", "history", "approvals"),
         ("include_files", "path", "history", "include_evidence"),
     ),
     "conversation.search": ("items", ("hits",), ("top_k",)),

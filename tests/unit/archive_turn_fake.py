@@ -12,6 +12,21 @@ judge keeps every message unless `verdicts` answers the item's address, and `pau
 it raise `ArchivePaused`. It records the items judged, the users seeded, the turns asked
 for (`refused` makes each request raise, as a busy sources lease does) and whether the
 turn left work for the next one.
+
+An import's `write` reads `copies` as the real write reads the address's head: this job's
+copy answers `written` with no second write, another job's `already_imported`, a live one
+`exists_live`. `refuse` answers an address with a refusal instead, and `fail_after` raises
+from the write after that many writes in all, as a killed process stops. Each write it
+tries spends one of `left` (None: no allowance), which `stopping` then answers; `writes`
+records each write's address and job id in order.
+
+An undo's removals come out of `documents`, the documents store the test shares with
+its jobs (`FakeJobs.copies`): `retire` removes a live copy at the revision it was read
+at, and answers False for one rewritten or removed since, as a delete's conflict does.
+Each removal tried spends one of `left` as a write does, and `fail_after` raises from it
+once that many were tried in all; `retired` records each one's address and revision.
+`on_hold` holds the addresses a legal hold covers, and live sync rewrites each address of
+`rewrites` just before its removal, after the undo's page read it.
 """
 
 from __future__ import annotations
@@ -27,8 +42,10 @@ from server.knowledge.domain.slack_archive import (
     ArchiveUser,
     Judged,
     SkipReason,
+    WriteOutcome,
 )
 from server.knowledge.domain.sources import KnowledgeSource
+from tests.unit.archive_jobs_fake import FakeCopy
 from tests.unit.slack_fake import TEAM
 
 FLOOR = datetime(2026, 9, 1, tzinfo=UTC)  # after every message the tests' exports hold
@@ -57,6 +74,15 @@ class ArchiveTurnFake:
     legs: int = 0  # legs started
     ended: int = 0  # legs that charged the pass
     boundaries: int = 0  # member boundaries of the running leg
+    refuse: dict[str, WriteOutcome] = field(default_factory=dict)
+    fail_after: int | None = None
+    left: int | None = None
+    writes: list[tuple[str, str]] = field(default_factory=list)
+    documents: dict[str, FakeCopy] = field(default_factory=dict)
+    held_uris: set[str] = field(default_factory=set)
+    rewrites: set[str] = field(default_factory=set)
+    removed_at: datetime = FLOOR
+    retired: list[tuple[str, int]] = field(default_factory=list)
 
     def admission(self, channel_id: str) -> SkipReason | None:
         return self.skips.get(channel_id)
@@ -93,6 +119,8 @@ class ArchiveTurnFake:
         if self.lost is not None:
             raise self.lost
         self.boundaries += 1
+        if self.left is not None and self.left <= 0:
+            return True
         return self.stop_after is not None and self.boundaries >= self.stop_after
 
     def seed_users(self, users: Mapping[str, ArchiveUser]) -> None:
@@ -104,6 +132,49 @@ class ArchiveTurnFake:
             raise ArchivePaused(self.pause)
         found = self.verdicts.get(item.uri)
         return found if found is not None else Judged(None, kept=item.messages)
+
+    async def write(
+        self, channel_id: str, item: ArchiveItem, judged: Judged, *, job_id: str
+    ) -> WriteOutcome:
+        held = self.copies.get(item.uri)
+        if held is not None:
+            if held == job_id:
+                return "written"
+            return "already_imported" if held else "exists_live"
+        if self.fail_after is not None and len(self.writes) >= self.fail_after:
+            raise RuntimeError("the process stopped")
+        if self.left is not None:
+            self.left -= 1
+        if refused := self.refuse.get(item.uri):
+            return refused
+        self.writes.append((item.uri, job_id))
+        self.copies[item.uri] = job_id
+        if self.room_left is not None:
+            self.room_left -= 1
+        return "written"
+
+    def on_hold(self, uri: str) -> bool:
+        return uri in self.held_uris
+
+    def spend_removal(self) -> bool:
+        if self.left is None:
+            return True
+        if self.left <= 0:
+            return False
+        self.left -= 1
+        return True
+
+    async def retire(self, uri: str, *, revision: int) -> bool:
+        if self.fail_after is not None and len(self.retired) >= self.fail_after:
+            raise RuntimeError("the process stopped")
+        self.retired.append((uri, revision))
+        if uri in self.rewrites and uri in self.documents:
+            self.documents[uri] = FakeCopy("", self.documents[uri].revision + 1)
+        found = self.documents.get(uri)
+        if found is None or found.removed_at is not None or found.revision != revision:
+            return False
+        found.removed_at = self.removed_at
+        return True
 
     async def request_turn(self) -> None:
         self.asked += 1

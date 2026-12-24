@@ -10,8 +10,11 @@ request. Off-host transcript links are refused.
 A full listing of an ids scope covers ZOOM_LISTING_DAYS; incremental listings reach
 SETTLE_S before the stamp. A recording no longer listed is never retired, unless
 follow-the-store is on: then Loom asks Zoom about each stored transcript and removes those
-Zoom deleted (`store_check`, governance). An inaccessible meeting fails the turn while
-other ids can be written. Rate limits and refused credentials stop the turn.
+Zoom deleted (`store_check`, governance), and a turn records for removal the stored
+copies, transcript and summary, of an instance whose meeting transcript the store
+answers deleted or trashed, and on a full listing by scope, of each meeting in a listed
+user's trash (`record_store_deleted`). An inaccessible meeting fails the turn while other
+ids can be written. Rate limits and refused credentials stop the turn.
 
 An instance is described before its transcript is read (`ZoomDiscussionSource`): its
 topic, its share link and its past participants when the token holds a participants
@@ -26,6 +29,13 @@ modified when its last transcript file completed, or when the store made its mee
 transcript. With `summaries` on, the store's summary of each meeting whose transcript is
 stored is copied beside it (`recording_summaries`).
 
+A source whose audience is each meeting's attendees runs its turn in the namespace's
+mirror (`source_sync_mirror.in_mirror`): each copy is stored at its address with the
+source's suffix (`sources.stored_uri`) and written with an access list of the meeting's
+host, its participants with an email and the source's groups (`kinds.recording.access`).
+The turn then brings every stored copy's groups to the source's and records the listing
+that lets its copies be read (`_vouch`).
+
 A source's recording links follow its controls. Reads stop serving them the moment they
 are off; the turn then blanks the stored links before it opens the store (`_links_off_leg`),
 and with links on adds them to the maps written without one (`_links_on_leg`). The sync
@@ -38,6 +48,7 @@ Stored Meet configs stay intact and report retirement before provider access.
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import time
 import unicodedata
@@ -49,17 +60,20 @@ from urllib.parse import unquote, urlsplit
 
 from server.auth import machines
 from server.clients import recording
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import ChecksRequiredError, QuotaExceededError, ValidationError
 from server.knowledge.app import (
     discussion_writes,
+    document_removals,
     recording_summaries,
     source_controls,
     source_gate,
+    source_sync_mirror,
+    store_check,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import failures, recording_scope
+from server.knowledge.domain import access_list, failures, recording_scope
 from server.knowledge.domain.discussion import (
     DiscussionItem,
     ItemMeta,
@@ -67,9 +81,24 @@ from server.knowledge.domain.discussion import (
     TurnMap,
     normalize_name,
 )
-from server.knowledge.domain.recording_copies import MEETING_REVISION, meeting_id_metadata
+from server.knowledge.domain.kinds import recording as recording_kind
+from server.knowledge.domain.recording_copies import (
+    MEETING_REVISION,
+    meeting_id_metadata,
+    summary_address,
+    transcript_address,
+)
 from server.knowledge.domain.source_controls import ControlsUnreadable
-from server.knowledge.domain.sources import KnowledgeSource, home, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    home,
+    json_object,
+    mirror_uri_suffix,
+    recording_mirrored,
+    source_tag,
+    stored_uri,
+)
+from server.knowledge.domain.store_check import follow_change_id
 from server.knowledge.domain.transcripts import (
     MergedTranscript,
     merge_transcript_files,
@@ -77,7 +106,8 @@ from server.knowledge.domain.transcripts import (
     parse_vtt,
     recording_turn_map,
 )
-from server.knowledge.store import discussion_turns
+from server.knowledge.store import discussion_turns, documents
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from server.workers import pass_context
 
@@ -91,6 +121,14 @@ LINK_BLANK_BATCH = 500  # not a setting: a bound on one statement
 LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn spends on links
 # The turn statuses that mean the store refuses more requests this turn.
 _STORE_STOPPED = ("rate_limited", "credential_invalid")
+# The sync-state key naming the full listing `store_deleted` counts from (`_store_deleted`).
+_STORE_DELETED_IN = "store_deleted_in"
+# The statuses after which a mirrored turn records no listing: each stops the source until
+# an admin acts (its credential, the account's user bound), and its copies lapse with it.
+_NO_VOUCH = ("credential_invalid", "too_many_users")
+# The key of a mirrored turn's own state holding the digest of the groups every stored
+# copy's list names, '' while some list may name others (`_vouch`).
+GROUPS_VOUCHED = "groups_vouched"
 
 
 class NoTranscript(Exception):
@@ -142,6 +180,9 @@ class ZoomRecording:
     host_key: str = ""
     # The meeting transcript read in place of cloud transcript files; None with files.
     meeting: recording.Ready | None = None
+    # Who reads its copy, for a source whose audience is each meeting's attendees; None
+    # for one every reader of the namespace reads.
+    access: access_list.AccessList | None = None
 
 
 def _provider_error(provider: object) -> str:
@@ -361,10 +402,17 @@ class ZoomDiscussionSource:
         *,
         recording_links: bool,
         fleet_reads_options: bool,
+        follows_store: bool = False,
     ) -> None:
         self.src = src
         self.session = session
         self.recording_links = recording_links
+        # While the source follows the store (off once a re-read finds it turned off), the
+        # addresses of the instances the store answered deleted or trashed this turn, until
+        # `record_store_deleted` records them, and how many meetings it recorded.
+        self.follows_store = follows_store
+        self.deleted_to_record: set[str] = set()
+        self.store_deleted_count = 0
         # The source's options; a config this build does not read (one the turn backfill
         # reads a stored transcript of) takes the defaults.
         self.scope = recording_scope.stored_or_none(src.config) or recording_scope.RecordingScope(
@@ -386,9 +434,15 @@ class ZoomDiscussionSource:
         self.listed: dict[str, dict[str, Any]] = {}  # the listing's raw items, by id
         self.lost: list[str] = []  # the configured ids the account cannot read
         self.files_skipped = 0  # instances written from their first file alone
+        # The copies of an attendees audience written whose participants the store did not
+        # answer: their lists name the host and the groups alone.
+        self.participants_unknown = 0
         # The map each instance written this turn was rendered from, before the speaker
         # suppression and the opt-out relabel, until its summary step (`summary_step`).
         self.written_maps: dict[str, TurnMap] = {}
+        # The access list each instance written this turn for a source whose audience is
+        # each meeting's attendees was written with, until its summary step.
+        self.written_access: dict[str, access_list.AccessList] = {}
         # The full listing the turn belongs to, None outside one, and the instances whose
         # summary was judged with nothing to write in it, each at what it was judged on
         # (`judge_in`).
@@ -407,6 +461,7 @@ class ZoomDiscussionSource:
         stamp = since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if since else ""
         ids = list(self.src.config.get("ids") or [])
         items, self.lost = await list_recordings(self.session, ids, stamp=stamp)
+        items = [{**f, "uri": stored_uri(self.src, f["uri"])} for f in items]
         self.listed = {f["id"]: f for f in items}
         return [listing_meta(f) for f in items]
 
@@ -436,6 +491,9 @@ class ZoomDiscussionSource:
             participant_names=tuple(p.name for p in people),
             participants_known=known,
         )
+        host = str(listed.get("host_email") or "")
+        at = datetime.now(UTC)
+        access = recording_kind.access(host, people, self.scope, at, known=known)
         return described, ZoomRecording(
             topic,
             str(found.get("share_url") or ""),
@@ -443,6 +501,7 @@ class ZoomDiscussionSource:
             people,
             host_key=str(listed.get("host_key") or ""),
             meeting=meeting,
+            access=access,
         )
 
     async def _meeting_transcript(self, uuid: str, *, recorded: bool) -> recording.Ready:
@@ -583,35 +642,125 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     """List the source's recordings and write the transcripts not stored yet; with
     recording links off, first blank every stored link, and with them on, mark them
     stored before any is written and add them to maps written without one. A source read
-    by scope walks its users' dated listings (`recording_discovery`)."""
-    detail = json_object(state.get("detail", ""))
+    by scope walks its users' dated listings (`recording_discovery`). A source whose
+    audience is each meeting's attendees runs in the namespace's mirror, from its own
+    state and stamp there; `state` is then the namespace row, which holds only its
+    request."""
+    if not recording_mirrored(src):
+        detail = json_object(state.get("detail", ""))
+        return (await _turn(src, detail, state.get("state_value", ""), run))[0]
+    async with source_sync_mirror.in_mirror(src, state) as (src, detail, stamp):
+        started = datetime.now(UTC)
+        vouched = await _vouched_or_cleared(src, detail)
+        result, rs = await _turn(src, detail, stamp, run)
+        result.mirror = src.mirror
+        # A turn that opened the store on the source's credential vouches for its start,
+        # whatever cut it short after (the store's rate limit, one listing's failure).
+        if rs is not None and result.status not in _NO_VOUCH:
+            await _vouch(src, rs.audience_groups, started, result, vouched)
+    return result
+
+
+def _groups_digest(groups: Sequence[str]) -> str:
+    return hashlib.sha256("\n".join(groups).encode()).hexdigest()
+
+
+async def _vouched_or_cleared(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+    """The digest of the groups every stored copy's list names, from the turn's own state
+    `detail`; '' when no rewrite of every list vouches for them. One that is not of the
+    source's groups now is cleared in the stored state before the turn writes a copy with
+    them, so a turn that ends or raises before its rewrite leaves no digest that the
+    lists it wrote contradict."""
+    vouched = str(detail.get(GROUPS_VOUCHED) or "")
+    rs = recording_scope.stored_or_none(src.config)
+    if vouched and rs is not None and vouched != _groups_digest(rs.audience_groups):
+        await source_sync_mirror.save_own_detail(src, {GROUPS_VOUCHED: ""})
+        return ""
+    return vouched
+
+
+async def _vouch(
+    src: KnowledgeSource,
+    groups: tuple[str, ...],
+    started: datetime,
+    result: sync.TurnResult,
+    vouched: str,
+) -> None:
+    """Bring every stored copy's groups to the source's `groups`, then record the listing
+    that lets the copies be read, vouched at `started`. A copy's emails are its meeting's
+    attendees, read when the copy is written, which no later read changes: the groups are
+    the one part of its list that can go stale, so a listing never vouches for a group the
+    source no longer names. The copies are read only when `vouched`, the digest of the
+    groups the last rewrite of every list left (`_vouched_or_cleared`), is not of `groups`:
+    otherwise every list names them already, those this turn wrote included. A list left
+    unwritten, or a publication owed, holds the listing back
+    (`source_sync_mirror.write_listing`)."""
+    digest = _groups_digest(groups)
+    if vouched == digest:
+        await source_sync_mirror.write_listing(src, None, result, owed="", vouched=started)
+        return
+    # A head whose row ClickHouse does not have yet is not among the copies read, so one
+    # owed then leaves the listing vouching for a list not brought up to date.
+    owed = await documents.publications_owed(src.org, src.mirror, mirror_uri_suffix(src.source_id))
+    with sequential_reads():  # a replica behind the last turn would show an older list
+        copies = await source_store.every_copy(src.org, *home(src))
+    all_written = True
+    batch_size = source_sync_mirror.REWRITE_BATCH
+    for start in range(0, len(copies), batch_size):
+        pass_context.check_stop()  # write_lists checks only for a batch it writes
+        held = {c["source_uri"]: c["access_json"] for c in copies[start : start + batch_size]}
+        held |= await documents.committed_lists(src.org, src.mirror, list(held))
+        changed: dict[str, access_list.AccessList] = {}
+        for uri, raw in held.items():
+            stored = access_list.from_json(raw)
+            # An unread list admits nobody, and keeps admitting nobody.
+            fixed = stored if stored.unread else replace(stored, groups=groups)
+            if fixed != stored:  # replace() spells the groups as every list does
+                changed[uri] = fixed
+        if unwritten := await source_sync_mirror.write_lists(src, changed):
+            # A listing must not vouch for a list it could not write; later batches go on.
+            source_sync_mirror.note(result, source_sync_mirror.unwritten_note(unwritten))
+            all_written = False
+    if all_written:
+        if not owed:  # every copy was read, and its list names the groups now
+            result.kind_state[GROUPS_VOUCHED] = digest
+        await source_sync_mirror.write_listing(src, None, result, owed=owed, vouched=started)
+
+
+async def _turn(
+    src: KnowledgeSource, detail: dict[str, Any], stamp: str, run: sync.Pass
+) -> tuple[sync.TurnResult, recording_scope.RecordingScope | None]:
+    """The turn on the sync state `detail` and the stamp of an ids scope's last listing,
+    and the source's scope once the turn opened the store on its credential (None when it
+    did not)."""
     result = sync.TurnResult()
     provider = src.config.get("provider")
     if provider != "zoom":
         status = "provider_removed" if provider == "meet" else "failed"
         result.fail(status, _provider_error(provider))
-        return result
+        return result, None
     rs = recording_scope.stored_or_none(src.config)
     if rs is None:
         result.fail("failed", "the source's config is not one this build reads")
-        return result
-    links, applied = await _links_first(src, detail, run, result)
+        return result, None
+    links, follows_store = await _switches(src)
+    applied = await _links_first(src, links, detail, run, result)
     credential = source_ops.credential_of(src)
     if not credential:
         # Fail closed: a credential that no longer opens is never read as "no auth".
         result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
-        return result
+        return result, None
     try:
         session = await open_session(src.config["provider"], credential)
     except recording.RateLimited:
         result.fail("rate_limited", "rate_limited")
-        return result
+        return result, None
     except recording.CredentialRefused as e:
         result.fail("credential_invalid", sync.client_error(e))
-        return result
+        return result, None
     except recording.VendorError as e:
         result.fail("failed", sync.client_error(e))
-        return result
+        return result, None
     source = ZoomDiscussionSource(
         src,
         session,
@@ -619,20 +768,31 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         fleet_reads_options=await machines.fleet_at_cached(
             recording_scope.RECORDING_CONTENT_MIGRATION
         ),
+        follows_store=follows_store,
     )
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
     result.kind_state |= dict.fromkeys(recording_summaries.COUNTS, 0)
     if rs.scope == "ids":
-        await _listed_turn(src, state, detail, run, result, source)
+        await _listed_turn(src, stamp, detail, run, result, source)
     else:
         from server.knowledge.app import recording_discovery  # it builds on this module
 
         await recording_discovery.turn(src, detail, run, rs, result, source)
+    # The meeting transcripts the store answered deleted that the turn has not recorded
+    # yet: a scope records a user's trash once their window is written.
+    await record_store_deleted(src, source)
+    result.kind_state |= _store_deleted(detail, source)
     # This turn's counts: the instances written from their first transcript file alone,
-    # and those with no transcript (yet), waiting or given up.
+    # those with no transcript (yet), waiting or given up, and for an attendees audience
+    # the copies written for their host and groups alone: a count, not a reason, since
+    # each was written.
     result.kind_state["transcript_files_skipped"] = source.files_skipped
     result.kind_state["no_transcript"] = result.reasons.get("no_transcript", 0)
+    if rs.audience == "participants":
+        result.kind_state["participants_unknown"] = source.participants_unknown
+    if result.status == "too_many_users":
+        return result, rs  # an account over the bound retires and writes nothing
     # The summaries whose transcript a person's delete, a retirement or an erasure took.
     await recording_summaries.sweep(src, run, result, detail, summaries=rs.summaries)
     # A turn the store stopped (its rate limit, a refused token) asks it nothing more.
@@ -644,12 +804,12 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     else:
         ended = "full_listed_at" in result.kind_state
     recording_summaries.keep_judged(result, source.judged, source.judged_in, listing_ended=ended)
-    return result
+    return result, rs
 
 
 async def _listed_turn(
     src: KnowledgeSource,
-    state: dict[str, str],
+    stamp: str,
     detail: dict[str, Any],
     run: sync.Pass,
     result: sync.TurnResult,
@@ -657,7 +817,6 @@ async def _listed_turn(
 ) -> None:
     """An ids scope's turn: every listed instance of its meetings, since the stamp less
     SETTLE_S or, in full, over ZOOM_LISTING_DAYS."""
-    stamp = state.get("state_value", "")
     result.full = bool(detail.get("full")) or parse_time(stamp) is None or sync.full_due(detail)
     # A full listing goes on over full turns until one completes it, which moves
     # `full_listed_at`.
@@ -706,15 +865,31 @@ async def _listed_turn(
             break
 
 
+async def _switches(src: KnowledgeSource) -> tuple[bool, bool]:
+    """The source's recording links and follow-the-store switches, from one read: the
+    gate's controls in a gated turn, else the controls row now. Both off when the row does
+    not decode or cannot be read, so such a turn stores no link and records no deletion."""
+    gate = source_gate.current()
+    if gate is not None:
+        return gate.controls.recording_links, gate.controls.follow_store
+    try:
+        controls = await source_controls.controls_of(src)
+    except ControlsUnreadable:
+        return False, False
+    return controls.recording_links, controls.follow_store
+
+
 async def _links_first(
-    src: KnowledgeSource, detail: Mapping[str, Any], run: sync.Pass, result: sync.TurnResult
-) -> tuple[bool, dict[str, Any]]:
+    src: KnowledgeSource,
+    links: bool,
+    detail: Mapping[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> dict[str, Any]:
     """The turn's links work before the credential is read, since an admin who turned
     links off may have revoked the app too: with links off, blank every stored link;
-    with them on, mark them stored before any is written. Answers whether links are on
-    and the state's `links` as the turn goes on with them."""
-    gate = source_gate.current()
-    links = gate.controls.recording_links if gate is not None else await _links_on(src)
+    with them on, mark them stored before any is written. Answers the state's `links` as
+    the turn goes on with them."""
     applied = _applied_links(detail)
     if not links and (applied["applied"] or applied["stored"]):
         result.kind_state["links"] = await _links_off_leg(src, run, applied)
@@ -722,7 +897,58 @@ async def _links_first(
         applied = await _mark_links_stored(src, applied)
     if links:
         result.kind_state["links"] = applied
-    return links, applied
+    return applied
+
+
+async def record_store_deleted(src: KnowledgeSource, source: ZoomDiscussionSource) -> None:
+    """A `store_deleted` candidate under the source's follow change id for each live copy,
+    transcript and summary, of the instances the store answered deleted or trashed since
+    the last call (`source.deleted_to_record`), for the governance pass to remove.
+    Following is read again first, so a switch turned off during the turn records nothing
+    and the rest of the turn finds nothing more, and once more after, written or failed,
+    so candidates written as it went off are cancelled. A meeting with a copy recorded
+    while the source still follows counts once in `source.store_deleted_count`."""
+    deleted, source.deleted_to_record = source.deleted_to_record, set()
+    if not deleted:
+        return
+    if not await store_check.follows(src):
+        source.follows_store = False
+        return
+    summaries = (a for u in deleted if (a := summary_address(u)) is not None)
+    asked = sorted({*deleted, *summaries})
+    live = await source_store.copies_at(src.org, src.namespace, source_tag(src.name), asked)
+    if not live:
+        return
+    try:
+        await document_removals.record_candidates(
+            src.org,
+            src.namespace,
+            sorted(live),
+            cause="store_deleted",
+            source=src,
+            change_id=follow_change_id(src.source_id),
+            deletes_at=None,
+            # The store named each meeting: in its trash, or in its answer about it.
+            decided=document_removals.decided_for(src, "lookup"),
+        )
+    finally:
+        source.follows_store = await store_check.cancel_unfollowed(src)
+    if source.follows_store:
+        source.store_deleted_count += len({transcript_address(u) or u for u in live})
+
+
+def _store_deleted(detail: Mapping[str, Any], source: ZoomDiscussionSource) -> dict[str, Any]:
+    """The sync state's `store_deleted`: the meetings recorded since the last full listing
+    began (`_STORE_DELETED_IN`, the listing `source.judged_in` names), this turn's added.
+    The first turn of a full listing counts again from 0, and a turn outside one adds to
+    the count; 0 once the source no longer follows the store."""
+    if not source.follows_store:
+        return {"store_deleted": 0, _STORE_DELETED_IN: None}
+    counted, listing = detail.get("store_deleted"), detail.get(_STORE_DELETED_IN)
+    if source.judged_in is not None and source.judged_in != listing:
+        counted, listing = 0, source.judged_in
+    carried = counted if type(counted) is int else 0
+    return {"store_deleted": carried + source.store_deleted_count, _STORE_DELETED_IN: listing}
 
 
 def _settled(meta: ItemMeta, now: datetime) -> bool:
@@ -771,6 +997,8 @@ async def fetch_and_write(
             return "skipped"
         item = source.render(described, rec, await source.download(rec), new=new)
     except MeetingTranscriptGone:
+        if source.follows_store:
+            source.deleted_to_record.add(f["uri"])
         return sync.give_up(f, result, "no_transcript")
     except NoTranscript as e:
         # The store saying no transcript will come gives up before the meeting settles.
@@ -812,6 +1040,7 @@ async def fetch_and_write(
             f,
             item,
             ingested_format="transcript",
+            permissions=access_list.UNREAD if rec.access is None else rec.access,
             modified_at=completed_at or meta.starts_at,
         )
     except ChecksRequiredError as e:
@@ -825,8 +1054,13 @@ async def fetch_and_write(
         return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
     if written and source.summaries:
         # The map before the speaker suppression and the opt-out relabel, so a person
-        # either removes, one who never spoke included, withholds the summary.
+        # either removes, one who never spoke included, withholds the summary; the summary
+        # is read by whoever reads its transcript.
         source.written_maps[f["id"]] = item.turn_map
+        if rec.access is not None:
+            source.written_access[f["id"]] = rec.access
+    if written and rec.access is not None and not described.participants_known:
+        source.participants_unknown += 1
     return sync.counted(result, written)
 
 
@@ -857,6 +1091,7 @@ async def summary_step(
     if not source.summaries:
         return True
     written_map = source.written_maps.pop(f["id"], None)
+    permissions = source.written_access.pop(f["id"], None)
     if result.status in _STORE_STOPPED:
         return False
     key = recording_summaries.judged_key(f)
@@ -888,7 +1123,9 @@ async def summary_step(
             return False
         copies = {d["source_uri"]: d for d in (prior, kept) if d is not None}
     run.left -= 1
-    judged = await _write_summary(src, source, f, meta, result, turn_map=written_map, copies=copies)
+    judged = await _write_summary(
+        src, source, f, meta, result, turn_map=written_map, copies=copies, permissions=permissions
+    )
     if judged == "settled":
         source.judged[f["id"]] = key
     else:
@@ -905,17 +1142,22 @@ async def _write_summary(
     *,
     turn_map: TurnMap | None,
     copies: Mapping[str, dict[str, str]] | None,
+    permissions: access_list.AccessList | None,
 ) -> recording_summaries.Judged:
     """`recording_summaries.write_summary` of one instance, answering what it came to: with
     no `turn_map`, its stored map is judged with the instance's participants read from
     the store now, when it needs them, since the speaker suppression and the opt-out
-    relabel took the people they remove out of it. A summary never undoes its
-    transcript's write: a rate limit or a refused token fails the turn, so the next
-    request is not sent; the org's documents limit, reached since its room was read,
-    holds it back as `sync.room_for_new` does; any other failure, participants that
-    cannot be read included, is logged and read again on a later turn."""
+    relabel took the people they remove out of it. `permissions`: the access list its
+    transcript was just written with; None takes the stored one, which only a mirrored
+    source's copy holds. A summary never undoes its transcript's write: a rate limit or a
+    refused token fails the turn, so the next request is not sent; the org's documents
+    limit, reached since its room was read, holds it back as `sync.room_for_new` does; any
+    other failure, participants that cannot be read included, is logged and read again on
+    a later turn."""
     if meta.starts_at is None:
         return ""  # no start to date or title the summary by
+    if permissions is None and not recording_mirrored(src):
+        permissions = access_list.UNREAD  # every reader of the namespace reads its copies
     uuid = str(f["id"])
     try:
         return await recording_summaries.write_summary(
@@ -929,6 +1171,7 @@ async def _write_summary(
             turn_map=turn_map,
             people=functools.partial(source.people, uuid) if turn_map is None else None,
             copies=copies,
+            permissions=permissions,
         )
     except recording.RateLimited:
         result.fail("rate_limited", "rate_limited")
@@ -956,15 +1199,6 @@ def _summary_failed(f: Mapping[str, Any], e: Exception) -> None:
 # ======================================================================================
 
 
-async def _links_on(src: KnowledgeSource) -> bool:
-    """The source's switch read outside a gated turn; off when its controls do not
-    decode or cannot be read."""
-    try:
-        return (await source_controls.controls_of(src)).recording_links
-    except ControlsUnreadable:
-        return False
-
-
 def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
     """The sync state's `links`: whether the on walk finished, whether a link may be
     stored, and where the walk stands."""
@@ -980,8 +1214,11 @@ def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
 async def links_stored(src: KnowledgeSource, detail: Mapping[str, Any]) -> bool:
     """Whether a map written outside a turn may hold the recording link: the sync state's
     `detail` says links may be stored, so a turn with links off blanks it, and the switch
-    is on. Off when the controls cannot be read."""
-    return bool(_applied_links(detail)["stored"]) and await _links_on(src)
+    is on (`_switches`). Off when the controls cannot be read."""
+    if not _applied_links(detail)["stored"]:
+        return False
+    links, _ = await _switches(src)
+    return links
 
 
 async def _save_links(src: KnowledgeSource, links: dict[str, Any]) -> dict[str, Any]:
@@ -1113,6 +1350,7 @@ __all__ = [
     "missing_scopes",
     "open_session",
     "participants_state",
+    "record_store_deleted",
     "summary_step",
     "titled_anew",
     "transcript_completed_at",

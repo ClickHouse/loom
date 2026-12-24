@@ -1,6 +1,6 @@
 -- The Postgres head's columns for `loom.code_repos.org_readable`, `git_dir`,
 -- `scip_checkout_dir`, `git_extra_branches`, `git_fetch_pr_heads` and `trunk` (ClickHouse
--- migration 398_code_repo_entry_settings.sql), with the same defaults. Last in the table, as
+-- migration 403_code_repo_entry_settings.sql), with the same defaults. Last in the table, as
 -- the ClickHouse columns are.
 ALTER TABLE loom.code_repos
     ADD COLUMN IF NOT EXISTS org_readable smallint NOT NULL DEFAULT 0

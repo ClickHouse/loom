@@ -366,6 +366,16 @@ operation.
   presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
   answers only the ticket that starts the proof, from the person's own sign-in session,
   and finishes nothing. Not served over MCP: only the person proves an alias.
+- `org.set_identity_source` ([reference](../reference/operations/org.md#orgset_identity_source)):
+  in the dashboard, Settings → Identity → Org identity source, where an org admin sets or
+  clears the org's identity source; `loom call org.set_identity_source` from the org
+  admin's own sign-in. Not served over MCP: an org admin decides whose directory every
+  source declaring org group evidence trusts ([org identity source](#org-identity-source)).
+- `org.identity_source` ([reference](../reference/operations/org.md#orgidentity_source)):
+  in the dashboard, Settings → Identity → Org identity source;
+  `loom call org.identity_source`; over MCP, through `loom_op`. It answers the designated
+  source, when its last complete turn started, and its `kept_out`, `depth_cut` and
+  `cycle_cut`.
 - `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
   the worker package sends a source's users and groups with it in an identity turn;
   `loom call knowledge.source.worker.put_identities` with the worker subject's token;
@@ -550,9 +560,12 @@ operation.
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
   a namespace admin records a chat source's import of its workspace export as a dry run job,
-  or cancels one, with `loom call knowledge.source.import_archive`; `knowledge.source.inspect`
-  shows the source's jobs to its namespace's admins. Not served over MCP: a person decides
-  what history a source takes in.
+  confirms its preview by the source's name and the preview's hash, which starts the import,
+  or cancels one, with `loom call knowledge.source.import_archive`. An undo of a finished
+  import counts the documents it wrote that nothing has written since (`undo_job` with
+  `dry_run`), and its confirm by the source's name and the undo dry run's `preview_sha256`
+  retires them, restorably; `knowledge.source.inspect` shows the source's jobs to its
+  namespace's admins. Not served over MCP: a person decides what history a source takes in.
 - `knowledge.source.list` ([reference](../reference/operations/knowledge.md#knowledgesourcelist)):
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
@@ -2896,12 +2909,14 @@ keys cannot all be listed (an empty name, one that is not valid UTF-8, or names 
 2,048 bytes together), one error at `request` names none of them. The op's input gives
 its own error under a key inside a request field, such as for an unknown key of `links`,
 which refuses one, or a `live` part's `params` key past 64 characters. Such an error
-judges that key alone: an empty name, or one past 2,046 bytes as an answer lists it, ends
-the error's place at its parent, such as `request.links` or `request.params`, and the
-message says a key's name is not shown. A sibling key that can be listed is still named,
-and each key that cannot gets an error of its own. A key of `links` that is not valid
-UTF-8 is refused at `request.links`, and the message, in the input's own words, does not
-say a key's name is not shown: the input refuses the field's keys before it reads any.
+judges that key alone: an empty name, one past 2,046 bytes as an answer lists it, or one
+that holds U+FFFD ends the error's place at its parent, such as `request.links` or
+`request.params`, and the message says a key's name is not shown. A sibling key that can
+be listed is still named, and each key that cannot gets an error of its own. A key of
+`links` that is not valid UTF-8 is refused at `request.links`, and the message, in the
+input's own words, does not say a key's name is not shown: the input refuses the field's
+keys before it reads any. A `params` key that is not valid UTF-8 reads as U+FFFD in the
+input's error, so that error ends at `request.params` and says the name is not shown.
 The set's own 422 places its errors by the same rule, such as the error for a part's key
 other than `id`, `kind`, `request` and `bindings`
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
@@ -3366,6 +3381,13 @@ states it in `access_rule`, as codes:
   `selected_groups_only` (a share to a group admits its members only when the crawl
   selects that group) and `link_shares_not_read` (a share to anyone with the link admits
   nobody).
+- A `recording` source whose `config.audience` is `participants` answers
+  `source_permission_checked`, with the limit `groups_not_expanded` when it names
+  `audience_groups`: each copy's list names the meeting's host, its participants with an
+  email and the source's `audience_groups`, read when the copy is written, and the
+  source's listing is current while its turns keep opening the meeting store and an
+  account stays within the user bound ([a recording source](#a-recording-source)). With
+  sign-in or mirrored sources off it answers `unavailable` with `mirrored_sources_off`.
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
   policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
   shared mirrored source, whose copies are kept and not served. A connected source's
@@ -3489,6 +3511,43 @@ grant such an address again once the alias is verified.
   entered for other people. Another person's alias at an email the user only typed stays.
 - `admin.users` lists each person's aliases with their state, and `GET /v1/me/aliases`
   the caller's own.
+
+### Org identity source
+
+An org admin designates one source assigned to a worker, with its identity stream on, as
+the org's directory: under Settings → Identity → Org identity source, **Set…** with the
+source's collection and name, or `loom call org.set_identity_source` with `org`,
+`namespace` (the collection) and `name`; `clear=true` clears it. A source with its identity
+stream off is refused 422 `identity_stream_off`. The designation is made only in the org
+admin's own sign-in, never by a bot, a service token or an MCP session, and only once every
+server of the deployment reads it (503 `rollout_incomplete` until then).
+
+- Its turns load the directory: each group's members, with the members of the groups it
+  holds, flattened at most `LOOM_KNOWLEDGE_IDENTITY_NESTING_MAX_DEPTH` levels (default
+  10); a member reached only through a deeper path is cut, and so is a group held back
+  into a cycle. Each edge between groups that a turn cuts is counted once (`depth_cut`,
+  `cycle_cut`). A record's addresses beyond its primary become `verified` aliases of the
+  person whose account holds the primary, under the claim check above; an alias whose
+  person's record no longer lists it is removed by the next complete turn, even when
+  another record lists the address now.
+- A mirrored source reads that evidence for its group entries once its admin declares
+  `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
+  dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists the 100 most
+  named of the matches between the group entries the source's copies name and the
+  directory's groups, the copies naming each entry and the members the directory adds
+  beyond the source's own evidence, and counts every match in `groups_matched`, since the
+  confirm admits them all; an entry that matches two groups counts twice. The confirm
+  sends its `preview_sha256` (409 `preview_required` or `preview_changed` otherwise). An
+  entry matches a directory group by its stable id, and by one of its addresses only with
+  `authoritative_directory: true`; a group known only by its display name admits nobody.
+- A person an erasure keeps out joins no membership and gets no directory alias, counted as
+  `kept_out` on `org.identity_source`. An erased address stays held out for good, even once
+  the org gives it to someone else.
+- A clear retires every membership, directory alias and person the source loaded before it
+  answers; if it fails part way, clear again. The designated source's identity stream
+  stays on until the designation is cleared. A removed designated source's evidence serves
+  until the retirement worker's next passes retire it
+  ([org identity evidence](../architecture/document-sources.md#org-identity-evidence)).
 
 ### Whether a source's permissions are current
 
@@ -4672,9 +4731,9 @@ redirect to another of the store's hosts is read there once, without the token; 
 off the store's hosts, and a second redirect to another address, leaves the transcript
 unread until a later pass.
 
-| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                                                                  |
-| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, or without one its meeting transcript, downloaded from the store's own hosts only. |
+| `provider` | `ids`               | Credential                                                                                                                                                                                                                                 | A recording                                                                                                                                                                  |
+| ---------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with read-only scopes only: the meeting and recording scopes (`meeting:read…`, `cloud_recording:read…`), and for a whole account `user:read:list_users:admin`. | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, or without one its meeting transcript, downloaded from the store's own hosts only. |
 
 The transcript becomes one `# mm:ss–mm:ss: <first words>` section per five minutes of
 the meeting, timed from the recording's start, so a chunk and its citation name the
@@ -4726,22 +4785,110 @@ people, not of named meetings. Every recording option goes in `config`, none in
   stored config lists the people sorted and each once, so the same people sent in another
   order change nothing. An `ids` scope (the default, `{"provider": "zoom", "ids": [...]}`)
   reads its last 30 days and takes none of these keys.
-- **Who sees the people.** `knowledge.source.list` and `inspect` answer `users` and
-  `exclude_users` only to an administrator of the namespace; every other reader gets the
-  rest of the config, and the number of people read as `users_total` in the sync block.
+- **Who sees the people.** `knowledge.source.list` and `inspect` answer `users`,
+  `exclude_users` and `audience_groups` only to an administrator of the namespace; every
+  other reader gets the rest of the config, and the number of people read as
+  `users_total` in the sync block.
 - **The notice.** Such a source copies the meetings of the people it names, so an add,
   and an update that reads more people, takes an exclusion back or reads more days,
   needs `participants_notified: true`, a person's statement that those people were told.
   Without it the op answers `BAD_CONFIG` reason `notice_required` with the notice in
   `detail.notice`; a dry run answers it in `notice`. The audit row keeps the statement
-  and the notice's SHA-256, and `users` and `exclude_users` only as a count and a
-  digest. Over MCP the statement is refused: a person gives it.
+  and the notice's SHA-256, and `users`, `exclude_users` and `audience_groups` only as a
+  count and a digest. Over MCP the statement is refused: a person gives it.
 - **During an upgrade** such a config is written only once every Loom process runs a
   build that reads it; until then `add` and `update` answer `OVERLOADED` reason
   `rollout_incomplete` with `retry_after_s` 30.
 - `knowledge.source.update` replaces the stored config with `config`, checked as an add
   checks one and probed first; a changed config lists every window again at the next
   sync. A source of another kind refuses `config`.
+
+**A whole account.** A `config.scope` of `account` reads every active user of the store
+account but those `exclude_users` names, by store user id or email. It must name who
+reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
+`audience_required`:
+
+```json
+{
+  "provider": "zoom",
+  "scope": "account",
+  "exclude_users": ["notetaker@example.com"],
+  "audience": "participants",
+  "audience_groups": ["leads@example.com"],
+  "participants_notified": true
+}
+```
+
+- **What it needs.** Listing the account's users needs `user:read:list_users:admin` (or
+  `user:read:admin`). A credential without it is refused `BAD_CONFIG` reason
+  `users_scope_required`, naming the scope, at add, at an update of the config and at a
+  rotation, and `check` answers it as unreachable. A turn whose credential lost it ends
+  `credential_invalid` with the same sentence, before it lists anything.
+- **The bound.** An account with more active users than
+  `LOOM_KNOWLEDGE_RECORDING_ACCOUNT_MAX_USERS` (10,000 by default) is refused
+  `BAD_CONFIG` reason `too_many_users` at add and at an update of the config, `check`
+  answers it as unreachable, and a scheduled probe records it `failed` with the reason
+  `unreachable`. A turn of such an account ends `too_many_users` before it lists, writes
+  or retires anything, and keeps its place; a namespace-audience source then reads
+  `not_syncing` in search coverage and in `health`. Name the people with `scope: users`
+  instead, or ask a platform admin to raise the bound.
+- **What it costs.** The add and the check read the token, one page of the account's
+  users, whose total is the count, and the newest month of the first user read; the dry
+  run's `users` may then count an excluded person past that first page, and
+  `users_estimated: true` says so ("about"). A store that answers no total is walked
+  page after page, which for a large account can pass the probe's bound and answer "the
+  source did not answer within" it. Each turn reads every page of the account's users
+  (300 a page), then one listing per user and window, as a users scope does.
+- **The audience.** `namespace` lets every reader of the namespace read every copy.
+  `participants` keeps each meeting's copy for its attendees alone: its host and each
+  participant the store gives an email for. Any scope takes an audience, `namespace` by
+  default; only an account scope must name one. A participants audience needs the
+  `meeting:read:list_past_participants:admin` scope (`participants_scope_required`
+  otherwise, at add, at an update of its config and at a rotation of its credential)
+  and mirrored sources on with sign-in required (`mirrored_sources_off` otherwise). Its
+  copies live in the namespace's [mirror](../architecture/document-sources.md#the-mirror),
+  each stored at its address followed by `#<source id>`, so two such sources keep their
+  own copy of a meeting, each read by its own audience. A meeting whose participants the
+  store does not answer, such as one past the store's report window, gets a list of its
+  host and the source's groups alone: the host is the user a scope found the meeting
+  for, while an `ids` scope looks up no host, so its copy is read by nobody. The turn
+  counts such copies in `participants_unknown`, kept with its other counts under the
+  mirror, since a namespace reader is shown no count of copies they may not read. An
+  `ids` scope lists the instances started since its last complete listing, as a
+  namespace-audience one does. A person the attribution opt-out covers leaves the
+  transcript's turn map, while their email stays on the copy's access list: the list
+  says who may read the copy, not who is named in it. A meeting's summary
+  (`summaries: true`) takes its transcript's list, at its summary address followed by
+  the same suffix.
+- **Groups.** A participants audience takes up to 20 `audience_groups`, given as group
+  emails, which go on each copy's list; a change to them reaches every stored copy at
+  the next turn that opens the meeting store. Loom cannot tell a group's email from a
+  person's, so the groups are shown and audited as the people are. The meeting store
+  reports no group membership and Loom reads none for the source, so a group admits
+  nobody: `access_rule` answers the limit `groups_not_expanded` for a source that names
+  groups, and the notice says the groups' members read a copy only once Loom holds their
+  membership.
+- **The listing.** A copy's emails are its meeting's attendees, read when the copy is
+  written, and its groups are the source's: every turn that opens the meeting store on
+  the source's credential first brings each stored copy's groups to the source's, so a
+  group removed on update leaves every list, then records the source's listing, even
+  when the store's rate limit cuts the turn short. Only a turn after a change to the
+  groups reads the stored lists, until one turn has written every list; the turns after
+  it record the listing alone. A turn whose credential the store refuses, or whose
+  account is over the user bound, records none, and once the listing is older than
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` the copies are served to no one until a turn
+  records it again.
+- **What a participants audience takes.** Exclusion rules, document rules and legal holds
+  apply to it. Retention, following the store's deletions and recording links do not,
+  since its copies are not the namespace's: an add or update that asks for retention or
+  recording links on, and `knowledge.source.set_retention` (its `start_store_check`
+  included), are refused `not_governable` with the sentence the add form shows.
+  Its copies are never mined for decisions. The audience cannot change once the source
+  is added (`audience_change`): remove the source and add it again with the other
+  audience, and the new source writes every meeting again.
+- `knowledge.source.list` and `inspect` show every reader of the namespace a
+  participants-audience source's progress (`window_phase`, `days_listed`, the users
+  walked and when a window last advanced), never its counts of copies or its errors.
 
 The source lists in windows of at most 30 days, newest first: each window for every person
 before the next older one, so the newest meetings of everyone come first. It records where
@@ -4800,8 +4947,10 @@ give and the command that adds the source with the flag, and writes nothing.
   copy again only on a full listing. A meeting transcript the store is still making waits
   like a cloud one, until two days after the meeting, and so does one the store says it
   will never make while the meeting's cloud recording is still processing; one it will
-  never make for a meeting with no cloud recording, or has deleted, is given up at once.
-  With `cloud`, no meeting transcript is asked for. The credential needs
+  never make for a meeting with no cloud recording, or has deleted, is given up at once;
+  while the source follows the store, one it has deleted also takes the stored copy and
+  its summary ([following Zoom's deletions](#following-zooms-deletions)). With `cloud`, no
+  meeting transcript is asked for. The credential needs
   `cloud_recording:read:meeting_transcript:admin` (or the scope without `:admin`);
   without it such a meeting is counted `no_transcript`.
 - `summaries`: `true` copies the store's summary of each meeting whose transcript is
@@ -4958,11 +5107,13 @@ source holds, one request per transcript, and changes nothing: `start_store_chec
 sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
 not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
 deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
-gone while the meeting's series is still visible to the source's credential. A refused
-request, a rate limit, a server error or a meeting the credential no longer sees is no
-evidence, and the transcript stays. A meeting transcript made without a cloud recording
-and a meeting's summary are not asked about: Zoom's recording answer says nothing of the
-first, and the second goes with its transcript.
+gone while the meeting's series is still visible to the source's credential, or, for a
+source that reads people's meetings, while Zoom still knows the person it was listed for.
+A refused request, a rate limit, a server error, a meeting the credential no longer sees
+or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
+transcript made without a cloud recording is asked about as one: Zoom answering that it
+deleted it or holds it in the trash is enough, and any other answer about it is no
+evidence. A meeting's summary is not asked about: it goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -4980,9 +5131,30 @@ change: the dry run counts the transcripts the check found missing, the confirm 
 source's name and the hash, and the deletion waits the pending hour. With nothing missing
 it is on at once. While it is on, Loom asks Zoom about the transcripts of the last 30 days
 every day and about every stored transcript every week, and the governance pass removes
-those Zoom deleted, with no further confirm. Turning it off is in force at once and stops
-the removals not yet made, except for held transcripts the confirmed check found: those
-are deleted when their hold is released.
+those Zoom deleted, with no further confirm. Its sync counts Zoom's word too: a meeting
+whose meeting transcript Zoom answers deleted or in the trash, and, for a source that
+reads people's meetings, each meeting a full listing finds in a person's trash with a
+transcript file and in none of the turn's listings. Loom removes such a meeting's
+transcript and its summary; `sync.store_deleted` counts the meetings recorded since the
+last full listing began. A meeting missing from a listing is never counted, nor is a
+recording in the trash with no transcript file, which says nothing of the meeting
+transcript its copy may have been read from. A meeting a later full listing shows again
+with its transcript, as after a person restores it from the trash, is kept. Turning it
+off is in force at once and stops the removals not yet made, except for held transcripts
+the confirmed check found: those are deleted when their hold is released.
+
+When Zoom's deletions waiting to be removed are more than
+`LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of a source's copies, Loom
+removes none of them, since so many at once is more likely a fault than a cleanup.
+`sync.store_deleted_held` counts them, and the source's row and **Privacy and retention…**
+say so. A source of fewer than 20 copies is never held. To remove them, turn the switch
+off, run a store check, then turn it on again and confirm what the check found. The check
+finds a meeting transcript Zoom deleted at once, but a recording in a person's Zoom trash
+only once Zoom answers it missing, which it may not do until it deletes the recording for
+good, 30 days after it was trashed
+([a recording in Zoom's trash](../architecture/source-governance.md#a-recording-in-zooms-trash)).
+Until then, once the switch is on again, the next full listing finds the same meetings
+in the trash, and they are held again while they are more than the share.
 
 ```bash
 loom sources retention --namespace legal --name board-calls --check-store
@@ -5003,15 +5175,13 @@ is done (with **Review and turn on…**), and when it failed or went stale (with
 again**). The design is
 [follow-the-store](../architecture/source-governance.md#follow-the-store).
 
-A store check asks Zoom about the meetings a source names by id, so a source that reads
-people's meetings (`config.scope: "users"`) does not follow the store:
-`follow_store: true`, on an add or on `set_retention`, and `start_store_check` answer
-`BAD_CONFIG` reason `store_check_scope`. A source that follows the store keeps its
-meeting ids: an update to a config that reads people answers `BAD_CONFIG` reason
-`follow_store_on` until following is turned off. It answers `PRECONDITION_FAILED` reason
-`change_pending` while a confirmed check's change waits to turn following on,
-`retention_unreadable` while Loom cannot read the source's controls, and
-`change_unreadable` while it cannot read a pending change.
+A source that reads people's meetings (`config.scope: "users"`) follows the store as one
+that lists meeting ids does, and an update may move a source that follows the store from
+one config to the other. Its store check asks Zoom about each person a transcript was
+listed for, once a slice; when Zoom knows none of the first 20 people the source reads,
+the check fails: "Zoom no longer shows this source's meetings to its credential." A copy
+written before the source read people's meetings is judged by its meeting, as a source of
+meeting ids judges it.
 
 ### A Slack source
 
@@ -6795,7 +6965,8 @@ their order:
   `span_start` and `span_end` keep their offsets in the whole passage. A hit that fits is
   not cut. No embedding call is made.
 - **`fields`** keeps only the named hit fields. Every hit also keeps `source_uri`,
-  `namespace`, `ref`, `next` and `source_class`, and under `expand` its `linked` and
+  `namespace`, `ref`, `next`, `source_class` and the rest of its label
+  (`audience_label`, `machine_authored`, `_meta`), and under `expand` its `linked` and
   `linked_cut`; a result of `live_sources` keeps `id`, `url`, `source` and
   `source_class`. An unknown name answers 422 `VALIDATION_FAILED` with reason
   `unknown_field`, `field` naming the first unknown name sent and `known_fields` the
@@ -6951,7 +7122,8 @@ Search finds a passage; three other reads cover the rest of the work with a long
   holding anything else, or naming a source with a blank, comma or semicolon, is prose
   and stays as written (of nested brackets, the innermost is read). An answer that is
   empty (no letter or digit) as written or once those citations are removed abstains
-  with `abstain_reason="empty_answer"`.
+  with `abstain_reason="empty_answer"`. A call sent again with the same idempotency key
+  runs again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas and proposes a `knowledge.query` plan, which the
@@ -7413,7 +7585,9 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   masked. Only the values of each document's live revision are listed. One call reads at
   most five pages of stored rows, so a source whose rows are mostly left out can answer
   fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
-  no document.
+  no document. On a mirrored source the list holds what the admin may read when it is
+  sent, and a list that held a document's values, sent again with the same idempotency
+  key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
   as any other, so a search finds its words, and a later copy of the same value in the
@@ -7435,7 +7609,10 @@ the purge keeps, without the sealed value or the preview.
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
-otherwise prints the command that confirms. When another write took the document since
+otherwise prints the command that confirms. On a mirrored source that refusal names the
+document's title and address, and a purge's `LEGAL_HOLD` refusal names its address, so
+each is checked against the admin's access to the document before it is sent, as the
+list is. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
@@ -8141,8 +8318,9 @@ filters count.
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
 row, whether or not the field's class is hidden from you. A filter on one person still
 works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
-fields are counted. A filter on a field whose class is hidden from you is refused 403
-`field_class_not_granted` before the person-grouping check and writes no audit row.
+fields are counted. A filter that compares the values of a field whose class is hidden
+from you is refused 403 `field_class_not_granted` before the person-grouping check and
+writes no audit row.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` and `masked: true` when its class is one your

@@ -210,9 +210,10 @@ def test_the_error_text_of_a_row_names_a_key_whole_or_not_at_all(
 ) -> None:
     """Fails when the 200 characters a ledger row and a trace row keep of a refusal cut a
     segment of a field, change one, lose the first error's message to a long one, or lose
-    the note that says the field ends early: such a segment ends the field at its parent,
-    the note follows the field, and the text ends at the first later error that does not
-    fit whole."""
+    the note that says the field ends early: a key, field name or label that would take
+    the field past its share, or that the row would change, ends it at its parent, and an
+    index never ends it; the note follows the field, and the text ends at the first later
+    error that does not fit whole."""
     listed = listed_errors([{"type": "x", "loc": loc, "msg": msg} for loc, msg in errors])
     text = validation_error_text(listed)
     assert bounded_error(text)[1] == cc.bounded_error_text(text) == kept

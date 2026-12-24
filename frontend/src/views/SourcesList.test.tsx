@@ -14,6 +14,8 @@ import {
   PRIVATE_TEAMS_WORDS,
   REMOVAL_WORDS,
   silentLine,
+  STORE_WORDS,
+  storeHeldLines,
   type KnowledgeSource,
   type KnowledgeSourceList,
 } from "../lib/knowledgeSources";
@@ -472,6 +474,25 @@ describe("SourcesList", () => {
       "true",
     );
     expect(within(menu).getByText(NO_CONTROLS_REASON)).toBeInTheDocument();
+  });
+
+  // Fails when a recording source offers Edit items, or when one kept for each meeting's
+  // attendees offers no way to edit its settings.
+  it.each([
+    ["every reader of the namespace", "namespace", { scope: "users", users: ["ada@example.com"] }],
+    ["each meeting's attendees", "mirrored", { scope: "users", users: ["ada@example.com"], audience: "participants" }],
+  ])("offers an administrator Edit settings on a recording source read by %s", async (_name, access, config) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, kind: "recording", access, config, items: [] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).queryByRole("menuitem", { name: "Edit items" })).toBeNull();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit settings" }));
+    expect(await screen.findByRole("dialog", { name: "Edit settings · design-docs" })).toBeInTheDocument();
   });
 
   it.each([
@@ -3623,9 +3644,9 @@ describe("a source's retention", () => {
     );
   });
 
-  // Fails when a source that reads people's meetings, which the server refuses a check, is
-  // offered one from a check it ran while it listed meeting ids.
-  it("offers a source that reads people's meetings no Zoom check", async () => {
+  // Fails when a source that reads people's meetings is not offered its Zoom check as a
+  // source of meeting ids is.
+  it("offers a source that reads people's meetings its Zoom check", async () => {
     admin();
     const stopped = {
       state: "failed" as const,
@@ -3641,8 +3662,30 @@ describe("a source's retention", () => {
     sources.listKnowledgeSources.mockResolvedValue(listed({ store_check: stopped, config: scoped }));
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     const r = await row();
-    expect(r).not.toHaveTextContent("Zoom check stopped");
-    expect(within(r).queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(r).toHaveTextContent("Zoom check stopped");
+    expect(within(r).getByRole("button", { name: "Check again" })).toBeInTheDocument();
+  });
+
+  // Fails when the deletions Zoom made that Loom holds go unsaid, the steps out of the hold
+  // are missing, or a viewer is offered the steps or the dialog that takes them.
+  it("names the deletions Zoom made that Loom holds, with the way out for an admin", async () => {
+    admin();
+    const held = listed({ follow_store: true, sync: { ...LISTED.sources[0]!.sync, store_deleted_held: 4 } });
+    sources.listKnowledgeSources.mockResolvedValue(held);
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...held.sources[0]!, documents: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    for (const line of storeHeldLines(4)) expect(r).toHaveTextContent(line);
+    const user = userEvent.setup();
+    await user.click(within(r).getByRole("button", { name: STORE_WORDS.heldAction }));
+    expect(await screen.findByRole("dialog", { name: "Privacy and retention" })).toBeInTheDocument();
+    cleanup();
+    useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "acme", roles: ["viewer"] } });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const viewed = await row();
+    expect(viewed).toHaveTextContent(storeHeldLines(4)[0]!);
+    expect(viewed).not.toHaveTextContent(STORE_WORDS.heldSteps);
+    expect(within(viewed).queryByRole("button", { name: STORE_WORDS.heldAction })).toBeNull();
   });
 
   // Fails when Save the retention settings again writes anything by itself (no build with

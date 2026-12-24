@@ -40,7 +40,7 @@ import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
 import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
-import { SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { RecordingAttestation, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
 import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
@@ -87,7 +87,12 @@ import {
   rotateCredentialLabel,
   sharedOnlyKind,
   slackFollowOnly,
-  slackFormChange,
+  ATTENDEES_READ,
+  attendeesOnly,
+  needsParticipantsNotice,
+  noticeFormChange,
+  recordingAbout,
+  recordingRefusal,
   SOURCE_ADD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
@@ -256,8 +261,10 @@ export type AudienceConfirmed = { kind: "same" } | { kind: "changed" } | { kind:
  *  dialog owns the pick and its reads; the dialog sends every call to the pick and adds
  *  only to the one its check answered for. */
 export interface SourceDestination {
-  /** The select and the lines under it. */
-  field: ReactNode;
+  /** The select and the lines under it. `readers`, when the form decides who reads the
+   *  copies (a recording source kept for each meeting's attendees), is said under the select
+   *  in place of a namespace's readers. */
+  field: (readers?: string) => ReactNode;
   /** The collection or namespace picked; null for none. */
   namespace: string | null;
   title: string;
@@ -429,8 +436,8 @@ function SourceRegistration({
       setWithdrawn(null);
       setDatabase(null);
     }
-    // A slack or github statement never outlives what it was given for: the channels,
-    // window or notice, or the repositories and the installation.
+    // A slack, recording or github statement never outlives what it was given for: the
+    // channels, window or notice, or the repositories and the installation.
     setForm((f) => {
       const next = {
         ...f,
@@ -438,7 +445,7 @@ function SourceRegistration({
         ...(switched ? CLEARED_CREDENTIAL : {}),
         ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" as const } : {}),
       };
-      return githubFormChange(f, slackFormChange(f, next));
+      return githubFormChange(f, noticeFormChange(f, next));
     });
   };
   // A pick the caller does not administer withdraws the shared credential, and with it a
@@ -479,9 +486,9 @@ function SourceRegistration({
         : f,
     );
   }, [picked]);
-  // Once that Add has let go of the buttons, the person goes next to the tracker's statement
-  // it cleared, which keeps Check off while the form shows it, else to Check, else to the
-  // destination, whose line says why Check is off.
+  // Once an Add that could not confirm the audience has let go of the buttons, the person
+  // goes next to the tracker's statement it cleared, which keeps Check off while the form
+  // shows it, else to Check, else to the destination, whose line says why Check is off.
   const focusDestination = destination?.focus;
   useEffect(() => {
     if (unconfirmed === null || busy !== null) return;
@@ -538,14 +545,18 @@ function SourceRegistration({
   }, [restricted, form.linearInclude]);
   useEffect(() => {
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
-      setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
+      setForm((f) => noticeFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
   }, [privateOffered, form.privateChannels, form.audienceAttested]);
   // Member access to a tracker's private teams goes with the list that offered it.
   useEffect(() => {
     if (!linearPrivateTeamMembers && form.privateTeams === "members") setForm((f) => ({ ...f, privateTeams: "" }));
   }, [linearPrivateTeamMembers, form.privateTeams]);
   const audience = form.privateChannels !== "namespace" || form.audienceAttested;
-  const attested = !slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience);
+  // A recording source read by scope needs the statement that its notice was given.
+  const participantsNotice = needsParticipantsNotice(form);
+  const attested =
+    (!slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience)) &&
+    (!participantsNotice || (form.participantsNotified && !!checked?.notice));
   // A github source: the checklist this check answered, and the person's statement for the
   // private repositories it found, which Add waits for.
   const github = form.kind === "github";
@@ -671,9 +682,10 @@ function SourceRegistration({
       if (dryRun) setChecked(null);
       const lines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
+      const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
       if (lines) setRefusal(lines);
       else if (pasted) setDatabase(pasted);
-      else setError(humanizeError(e));
+      else setError(said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
     } finally {
       running.current = false;
@@ -731,7 +743,9 @@ function SourceRegistration({
             ? "Choose your account and the content to keep in this destination."
             : slack && form.privateChannels
               ? SLACK_PRIVATE_ABOUT
-              : KIND_FORM[form.kind].about
+              : form.kind === "recording"
+                ? recordingAbout(form.recordingScope)
+                : KIND_FORM[form.kind].about
       }
       footer={
         worker ? (
@@ -852,7 +866,7 @@ function SourceRegistration({
                 <p>
                   Destination: <strong>{destination.title}</strong>
                 </p>
-                <p>{destination.who}</p>
+                <p>{attendeesOnly(form) ? ATTENDEES_READ : destination.who}</p>
                 <p>
                   Account: {connected ? account.entry?.account_email || "My connected account" : "Shared credential"}
                 </p>
@@ -885,6 +899,14 @@ function SourceRegistration({
           days={Number(form.backfillDays)}
           checked={form.membersNotified}
           onChange={(v) => set("membersNotified", v)}
+          disabled={busy !== null}
+        />
+      )}
+      {!worker && participantsNotice && checked && answered && rule.stated && (
+        <RecordingAttestation
+          notice={checked.notice}
+          checked={form.participantsNotified}
+          onChange={(v) => set("participantsNotified", v)}
           disabled={busy !== null}
         />
       )}

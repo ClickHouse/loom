@@ -8,6 +8,13 @@ clock runs ahead. The reads that build a `JobView` decide (the caps, the one ope
 source, a confirm), so they read sequentially consistent with the condition cache off; none
 returns a job's 'index' row, which only the sync worker reads and writes, by its full key
 (`index_of`, `insert_index`), as it reads whether a job was cancelled (`cancel_requested`).
+The org's failed imports `ops.incidents` lists decide nothing and read as any read does
+(`failing`).
+
+The documents an import wrote are read within the job's address prefix, as decisions: a
+page of the live ones for an undo to remove (`import_copies`), their count and preview
+hash in one aggregate (`undo_figures`), and those removed since an undo started
+(`removed_since`).
 """
 
 from __future__ import annotations
@@ -356,6 +363,28 @@ async def active_in_org(org: str, *, ch: _CHClient | None = None) -> list[JobVie
     )
 
 
+# The copies under a job's address prefix that the sync worker wrote under the source's tag
+# carrying the job in `source_import_job`, each address once at its newest version.
+_JOB_COPIES: Final = (
+    "FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND startsWith(source_uri, {prefix:String}) "
+    "AND has(tags, {tag:String}) AND actor = {actor:String} "
+    "AND JSONExtractString(metadata, 'source_import_job') = {job:String}"
+)
+
+
+def _job_copies(org: str, namespace: str, prefix: str, tag: str, job_id: str) -> dict[str, Any]:
+    return {
+        "org": org,
+        "ns": namespace,
+        "prefix": prefix,
+        "tag": tag,
+        "actor": SYNC_WORKER_ACTOR,
+        "job": job_id,
+    }
+
+
 async def import_copies(
     org: str,
     namespace: str,
@@ -375,25 +404,105 @@ async def import_copies(
     client = ch or _default_client()
     with sequential_reads():
         rows = await client.query_all(
-            "SELECT source_uri, revision FROM loom.documents FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
-            "AND has(tags, {tag:String}) AND actor = {actor:String} AND superseded_at IS NULL "
-            "AND JSONExtractString(metadata, 'source_import_job') = {job:String} "
-            "ORDER BY source_uri LIMIT {lim:UInt32}",
+            f"SELECT source_uri, revision {_JOB_COPIES} AND superseded_at IS NULL "
+            "AND source_uri > {after:String} ORDER BY source_uri LIMIT {lim:UInt32}",
             params={
-                "org": org,
-                "ns": namespace,
-                "prefix": prefix,
+                **_job_copies(org, namespace, prefix, tag, job_id),
                 "after": after,
-                "tag": tag,
-                "actor": SYNC_WORKER_ACTOR,
-                "job": job_id,
                 "lim": int(limit),
             },
             settings=decision_settings(),
         )
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
+
+
+async def undo_figures(
+    org: str,
+    namespace: str,
+    prefix: str,
+    tag: str,
+    job_id: str,
+    head: bytes,
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[int, str]:
+    """How many live copies the job wrote are left under its address `prefix` (as
+    `import_copies` pages them), and the preview hash over their addresses that starts with
+    `head` (`source_controls.digest_head`): `digest_sorted`'s bytes, sorted bytewise as
+    Python sorts the text, in one aggregate with no address read back. A caller that needs
+    only the count sends b"" and leaves the hash. What an undo counts, so it reads as a
+    decision."""
+    client = ch or _default_client()
+    with sequential_reads():
+        rows = await client.query_all(
+            "SELECT count() AS n, lower(hex(SHA256(concat({head:String}, "
+            "arrayStringConcat(arraySort(groupArray(source_uri)), '\\n'), '\\n')))) AS sha "
+            f"{_JOB_COPIES} AND superseded_at IS NULL",
+            params={**_job_copies(org, namespace, prefix, tag, job_id), "head": head.decode()},
+            settings=decision_settings(),
+        )
+    return int(rows[0]["n"]), str(rows[0]["sha"])
+
+
+async def removed_since(
+    org: str,
+    namespace: str,
+    prefix: str,
+    tag: str,
+    job_id: str,
+    since: datetime,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many copies the job wrote under its address `prefix` were removed at or after
+    `since`: their newest version is the tombstone a removal copies from the head, with
+    the head's actor, tags and metadata. A restore replaces the tombstone, so a restored
+    copy is not counted. `superseded_at` holds whole seconds, and `since` is bound floored
+    to one."""
+    client = ch or _default_client()
+    with sequential_reads():
+        rows = await client.query_all(
+            f"SELECT count() AS n {_JOB_COPIES} AND superseded_at >= {{since:DateTime}}",
+            params={**_job_copies(org, namespace, prefix, tag, job_id), "since": since},
+            settings=decision_settings(),
+        )
+    return int(rows[0]["n"])
+
+
+# The org's sources whose latest job, by its creation, ended `failed` within JOB_STALL with
+# no decision on the source since (a new dry run is a later job, an undo dry run a later
+# decision); the newest failure first. Grouped by source id, so an earlier source of the
+# name keeps its own failure apart. One scan of the org's key range; whether the source is
+# still registered and its namespace active is the caller's check, under either authority.
+_FAILING_SQL: Final = (
+    "SELECT namespace, source_name, source_id FROM ("
+    " SELECT namespace, source_name, toString(source_id) AS source_id,"
+    " argMaxIf(state, created_at, row_kind = 'job') AS latest,"
+    " argMaxIf(ended_at, created_at, row_kind = 'job') AS ended,"
+    " maxIf(created_at, row_kind != 'job') AS decided"
+    f" FROM {TABLE} FINAL"
+    " PREWHERE org = {org:String} AND row_kind != 'index'"
+    " GROUP BY namespace, source_name, source_id"
+    ") WHERE latest = 'failed'"
+    " AND ended >= now64(3) - toIntervalSecond({stall_s:UInt32}) AND decided < ended"
+    " ORDER BY ended DESC, namespace, source_name LIMIT {limit:UInt32}"
+)
+
+
+async def failing(org: str, *, limit: int, ch: _CHClient | None = None) -> list[dict[str, str]]:
+    """The org's sources whose latest import failed within JOB_STALL with no later decision
+    ({namespace, name, source_id}), the newest failure first, at most `limit`."""
+    rows = await (ch or _default_client()).query_all(
+        _FAILING_SQL, params={"org": org, "stall_s": _STALL_S, "limit": int(limit)}
+    )
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["source_name"]),
+            "source_id": str(r["source_id"]),
+        }
+        for r in rows
+    ]
 
 
 def _listed(states: Iterable[str]) -> str:

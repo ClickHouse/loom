@@ -154,6 +154,15 @@ export interface KnowledgeSourceSync {
   /** A page store source that holds its own token: its id pass against its unshare bound;
    *  null or absent for any other source, before its first turn and from an older server. */
   unshare?: KnowledgeSourceUnshare | null;
+  /** A recording source that follows Zoom: meetings found deleted or in the trash at Zoom
+   *  since its last full listing began, whose copies Loom recorded for removal; those
+   *  `store_deleted_held` counts are not removed yet. Null or absent for every other source
+   *  and from an older server. */
+  store_deleted?: number | null;
+  /** A recording source that follows Zoom: copies Zoom deleted that Loom holds because
+   *  they are more than it removes at once; none was removed. Null or absent when none is
+   *  held, and from an older server. */
+  store_deleted_held?: number | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -161,6 +170,19 @@ export interface KnowledgeSourceSync {
   unconverted: number;
   /** Why, as reason -> documents. */
   unconverted_reasons: Record<string, number>;
+  /** A recording source read by scope: its listing's phase (`backfill` until its first
+   *  full listing ends, then `full` or `incremental`) and the day its window ends; null or
+   *  absent before a first turn and from an older server. */
+  window_phase?: "backfill" | "full" | "incremental" | null;
+  window_end?: string | null;
+  /** The days its listing covers and has listed, the users it walked of those it reads,
+   *  those the store does not know, and when it last listed a user's window to its end. */
+  days_listed?: number;
+  days_total?: number;
+  users_walked?: number;
+  users_total?: number;
+  users_not_found?: number;
+  window_advanced_at?: string;
   /** Documents not written because another writer's document holds their address. */
   skipped: number;
   /** Why the turn failed, or what a turn that did not fail noted; "" when neither. */
@@ -1359,6 +1381,41 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** What the server could not read for this answer, each `<op>: <effect> (<reason>)`.
    *  Absent when it read everything, and from an older server. */
   degraded?: string[];
+  /** Where a mirrored source's group entries find their members; null for any other
+   *  source, absent from an older server. */
+  group_evidence?: SourceGroupEvidence | null;
+}
+
+/** `server/knowledge/api/models_sources.py::KnowledgeSourceGroupEvidenceShown`. With
+ *  `org`, the namespace's admin is also told the org's identity source as [namespace,
+ *  name] (null when none is designated, and to anyone else) and when its last complete
+ *  turn started ("" before the first). */
+export interface SourceGroupEvidence {
+  mode: "source" | "org";
+  authoritative_directory: boolean;
+  identity_source: [string, string] | null;
+  identity_read_at: string;
+}
+
+/** The Access line for a source's group evidence: where its group entries find their
+ *  members, and with the org's directory the identity source it reads, as the server
+ *  answered it. */
+export function groupEvidenceLine(evidence: SourceGroupEvidence): string {
+  if (evidence.mode === "source") return "Group entries admit the members this source reads.";
+  const how = evidence.authoritative_directory ? " by group id or address" : " by group id";
+  const base = `Group entries admit the members of the org directory's group${how}`;
+  if (!evidence.identity_source) return `${base}.`;
+  const [namespace, name] = evidence.identity_source;
+  return `${base}, read from ${name} in ${namespace}.`;
+}
+
+export const NO_IDENTITY_SOURCE_LINE = "No identity source is designated, so group entries admit nobody.";
+
+/** Whether the Access tab tells the place's administrator that org evidence admits nobody
+ *  because no identity source is designated. The server names the identity source only to
+ *  that administrator, so for anyone else a null one says nothing. */
+export function noIdentitySource(evidence: SourceGroupEvidence, admin: boolean): boolean {
+  return admin && evidence.mode === "org" && !evidence.identity_source;
 }
 
 export interface KnowledgeSourceList {
@@ -1503,6 +1560,9 @@ export interface KnowledgeSourceProbe {
   /** A recording source read by scope: the people whose meetings it reads; `documents`
    *  then counts the newest month of the first of them. Null otherwise. */
   users?: number | null;
+  /** A recording account: `users` may count excluded people past the account's first
+   *  users page, so the dry run says "about". Absent from an older server. */
+  users_estimated?: boolean;
   /** A github source's repositories as probed. */
   repositories?: KnowledgeSourceRepository[];
   /** A github probe's checklist, one line a step in the order it ran; absent for another
@@ -2273,14 +2333,20 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
-  scoped: "A source that reads people's meetings does not follow Zoom's deletions.",
+  heldSteps:
+    "To remove them, turn off Delete transcripts Zoom has deleted, check Zoom, then turn it on again and confirm what the check found.",
+  heldAction: `Open ${PRIVACY_AND_RETENTION}`,
 } as const;
 
-/** Whether a recording source's config reads people's meetings rather than the meeting
- *  ids it lists: the Zoom check asks about meetings by id, so the server refuses such a
- *  source the check and following Zoom's deletions. */
-export function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
-  return (config?.scope ?? "ids") !== "ids";
+/** Copies Zoom deleted that Loom holds, more than it removes at once, as two lines: the
+ *  count, then the three steps out of the hold. [] when none is held. */
+export function storeHeldLines(held: number | null | undefined): string[] {
+  if (!held) return [];
+  const copies = held === 1 ? "1 copy" : `${count(held)} copies`;
+  return [
+    `Zoom deleted ${copies} at once, more than Loom removes on its own: none was removed.`,
+    STORE_WORDS.heldSteps,
+  ];
 }
 
 /** The words of the follow-the-store fields, for a write an older server did not apply. */
@@ -2965,6 +3031,15 @@ export function syncBadge(
               ? "The delegated access was refused. Check the source and its delegation; a key that no longer works is replaced with knowledge.source.rotate."
               : "The stored credential no longer works: rotate it.",
       };
+    case "too_many_users":
+      // A source shown only by its codes (only attendees read its copies) has no error.
+      return {
+        text: "Account over the user limit",
+        tone: "danger",
+        tip:
+          sync.error ||
+          "The meeting store account has more active users than a source may read, so nothing is read: ask a platform admin to raise the limit, or name the people the source reads.",
+      };
     case "failed":
       // An assigned source's failure carries its reason, and its worker subject retries
       // it. A reason of a later server is shown as it was sent.
@@ -3039,7 +3114,20 @@ const REASON_LABEL: Record<string, string> = {
   extractor_unavailable: "file reading unavailable",
   "write_refused:CHECKS_REQUIRED": "held by a required suite",
   profile_refused: "refused by the field profile",
+  no_transcript: "no transcript yet",
+  transcript_off_host: "transcript link off the meeting store",
+  participants_unreadable: "participants not readable",
+  too_many_users: "account over the user limit",
 };
+
+/** The reasons a recording source's turns record, each worded by `unconvertedDetail`. */
+export const RECORDING_REASONS: readonly string[] = [
+  "no_address",
+  "no_transcript",
+  "transcript_off_host",
+  "participants_unreadable",
+  "too_many_users",
+];
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
  *  A reason the card has no words for is shown as the server wrote it. */
@@ -3380,8 +3468,28 @@ export interface SourceForm {
    *  per line. */
   excludedDataSources: string;
   excludedCreators: string;
+  /** recording: whose meetings it reads: listed meetings, named people or the whole account. */
+  recordingScope: RecordingScope;
   /** recording: Zoom meeting ids. */
   meetings: string;
+  /** recording, named people: store user ids or emails, one per line. */
+  people: string;
+  /** recording, named people or the whole account: the people left out, one per line. */
+  excludedPeople: string;
+  /** recording, named people or the whole account: the days it reads back, as typed. */
+  recordingBackfillDays: string;
+  /** recording: which transcripts it reads. */
+  recordingTranscripts: RecordingTranscripts;
+  /** recording: whether it copies the meeting store's summary of each meeting. */
+  recordingSummaries: boolean;
+  /** recording: who reads the copies; "" until chosen, which a scope other than listed
+   *  meetings needs before it is checked. */
+  audience: "" | RecordingAudience;
+  /** recording, only attendees: group emails whose members read every copy, one per line. */
+  audienceGroups: string;
+  /** recording, named people or the whole account: the person said the people whose
+   *  meetings it reads were given the notice; cleared by `noticeFormChange`. */
+  participantsNotified: boolean;
   /** slack: channel links or ids, one per line. */
   channels: string;
   /** slack: the days of earlier threads to read, as typed. */
@@ -3572,7 +3680,16 @@ export function emptySourceForm(): SourceForm {
     notionWorkspace: false,
     excludedDataSources: "",
     excludedCreators: "",
+    recordingScope: "ids",
     meetings: "",
+    people: "",
+    excludedPeople: "",
+    recordingBackfillDays: String(BACKFILL_DAYS),
+    recordingTranscripts: "all",
+    recordingSummaries: false,
+    audience: "",
+    audienceGroups: "",
+    participantsNotified: false,
     channels: "",
     backfillDays: "30",
     membersNotified: false,
@@ -3929,6 +4046,283 @@ function zoomProblems(ids: string[]): string[] {
   return problems;
 }
 
+// ---------------------------------------------------------------------------
+// A recording source read by scope (server/knowledge/domain/recording_scope.py)
+
+/** Whose meetings a recording source reads. */
+export type RecordingScope = "ids" | "users" | "account";
+/** Who reads a recording source's copies. */
+export type RecordingAudience = "namespace" | "participants";
+/** Which transcripts a recording source reads: `all` adds the meeting transcript of a
+ *  meeting with no cloud recording. */
+export type RecordingTranscripts = "all" | "cloud";
+
+export const RECORDING_SCOPE_OPTIONS: readonly { value: RecordingScope; label: string }[] = [
+  { value: "ids", label: "Listed meetings" },
+  { value: "users", label: "Named people" },
+  { value: "account", label: "Whole account" },
+];
+export const TRANSCRIPT_OPTIONS: readonly { value: RecordingTranscripts; label: string }[] = [
+  { value: "all", label: "All transcripts" },
+  { value: "cloud", label: "Cloud recordings only" },
+];
+/** The summaries switch's label. */
+export const SUMMARIES_LABEL = "Copy the meeting store's summary of each meeting";
+export const AUDIENCE_OPTIONS: readonly { value: RecordingAudience; label: string }[] = [
+  { value: "namespace", label: "Everyone in the namespace" },
+  { value: "participants", label: "Only attendees" },
+];
+/** The audience select before a choice: a scope other than listed meetings needs one. */
+export const AUDIENCE_PLACEHOLDER = "Who reads the copies";
+/** The server's `recording_scope.ATTENDEES_ONLY_TEXT`, word for word: the form shows it under
+ *  Only attendees, and a refused control on such a source answers it. */
+export const ATTENDEES_ONLY_TEXT =
+  "Only attendees: this source keeps each copy where only that meeting's attendees read it, so retention, following the meeting store's deletions and recording links do not apply to it (exclusion rules and legal holds do), and its audience cannot change once it is added.";
+/** The server's wire bounds of `config.users`, `config.exclude_users` and
+ *  `config.audience_groups`. */
+export const MAX_RECORDING_PEOPLE = 500;
+export const MAX_AUDIENCE_GROUPS = 20;
+
+/** Who reads a source only attendees read, where the review says who reads the copies. */
+export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
+/** Why a group on an attendees-only source's lists admits nobody. */
+export const AUDIENCE_GROUPS_HELP =
+  "Each group goes on every copy's list, but the meeting store does not report who is in a group and Loom reads no group's members for this source, so a group admits nobody.";
+
+/** Why the retention switch is off for a source only attendees read. */
+export const ATTENDEES_NO_RETENTION = "Retention does not apply to a source only attendees read.";
+
+/** Whether the form keeps each meeting's copy for its attendees alone. */
+export function attendeesOnly(f: Pick<SourceForm, "kind" | "audience">): boolean {
+  return f.kind === "recording" && f.audience === "participants";
+}
+
+/** The people a textarea names, blank lines and repeats dropped, each with the 1-based
+ *  line it was read from, so a refusal naming the n-th value sent names its line. */
+export function peopleLines(text: string): { values: string[]; lines: number[] } {
+  const values: string[] = [];
+  const lines: number[] = [];
+  const seen = new Set<string>();
+  text.split("\n").forEach((raw, i) => {
+    const value = raw.trim();
+    const key = value.includes("@") ? value.toLowerCase() : value;
+    if (!value || seen.has(key)) return;
+    seen.add(key);
+    values.push(value);
+    lines.push(i + 1);
+  });
+  return { values, lines };
+}
+
+/** A recording source's config by its scope: never the person's statement, which
+ *  `sourceAddBody`, or the edit once its notice is ticked, adds. */
+export function recordingConfig(f: SourceForm): Record<string, unknown> {
+  if (f.recordingScope === "ids")
+    return {
+      provider: "zoom",
+      ids: meetingIds(f.meetings),
+      ...recordingContent(f),
+      ...(f.audience === "participants" ? recordingAudience(f) : {}),
+    };
+  const excluded = peopleLines(f.excludedPeople).values;
+  return {
+    provider: "zoom",
+    scope: f.recordingScope,
+    ...(f.recordingScope === "users" ? { users: peopleLines(f.people).values } : {}),
+    ...(excluded.length ? { exclude_users: excluded } : {}),
+    backfill_days: Number(f.recordingBackfillDays.trim()),
+    ...recordingContent(f),
+    ...recordingAudience(f),
+  };
+}
+
+/** The transcripts and summaries options, sent only off their defaults, so a source that
+ *  changes neither stays one an older server reads. */
+function recordingContent(f: SourceForm): Record<string, unknown> {
+  return {
+    ...(f.recordingTranscripts === "cloud" ? { transcripts: "cloud" } : {}),
+    ...(f.recordingSummaries ? { summaries: true } : {}),
+  };
+}
+
+function recordingAudience(f: SourceForm): Record<string, unknown> {
+  if (!f.audience) return {};
+  const groups = peopleLines(f.audienceGroups).values;
+  return {
+    audience: f.audience,
+    ...(f.audience === "participants" && groups.length ? { audience_groups: groups } : {}),
+  };
+}
+
+/** What keeps a recording form from being checked, as the server would refuse it. */
+export function recordingProblems(f: SourceForm): string[] {
+  const problems = f.recordingScope === "ids" ? zoomProblems(meetingIds(f.meetings)) : scopeProblems(f);
+  // Any scope sends the groups with only attendees (`recordingAudience`).
+  if (f.audience === "participants" && peopleLines(f.audienceGroups).values.length > MAX_AUDIENCE_GROUPS)
+    problems.push(`Groups: at most ${MAX_AUDIENCE_GROUPS}.`);
+  return problems;
+}
+
+/** The problems of a recording form read by scope: its people, its window and its audience. */
+function scopeProblems(f: SourceForm): string[] {
+  const problems: string[] = [];
+  const people = peopleLines(f.people).values;
+  if (f.recordingScope === "users" && (people.length === 0 || people.length > MAX_RECORDING_PEOPLE))
+    problems.push(`People: 1 to ${MAX_RECORDING_PEOPLE}, one per line.`);
+  if (peopleLines(f.excludedPeople).values.length > MAX_RECORDING_PEOPLE)
+    problems.push(`Excluded people: at most ${MAX_RECORDING_PEOPLE}.`);
+  const days = Number(f.recordingBackfillDays.trim());
+  if (!Number.isInteger(days) || days < 1 || days > MAX_BACKFILL_DAYS)
+    problems.push(`Backfill: a whole number of days, 1 to ${MAX_BACKFILL_DAYS}.`);
+  if (!f.audience) problems.push("Choose who reads the copies.");
+  return problems;
+}
+
+/** Whether an add of the form needs the person's statement that the notice was given. */
+export function needsParticipantsNotice(f: Pick<SourceForm, "kind" | "recordingScope">): boolean {
+  return f.kind === "recording" && f.recordingScope !== "ids";
+}
+
+/** What the add form says of a recording source before anything is typed, by scope. */
+export function recordingAbout(scope: RecordingScope): string {
+  const credential =
+    "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes;";
+  if (scope === "users")
+    return `${credential} Loom checks the credential and the first 20 people before anything is stored.`;
+  if (scope === "account")
+    return `${credential} Loom checks the credential and counts the account's active users before anything is stored.`;
+  return KIND_FORM.recording.about;
+}
+
+/** A refused recording check or add in the form's words, by the server's reason; null for
+ *  a refusal the form shows as it is. `people` is the people textarea, whose line an
+ *  `unknown_user` refusal's `detail.index` names. */
+export function recordingRefusalText(
+  detail: { reason?: unknown; index?: unknown; message?: unknown },
+  f: Pick<SourceForm, "kind" | "audience" | "people">,
+): string | null {
+  if (detail.reason === "unknown_user" && typeof detail.index === "number") {
+    const line = peopleLines(f.people).lines[detail.index];
+    return line ? `People, line ${line}: not a user of this account` : null;
+  }
+  if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
+    return "Only attendees needs mirrored sources, which this deployment has off";
+  if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
+  if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
+  return null;
+}
+
+/** `recordingRefusalText` of a refused call's error, whose `detail` the server answered. */
+export function recordingRefusal(error: unknown, f: Pick<SourceForm, "kind" | "audience" | "people">): string | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: unknown }).detail;
+  return detail && typeof detail === "object" ? recordingRefusalText(detail as Record<string, unknown>, f) : null;
+}
+
+/** Whether a recording config reads people's meetings (a users or account scope) rather
+ *  than the meeting ids it lists. */
+function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
+  return (config?.scope ?? "ids") !== "ids";
+}
+
+/** The walk's progress a recording source read by scope shows in its row, from its sync
+ *  block: none for listed meetings, "Not listed yet" before a first turn. */
+export function recordingWindowLines(
+  sync: Partial<KnowledgeSourceSync>,
+  config: Record<string, unknown> | null | undefined,
+): string[] {
+  if (!readsPeople(config)) return [];
+  type Count = "users_walked" | "users_total" | "days_listed" | "days_total" | "users_not_found";
+  const n = (key: Count): number => sync[key] ?? 0;
+  const lines: string[] = [];
+  const user = `user ${n("users_walked")} of ${n("users_total")}`;
+  switch (sync.window_phase) {
+    case "backfill":
+      lines.push(`Backfill: ${n("days_listed")} of ${n("days_total")} days listed, ${user}`);
+      break;
+    case "full":
+      lines.push(`Listing the last ${n("days_total")} days again: ${n("days_listed")} listed, ${user}`);
+      break;
+    case "incremental": {
+      const at = typeof sync.window_advanced_at === "string" ? new Date(sync.window_advanced_at) : null;
+      lines.push(at && !Number.isNaN(at.getTime()) ? `Up to date, listed ${at.toLocaleString()}` : "Up to date");
+      break;
+    }
+    default:
+      lines.push("Not listed yet");
+  }
+  if (n("users_not_found") > 0)
+    lines.push(`${n("users_not_found")} users not found at the meeting store; their copies stay`);
+  return lines;
+}
+
+/** A recording source's read-only rows, from its config as the list answers it: the
+ *  meetings it lists, or whose meetings it reads with those left out and its window, then
+ *  its transcripts and summaries and who reads the copies. The config's people and groups,
+ *  and so their count, go to a namespace admin alone; the walk's user total
+ *  (`recordingWindowLines`) is shown to every reader. */
+export function recordingReadsRows(config: Record<string, unknown>): { label: string; value: string }[] {
+  const list = (key: string) => (Array.isArray(config[key]) ? (config[key] as unknown[]).map(String) : null);
+  const rows: { label: string; value: string }[] = [];
+  if (readsPeople(config)) {
+    const named = list("users");
+    const reads =
+      config.scope === "account" ? "Whole account" : named ? `Named people: ${named.length}` : "Named people";
+    rows.push({ label: "Reads", value: reads });
+    const excluded = list("exclude_users")?.length;
+    if (excluded) rows.push({ label: "Excluded", value: String(excluded) });
+    rows.push({ label: "Backfill", value: `${backfillDaysOf(config)} days` });
+  } else {
+    rows.push({ label: "Reads", value: `Listed meetings: ${(list("ids") ?? []).join(", ")}` });
+  }
+  rows.push({
+    label: "Transcripts",
+    value: config.transcripts === "cloud" ? "Cloud recordings only" : "All transcripts",
+  });
+  rows.push({ label: "Summaries", value: config.summaries === true ? "Copied" : "Not copied" });
+  const attendees = recordingAudienceOf(config) === "participants";
+  rows.push({
+    label: "Who reads the copies",
+    value: attendees ? "Only attendees" : "Everyone in the namespace",
+  });
+  const groups = Array.isArray(config.audience_groups) ? config.audience_groups.map(String) : [];
+  if (groups.length) rows.push({ label: "Groups", value: groups.join(", ") });
+  return rows;
+}
+
+/** Who reads a recording source's copies, as its config says. */
+export function recordingAudienceOf(config: Record<string, unknown> | null | undefined): RecordingAudience {
+  return config?.audience === "participants" ? "participants" : "namespace";
+}
+
+/** The row menu's item that edits a recording source's meetings, people and window. */
+export const EDIT_RECORDING_LABEL = "Edit settings";
+
+/** Why the edit shows who reads the copies and does not change it: the server's
+ *  `recording_scope.AUDIENCE_CHANGE_TEXT` word for word, with the field named as the form
+ *  names it. */
+export const AUDIENCE_FIXED_TEXT =
+  "Who reads the copies cannot change on a source: remove the source and add it again with the other audience. The new source writes every meeting again where that audience reads it, and the removed source's copies retire with it.";
+
+/** The add form's recording fields as a source's stored config fills them, for its edit. */
+export function recordingFormOf(config: Record<string, unknown> | null | undefined): SourceForm {
+  const stored = config ?? {};
+  const lines = (key: string) => (Array.isArray(stored[key]) ? (stored[key] as unknown[]).map(String).join("\n") : "");
+  return {
+    ...emptySourceForm(),
+    kind: "recording",
+    recordingScope: stored.scope === "users" || stored.scope === "account" ? stored.scope : "ids",
+    meetings: lines("ids"),
+    people: lines("users"),
+    excludedPeople: lines("exclude_users"),
+    recordingBackfillDays: String(backfillDaysOf(stored)),
+    recordingTranscripts: stored.transcripts === "cloud" ? "cloud" : "all",
+    recordingSummaries: stored.summaries === true,
+    audience: recordingAudienceOf(stored),
+    audienceGroups: lines("audience_groups"),
+  };
+}
+
 // A slack channel's id, and the links that name one (server/knowledge/domain/slack.py).
 const CHANNEL_ID_RE = /^C[A-Z0-9]{6,20}$/;
 // A private source's channel id also starts with G (PRIVATE_CHANNEL_ID_RE there).
@@ -4275,7 +4669,7 @@ function configProblems(f: SourceForm): string[] {
       return problems;
     }
     case "recording":
-      return zoomProblems(meetingIds(f.meetings));
+      return recordingProblems(f);
   }
 }
 
@@ -4314,7 +4708,7 @@ function formRetention(f: SourceForm): boolean {
 
 /** Whether the add form turns on deleting what Zoom deleted: a shared recording source. */
 export function formFollowStore(f: SourceForm): boolean {
-  return f.followStore && f.credentialMode === "shared" && f.kind === "recording";
+  return f.followStore && f.credentialMode === "shared" && f.kind === "recording" && !attendeesOnly(f);
 }
 
 /** The retention an add sends, or null for none: notion, linear and github name `all`,
@@ -4340,7 +4734,7 @@ function sourceConfig(f: SourceForm): Record<string, unknown> {
     case "notion":
       return { page_ids: pageIds(f.pages), database_ids: databaseIds(f.databases) };
     case "recording":
-      return { provider: "zoom", ids: meetingIds(f.meetings) };
+      return recordingConfig(f);
     case "github":
     case "slack":
       // A slack or github source takes items, never config: `sourceAddBody` sends them.
@@ -4410,7 +4804,8 @@ function slackKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOp
 }
 
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
-  const retention = addRetention(f);
+  // Only attendees takes none of the controls that need the copies in the namespace.
+  const retention = attendeesOnly(f) ? null : addRetention(f);
   // A slack source: its channels as items, the bare token, the window and the person's
   // statement; the contact is the form's alone.
   if (f.kind === "slack")
@@ -4448,7 +4843,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
                 links: sourceLinks(f.links),
                 ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
               }
-            : { config: sourceConfig(f) }),
+            : { config: sentConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
       : // On is the server's default, so only off is sent; no repository is its default too.
@@ -4459,9 +4854,18 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
         }),
-    ...(f.kind === "recording" ? { recording_links: f.recordingLinks } : {}),
+    ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     dry_run: dryRun,
   };
+}
+
+/** The config an add sends: a recording source read by scope carries the person's
+ *  statement once its box is ticked, which `sourceConfig` never holds. */
+function sentConfig(f: SourceForm): Record<string, unknown> {
+  const config = sourceConfig(f);
+  return f.kind === "recording" && f.participantsNotified && f.recordingScope !== "ids"
+    ? { ...config, participants_notified: true }
+    : config;
 }
 
 /** A fingerprint of everything the check read: Add stays off until the form it would
@@ -4477,8 +4881,24 @@ export function sourceFormFingerprint(f: SourceForm): string {
     kind_options: ___,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
+  if (checked.config && typeof checked.config === "object") {
+    // A recording source's statement is not what was checked either.
+    const { participants_notified: ____, ...config } = checked.config as Record<string, unknown>;
+    checked.config = config;
+  }
   if (f.kind === "slack") return JSON.stringify({ ...checked, private_channels: f.privateChannels });
   return JSON.stringify(linearTeams(f) ? { ...checked, private_teams: f.privateTeams } : checked);
+}
+
+/** `next` with every person's statement cleared when what its notice describes may have
+ *  changed: a slack source's (`slackFormChange`), and a recording source's when anything
+ *  the check reads moved the fingerprint (its scope, people, window, audience and groups,
+ *  and its name, credential or retention too), which the statement never does. */
+export function noticeFormChange(prev: SourceForm, next: SourceForm): SourceForm {
+  const after = slackFormChange(prev, next);
+  if (after.participantsNotified && sourceFormFingerprint(prev) !== sourceFormFingerprint(next))
+    return { ...after, participantsNotified: false };
+  return after;
 }
 
 /** `next` with the members' statement cleared when what it was given for changed: the
@@ -5005,7 +5425,8 @@ export function probeCount(p: KnowledgeSourceProbe): string {
  *  lists, so one person's month never reads as the whole source. */
 export function probeReach(p: KnowledgeSourceProbe, subject: string): string[] {
   if (p.users == null) return [`${subject} lists ${probeCount(p)}.`];
-  const people = p.users === 1 ? "1 person" : `${p.users} people`;
+  const about = p.users_estimated ? "about " : "";
+  const people = p.users === 1 ? `${about}1 person` : `${about}${p.users} people`;
   return [`${subject} reads the meetings of ${people}.`, `In the newest month of the first of them: ${probeCount(p)}.`];
 }
 

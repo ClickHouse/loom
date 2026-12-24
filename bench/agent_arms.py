@@ -56,6 +56,7 @@ from server.core.naming import DECLARED_ID
 from server.knowledge.api.models_knowledge import KNOWLEDGE_HIT_FIELDS, DocumentAnswer
 from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS
 from server.operations.base import Operation
+from server.operations.read_projection import wire_names
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.lean_results import keep_coverage, mcp_op_result
 from server.transport.mcp_op import _purpose, op_of
@@ -700,7 +701,7 @@ ABLATIONS: Final[Mapping[str, Ablation]] = {
 ANSWER_FIELDS: Final[Mapping[str, frozenset[str]]] = {
     "search.query": SEARCH_HIT_FIELDS,
     "knowledge.search": KNOWLEDGE_HIT_FIELDS,
-    "knowledge.get": frozenset(DocumentAnswer.model_fields),
+    "knowledge.get": wire_names(DocumentAnswer),
 }
 # The ops each switched field reaches. Every op that takes `search_mode` ranks by it, the
 # conversation searches and an ask as well as the read surface's searches. `format` and

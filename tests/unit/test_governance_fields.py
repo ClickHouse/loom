@@ -29,7 +29,7 @@ from server.identity.domain.grants import GrantStatus
 from server.identity.domain.invites import Invite
 from server.knowledge.domain.legal_holds import HOLD_STATES
 from server.knowledge.domain.source_rules import RULE_KINDS
-from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
+from server.knowledge.domain.sources import EVIDENCE_MODES, MIRRORED_ACCESS, NAMESPACE_ACCESS
 from server.operations.base import GRANT_ROLES
 from server.settings import Settings
 from tests.unit.schema_ddl import pg_column_lines
@@ -794,6 +794,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.namespaces", "memory_protection"): ("", "people"),
         ("loom.legal_holds", "state"): HOLD_STATES,
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
+        ("loom.knowledge_sources", "group_evidence"): EVIDENCE_MODES,
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
         ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
         ("loom.code_repos", "inherits_trunk_access"): (
@@ -962,6 +963,30 @@ def test_a_mapped_principal_widens_and_an_unmapped_one_restricts() -> None:
     # A new source records a mapping only when it is added with one.
     assert set(classify("loom.knowledge_sources", None, desk).widening) == {READS_AS}
     assert READS_AS not in classify("loom.knowledge_sources", None, mapped({})).widening
+
+
+def test_org_identity_and_org_group_evidence_widen_and_their_removal_restricts() -> None:
+    """Fails when a designation of the org's identity source, or a source's group entries
+    reading the org's directory, changes with no record: each admits the directory's
+    members, and its removal takes them away."""
+    from server.knowledge.domain.sources import GROUP_EVIDENCE, ORG_IDENTITY
+
+    def options(**stored: Any) -> dict[str, Any]:
+        return {**_source({}, MIRRORED_ACCESS), "options_json": json.dumps(stored)}
+
+    table = "loom.knowledge_sources"
+    plain = options()
+    designated = options(**{ORG_IDENTITY: True})
+    assert set(classify(table, plain, designated).widening) == {"org_identity"}
+    assert set(classify(table, designated, plain).restrictive) == {"org_identity"}
+
+    org = options(**{GROUP_EVIDENCE: {"mode": "org", "authoritative_directory": True}})
+    own = options(**{GROUP_EVIDENCE: {"mode": "source"}})
+    widened = classify(table, plain, org)
+    assert set(widened.widening) == {"group_evidence", "group_evidence_authoritative"}
+    narrowed = classify(table, org, own)
+    assert set(narrowed.restrictive) == {"group_evidence", "group_evidence_authoritative"}
+    assert not narrowed.widening
 
 
 def _invite(**kw: Any) -> dict[str, Any]:

@@ -53,6 +53,7 @@ from server.knowledge.domain.kinds.base import (
     KindLag,
     KindSpec,
     NativeDocument,
+    NumberedItems,
     OptionSpec,
     answer_attested,
     capabilities,
@@ -844,6 +845,7 @@ SPEC = KindSpec(
     default_profile=DEFAULT_PROFILE,
     derive_extra=derive_extra,
     links_gate=GITHUB_LINKS_MIGRATION,
+    numbered=NumberedItems(root=ADDRESS_ROOT, lower_cased=True),
 )
 
 __all__ = [

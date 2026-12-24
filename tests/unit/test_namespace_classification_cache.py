@@ -1,14 +1,21 @@
 """The classification lookup is an authorization input: one
-statement per org, a short TTL, the last good snapshot on error, and a raise
-— never an empty set — when there is nothing to serve. The same statement notes
-the org's closed rows, which a refusal's join hint leaves out."""
+statement per org, a short TTL, the last good snapshot on error while it is younger
+than the stale bound, and a raise — never an empty set — when there is nothing to
+serve. The same statement notes the org's closed rows, which a refusal's join hint
+leaves out."""
 
 from __future__ import annotations
+
+import asyncio
+import types
 
 import pytest
 
 import server.identity.app.namespace_classification as nc
 from server.auth.directory import ClassificationUnavailable
+from server.settings import settings
+from tests.unit.ch_fake import RecordingCH, chdb_error, server_error
+from tests.unit.clock_fake import ManualClock
 
 
 class _Client:
@@ -58,6 +65,136 @@ async def test_error_serves_last_good_snapshot(monkeypatch) -> None:
     client.fail = True
     nc._cache["clickhouse"] = (0.0, nc._cache["clickhouse"][1])  # expire
     assert await nc.restricted_set("clickhouse") == frozenset({"tracker-ops-restricted"})
+
+
+class _Directory:
+    """`loom.namespaces` behind the ClickHouse fake: each org's restricted names, or
+    `error` raised by every read while `down`."""
+
+    def __init__(self, error: Exception) -> None:
+        self.restricted: dict[str, set[str]] = {}
+        self.error = error
+        self.down = False
+
+    def answer(self, sql: str, params: dict) -> list[dict]:
+        if self.down:
+            raise self.error
+        orgs = {o for v in params.values() for o in (v if isinstance(v, list) else [v])}
+        return [
+            {"org": org, "namespace": ns, "restricted": True, "closed": False}
+            for org in sorted(orgs)
+            for ns in sorted(self.restricted.get(org, ()))
+        ]
+
+
+@pytest.fixture(params=["clickhouse", "chdb"])
+def directory(request, monkeypatch) -> _Directory:
+    """The failure as the ClickHouse server's driver raises it, and as Loom Lite's chDB
+    engine does."""
+    error = (
+        server_error("Timeout exceeded: elapsed 30 seconds", code=159)
+        if request.param == "clickhouse"
+        else chdb_error("Memory limit exceeded", code=241)
+    )
+    found = _Directory(error)
+    RecordingCH().on("FROM loom.namespaces FINAL", found.answer).install(monkeypatch)
+    return found
+
+
+@pytest.fixture
+def clock(monkeypatch) -> ManualClock:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(nc, "time", types.SimpleNamespace(monotonic=clock.monotonic))
+    return clock
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_serves_the_last_snapshot_only_within_the_stale_bound(
+    directory, clock
+) -> None:
+    """Fails when a failed read serves the last good snapshot however old it is: a
+    restriction stored after it, `vault-2` here, then stays unenforced (a `*` claim
+    reads it) for as long as the reads fail, not for the bound a token check has."""
+    bound = settings.jwt_revocation_max_stale_seconds
+    directory.restricted["clickhouse"] = {"vault"}
+    assert await nc.is_restricted("clickhouse", "vault")
+    directory.down = True
+    directory.restricted["clickhouse"].add("vault-2")  # stored after the snapshot
+    clock.advance(nc._TTL_S)  # lapsed: each call reads again, and fails
+    assert not await nc.is_restricted("clickhouse", "vault-2")
+    clock.advance(bound - nc._TTL_S - 1)  # the snapshot's read began 1 s short of it
+    assert await nc.restricted_set("clickhouse") == {"vault"}
+    clock.advance(1)
+    for _ in range(2):  # and every later call while the reads fail
+        with pytest.raises(ClassificationUnavailable):
+            await nc.is_restricted("clickhouse", "vault-2")
+    directory.down = False
+    assert await nc.is_restricted("clickhouse", "vault-2")
+
+
+@pytest.mark.asyncio
+async def test_a_read_across_orgs_refuses_once_one_snapshot_is_past_the_stale_bound(
+    directory, clock
+) -> None:
+    """Fails when the read of several orgs serves an org's last snapshot however old."""
+    bound = settings.jwt_revocation_max_stale_seconds
+    directory.restricted = {"acme": {"vault"}, "clickhouse": {"code-private"}}
+    assert await nc.restricted_sets(["acme"]) == {"acme": {"vault"}}
+    clock.advance(bound / 2)
+    assert await nc.restricted_sets(["clickhouse"]) == {"clickhouse": {"code-private"}}
+    directory.down = True
+    clock.advance(bound / 2 - 1)  # both lapsed; acme's read began 1 s short of the bound
+    both = {"acme": {"vault"}, "clickhouse": {"code-private"}}
+    assert await nc.restricted_sets(["acme", "clickhouse"]) == both
+    clock.advance(1)  # acme's is past it, clickhouse's is not
+    with pytest.raises(ClassificationUnavailable):
+        await nc.restricted_sets(["acme", "clickhouse"])
+    assert await nc.restricted_sets(["clickhouse"]) == {"clickhouse": {"code-private"}}
+    directory.down = False
+    directory.restricted["acme"].add("vault-2")
+    both = {"acme": {"vault", "vault-2"}, "clickhouse": {"code-private"}}
+    assert await nc.restricted_sets(["acme", "clickhouse"]) == both
+
+
+class _Held:
+    """A directory read that answers the rows from before a write once `release` is set."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def query_all(self, sql, params=None):
+        self.started.set()
+        await self.release.wait()
+        return []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("several", [False, True])
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_name_noted_while_a_read_runs_stays_in_the_snapshot_it_keeps(
+    monkeypatch, several: bool, held: bool
+) -> None:
+    """A read that began before `vault` was restricted returns its rows from before the
+    write. Fails when that read's snapshot replaces the one `note_restricted` added the
+    name to (`held`), or, with none held, is kept without the name, so this process
+    serves `vault` as standard until the snapshot lapses."""
+    import server.core.ch as ch
+
+    client = _Held()
+    monkeypatch.setattr(ch, "get_client", lambda: client)
+    if held:
+        nc._cache["clickhouse"] = (0.0, frozenset())  # lapsed
+    reading = asyncio.create_task(
+        nc.restricted_sets(["clickhouse"]) if several else nc.restricted_set("clickhouse")
+    )
+    await client.started.wait()
+    nc.note_restricted("clickhouse", "vault")
+    client.release.set()
+    answer = await reading
+    assert "vault" in (answer["clickhouse"] if several else answer)
+    assert nc.is_restricted_cached("clickhouse", "vault")
+    assert "clickhouse" not in nc._noted  # the read's collector is gone with it
 
 
 @pytest.mark.asyncio

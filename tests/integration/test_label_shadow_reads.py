@@ -1,11 +1,12 @@
 """A bot's write derived from a restricted read, over HTTP: it is stored in the target's
 derived shadow with its label, served under the target's name only to a reader of every
-namespace it came from, read back by a follow-up call that names the target, and named
-`<target>~derived` by no answer of HTTP or MCP. A later write that read or cites it
-carries its label on; a citation spelled with the shadow's name is refused; a parked page
-withholds it once its reader loses one of the namespaces it came from; another org with the
-same names reads none of it; a key the target holds locked takes no labelled write
-(docs/architecture/labels.md).
+namespace it came from, read back by a follow-up call that names the target, named
+`<target>~derived` by no answer of HTTP or MCP, and its document's hits carry the audience
+label `labelled` (docs/architecture/security.md#result-labels). A later write that read or
+cites it carries its label on; a citation spelled with the shadow's name is refused; a
+parked page withholds it once its reader loses one of the namespaces it came from; another
+org with the same names reads none of it; a key the target holds locked takes no labelled
+write (docs/architecture/labels.md).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse reads of where a row is
 stored skip under the Postgres authority, whose heads live in Postgres.
@@ -26,6 +27,7 @@ from tests.integration._resources import unique_org
 
 SHADOW = "~derived"
 VALUE = "The r1 incident review names three follow-ups for the platform team."
+OWN_VALUE = "The platform team tracks each incident review follow-up on one board."
 
 
 @dataclass
@@ -414,6 +416,43 @@ def test_no_answer_names_a_shadow(world: World) -> None:
         return bool(hits) and all(h.get("namespace") in ("", w.c) for h in hits)
 
     wait_until(searched, max_wait=60.0, description="the labelled document searchable under c")
+
+
+@pytest.mark.slow
+def test_a_labelled_document_is_labelled_where_it_is_stored(world: World) -> None:
+    """A labelled document served under its target reads `labelled`, not the target's
+    label: on `knowledge.search`, on the `knowledge` section of `search.query` and in the
+    MCP result's `_meta.ifc`, whose items name the target. The target's own document reads
+    the target's label (`members`). No body names the shadow (`World.post`, `World.mcp`)."""
+    w = world
+    x, run = _summary(w)
+    labelled = {"namespace": w.c, "source_uri": "notes/review.md", "title": "Review"}
+    w.ok(x, "knowledge.upsert", {**labelled, "content": VALUE}, run)
+    own = {"namespace": w.c, "source_uri": "notes/own.md", "title": "Board"}
+    w.ok(w.token(w.c), "knowledge.upsert", {**own, "content": OWN_VALUE})
+    both = w.token(w.c, w.r1, role="viewer")
+    query = {"namespace": w.c, "query": "incident review follow-ups platform team"}
+
+    def hits() -> dict[str, dict[str, Any]]:
+        out = w.ok(both, "knowledge.search", {**query, "top_k": 20})
+        return {h["source_uri"]: h for h in out.get("results", [])}
+
+    def both_found() -> bool:
+        return {"notes/review.md", "notes/own.md"} <= hits().keys()
+
+    wait_until(both_found, max_wait=60.0, description="both documents searchable under c")
+    found = hits()
+    shadow, plain = found["notes/review.md"], found["notes/own.md"]
+    assert (shadow["namespace"], shadow["audience_label"]) == (w.c, "labelled"), shadow
+    assert shadow["_meta"]["ifc"]["audience_label"] == "labelled"
+    assert (plain["namespace"], plain["audience_label"]) == (w.c, "members"), plain
+    unified = w.ok(both, "search.query", {**query, "min_similarity": 0})["knowledge"]["results"]
+    served = {h["source_uri"]: h["audience_label"] for h in unified}
+    assert served.get("notes/review.md") == "labelled", served
+    result = w.mcp(both, "knowledge.search", {**query, "top_k": 20})
+    ifc = result["_meta"]["ifc"]
+    assert {i["namespace"] for i in ifc["items"]} == {w.c}
+    assert {"labelled", "members"} <= set(ifc["audience_labels"])
 
 
 @pytest.mark.slow
