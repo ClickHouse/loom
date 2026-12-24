@@ -21,7 +21,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
 from server.auth.authz import Role
@@ -181,15 +181,18 @@ async def document_discussion(
     *,
     include_turns: bool,
     start: int = 0,
+    persons: bool = True,
 ) -> DiscussionDocument | None:
     """The meeting or chat fields of `row`'s revision from `tm`, its turn map as
     `turn_map_of` read it (with its turns for `include_turns`); with `include_turns`, the
     page of its turns from index `start` (`turns_start`) and where each turn a program
     wrote sits (`_machine_spans`), on the page or not. None for a document that is no
     meeting or chat; `section` with no turns for one whose revision has no map (`tm`
-    None). A failed person lookup does not raise (`_persons`). One that looked up its
-    participants' persons is marked `_persons_read`, for its caller to price it as
-    PERSONS_SHAPE in the request's context."""
+    None). With `persons`, the participants that hold person keys are served their person
+    addresses (`_persons`, which does not raise), and an answer that looked any up is
+    marked `_persons_read`, for its caller to price it as PERSONS_SHAPE in the request's
+    context; a read whose `fields` leave the discussion out passes False and looks up
+    none."""
     kind = kind_of(row)
     if not kind:
         return None
@@ -205,10 +208,9 @@ async def document_discussion(
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
     admin = bool(tm.emails()) and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
-    link, persons = cast(
-        tuple[str, list[str | None]],
-        await gather_or_cancel(_row_link(org, row, tm), _persons(org, tm)),
-    )
+    keyed = [i for i, p in enumerate(tm.participants) if p.person_keys] if persons else []
+    link, found = await gather_or_cancel(_row_link(org, row, tm), _persons(org, tm, keyed))
+    assert isinstance(link, str) and isinstance(found, list)
     answer = DiscussionDocument(
         kind=kind,
         title=row.title,
@@ -223,7 +225,7 @@ async def document_discussion(
             DiscussionParticipant(
                 name=p.name, email=(p.email or None) if admin else None, person=person
             )
-            for p, person in zip(tm.participants, persons, strict=True)
+            for p, person in zip(tm.participants, found, strict=True)
         ],
         turns=[wire_turn(t) for t in page],
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
@@ -233,17 +235,17 @@ async def document_discussion(
         answer._machine_spans = tuple(
             (t.char_start, t.char_end) for t in tm.turns if tm.author_of(t)[1] is True
         )
-    answer._persons_read = any(p.person_keys for p in tm.participants)
+    answer._persons_read = bool(keyed)
     return answer
 
 
-async def _persons(org: str, tm: discussion.TurnMap) -> list[str | None]:
-    """Each participant's person address for the reader (`person_identity.addresses`),
-    None for one that holds no key; only keyed participants are looked up, in chunks of
-    IDENTITIES_MAX. A failed lookup serves every person null and notes `person_unread`:
-    the field is optional, and the discussion it rides on is served without it."""
+async def _persons(org: str, tm: discussion.TurnMap, keyed: Sequence[int]) -> list[str | None]:
+    """The person address for the reader (`person_identity.addresses`) of each participant
+    of `tm` at an index of `keyed`, those holding person keys, in chunks of
+    IDENTITIES_MAX; None for any other. A failed lookup serves every person null and notes
+    `person_unread`: the field is optional, and the discussion it rides on is served
+    without it."""
     out: list[str | None] = [None] * len(tm.participants)
-    keyed = [i for i, p in enumerate(tm.participants) if p.person_keys]
     try:
         for chunk in batched(keyed, IDENTITIES_MAX):
             found = await person_identity.addresses(

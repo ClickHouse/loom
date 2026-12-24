@@ -126,7 +126,7 @@ class People:
                 if per_key.get(pk, 0) < p["pool"]:
                     per_key[pk] = per_key.get(pk, 0) + 1
                     rows.append({"pk": pk, **r.row()})
-        return rows[: p["limit"]]
+        return rows
 
     def _records(self, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
         return [

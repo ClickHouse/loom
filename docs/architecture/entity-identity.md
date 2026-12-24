@@ -358,7 +358,10 @@ The person records of the readable person-kind namespaces are ordered by record,
 keys they hold are hashes, so the rows that hold a key are spread over the whole table and
 a holders statement that binds hundreds of keys reads nearly every one of those records.
 Its cost therefore grows with the number of person records the reader can read, not with
-the number of participants alone.
+the number of participants alone: about 170 ms a million records a statement, so past about
+a million readable person records a read of a meeting with hundreds of keyed participants
+overruns the `persons` budget of `knowledge.get`. Only a read of the records by person key,
+such as a table of each key's holders ordered by key, bounds a lookup by its participants.
 
 Two readers may get two addresses for one participant: each gets the oldest record it can
 read. `keys_of_address` goes the other way, from an address to the keys a filter by it

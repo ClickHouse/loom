@@ -284,7 +284,10 @@ async def _person_pairs(org: str) -> list[tuple[str, str]]:
 @dataclass
 class _HolderIndex:
     """The served person records an address read found, by the key they hold, and the
-    decisions in force between them."""
+    decisions in force between them. Built in this order: `holding` and `read` read the
+    holders of keys, `extend` keeps each identity's hop and reads its holders, and
+    `decide` reads the decisions, after which nothing more is read; then `candidates` and
+    `address` answer for an identity `extend` was given."""
 
     pairs: Sequence[tuple[str, str]]
     # keys whose holders were read
@@ -299,6 +302,8 @@ class _HolderIndex:
     # (namespace, other end) -> the kept ends of the `same` decisions in force there: one
     # end can lose to several
     kept: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    # key -> its counted holders, kept once `decide` ran and they can no longer change
+    settled: dict[str, list[Holder]] | None = None
 
     @classmethod
     async def holding(
@@ -356,10 +361,19 @@ class _HolderIndex:
             elif d.state == "same" and d.keep in d.ends:
                 other = d.right if d.keep == d.left else d.left
                 self.kept.setdefault((d.namespace, other), set()).add(d.keep)
+        self.settled = {}
 
     def counted(self, key: str) -> list[Holder]:
         """The holders of `key` that count: in each namespace and kind, a lone holder, or
-        holders that are one identity. None of a key whose holders were not all read."""
+        holders that are one identity. None of a key whose holders were not all read.
+        Before `decide`, every holder a `different` could still drop counts."""
+        if self.settled is None:
+            return self._counted(key)
+        if key not in self.settled:
+            self.settled[key] = self._counted(key)
+        return self.settled[key]
+
+    def _counted(self, key: str) -> list[Holder]:
         if key in self.cut:
             return []
         groups: dict[tuple[str, str], list[Holder]] = defaultdict(list)

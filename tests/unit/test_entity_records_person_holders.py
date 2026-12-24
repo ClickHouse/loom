@@ -137,13 +137,13 @@ async def test_one_statement_serves_the_pool_of_every_key_it_binds(tmp_path: Pat
     # k-2's three holders never take the room of k-1's two
     ch = _Counted(await _stored(tmp_path))
     found = await _held(ch, ["k-1", "k-2"], pool=2)
-    assert [(r["keys"], r["limit"]) for r in ch.reads] == [(["k-1", "k-2"], 4)]
+    assert [(r["keys"], r["pool"]) for r in ch.reads] == [(["k-1", "k-2"], 2)]
     assert [len(found["k-1"]), len(found["k-2"])] == [2, 2]
 
 
 class _Overlap:
-    """Answers each holders statement with one holder of each of its keys, up to its
-    limit, and keeps the most statements that ran at once."""
+    """Answers each holders statement with one holder of each of its keys, and keeps the
+    most statements that ran at once."""
 
     def __init__(self) -> None:
         self.running = self.most = 0
@@ -155,7 +155,7 @@ class _Overlap:
         self.reads.append(params["keys"])
         await asyncio.sleep(0)
         self.running -= 1
-        held = [
+        return [
             {
                 "pk": k,
                 "namespace": "people",
@@ -167,7 +167,6 @@ class _Overlap:
             }
             for n, k in enumerate(params["keys"])
         ]
-        return held[: params["limit"]]
 
 
 async def test_the_chunks_of_many_keys_run_four_statements_at_once() -> None:
@@ -201,7 +200,6 @@ async def test_the_read_narrows_by_the_sort_key_and_the_person_keys_index(
         "keys": ["k-1"],
         "history_days": 30,
         "pool": 65,
-        "limit": 65,
     }
     plan = "\n".join(
         r["explain"]

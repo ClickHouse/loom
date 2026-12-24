@@ -222,7 +222,7 @@ async def test_a_call_of_many_identities_reads_every_key_s_holders_whole(
     # one statement of the 500 keys, which serves every key's pool
     (read,) = people.holders_reads()
     assert len(read["keys"]) == IDENTITIES_MAX
-    assert read["limit"] == IDENTITIES_MAX * (HOLDERS_MAX + 1)
+    assert read["pool"] == HOLDERS_MAX + 1
     # one decisions statement, its ends in as many parameters as they need
     (decisions,) = people.decisions_reads()
     parts = [decisions[name] for name in decisions if ENDS.fullmatch(name)]

@@ -259,6 +259,7 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     priced = {
         *shapes,
         fetch_items.ITEMS_SHAPE,
+        fetch_items.ITEMS_PERSONS_SHAPE,
         fresh_reads.FRESH_SHAPE,
         item_links_read.LINKS_SHAPE,
         item_links_read.WALK_SHAPE,
@@ -287,6 +288,52 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     assert await priced(_row()) == (discussion_hits.PERSONS_SHAPE, 0)
     assert await priced(_row(), include_turns=True) == (discussion_hits.PERSONS_SHAPE, 200)
     assert len(looked_up["calls"]) == 2
+    # `fields` that leave the discussion out look up no person
+    assert await priced(_row(), fields=["content"]) == (discussion_hits.DISCUSSION_SHAPE, 0)
+    assert len(looked_up["calls"]) == 2
+    # a read with `fresh` waits on its source, and keeps that shape beside its lookup
+    monkeypatch.setattr(fresh_reads, "verify", AsyncMock(return_value=True))
+    assert await priced(_row(), fresh=True) == (fresh_reads.FRESH_SHAPE, 0)
+    assert len(looked_up["calls"]) == 3
+
+
+async def test_an_items_call_whose_reads_look_up_persons_is_priced_as_its_own_shape(
+    stored: dict[str, Any], looked_up: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each item's read looks up its own participants, and the call lifts the shape that
+    read noted in its gathered task into the request's context."""
+    uris = [f"zoom://m/{n}" for n in range(1, 4)]
+    rows = {uri: _row(source_uri=uri) for uri in uris}
+    _plain_get(monkeypatch, _row())
+    monkeypatch.setattr(documents, "get_one", AsyncMock(side_effect=lambda *a, **_: rows[a[2]]))
+
+    async def priced(**over: Any) -> tuple[str, list[list[str | None]]]:
+        """The shape a call of the three documents is priced as, and each item's persons."""
+        note_budget_shape("")
+        named = [{"source_uri": uri} for uri in uris]
+        body = KnowledgeGetInput.model_validate(
+            {"org": "acme", "namespace": "team", "items": named, **over}
+        )
+        out = await document_reads.handle_knowledge_get(body)
+        persons = [[p.person for p in i.discussion.participants] for i in out.items or []]
+        return current_budget_shape(), persons
+
+    for uri in uris:  # maps whose participants hold no keys: no lookup
+        stored["maps"][("team", uri, 2)] = _map(20)
+    assert await priced() == (fetch_items.ITEMS_SHAPE, [[None, None]] * 3)
+    assert looked_up["calls"] == []
+    for uri in uris:
+        key = ("team", uri, 2)
+        stored["maps"][key] = dataclasses.replace(stored["maps"][key], participants=(ADA, BEN, CY))
+    looked_up["answers"] = {("k-ada",): "entity:person/u01"}
+    shape, persons = await priced()
+    assert shape == fetch_items.ITEMS_PERSONS_SHAPE
+    assert persons == [["entity:person/u01", None, None]] * 3
+    assert looked_up["calls"] == [[("k-ada",), ("k-cy", "k-cy2")]] * 3
+    # `fields` that leave the discussion out look up no person, and the call keeps its shape
+    looked_up["calls"].clear()
+    shape, _ = await priced(fields=["content"])
+    assert (shape, looked_up["calls"]) == (fetch_items.ITEMS_SHAPE, [])
 
 
 def _plain_get(monkeypatch: pytest.MonkeyPatch, row: DocumentRow) -> None:

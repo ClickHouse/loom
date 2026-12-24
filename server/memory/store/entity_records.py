@@ -132,16 +132,16 @@ _BY_STORE_IDS: Final = (
     f"AND {LIVE_WINDOW} LIMIT {{limit:UInt32}}"
 )
 # The served records of person kinds that hold one of the person keys, a row per held key
-# and at most `pool` of each, so `limit`, `pool` rows a key, never cuts a key's holders:
-# `(namespace, kind)` is a sort-key prefix and `idx_person_keys` skips the granules that
-# hold none of the keys.
+# and at most `pool` of each: `pk` is one of the bound keys, so `LIMIT BY` bounds the rows
+# at `pool` a key. `(namespace, kind)` is a sort-key prefix and `idx_person_keys` skips the
+# granules that hold none of the keys.
 _PERSON_HOLDERS: Final = (
     "SELECT pk, namespace, kind, key, origin, first_seen, person_keys "
     f"FROM {TABLE} FINAL "
     "ARRAY JOIN arrayIntersect(person_keys, {keys:Array(String)}) AS pk "
     "WHERE org = {org:String} AND (namespace, kind) IN {pairs:Array(Tuple(String, String))} "
     "AND hasAny(person_keys, {keys:Array(String)}) "
-    f"AND {LIVE_WINDOW} LIMIT {{pool:UInt32}} BY pk LIMIT {{limit:UInt32}}"
+    f"AND {LIVE_WINDOW} LIMIT {{pool:UInt32}} BY pk"
 )
 # not a setting: the person holders statements one read runs at once
 PERSON_HOLDERS_AT_ONCE: Final = 4
@@ -393,9 +393,7 @@ async def person_holders(
     params = {"org": org, "pairs": sorted(set(pairs)), "history_days": history_days, "pool": pool}
 
     async def statement(part: Sequence[str]) -> list[dict[str, Any]]:
-        return await client.query_all(
-            _PERSON_HOLDERS, params={**params, "keys": list(part), "limit": pool * len(part)}
-        )
+        return await client.query_all(_PERSON_HOLDERS, params={**params, "keys": list(part)})
 
     pages = await bounded_gather(
         PERSON_HOLDERS_AT_ONCE, map(statement, ch_params.chunks(sorted(set(keys))))

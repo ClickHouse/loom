@@ -401,8 +401,12 @@ among those holding the participant's keys, or one key those records hold, `null
 there is none or more than 64 of them, a shared identity
 ([one person address per reader](entity-identity.md#one-person-address-per-reader)).
 Only keyed participants are looked up, at most 500 a call, so a map written before
-identities were stamped makes no lookup. A read that makes one is priced as the `persons`
-shape, with or without turns: the lookup's statements outweigh the map read. A failed
+identities were stamped makes no lookup, and neither does a read whose `fields` leave the
+discussion out. A read that makes one is priced as the `persons` shape, with or without
+turns, since the lookup's statements outweigh the map read; one with `fresh` stays priced
+as `fresh`. A call of several documents looks up
+each item's participants in that item's read, since each answer is fitted to the reply
+budget with them, and is priced as `items_persons` when any item looked some up. A failed
 lookup serves every `person` as `null` and `degraded` names `person_unread`, as a failed
 drafts read names `drafts_unread`: the discussion, its turns and the other participant
 fields are served either way. The Python SDK's `knowledge.get(include_turns=True)`,
