@@ -103,6 +103,7 @@ _TIERS = [
         "include_contrib_paths": ("contrib/weave",),
         "ignore_file": ".indexignore",
     },
+    {"scip_producer": "go", "scip_excluded_producers": ("python",)},
 ]
 
 
@@ -134,6 +135,7 @@ async def test_a_branch_is_indexed_by_the_same_tiers_as_the_entry_it_is_added_fr
     for field in (
         "scip_producer",
         "scip_extra_producers",
+        "scip_excluded_producers",
         "scip_ts_projects",
         "include_contrib",
         "include_contrib_paths",
@@ -151,3 +153,4 @@ async def test_a_branch_is_indexed_by_the_same_tiers_as_the_entry_it_is_added_fr
         owned = await worker_owns(repo, target, producer, at_head=True, rows=_head(target))
         assert owned == await worker_owns(repo, src, producer, at_head=True, rows=_head(src))
         assert not (owned and tiers.get("scip_producer") == "none")
+        assert not (owned and producer in tiers.get("scip_excluded_producers", ()))
