@@ -23,6 +23,7 @@ from server.code.app.anchor_reads import Cursor, RepoReads
 from server.code.app.anchor_since import Asked, Found, Text, change_commits, file_names
 from server.code.app.index.gitrepo import GitError
 from server.code.domain.anchor import language, local_name, pathless
+from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.successor import TYPE_KINDS
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -568,11 +569,13 @@ class _Dependencies:
         C++ or Go files may each define a function of one name and signature: they share an
         id (`_shares_ids`), whose row names one of the files, and each file calls its own. A
         Go file that defines it builds only where the other does not, and nothing calls
-        `init`. A Go file in another directory is another package, whose names hold that
-        directory (`go_scope`), so no id of the two is the same and neither file is read."""
+        `init`. A Go file whose directory has another package scope (`go_dir_scope`) is in
+        another package, and its names hold that scope (`go_scope`), so no id of the two is
+        the same and neither file is read. Two directories may have one scope: the root and
+        `root/`, or `a/b/` and `a.b/`."""
         if path == place[0] or not _shares_ids(path):
             return place
-        if language(path) == "go" and path.rpartition("/")[0] != place[0].rpartition("/")[0]:
+        if language(path) == "go" and _go_scope(path) != _go_scope(place[0]):
             return place
         own = (await self._prints(end, path) or {}).get(_local(place))
         named = (await self._prints(end, place[0]) or {}).get(_local(place))
@@ -604,6 +607,11 @@ class _Dependencies:
 
 def _local(place: Place) -> str:
     return local_name(place[1], place[0])
+
+
+def _go_scope(path: str) -> str:
+    """The package scope of a Go file's directory, as its names hold it."""
+    return go_dir_scope(path.rpartition("/")[0])
 
 
 def _shares_ids(path: str) -> bool:
