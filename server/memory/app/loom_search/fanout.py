@@ -117,6 +117,7 @@ from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
+from server.memory.domain.fact_scope import rank_reasons
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 from server.memory.domain.search_types import Looked
 from server.observability import degradations, metrics
@@ -651,6 +652,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
     asked._private_notes = asked._names_replaced = True
+    asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked
     return asked
 

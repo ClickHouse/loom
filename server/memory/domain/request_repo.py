@@ -18,12 +18,17 @@ serves no row scoped to a session or a branch.
 a fork's memories may carry the upstream's. The automatic surfaces leave out the memories
 tagged only with other repositories (`fact_scope.same_repository`); with no id read,
 nothing is left out.
+
+memory.search and search.query rank the memories of another line or of other repositories
+lower instead of leaving them out (`server.memory.app.search.settled_first`). With no id
+read they take ``X-Loom-Repo``, and with no lineage the search's session, else the
+conversation the client declared.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
@@ -60,6 +65,14 @@ def set_request_repo(value: object) -> Token[str]:
 def current_request_repo() -> str:
     """The 10 hex digits of the request's repository; "" when it named none."""
     return _REQUEST_REPO.get()
+
+
+def repo_of_save(tags: Iterable[str]) -> str:
+    """The 10 hex digits of the repository a save with `tags` is made in: the request's, else
+    the one its own `repo:` tag names; "" when it has none, several or no valid id. The tag
+    says where the caller's own memory applies and grants nothing."""
+    named = {t for t in tags if t.startswith(REPO_PREFIX)}
+    return current_request_repo() or (parse_request_repo(named.pop()) if len(named) == 1 else "")
 
 
 def set_request_repos(value: object) -> Token[tuple[str, ...]]:

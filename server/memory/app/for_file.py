@@ -82,7 +82,7 @@ from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
 from server.memory.store import reads as memory_reads
-from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
+from server.memory.store.sql import FILE_LISTING_VISIBLE
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -155,7 +155,6 @@ def _select(scope: str, columns: str = "") -> str:
 SELECT
     memory_key, memory_type,
     if({{full_values:UInt8}}, value, substring(value, 1, {_READ_BYTES})) AS value,
-    {PROCEDURE_GUIDANCE_FIELDS},
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
     memory_id, user_id, session_id, version, files, conflict_with,
@@ -430,7 +429,8 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence
     knowledge.get. The label, and after it what the row names of a replaced decision
     (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
     text of a row copied from outside Loom is fenced on the line after the lead
-    (`_fenced_on_line`)."""
+    (`_fenced_on_line`), with what it names of a replaced decision opening the fenced text:
+    the mark quotes names that writers chose."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     lead = ""
@@ -439,13 +439,14 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence
     else:
         lead = _fix_lead(hit, value)
         text = _one_line(lead + value, _LINE_CHARS)
+    names = replaced_names.lead(hit)
     if fence and _copied(hit):
-        text = _fenced_on_line(text, " ".join(lead.split()))
+        text, names = _fenced_on_line(text, " ".join(lead.split()), names), ""
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
         text += f" — source: {source}"
-    return served_label.lead(st.printed) + replaced_names.lead(hit) + text
+    return served_label.lead(st.printed) + names + text
 
 
 def _copied(hit: Mapping[str, Any]) -> bool:
@@ -454,16 +455,18 @@ def _copied(hit: Mapping[str, Any]) -> bool:
     return hit.get("source_class") in UNTRUSTED_CLASSES
 
 
-def _fenced_on_line(text: str, lead: str) -> str:
+def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
     """A copied row's line text with its value fenced as data, its links written as text
     (`prompt_fence.fence_data`), and the markers kept on the line, as the MCP text fences
     a copied hit on its line. `text` opens with `lead`, a fix record's lead as the line
     spells it ('' for none), which stays before the fence: Loom wrote it, and the cut at
-    `_LINE_CHARS` never reaches into it (`_FIX_LEAD_CHARS`). The nonce is drawn from the
+    `_LINE_CHARS` never reaches into it (`_FIX_LEAD_CHARS`). `names`, what the row names of
+    a replaced decision (`replaced_names.lead`, '' for none), opens the fenced text: the
+    names it quotes are text that writers chose. The nonce is drawn from the
     fenced text under the fence secret (`prompt_fence.new_nonce`): the row prints the same
     line in every block, which a reader that leaves out a line it was given compares, and
     its writer cannot know the closing marker."""
-    body = text[len(lead) :].strip()
+    body = names + text[len(lead) :].strip()
     fenced = prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body))
     return " ".join(part for part in (lead, fenced.replace("\n", " ")) if part)
 
@@ -1666,15 +1669,19 @@ async def guided_file_rows(
     memory_id. `names` also sets on each row its marks of a replaced decision
     (`names_replaced`), which a listing of standing guidance has no legend for."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
-    code_states, source_states, flags, upstream, trust, marked = await asyncio.gather(
-        guidance_code_states(org, rows),
-        guidance_source_states(org, rows),
-        guidance_event_flags(org, [_with_status(row) for row in rows]),
-        row_flags(org, rows, op="memory.for_file"),
-        trust_fields(org, rows, want=want | GUIDANCE_WIRE),
-        names_replaced.marks(
-            org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
+    # Nested: `gather` is typed for six awaitables at most.
+    (code_states, source_states, flags, upstream, trust, marked), _ = await asyncio.gather(
+        asyncio.gather(
+            guidance_code_states(org, rows),
+            guidance_source_states(org, rows),
+            guidance_event_flags(org, [_with_status(row) for row in rows]),
+            row_flags(org, rows, op="memory.for_file"),
+            trust_fields(org, rows, want=want | GUIDANCE_WIRE),
+            names_replaced.marks(
+                org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
+            ),
         ),
+        _set_procedure_fields(org, rows),
     )
     for row, state, source_state, flag, (upstream_state, changed) in zip(
         rows, code_states, source_states, flags, upstream, strict=True
@@ -1716,6 +1723,31 @@ def _noted(row: dict[str, Any]) -> names_replaced.Noted:
         memory_stage.row_stage(row),
         dated=row.get("temporal_anchor") is not None,
     )
+
+
+async def _set_procedure_fields(org: str, rows: list[dict[str, Any]]) -> None:
+    """Set on each procedural row the `procedure_fields` that `procedure_status_for_row`
+    reads, read apart (`memory_reads.procedure_fields`) at the row's own version, so rows
+    that hold no procedure read no `value_json`. A row whose head moved on since its read,
+    and every procedural row when the read fails, gets '' and the status `unknown`. Under
+    Postgres the merged head already carries them (`current_file_rows`)."""
+    if pg.enabled():
+        return
+    wanted = [
+        ((org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"]), r)
+        for r in rows
+        if r.get("memory_type") == "procedural"
+    ]
+    try:
+        # a UInt64 can reach a row as text
+        versions = {key: int(row["version"]) for key, row in wanted}
+        fields = await memory_reads.procedure_fields(versions)
+    except Exception as e:  # noqa: BLE001 — an unread procedure leaves its status unknown
+        degradations.partial("use_guidance", "procedure_state_unknown", e)
+        log.debug("procedure fields unavailable: %s", type(e).__name__)
+        fields = {}
+    for key, row in wanted:
+        row["procedure_fields"] = fields.get(key, "")
 
 
 def _with_status(row: dict[str, Any]) -> dict[str, Any]:

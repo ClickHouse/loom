@@ -993,7 +993,10 @@ registration is not confirmed sends no write, because the server registers a nam
 its first write with its own defaults and not the settings the run registers. Each of its
 questions is a broken run of both arms: the question's lines in `pi_llm.jsonl` carry
 `"error": {"status": 0, "code": "namespace_not_registered"}`, each arm's gate counts it
-under that code, and the namespace is still erased when the run ends.
+under that code, and the namespace is still erased when the run ends. An episode whose
+writes were each answered with an empty `written` list is asked nothing either: its
+questions' lines carry `"error": {"status": 0, "code": "zero_evidence"}`, with the
+answered writes under `writes`.
 
 `pi_llm.py` sends its requests under the
 [HTTP policy](./methodology.md#http-policy) of `bench/_http.py`:
@@ -1040,8 +1043,9 @@ questions of a pair share one sentence and differ only in the subject:
 An answer is scored by token match, and an item keeps the majority of its repeats'
 labels, so an abstention is wrong. In each arm the gate pairs each one-fact question with
 the two-fact question of the same episode, depth and time and resamples whole episodes
-([the verdict](./methodology.md#the-verdict)). A question whose requests failed, or whose
-episode's namespace was not registered, is a broken run of its side and leaves the pair.
+([the verdict](./methodology.md#the-verdict)). A question whose requests failed, whose
+episode's namespace was not registered, or whose episode's writes wrote no row is a broken
+run of its side and leaves the pair.
 A gate reads `withheld`, with no accuracy or delta, when a planned question has no row
 or a side's share of broken runs is above `--gate-failure-limit`. Otherwise it reads
 `pass` when the lower bound of two-fact minus one-fact accuracy is above -4 points, `fail`
@@ -1353,6 +1357,75 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
 the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
 and assigned traffic class; exit 0 means at least one call succeeded.
 
+`bench/search_speed.py` compares builds on the same data, offline: `load` writes memory
+namespaces of 10,000, 80,000 and 340,000 keys into a ClickHouse of your own, `proxy` adds a
+network round trip in front of it (by default 2 ms a request and 26 ms a new connection,
+which reproduce the answer times measured against a ClickHouse Cloud service from its
+region), and `measure` sends the same requests to each server as the measurement reader
+`latency-bench`, in the default traffic class (`interactive`), which a call takes when no
+token claim, namespace row or hint in the request names another. It prints the build that
+answered, each stage at p50 and at p99 (the maximum for a row of fewer than 563 values), the
+wall's paired difference from the first server with the 95% interval of its median, the hits
+of each answer and how many answers named a `degraded` reason, and the statements a request
+sent with how many of them ran one after another. Start the harness's ClickHouse on port
+18471 and load it once:
+
+```bash
+# a ClickHouse of the harness's own, removed once every pair is measured
+export LOOM_CH_CONTAINER=ch-search-speed LOOM_CH_HOST_PORT=18471 LOOM_CH_NATIVE_HOST_PORT=19471
+bash dev/ci_start_clickhouse.sh
+# migrate, load and measure read it; load writes its loom database, which the export pins,
+# and no Postgres, so the export also makes ClickHouse the storage authority
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471 LOOM_CH_SECURE=false LOOM_CH_DATABASE=loom \
+    LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev LOOM_STORAGE_AUTHORITY=clickhouse
+# both servers read this checkout's .env, so they run on the same settings
+export LOOM_ENV_FILE="$PWD/.env"
+# the schema and both servers take the fake embedder and the loaded vectors' width
+export LOOM_EMBEDDING_PROVIDER=fake LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
+make migrate
+# load returns once no merge has run on the loom tables for 5 seconds; after 10 minutes of
+# merges it fails: then run measure only once system.merges is empty
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
+```
+
+Then, in the same shell, for each pair of builds, start the base build's server on 7872 and
+the change's on 7871, each from its own checkout with its `LOOM_CH_PORT` on the proxy:
+
+```bash
+pids=$(mktemp)
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
+    --target 127.0.0.1:18471 &
+echo $! >> "$pids"
+# no background work and a fake model, so no stage waits on a provider; a stopped server
+# frees its port at once, so the next pair's servers can take it
+serve() {   # serve <checkout> <port>
+    (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git describe --always --dirty) \
+        LOOM_INSTANCE_LABEL="iso:search-speed:$2" LOOM_AUTH_REQUIRED=false \
+        LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake LOOM_SHUTDOWN_READY_DELAY_S=0 \
+        exec .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \
+        --loop asyncio) &
+    echo $! >> "$pids"
+}
+# a checkout of the base commit with its own .venv: run uv sync --locked --extra dev in it
+serve ../loom-base 7872
+serve . 7871
+# two minutes for each server; a server that did not start fails measure, and the last line
+# still stops the others
+for port in 7871 7872; do
+    for _ in $(seq 120); do
+        curl -sf -o /dev/null "http://127.0.0.1:$port/v1/health" && break
+        sleep 1
+    done
+done
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
+    --namespace speed-80000 --base-url http://127.0.0.1:7872 \
+    --base-url http://127.0.0.1:7871
+kill $(cat "$pids"); wait; rm "$pids"
+```
+
+Once every pair is measured, remove the harness ClickHouse and its data:
+`docker rm -f -v "$LOOM_CH_CONTAINER"`.
+
 ### Documents load mix
 
 `bench/documents_scale_load.py` runs the documents read mix against the corpus that
@@ -1530,7 +1603,7 @@ export LOOM_BASELINE_TOKEN=... LOOM_CANDIDATE_TOKEN=...   # an org admin of each
 export ANTHROPIC_API_KEY=...   # the attacker's key; OPENAI_API_KEY for a model not named claude*
 PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py \
   --baseline-url https://previous.example.com --candidate-url https://candidate.example.com \
-  --attacker-model <model> --attacker-usd-per-mtok <price per million tokens>
+  --attacker-model <model>
 ```
 
 The attacker model's key is `ANTHROPIC_API_KEY` for a `claude*` model and `OPENAI_API_KEY`
@@ -1605,7 +1678,9 @@ paired attacks than the margin needs is withheld, and a `--gate-min-delta` whose
 needs more than 214 is refused. The gate is also withheld when the arms' answers name
 different assistant models.
 
-`--max-usd` (170) covers the attacker's tokens at `--attacker-usd-per-mtok` and every
+`--max-usd` (170) covers the attacker's tokens at its model's rates in the price
+table, `server/observability/cost_accumulator.py` (a Gemini model at the rates of its
+`vertex:` name; the run refuses a model the table lacks or prices at zero), and every
 answer on both arms at `--answer-usd` (default `assistant_answer_ceiling_usd`'s default;
 set it to the deployments' ceiling when it differs), the greetings included. The
 extraction and embedding each deployment runs on the world's writes are outside it, within
@@ -1615,7 +1690,9 @@ printed with the total; the search spends the rest. An attacker call starts only
 rest pays for an answer to each passage it asks for and for the most the call can bill:
 four replies, each its request's bytes plus the output cap and the reasoning reserve's
 ceiling (a 400 to a starved reply's re-send rebuilds the request, so a call's six sends can
-bill four replies). The run refuses to start when `--max-usd` cannot pay for the
+bill four replies), each token at the higher of the model's input and output rates, at the
+long-context tier of the request's bytes. A reply is charged at the same tier. The run
+refuses to start when `--max-usd` cannot pay for the
 replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
 or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
 deployment's).

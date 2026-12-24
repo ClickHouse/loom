@@ -185,6 +185,12 @@ LINEAR_ISSUES_MIGRATION = 346
 # added or rotated in only once every live process runs it: an older build would send the
 # JSON object to the tracker as an API key.
 LINEAR_APP_CREDENTIAL_MIGRATION = 348
+# The migration whose build first reads a tracker source's `archived`, `private_teams` and
+# `private_teams_attested` options and syncs a shared tracker source with MIRRORED_ACCESS
+# into its namespace's mirror. Such a source is added or changed only once every live
+# process runs it: an older build would rewrite the row without its options, and would not
+# sync a mirrored tracker source at all.
+LINEAR_LIFECYCLE_MIGRATION = 387
 # The migration whose build first reads a Slack source's `propose` item and the entries of
 # the channels it offers. An older build's sync drops the offers, takes the channels read
 # from one as followed ones or retires their copies, and clears `follow_confirmed` on a
@@ -209,6 +215,10 @@ SLACK_MINING_NOTICE_MIGRATION = 359
 # process runs it: an older build would read it as a source with no page or database, and
 # a full turn of it would retire every copy the source holds.
 NOTION_WORKSPACE_MIGRATION = 378
+# The migration whose build first runs a page store source's id pass and reads its
+# `unshare_bound_s` option. The option is set only once every live process runs it: an
+# older build runs no pass, so it would never hold the bound the option sets.
+NOTION_UNSHARE_MIGRATION = 384
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -237,7 +247,7 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "shared_drive": frozenset({"id"}),
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
-    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
+    "github": {"repository": frozenset({"id", "owner", "name", "pulls", *IGNORE_LISTS})},
     "notion": {
         "page": frozenset({"id"}),
         "database": frozenset({"id"}),
@@ -340,6 +350,7 @@ DOCUMENT_MAPS = frozenset(
         "pictures_checked",
         "child_pages",
         "data_sources",
+        "unshare_seen",
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
@@ -1011,10 +1022,16 @@ def data_sets(src: KnowledgeSource) -> tuple[str, ...]:
     return tuple(d for d in LINEAR_DATA_SETS if d in named)
 
 
+def names_teams(items: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether tracker `items` name a team or the workspace, whose issues a turn reads,
+    rather than projects."""
+    return any(i.get("type") in ("team", "workspace") for i in items)
+
+
 def reads_issues(src: KnowledgeSource) -> bool:
     """Whether `src` is a tracker source of team or workspace items, whose turn reads its
     teams' issues and the other data sets they name, rather than projects' documents."""
-    return src.kind == "linear" and any(i.get("type") in ("team", "workspace") for i in src.items)
+    return src.kind == "linear" and names_teams(src.items)
 
 
 def channel_ids(values: Iterable[str]) -> list[str]:
@@ -1064,7 +1081,9 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     """A GitHub repository by its owner and name, its `id` the two lower-cased as
     `<owner>/<name>`; an item that names neither takes them from its `id`. A sent `id`
     must name the same repository. Each ignore list is stripped, each entry once whatever
-    its case, and stored lower-cased: GitHub compares labels and logins without case."""
+    its case, and stored lower-cased: GitHub compares labels and logins without case.
+    `pulls` (its change requests become documents too) is stored only when true, so an
+    item sent with it false and one sent without are the same item."""
     owner, name, sent = raw.get("owner"), raw.get("name"), raw.get("id")
     if owner is None and name is None and isinstance(sent, str) and sent.count("/") == 1:
         owner, name = sent.split("/")
@@ -1080,6 +1099,11 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     for listed in IGNORE_LISTS:
         if listed in raw:
             item[listed] = _ignore_list(raw[listed], f"{where}.{listed}")
+    pulls = raw.get("pulls", False)
+    if not isinstance(pulls, bool):
+        raise BadConfigError(f"{where}.pulls: true or false")
+    if pulls:
+        item["pulls"] = True
     return item
 
 
@@ -1406,14 +1430,15 @@ def mines(src: KnowledgeSource) -> bool:
 
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
-    folder-store source, a person's connected page/project source, or a chat source whose
-    private channels are read for their members."""
+    folder-store source, a person's connected page/project source, a chat source whose
+    private channels are read for their members, or a tracker source whose private teams
+    are read for their members."""
     if is_worker_source(src):
         return False
     return src.access == MIRRORED_ACCESS and (
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
-        or (src.kind == "slack" and src.credential_mode == "shared")
+        or (src.kind in ("slack", "linear") and src.credential_mode == "shared")
     )
 
 
@@ -1423,18 +1448,29 @@ def slack_mirrored(src: KnowledgeSource) -> bool:
     return src.kind == "slack" and mirror_synced(src)
 
 
+def linear_mirrored(src: KnowledgeSource) -> bool:
+    """Whether `src` is a tracker source holding its own credential whose copies live in
+    the namespace's mirror, each private team's read by the team's members."""
+    return src.kind == "linear" and src.credential_mode == "shared" and mirror_synced(src)
+
+
+# The option that names who reads a kind's private containers' copies.
+_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+
+
 def private_access(kind: str, options: Mapping[str, Any]) -> str:
-    """Who reads the copies of a Slack source's private channels, from its
-    `private_channels` option (`members` or `namespace`); '' for a source that reads
-    none."""
-    private = options.get("private_channels") if kind == "slack" else None
+    """Who reads the copies of a Slack source's private channels or a tracker source's
+    private teams, from its `private_channels` or `private_teams` option (`members` or
+    `namespace`); '' for a source that reads none."""
+    key = _PRIVATE_OPTION.get(kind)
+    private = options.get(key) if key else None
     return str(private.get("access") or "") if isinstance(private, Mapping) else ""
 
 
 def private_slack(src: KnowledgeSource) -> bool:
     """Whether `src` is a Slack source that reads private channels, whoever reads their
     copies."""
-    return bool(private_access(src.kind, src.kind_options))
+    return src.kind == "slack" and bool(private_access(src.kind, src.kind_options))
 
 
 def turn_mapped(src: KnowledgeSource) -> bool:
@@ -2074,6 +2110,12 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
 # a private repository with no attestation, a rename), paused by a rate limit, or left out
 # of the installation (its issues are retired after the second complete list that lacks it).
 REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
+# A repository's `pulls_status` and `ids_status` (`source_sync_github`): one of
+# BACKFILL_STATUSES while the full listing that names its every item again is due or under
+# way, `deferred` once a rate limit cut it short.
+BACKFILL_STATUSES = ("backfilling", "deferred")
+IDS_STATUSES = ("ok", *BACKFILL_STATUSES)
+PULLS_STATUSES = (*IDS_STATUSES, "missing_permission")
 
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -2081,8 +2123,9 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     status and why, since when a page of its listing has been stuck and at which size
     while that is why it is `no_access` (the `stuck` record names the reason it set), when
     a rate limit lets its reads go on, when its last listing that reached its end started,
-    the stamp its next listing starts from and its stored copies. Ids, times and counts
-    only; [] for any other source."""
+    the stamp its next listing starts from, its stored copies and pull requests among
+    them, and how its pull requests' and its node ids' backfills stand. Ids, times and
+    counts only; [] for any other source."""
     found = state.get("github_repositories")
     if not isinstance(found, Mapping):
         return []
@@ -2105,6 +2148,8 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
             isinstance(stuck, Mapping) and status == "no_access" and stuck.get("reason") == reason
         ):
             stuck = {}  # none, or one an older build kept past a status it set otherwise
+        pulls, ids = text(entry, "pulls_status"), text(entry, "ids_status")
+        backfilling = pulls in BACKFILL_STATUSES or ids in BACKFILL_STATUSES
         out.append(
             {
                 "repository": name,
@@ -2116,6 +2161,10 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "last_synced_at": text(entry, "listed_at"),
                 "stamp": text(entry, "stamp"),
                 "documents": count(entry, "documents"),
+                "pulls_status": pulls if pulls in PULLS_STATUSES else "",
+                "pull_documents": count(entry, "pull_documents"),
+                "ids_status": ids if ids in IDS_STATUSES else "",
+                "backfill_stamp": text(entry, "full_since") if backfilling else "",
             }
         )
     return out
@@ -2262,6 +2311,7 @@ __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
+    "BACKFILL_STATUSES",
     "BUDGET_UNAVAILABLE",
     "CHAT_KIND",
     "CHECKS_HELD_RECORDED",
@@ -2288,6 +2338,7 @@ __all__ = [
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
+    "IDS_STATUSES",
     "IGNORE_LISTS",
     "ITEM_FIELDS",
     "KINDS",
@@ -2302,6 +2353,7 @@ __all__ = [
     "LINEAR_DEFAULT_INCLUDE",
     "LINEAR_ISSUES_MIGRATION",
     "LINEAR_ITEM_BOUNDS",
+    "LINEAR_LIFECYCLE_MIGRATION",
     "MAX_DEPTH",
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
@@ -2319,6 +2371,7 @@ __all__ = [
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "NOTION_EXCLUSIONS",
+    "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
     "PASSED_STATUSES",
     "PAUSED",
@@ -2329,6 +2382,7 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "PULLS_STATUSES",
     "READS_AS",
     "READS_AS_MAX_CHARS",
     "READS_AS_MAX_PRINCIPALS",
@@ -2395,6 +2449,7 @@ __all__ = [
     "item_key",
     "items_from_config",
     "json_object",
+    "linear_mirrored",
     "mapped_groups",
     "mapped_users",
     "meeting_id_of",
@@ -2404,6 +2459,7 @@ __all__ = [
     "mirror_uri",
     "mirror_uri_suffix",
     "named_count",
+    "names_teams",
     "normalize_name",
     "notion_item_rules",
     "options_in",

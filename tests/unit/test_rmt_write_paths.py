@@ -178,6 +178,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "document_link_targets": ("view", "document_link_targets_mv"),
     "item_links": ("builder", "test_repository_column_sets_match_schema.py"),
     "item_link_ends": ("view", "item_link_ends_mv"),
+    "link_target_checks": ("builder", "test_repository_column_sets_match_schema.py"),
     "address_aliases": ("builder", "test_repository_column_sets_match_schema.py"),
     "address_alias_owners": ("view", "address_alias_owners_mv"),
     "item_derivations": ("builder", "test_repository_column_sets_match_schema.py"),

@@ -6,9 +6,10 @@ writes it (`source_sync_notion.read_page`, `write_page`).
 Every turn first handles again the pages a failure that may pass put off, then reads what
 changed since the stamp: the search's pages edited after it, newest first, in a round
 that resumes where the last turn's end left it. Rows are pages, so the search lists an
-edited row too. Then it goes on with the generation, the reading of the whole workspace
-that spans turns (`kinds.notion` tells its state): the search's every page, then its
-every data source, then a queue of the pages, databases, data sources and windows of a
+edited row too. Then it goes on with the source's id pass when it is due
+(`source_sync_notion_unshare`), and with the generation, the reading of the whole
+workspace that spans turns (`kinds.notion` tells its state): the search's every page, then
+its every data source, then a queue of the pages, databases, data sources and windows of a
 data source's rows by creation time found on the way. Each page is looked up once a
 generation (a query's row arrives whole); a read page's child pages and child databases
 join the queue, and a page whose stored copy has its revision has no block read, unless
@@ -49,6 +50,7 @@ from server.clients._checked_access import Credential
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
+from server.knowledge.app import source_sync_notion_unshare as unshare
 from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.notion import (
@@ -215,6 +217,14 @@ async def walk(
             began = parse_iso_aware(t.trav.started_at) or listed_at
             at = began - timedelta(seconds=pages.SETTLE_S)
             t.changes = Changes(since=sync.capped(iso_utc_ms(at), at))
+    except pages.TurnStop as stop:
+        pages.fail_turn(result, stop.error)
+    # Before the generation, whose budget would otherwise hold the source's bound back; the
+    # generation's retirement leaves the pages the pass retired, and they leave the map of
+    # pages, as the ones a generation finds gone do, so the next generation reads none.
+    for page_id in await unshare.id_pass(src, token, detail, run, result):
+        t.children.pop(page_id, None)
+    try:
         if t.trav.phase == "listing" and _goes_on(t):
             await _advance(t)
         if t.trav.phase == "retiring" and _goes_on(t):
@@ -337,7 +347,7 @@ def _retry_granted(t: _WorkspaceTurn, stored: Any) -> None:
 
 def _ends(e: notion.VendorError) -> None:
     """A rate limit or a refused token ends the turn."""
-    if pages.ends_turn(e):
+    if notion.ends_turn(e):
         raise pages.TurnStop(e) from e
 
 
@@ -849,7 +859,7 @@ async def _window(
                 t.token, data_source_id, created_from=start, created_before=end, cursor=cursor
             )
         except notion.VendorError as e:
-            if pages.ends_turn(e):
+            if notion.ends_turn(e):
                 put_back(_window_entry(end, failed))  # the next turn runs it
                 raise pages.TurnStop(e) from e
             if e.refused:
@@ -937,7 +947,7 @@ async def _page_gone(t: _WorkspaceTurn, page_id: str) -> bool | None:
             return True
         holder = _holder(obj, "")
     except notion.VendorError as e:
-        if pages.ends_turn(e):
+        if notion.ends_turn(e):
             pages.fail_turn(t.result, e)
             return None
     except pages.TurnStop as stop:

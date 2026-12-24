@@ -1260,7 +1260,7 @@ module ClickHouse
       CODE = "SCOPE_TOO_LARGE"
     end
 
-    # `SCOPE_UNKNOWN`: HTTP 422. 422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` `session` or `branch` and the call names none: a session is the `X-Loom-Lineage` header or the `session_id`, a branch the…
+    # `SCOPE_UNKNOWN`: HTTP 422. 422 — a save with `only_for` names no session, nor, for `branch`, a branch and its repository: add the tags `branch:<name>` and `repo:<id>`, or pass `session_id`.
     class ScopeUnknown < Error
       CODE = "SCOPE_UNKNOWN"
     end

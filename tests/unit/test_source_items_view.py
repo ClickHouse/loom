@@ -1,9 +1,10 @@
-"""What one caller is shown of a chat source's channels: each judged by the catalogue's
-visibility rule, counted from the catalogue's count rows, over a fake count read and a
-stand-in mirror plan."""
+"""What one caller is shown of a chat source's channels and a tracker source's teams: each
+judged by the catalogue's visibility rule, counted from the catalogue's count rows, over a
+fake count read and a stand-in mirror plan."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from typing import Any
 
@@ -11,7 +12,7 @@ import pytest
 
 from server.auth import authz
 from server.core import ch
-from server.knowledge.api.models_sources import KnowledgeSourceChannel
+from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
 from server.knowledge.app.source_items_view import ItemsView
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -93,7 +94,8 @@ class _FailingPlan(_Plan):
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The count rows by namespace (`rows`; an exception raises), the plan `prepare`
-    answers, the caller's platform role, and the reads made."""
+    answers, the caller's platform role, the mirrored sources' own sync states (`states`;
+    an exception raises), and the reads made."""
     state: dict[str, Any] = {
         "rows": {
             MIRROR: [_row(MIRROR, SECRET, MEMBER, 2), _row(MIRROR, SECRET, OTHER, 3)],
@@ -103,6 +105,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "platform": False,
         "read": [],
         "prepared": 0,
+        "states": {},
+        "state_reads": [],
     }
 
     async def read_stats(
@@ -123,6 +127,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def live_mirror(org: str, namespace: str) -> str:
         return MIRROR
 
+    async def read_states(org: str, namespace: str, names: Any, **kw: Any) -> Any:
+        state["state_reads"].append((namespace, dict(names), kw))
+        if isinstance(state["states"], Exception):
+            raise state["states"]
+        return state["states"]
+
+    monkeypatch.setattr(source_items_view.store, "read_states", read_states)
     monkeypatch.setattr(catalog, "_read_stats", read_stats)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
@@ -431,3 +442,109 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
     ]
     named = ItemsView(view.visibility, {}, listing_state="", shows_follow_names=True)
     assert source_items_view.apply_items(items, named)[-1] == items[-1]
+
+
+# A tracker source's teams.
+
+
+TRACKER = KnowledgeSource(
+    ORG,
+    NS,
+    "tracker",
+    "linear",
+    SID,
+    items=[{"type": "team", "id": "T-SEC"}],
+    access="mirrored",
+    kind_options={"private_teams": {"access": "members"}},
+)
+TEAMS = [
+    KnowledgeSourceTeam(id="T-SEC", name="Security", private=True, acl_state="ok"),
+    KnowledgeSourceTeam(id="T-OPS", name="Operations"),
+]
+
+
+def _team_row(namespace: str, team: str, access_json: str, documents: int) -> dict[str, Any]:
+    return _row(namespace, "", access_json, documents) | {"item_key": f"team:{team}"}
+
+
+async def _team_view(src: KnowledgeSource, *, admin: bool = False) -> ItemsView:
+    asked: list[str] = []
+
+    async def is_admin(s: KnowledgeSource) -> bool:
+        asked.append(s.name)
+        return admin
+
+    seen = await source_items_view.read(
+        ORG, NS, [src], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+    )
+    assert asked == [src.name]  # every tracker source of teams is judged
+    return seen.team_view(src, TEAMS)
+
+
+@pytest.mark.parametrize(
+    ("viewer", "visibility", "documents"),
+    [
+        ("member", {"T-SEC": "full", "T-OPS": "hidden"}, {"T-SEC": 2}),
+        ("admin", {"T-SEC": "name_only", "T-OPS": "name_only"}, {}),
+        ("platform", {"T-SEC": "full", "T-OPS": "full"}, {"T-SEC": 5, "T-OPS": 0}),
+        ("other", {"T-SEC": "hidden", "T-OPS": "hidden"}, {}),
+    ],
+)
+async def test_each_viewer_sees_a_mirrored_tracker_s_teams_by_the_catalogue_s_rule(
+    world, viewer: str, visibility: dict[str, str], documents: dict[str, int]
+) -> None:
+    world["rows"][MIRROR] = [
+        _team_row(MIRROR, "T-SEC", MEMBER, 2),
+        _team_row(MIRROR, "T-SEC", OTHER, 3),
+    ]
+    world["plan"] = _Plan(lists=[MEMBER] if viewer == "member" else [])
+    world["platform"] = viewer == "platform"
+    view = await _team_view(TRACKER, admin=viewer == "admin")
+    assert (view.visibility, view.documents) == (visibility, documents)
+    assert view.listing_state == "fresh"
+
+
+async def test_a_tracker_every_reader_reads_shows_its_turn_s_counts_and_reads_none(world) -> None:
+    shared = KnowledgeSource(ORG, NS, "tracker", "linear", SID, items=[{"type": "workspace"}])
+    teams = [
+        KnowledgeSourceTeam(id="T-OPS", name="Operations", documents=4),
+        KnowledgeSourceTeam(id="T-SEC", status="private_withheld", private=True, withheld=3),
+    ]
+
+    async def is_admin(s: KnowledgeSource) -> bool:
+        return False
+
+    seen = await source_items_view.read(
+        ORG, NS, [shared], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+    )
+    view = seen.team_view(shared, teams)
+    assert view.visibility == {"T-OPS": "full", "T-SEC": "hidden"}
+    assert view.documents == {"T-OPS": 4} and view.listing_state == ""
+    assert world["read"] == [] and world["prepared"] == 0
+
+
+async def test_the_mirrored_trackers_own_states_are_read_in_one_statement(world) -> None:
+    other = dataclasses.replace(TRACKER, name="tracker-2", source_id="sid-2")
+    world["states"] = {SID: {"detail": "{}"}}
+    seen = await source_items_view.read(
+        ORG, NS, [TRACKER, other], admin=_no_admin, admin_role=_unasked_role, op="op"
+    )
+    assert world["state_reads"] == [(MIRROR, {SID: SID, "sid-2": "sid-2"}, {})]
+    assert seen.team_states == {SID: {"detail": "{}"}}
+
+
+async def test_a_mirror_state_that_cannot_be_read_names_the_op_and_fails_no_answer(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world["states"] = RuntimeError("down")
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda op, code, *a: noted.append((op, code)))
+    seen = await source_items_view.read(
+        ORG, NS, [TRACKER], admin=_no_admin, admin_role=_unasked_role, op="knowledge.source.list"
+    )
+    assert seen.team_states == {}
+    assert noted == [("knowledge.source.list", "container_state_unread")]
+
+
+async def _no_admin(src: KnowledgeSource) -> bool:
+    return False

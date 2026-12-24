@@ -18,7 +18,6 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import LoomServerError
-from server.erasure.domain.person_hash import person_hash
 from server.knowledge.api.models_sources import (
     KnowledgeSourceExcludeInput,
     KnowledgeSourceInspectInput,
@@ -27,7 +26,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import catalog_tags, mirrors, source_sync
 from server.knowledge.app import source_exclusions as app
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_sha256, requester_hmac
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
@@ -681,15 +680,15 @@ def test_a_removal_for_good_is_refused_here_before_any_read(
     assert _exclude(add=[uri], reason="legal", requester="user:Ada").retired == [uri]
 
 
-def test_the_audit_row_names_a_requester_s_email_only_by_its_hash() -> None:
+def test_the_audit_row_names_a_requester_s_email_only_by_its_keyed_hash() -> None:
     op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
     body = {"org": ORG, "namespace": HOME, "name": "notes", "add": ["source-doc:1"]}
     answer = {"name": "notes", "excluded": 1, "retired": []}
     by_mail = op.audit_subject(
         KnowledgeSourceExcludeInput(**body, reason="legal", requester="Ada@Example.com"), answer
     )
-    assert by_mail["reason"] == "legal" and "requester" not in by_mail
-    assert by_mail["requester_person_sha256"] == person_hash(ORG, "email", "ada@example.com")
+    assert by_mail["reason"] == "legal"
+    assert by_mail["requester"] == {"hmac": requester_hmac(ORG, HOME, "ada@example.com")}
     assert "example.com" not in json.dumps(by_mail)
     by_name = op.audit_subject(KnowledgeSourceExcludeInput(**body, requester="user:Ada"), answer)
     assert (by_name["reason"], by_name["requester"]) == ("other", "user:ada")

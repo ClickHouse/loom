@@ -243,6 +243,23 @@ def _link_writers_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _served_text_closed() -> Iterator[None]:
+    """The served-text gate reads closed, with no fleet read: a derive still stamps the
+    `text` part, but no record reads behind for lacking one. A test of the re-derive it
+    starts opens it with `monkeypatch.setattr(item_links_write, "served_open", ...)`.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import item_links_write
+
+    async def closed() -> bool:
+        return False
+
+    real = item_links_write.served_open
+    item_links_write.served_open = closed  # type: ignore[assignment]
+    yield
+    item_links_write.served_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_copy_state() -> Iterator[None]:
     """A chunk write asks whether every replica runs the vector copy's migration, reading
     the replica list where its process holds none, and when not, whether its namespace's
@@ -1237,6 +1254,39 @@ def exclusion_rows(monkeypatch):
     rows = ExclusionRows()
     for name in ("read", "write"):
         monkeypatch.setattr(source_exclusions, name, getattr(rows, name))
+    yield rows
+
+
+class AuditRetirements:
+    """The extractor audits retired, in memory, in order: the sources a removal or a
+    retirement retired as `(org, namespace, names)`, and the versions a profile apply
+    stopped running as `(org, namespace, source, versions)`."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, tuple[str, ...]]] = []
+        self.versions: list[tuple[str, str, str, tuple[tuple[str, int], ...]]] = []
+
+    async def retire_sources(self, org: str, namespace: str, names: Any, **_: Any) -> None:
+        self.calls.append((org, namespace, tuple(names)))
+
+    async def retire_versions(
+        self, org: str, namespace: str, source: str, versions: Any, **_: Any
+    ) -> None:
+        self.versions.append((org, namespace, source, tuple(versions)))
+
+
+@pytest.fixture(autouse=True)
+def audit_retirements(monkeypatch):
+    """A source's removal, and its retirement with its namespace or for its owner, retire
+    its extractor audits, and a profile apply those of the inline versions it stops
+    running (`server.knowledge.store.link_audits.retire_sources`, `retire_versions`):
+    recorded in memory here, so no test reaches a ClickHouse listening on this host. A
+    test of the statements calls the functions it imported itself."""
+    from server.knowledge.store import link_audits
+
+    rows = AuditRetirements()
+    monkeypatch.setattr(link_audits, "retire_sources", rows.retire_sources)
+    monkeypatch.setattr(link_audits, "retire_versions", rows.retire_versions)
     yield rows
 
 

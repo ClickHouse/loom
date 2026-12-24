@@ -246,22 +246,10 @@ def parse_address(address: str) -> EntityRef | None:
         return None
 
 
-# What a build answers an `entity:` value of `entity.decide` or `entity.history`: it decides
-# on stored names only, and no fleet wait clears that.
-ADDRESS_DECISIONS_UNSUPPORTED: Final = (
-    "this build does not decide on entity addresses; that needs every replica upgraded to "
-    "a release with entity address decisions"
-)
-
-
-def refuse_entity_addresses(**values: str | None) -> None:
-    """ValidationError (`entity_address_unsupported`, the field) for an entity address
-    among `values`, the name fields of an entity decision or history read."""
-    for name, value in values.items():
-        if value and value.lstrip()[: len(ENTITY_SCHEME)].lower() == ENTITY_SCHEME:
-            raise ValidationError(
-                ADDRESS_DECISIONS_UNSUPPORTED, reason="entity_address_unsupported", field=name
-            )
+def names_entity_address(value: str | None) -> bool:
+    """Whether a name field of an entity decision or history read holds an entity address
+    (`entity:` in any case), which those ops decide on or list apart from stored names."""
+    return value is not None and value.lstrip()[: len(ENTITY_SCHEME)].lower() == ENTITY_SCHEME
 
 
 class RecordRefused(ValueError):

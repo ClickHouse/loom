@@ -865,7 +865,11 @@ def test_the_audit_row_counts_what_the_call_wrote_from_the_answer_the_transport_
     body = InstructionsSyncInput(
         org=ORG, repo=url, commit=C1, committed_at=T1, markers=[marker(1)], declined=[marker(2)]
     )
-    out = instructions.InstructionsSyncOutput(applied=True, present=1, declined=1)
+    # The answer's counts differ from the input's lists: the list counts come from the
+    # input, `rows` from the answer.
+    out = instructions.InstructionsSyncOutput(
+        applied=True, present=3, declined=2, kept=4, undeclined=1
+    )
     _, answer = arg_check.served(out)
     subject = post_rows._audit_subject(memory_instructions_sync, body, answer)
     assert subject == {
@@ -876,7 +880,7 @@ def test_the_audit_row_counts_what_the_call_wrote_from_the_answer_the_transport_
         "kept": 0,
         "undeclined": 0,
         "applied": True,
-        "rows": 2,
+        "rows": 10,
     }
     assert "secret" not in str(subject) and "loom:" not in str(subject)
 

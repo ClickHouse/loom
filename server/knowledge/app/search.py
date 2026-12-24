@@ -223,7 +223,7 @@ class ChunkHit:
     line_start: int | None = None
     # How the legs that ranked the chunk matched it (`MatchedBy` values): `words` for the
     # lexical leg, `meaning` for the vector leg, `key` for the exact-key leg, `literal`
-    # for the literal leg.
+    # for the literal leg, `filter` for a listing by date with no word and no literal.
     matched: tuple[str, ...] = ()
     # A hit of the rewrite leg, whose `distance` is from the rewrite's vector and orders
     # its leg: its distance from the query, which fusion serves (`fuse_rrf`). None for
@@ -326,9 +326,12 @@ def one_leg(leg: source_candidates.Leg, hits: list[ChunkHit]) -> list[ChunkHit]:
 
 
 def recent_match(q: HybridSearchQuery) -> tuple[str, ...]:
-    """What matched each hit of a search ordered by date: a query word, or with no word
-    the literal alone, which the served hit names (`_as_search_hits`)."""
-    return ("words",) if q.tokens else ()
+    """What matched each hit of a search ordered by date: a query word; with no word the
+    literal alone, which the served hit names (`_as_search_hits`); and in a listing
+    (`q.list_all`) the filters alone."""
+    if q.tokens:
+        return ("words",)
+    return ("filter",) if q.list_all else ()
 
 
 def _structure(row: dict[str, Any]) -> dict[str, Any]:

@@ -771,9 +771,9 @@ async def test_a_callers_file_is_read_only_where_the_callee_has_its_local_name(
     where the callee has another local name there: `f` of `web/y.ts` is `y.f` in
     `web/x.js` and `web/Comp.vue`, as `f` of `pkg/rules.py` is `rules.f` in `pkg/use.py`,
     and only `web/y.js` names it `f`. `web/app/x.ts` is read too, though no definition of
-    its own can share the id: its directory names `f` of `web/app.ts` `f`. Fails too when a
-    link outside C, C++ and Go computed whole reads its own file although the index holds
-    an id at its place."""
+    its own can share the id: its directory, `web/app/`, gives the callee its own local
+    name. Fails too when a link outside C, C++ and Go computed whole reads its own file
+    although the index holds an id at its place."""
     base = world.repo.commit({caller: _calls_f(caller), callee: _calls_f(callee)})
     await world.calls(base, (caller, "run"), (callee, "f"))
     await world.follow(base)
@@ -815,6 +815,33 @@ async def test_two_go_directories_of_one_package_scope_call_their_own_namesakes(
     await world.link(base, mine, "run", computed=False, mid="late")
     await world.follow(head)
     assert (world.marks(0), world.marks(1)) == ([("helper", head)], [("helper", head)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_top_level_terraform_read_is_not_the_namesake_in_a_root_directory(world, computed):
+    """Fails when the repository's top level and a top-level `root/` directory have one HCL
+    scope: `var.region` of `main.tf` and of `root/variables.tf` then share an id under two
+    local names, whose row names `root/variables.tf`, so the pass reads neither file for
+    the other and follows the `var.region` of `root/` for the link to `aws_s3_bucket.b`,
+    which reads the one of its own module. A change there marks the link, and a link
+    computed whole names the commit of that change, not of the change of its own. The link
+    is written directly: the linker looks a mention up by its last segment (`region`),
+    which no HCL name is."""
+    region = 'variable "region" {\n  type = string\n}\n'
+    mine = region + '\nresource "aws_s3_bucket" "b" {\n  bucket = var.region\n}\n'
+    theirs = "root/variables.tf"
+    base = world.repo.commit({"main.tf": mine, theirs: region})
+    await world.calls(base, ("main.tf", "aws_s3_bucket.b"), ("main.tf", "var.region"))
+    world.index.holds(await _defined(base, theirs, "var.region"))
+    await world.follow(base)
+    await world.link(base, "main.tf", "aws_s3_bucket.b", computed=computed)
+    default = '  default = "eu-west-1"\n}'
+    await world.follow(world.repo.commit({theirs: region.replace("}", default)}))
+    assert world.marks() == []
+    head = world.repo.commit({"main.tf": mine.replace("}", default, 1)})
+    await world.link(base, "main.tf", "aws_s3_bucket.b", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("var.region", head)], [("var.region", head)])
 
 
 async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(

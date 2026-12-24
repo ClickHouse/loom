@@ -10,13 +10,14 @@ that needs more rows, time or memory fails rather than returning part of an
 aggregate. Before the rows are released, each source must still serve the
 snapshot read, so a snapshot replaced or erased while the statement ran is
 never returned.
+
+A facets dataset is read apart (`facet_reads.query`): its rows are the live
+readable items of the namespace, with no snapshot.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from decimal import Decimal
 from typing import Any
 
 from server.core.ch import caller_shaped, own_write_reads
@@ -29,7 +30,7 @@ from server.knowledge.api.models_query import (
     QueryResultColumn,
     QuerySnapshot,
 )
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, facet_reads
 from server.knowledge.app.datasets import json_value
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain import query as plan_domain
@@ -39,28 +40,33 @@ from server.knowledge.store import documents as documents_repo
 from server.operations.reply_shape import ReplyResume
 
 _NARROW = "a filter, fewer datasets, a join on a key that does not repeat"
-# The dataset fields of a `facets` dataset, which a slot plan leaves unset: the plan the
-# domain resolves and the receipt names is the slot plan alone.
+# The dataset fields of a `facets` dataset and of a slot dataset: a plan of the other kind
+# leaves them unset, and the plan its receipt names leaves them out (`_plan`).
 _FACET_KEYS = {"kind", "sources", "kinds", "fields"}
+_SLOT_KEYS = {"source_uri", "dataset_id"}
 
 
 def dataset_slot(d: QueryDataset) -> tuple[str, str]:
     """The source and dataset a slot dataset names."""
     # Set on every dataset here: `QueryDataset._kind_fields` requires both of a slot
-    # dataset, and `refuse_facets_datasets` refused every other kind before any read.
+    # dataset, `handle_knowledge_query` hands a plan with a facets dataset to
+    # `facet_reads.query` and `knowledge.synthesize` refuses one, before any slot read.
     assert d.source_uri is not None and d.dataset_id is not None
     return d.source_uri, d.dataset_id
 
 
-def refuse_facets_datasets(datasets: Sequence[QueryDataset]) -> None:
-    """Refuse a `facets` dataset before any read, not retryable: no replica of this build
-    serves one."""
-    if any(d.kind == "facets" for d in datasets):
-        raise ValidationError(
-            "this server does not serve facets datasets yet; "
-            "count facet values with knowledge.search facet_counts",
-            reason="facets_not_served",
-        )
+def _plan(input: KnowledgeQueryInput, *, facets: bool) -> dict[str, Any]:
+    """The plan the caller asked for, as the receipt names it: without org and namespace,
+    the reply budget's fields, which shape the reply and not the plan, and the dataset
+    fields of the other kind of plan."""
+    return input.model_dump(
+        exclude={
+            "org": True,
+            "namespace": True,
+            "datasets": {"__all__": _SLOT_KEYS if facets else _FACET_KEYS},
+            **dict.fromkeys(ReplyResume.model_fields, True),
+        }
+    )
 
 
 async def _live_versions(input: KnowledgeQueryInput, uris: list[str]) -> dict[str, int]:
@@ -131,14 +137,6 @@ async def _still_served(input: KnowledgeQueryInput, catalogs: dict[str, dict[str
             )
 
 
-def _param_text(v: Any) -> str:
-    """A parameter as the receipt shows it: a decimal in plain digits (not
-    `0E-9`), a list as a JSON array of such text."""
-    if isinstance(v, list):
-        return json.dumps([_param_text(x) for x in v])
-    return format(v, "f") if isinstance(v, Decimal) else str(v)
-
-
 def _snapshot(alias: str, c: dict[str, Any]) -> QuerySnapshot:
     return QuerySnapshot(
         alias=alias,
@@ -162,21 +160,14 @@ def _incomplete(s: QuerySnapshot) -> str:
 
 
 async def handle_knowledge_query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
-    refuse_facets_datasets(input.datasets)
+    facets = any(d.kind == "facets" for d in input.datasets)
+    plan = _plan(input, facets=facets)
+    if facets:
+        return await facet_reads.query(input, plan)  # which refuses a plan of any other dataset
     uris = sorted({dataset_slot(d)[0] for d in input.datasets})
     with own_write_reads():  # a dataset an ingest or approval just published is read
         versions = await _live_versions(input, uris)
         catalogs = await _catalogs(input, versions)
-    # The plan the caller asked for: the reply budget's fields shape the reply, not the plan,
-    # and a slot dataset's plan holds no `facets` dataset field.
-    plan = input.model_dump(
-        exclude={
-            "org": True,
-            "namespace": True,
-            "datasets": {"__all__": _FACET_KEYS},
-            **dict.fromkeys(ReplyResume.model_fields, True),
-        }
-    )
     try:
         resolved = plan_domain.resolve(plan, catalogs)
     except ValueError as e:
@@ -208,6 +199,6 @@ async def handle_knowledge_query(input: KnowledgeQueryInput) -> KnowledgeQueryOu
             snapshots=snapshots,
             plan=plan,
             sql=sql,
-            params={k: _param_text(v) for k, v in params.items()},
+            params={k: plan_domain.param_text(v) for k, v in params.items()},
         ),
     )

@@ -347,6 +347,15 @@ curl --fail-with-body -X POST "$LOOM_BASE_URL/v1/namespace.validate" \
   --data '{"org":"example","namespace":"team-context"}'
 ```
 
+The same call through MCP `loom_op` sends `org` and `namespace`, the required fields of `namespace.validate`, under `arguments`:
+
+```json
+{
+  "op": "namespace.validate",
+  "arguments": { "org": "example", "namespace": "team-context" }
+}
+```
+
 The same call with `keys` limits the report to those memories. For the example memory:
 
 ```sh

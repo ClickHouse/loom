@@ -857,6 +857,67 @@ Limits:
 - A dropped suggestion keeps its pair shut for 90 days, then may open again from new evidence.
 - A resolution names at most 10 records.
 
+### Entity suggestions and decisions on addresses
+
+A namespace admin reviews the suggestions in the dashboard's Review queue → **Entity suggestions**, or with
+`entity.suggestions` (`loom call entity.suggestions kind=person`). Each pair lists its two addresses, lesser first,
+what each end is, and the evidence: the names of the match keys both ends hold (never their values), the name score
+(0 to 1) and the items of the namespace that mention both (1000 means 1000 or more). A record end shows up to three of
+its names, its origin, its partition and whether it is live or retired. A name-only mention shows its text and one item
+the admin can read that mentions it, named as a links read names it, which may sit in another namespace the admin
+reads; none when none of the first three items read that mention it is one the admin can read. `state` lists the open
+suggestions (the default), the decided ones with the decision in force, or the dropped ones with why (`over_cap` or
+`outranked`); `kind` narrows the list to one entity kind. `open_total` and `dropped_total` count the namespace's
+suggestions under the same filters. A suggestion a decision in force holds is decided, even when the commit failed
+before settling it, so it is listed as decided and not counted as open. A decided one with no decision in force is one
+whose revoke failed before opening it again: a revoke by both addresses finishes it, and the dashboard offers that
+revoke. A page holds 1 to 200 pairs (`limit`, 50 by default); `next_cursor` continues it with the same filters. The
+answer depends on what the admin can read when it is asked, so a retry with the same idempotency key reads again.
+
+`entity.decide` takes two entity addresses of one kind in `entity` and `other`, with the same `dry_run` and `reason`
+as for names:
+
+| `decision`  | Effect on reads                                                                                                                                                                                       |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `same`      | A name-only mention and a record: the mention resolves to the record, `exact`, its rule `decision:<id>`. Two records: a link that reaches both resolves to the one `keep` names (`other` by default). |
+| `different` | The two are not one entity: two records that hold one verified key stop being joined, and neither lists the other as joined.                                                                          |
+| `revoke`    | By `decision_id`, or by both addresses (the newest decision in force): the decision stops applying, and its suggestion opens again unless another decision holds the pair.                            |
+
+A decision joins its two ends only: a `same` on A and B and another on B and C never join A and C, and the records
+joined to A list B alone, while B is a record the read serves. The dry run, the default, lists up to 50 mention links
+the admin can read that the decision resolves differently, each as it resolves now and as it will after the commit
+(`re_resolved`). `re_resolved_total` counts those among the first 1,001 links read, a lower bound when the read reached
+that limit. `re_resolved_capped` is true when the read reached it and the admin can read every link it read, so more
+may follow; a read that reached it with a link the admin cannot read leaves it false.
+A commit answers `applied: true` with the decision in `address_decision`, and a links read on any replica after the
+answer applies it. A repeat of a decision in force, and a revoke of a revoked one, write nothing and answer
+`applied: false`. An answer lists what the admin can read when it is asked, so a retry with the same idempotency key
+runs again, and a retry of a commit that landed answers `applied: false`.
+
+What it refuses, each a 422 with its `reason` and `field` unless stated:
+
+- `address_and_name`: one of `entity` and `other` is an address and the other a name. `decision_not_allowed`:
+  `not_entity` on an address; decide `different` instead.
+- `address_invalid`, `kind_mismatch` (two kinds), `kind_unknown` (no entity kind of that name in the namespace),
+  `pair_invalid` (neither address names a record of the namespace, or both are one address) and `keep_invalid`
+  (`keep` naming the mention of a mention and a record).
+- 409 `blocking_decisions` when another decision is in force on the pair: revoke it first.
+- 503 `rollout_incomplete` until every Loom server runs this version.
+
+`allow_unknown` and `allow_identifier_mismatch` apply to names; sent with addresses they are listed in `warnings` as
+`allow_unknown_ignored` and `allow_identifier_mismatch_ignored`. Whether an address names a record is read in the
+request's namespace only, so a record of another namespace is treated as a name-only mention.
+
+`entity.history` with an address in `entity` lists its decisions newest first (`address_decisions`, paged by `limit`
+and `cursor`, revoked ones unless `include_revoked: false`), and to a namespace admin the suggestions that name it
+(`address_suggestions`, on the first page); any other filter is refused with `field_not_allowed`. When the admin
+check cannot be read, `address_suggestions` is null and `degraded` names `identity: address_suggestions_unverified`.
+
+`namespace.worklist` lists one `entity_suggestion` entry per entity kind with open suggestions, to a namespace admin:
+the kind, its open suggestions (`open_count`) and when the oldest opened. The kind's `total` is the number of entity
+kinds and its `open_total` the open suggestions across them, so `loom worklist` prints
+`entity_suggestion: 4 open in 1 kind, settled by admin (entity.decide)`, and a decision lowers the count.
+
 ## Settings
 
 | Setting                                      | Section                                                                                                                      |
@@ -937,6 +998,21 @@ Limits:
   lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the row that
   states the older one is superseded, expires or is deleted. Under two names the identity joins, the older value is
   served with `current: false` ([a name's cluster](#a-names-cluster)); no row is closed.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same way everywhere: the
+dashboard, the command line and MCP. HTTP and the five SDKs serve every operation.
+
+- `entity.suggestions` ([reference](../reference/operations/entity.md#entitysuggestions)): a namespace admin lists
+  them in the dashboard, Review queue → **Entity suggestions**; with `loom call entity.suggestions kind=<kind>`;
+  `loom worklist` counts them. Not served over MCP: an admin reads them.
+- `entity.decide` ([reference](../reference/operations/entity.md#entitydecide)): in the dashboard, Review queue →
+  **Entity suggestions** (**Same**, **Different**, **Revoke**) and the Graph view's Identity section; with
+  `loom call entity.decide`. Not served over MCP: only a person decides identity.
+- `entity.history` ([reference](../reference/operations/entity.md#entityhistory)): in the dashboard, the Graph view's
+  Identity section and Settings → Structure → **Entity identity**; with `loom call entity.history entity=<name>`, or
+  an entity address in `entity`; over MCP through `loom_op`.
 
 ## Related
 

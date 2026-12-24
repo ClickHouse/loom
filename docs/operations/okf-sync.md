@@ -29,8 +29,10 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   that is already live. When several concepts in the bundle share a key (rows of different
   writers), the most recently updated one is written. Re-sending an identical row would
   count as a reinforcement: a version row, an audit row and a higher ranking boost on
-  every run. A concept the target merges into another key's row is the exception: each run
-  sends it again and reinforces that row, and the last line counts it as merged. A
+  every run. A concept the target merges into another key's row is sent again on each run,
+  and the last line counts it as merged. It reinforces that row once: the public Loom
+  records the merge as evidence only while the import's agent has none on the row
+  ([limits](../features/integrations/okf.md#limits)). A
   duplicate at the source that a pinned copy refuses is sent again and counted the same
   way, and each run names its file in a `skipped <path>` line. A concept the public Loom
   stores as a proposal is sent once: while the proposal is pending and holds the concept,

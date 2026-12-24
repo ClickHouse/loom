@@ -2,13 +2,14 @@
 profile's extractors pass, their compiled form, the highest known numbers a range reads,
 the preview of their matches, the links a derive writes with them and their counts in
 the sync state and the source list. A defect these fail on: a default stored with its
-rule text, an extractor refused with no field or extractor named, a rule recompiled on
-every derive, compiled rules that dry runs keep past the compile cache's bound, a
-stored rule this build cannot load failing the derive, a known number read once per
-item, a preview that writes or hides its matches, reads the highest number of items its
-caller cannot read or scans past its budget, extractors that hold the event loop, an
-extractor link that a later derive with the extractor removed keeps, and counts that
-carry over from a version that no longer runs."""
+rule text, an extractor refused with no field or extractor named, an extractor version
+given to another rule, whose links and audit labels it would take on, a rule recompiled on
+every derive, compiled rules that dry runs keep past the compile cache's bound, a stored
+rule this build cannot load failing the derive, a known number read once per item, a
+preview that writes or hides its matches, reads the highest number of items its caller
+cannot read or scans past its budget, extractors that hold the event loop, an extractor
+link that a later derive with the extractor removed keeps, and counts that carry over from
+a version that no longer runs."""
 
 from __future__ import annotations
 
@@ -55,6 +56,7 @@ from tests.fixtures.links.relation_seed_world import world as relation_world
 from tests.unit.source_profile_world import SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
 from tests.unit.test_item_links_write import NS, Store, doc, stored
+from tests.unit.test_item_links_write import heads as heads  # the fixture
 from tests.unit.test_item_links_write import links as links  # the fixture
 from tests.unit.test_source_profile import _sampling, _ticket
 
@@ -443,6 +445,85 @@ async def test_a_container_rule_with_no_field_is_refused(monkeypatch: pytest.Mon
         "container_invalid",
         "profile.container.pattern",
     )
+
+
+# A narrower pattern for the ticket extractor: another rule at whatever version it names.
+NARROWED = {**TICKET, "pattern": r"\b(?P<project>OPS)-(?P<number>[0-9]{1,6})\b"}
+
+
+async def test_a_rule_changed_at_its_version_is_refused(profile_world: ProfileWorld) -> None:
+    """A version's links and audit labels are kept by its id and version alone, so a dry
+    run and an apply that change a rule and keep its version are refused and write
+    nothing; the change applies at a new version."""
+    profile_world.store(_profile(extractors=[TICKET]), 1)
+    for call in (source_profile.preview, source_profile.apply):
+        with pytest.raises(ValidationError) as e:
+            await call(SOURCE, _profile(extractors=[NARROWED]))
+        assert (e.value.extra["reason"], e.value.extra["field"]) == (
+            "extractor_version_reused",
+            "profile.extractors[0].version",
+        )
+        assert e.value.extra["extractor"] == "ticket_refs" and "above 1" in e.value.message
+    assert profile_world.inserts == [] and profile_world.audits == []
+    assert profile_world.retired == []
+    answer = await source_profile.apply(SOURCE, _profile(extractors=[{**NARROWED, "version": 2}]))
+    assert answer.changed
+    # The version it stopped running goes before the profile rows that stop it, and again
+    # after them, with any label written in between.
+    assert profile_world.retired == [("ticket_refs", 1)] * 2
+    assert profile_world.order[-4:] == ["audit", "retire", "rows", "retire"]
+
+
+async def test_an_inline_rule_s_audits_go_with_the_apply_that_stops_it(
+    profile_world: ProfileWorld,
+) -> None:
+    """An apply that stops running an inline version retires its samples and labels, so
+    the shipped rule of its id and version, this release's or a later one's, reads none
+    of them; a shipped rule dropped keeps its own. The shipped rule put in the inline
+    one's place at that version is refused, with a fix that leaves its version alone."""
+    url = reference_rules.default_rule("url_references")
+    inline = {
+        **url.model_dump(mode="json"),
+        "pattern": r"https?://example\.com/(?P<owner>\w+)/(?P<repo>\w+)/issues/(?P<number>\d+)",
+    }
+    profile_world.store(_profile(extractors=[inline]), 1)
+    profile_world.audited = {("url_references", url.version)}
+    shipped = _profile(extractors=[{"default": "url_references"}])
+    with pytest.raises(ValidationError) as e:
+        await source_profile.apply(SOURCE, shipped)
+    assert (e.value.extra["reason"], e.value.extra["field"]) == (
+        "extractor_version_reused",
+        "profile.extractors[0]",
+    )
+    assert "without the inline rule first" in e.value.message
+    assert profile_world.retired == [] and profile_world.inserts == []
+
+    assert (await source_profile.apply(SOURCE, _profile(extractors=[]))).changed
+    assert profile_world.retired == [("url_references", url.version)] * 2
+    assert profile_world.audited == set()
+    assert (await source_profile.apply(SOURCE, shipped)).changed
+    profile_world.audited = {("url_references", url.version)}  # the shipped rule's own
+    assert (await source_profile.apply(SOURCE, _profile(extractors=[]))).changed
+    assert profile_world.retired == [("url_references", url.version)] * 2
+    assert profile_world.audited == {("url_references", url.version)}
+
+
+async def test_an_inline_rule_at_a_version_that_holds_audits_is_refused(
+    profile_world: ProfileWorld,
+) -> None:
+    """Samples and labels outlive a rule the profile dropped when it was a shipped rule,
+    or an inline one a build before their retirement dropped: an inline rule added at a
+    version that holds them is refused, above them it applies, and a shipped rule, which
+    names one text at each version, is not asked."""
+    profile_world.store(_profile(extractors=[{"default": "url_references"}]), 1)
+    profile_world.audited = {("ticket_refs", 1), ("ticket_refs", 3), ("url_references", 1)}
+    with pytest.raises(ValidationError) as e:
+        await source_profile.apply(SOURCE, _profile(extractors=[NARROWED]))
+    assert e.value.extra["reason"] == "extractor_version_reused"
+    assert "above 3" in e.value.message
+    assert profile_world.inserts == []
+    back = _profile(extractors=[{"default": "url_references"}, {**NARROWED, "version": 4}])
+    assert (await source_profile.apply(SOURCE, back)).changed
 
 
 # ---- compiled once, and a rule this build cannot load ----
@@ -970,14 +1051,20 @@ ERROR_KEYS: dict[str, Any] = {
 }
 
 
-def _hiding(row: DocumentRow, passage: str) -> DocumentRow:
-    """`row` with the first `passage` of its text stored as hidden."""
-    start = row.content.index(passage)
-    span = hidden_text.HiddenSpan(
-        hidden_text.passage_sha256(passage), "markup_comment", "", start, start + len(passage)
-    )
+def _hiding(
+    row: DocumentRow, *passages: str | tuple[str, str], reason: str = "markup_comment"
+) -> DocumentRow:
+    """`row` with the first of each of `passages` in its text stored as hidden, for
+    `reason` or the reason a (passage, reason) pair names."""
+    spans = []
+    for passage in passages:
+        text, why = passage if isinstance(passage, tuple) else (passage, reason)
+        start = row.content.index(text)
+        sha = hidden_text.passage_sha256(text)
+        spans.append(hidden_text.HiddenSpan(sha, why, "", start, start + len(text)))
+    spans.sort(key=lambda s: s.start)
     return row.model_copy(
-        update={"hidden_json": hidden_text.spans_json([span], checked=True), "hidden_checked": 1}
+        update={"hidden_json": hidden_text.spans_json(spans, checked=True), "hidden_checked": 1}
     )
 
 
@@ -1027,19 +1114,28 @@ def _shown(row: DocumentRow, shown: bool) -> DocumentRow:
     return row.model_copy(update={"hidden_visible": visible})
 
 
-@pytest.mark.parametrize("shown", [True, False])
-async def test_a_preview_lists_no_key_in_a_hidden_passage_and_counts_one_a_read_serves(
-    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, shown: bool
+@pytest.mark.parametrize(
+    ("reason", "shown", "counted"),
+    [("markup_comment", False, 0), ("markup_comment", True, 0), ("hidden_slide", False, 1)],
+)
+async def test_a_preview_lists_no_key_in_a_hidden_passage_and_counts_one_it_reads(
+    profile_world: ProfileWorld,
+    links: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    shown: bool,
+    counted: int,
 ) -> None:
-    """No hidden passage gives a key, as a write gives none. A passage a read serves (one
-    a person showed to agents) is counted `key_hidden`; one a read leaves out is not read
-    at all, so no count tells the caller what it holds."""
+    """No hidden passage gives a key, as a write gives none. The key step reads the text
+    a read serves with no passage shown, as a write keys it: a hidden slide stays in it
+    and is counted `key_hidden`; any other passage, shown to agents or not, is not read,
+    so no count tells the caller what it holds."""
     row = _ticket("https://tracker.example.com/acme/41", "Failed with error 62, then error 7.")
-    _sampling(monkeypatch, [_shown(_hiding(row, "error 7"), shown)])
+    _sampling(monkeypatch, [_shown(_hiding(row, "error 7", reason=reason), shown)])
     got = await source_profile.preview(SOURCE, _profile(extractors=[ERROR_KEYS]))
     (item,) = got.items
     assert [k.value for k in item.keys or ()] == ["62"] and item.keys_total == 1
-    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, int(shown))
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, counted)
 
 
 @pytest.mark.parametrize("shown", [True, False])
@@ -1056,7 +1152,7 @@ async def test_a_preview_lists_a_value_hidden_first_where_it_shows(
     (item,) = got.items
     at = text.rindex("error 62") - (0 if shown else len("error 62"))
     assert [(k.value, k.span) for k in item.keys or ()] == [("62", (at, at + len("error 62")))]
-    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, int(shown))
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 0)
 
 
 SMALL_PRINT = "[small print: also OPS-7]"
@@ -1102,21 +1198,24 @@ async def test_a_preview_reads_a_match_crossing_a_hidden_passage_as_a_read_serve
     assert "345" not in got.model_dump_json()
 
 
+# A mention whose capture runs on past the word that starts it.
+PROBE: dict[str, Any] = {
+    "id": "probe",
+    "pattern": r"(?P<w>\w+)(?P<x>.{1,200})",
+    "address": {"template": "https://x.example/{w}", "context": "none"},
+    "output": [{"type": "mention", "entity_kind": "ticket", "capture": "x"}],
+}
+
+
 async def test_a_preview_mention_captures_no_text_of_a_hidden_passage(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A defect: a mention's capture runs into the passage, and its end names the
     passage's words."""
-    probe = {
-        "id": "probe",
-        "pattern": r"(?P<w>\w+)(?P<x>.{1,200})",
-        "address": {"template": "https://x.example/{w}", "context": "none"},
-        "output": [{"type": "mention", "entity_kind": "ticket", "capture": "x"}],
-    }
     passage = "[small print: secret words]"
     row = _ticket("https://tracker.example.com/acme/41", f"Note one {passage} two")
     _sampling(monkeypatch, [_hiding(row, passage)])
-    got = await source_profile.preview(SOURCE, _profile(extractors=[probe]))
+    got = await source_profile.preview(SOURCE, _profile(extractors=[PROBE]))
     (item,) = got.items
     assert item.added and item.matches
     answer = got.model_dump_json()
@@ -1134,6 +1233,54 @@ async def test_a_preview_shows_a_match_in_a_passage_a_person_showed_to_agents(
         ("OPS-7", "See [small print: also ")
     ]
     assert [a.to for a in item.added] == ["https://tracker.example.com/OPS/7"]
+
+
+async def test_a_preview_shifts_every_span_by_the_passages_a_read_leaves_out_alone(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A passage a read leaves out, then a hidden slide it keeps: each span after the
+    first is shifted by that passage alone, a match in the slide shows where the served
+    text holds it, and the slide gives no key and is counted `key_hidden`."""
+    gone, slide = "[small print: QA-3]", "[slide: OPS-7 error 9]"
+    text = f"See {gone} then ENG-12 {slide} and error 62 here"
+    served = text.replace(gone, "")
+    row = _ticket("https://tracker.example.com/acme/41", text)
+    _sampling(monkeypatch, [_hiding(row, gone, (slide, "hidden_slide"))])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET, ERROR_KEYS]))
+    (item,) = got.items
+
+    def at(s: str) -> tuple[int, int]:
+        return served.index(s), served.index(s) + len(s)
+
+    assert [(m.text, m.span) for m in item.matches or ()] == [
+        ("ENG-12", at("ENG-12")),
+        ("OPS-7", at("OPS-7")),
+    ]
+    assert [(k.value, k.span) for k in item.keys or ()] == [("62", at("error 62"))]
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 1)
+    assert "QA" not in got.model_dump_json()
+
+
+async def test_a_previews_key_span_maps_from_the_key_text_to_the_text_the_derive_reads(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key text leaves out a passage a person shows to agents, and the text the derive
+    reads keeps it: two cut sets. A key after both is reported where the derive's text
+    holds it, and the shown passage gives a link and no key. A defect: the key's span is
+    an offset into the key text, short by the shown passage."""
+    shown, gone = "[aside: OPS-7 error 5]", "[small print: QA-3]"
+    text = f"See {shown} then {gone} and error 62 here"
+    served = text.replace(gone, "")
+    row = _hiding(_ticket("https://tracker.example.com/acme/41", text), shown, gone)
+    row = row.model_copy(update={"hidden_visible": [hidden_text.passage_sha256(shown)]})
+    _sampling(monkeypatch, [row])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET, ERROR_KEYS]))
+    (item,) = got.items
+    at = served.index("error 62")
+    assert [(k.value, k.span) for k in item.keys or ()] == [("62", (at, at + len("error 62")))]
+    ops = served.index("OPS-7")
+    assert [(m.text, m.span) for m in item.matches or ()] == [("OPS-7", (ops, ops + 5))]
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 0)
 
 
 async def test_a_preview_lists_no_key_of_an_ingested_file(
@@ -1249,6 +1396,93 @@ async def test_a_derive_writes_extractor_links_and_retracts_them_once_removed(
     _store_profile(links, _profile(), version=2)
     await item_links_write.on_wave([stored(row)])
     assert not [k for k in links.live(owner) if k[0].startswith("extractor:")]
+
+
+async def test_a_derive_writes_no_link_or_mention_from_a_passage_a_read_leaves_out(
+    links: Store,
+) -> None:
+    """A defect: the write links the reference and the URL a passage the original hid
+    states, and a mention's capture runs into it, so `knowledge.get` with `links` serves
+    the passage's words to agents, though it leaves the passage out. The derive reads
+    the text a read serves, as the dry run does; once a person shows the passage to
+    agents, the next derive reads it too."""
+    owner = "https://tracker.example.com/acme/41"
+    passage = "[small print: OPS-7 https://hidden.example.com/page secret words]"
+    text = f"Blocked by ENG-12 {passage} and QA-3, see https://docs.example.com/a"
+    row = _hiding(doc(owner, content=text), passage)
+    _store_profile(links, _profile(extractors=[TICKET, PROBE]))
+    await item_links_write.on_wave([stored(row)])
+    live = sorted((asserter, to) for asserter, _, to in links.live(owner))
+    assert [x for x in live if not x[0].startswith("extractor:docs/probe")] == [
+        ("extractor:docs/ticket_refs@1", "https://tracker.example.com/ENG/12"),
+        ("extractor:docs/ticket_refs@1", "https://tracker.example.com/QA/3"),
+        ("stated:text", "https://docs.example.com/a"),
+    ]
+    assert not [to for _, to in live if "OPS" in to or "hidden" in to or "secret" in to]
+    shown = row.model_copy(update={"hidden_visible": [hidden_text.passage_sha256(passage)]})
+    await item_links_write.on_wave([stored(shown.model_copy(update={"revision": 2}))])
+    tos = {to for _, _, to in links.live(owner)}
+    assert {"https://tracker.example.com/OPS/7", "https://hidden.example.com/page"} <= tos
+
+
+async def test_a_derive_reads_a_match_across_a_cut_passage_as_a_read_serves_it(
+    links: Store,
+) -> None:
+    """The served text joins the text either side of a passage it leaves out, and the
+    derive links what an agent reads there, as the dry run lists it; dropping the match
+    would show where the passage was cut. A defect: the write links the reference the
+    stored text holds before the passage."""
+    owner = "https://tracker.example.com/acme/41"
+    row = _hiding(doc(owner, content="Fixed in ENG-12[x: note]345 today."), "[x: note]")
+    _store_profile(links, _profile(extractors=[TICKET]))
+    await item_links_write.on_wave([stored(row)])
+    assert {to for _, _, to in links.live(owner)} == {"https://tracker.example.com/ENG/12345"}
+
+
+async def test_an_item_an_earlier_build_derived_is_derived_again_once_the_gate_opens(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A defect: the extractor link and the URL an earlier build took from a passage stay
+    live until the item is written again, so `knowledge.get` with `links` serves the
+    passage's words. That build's record holds no `text` part, which every derive of this
+    build stamps, whatever the gate reads: before every replica derives from the text a
+    read serves it reads current, and once the gate opens the sync marks the copy behind
+    and its catch-up derives it again, which retracts them."""
+    owner = "https://tracker.example.com/acme/41"
+    passage = "[small print: OPS-7 https://hidden.example.com/page]"
+    row = _hiding(doc(owner, content=f"Blocked by ENG-12 {passage}"), passage)
+    _store_profile(links, _profile(extractors=[TICKET]))
+    # The earlier build's derive: the stored text, the passage in, no `text` part.
+    await item_links_write.on_wave([stored(row.model_copy(update={"hidden_json": ""}))])
+    assert {"https://tracker.example.com/OPS/7", "https://hidden.example.com/page"} <= {
+        to for _, _, to in links.live(owner)
+    }
+    record = links.record(owner)
+    assert record is not None
+    parts = profiles.digest_parts(record["profile_digest"])
+    assert parts.pop(profiles.TEXT_CLASS) == profiles.SERVED_TEXT  # the gate reads closed
+    record["profile_digest"] = profiles.digest_text(parts)  # as the earlier build writes it
+    copies = [{"source_uri": owner, "revision": "1"}]
+    await item_links_write.behind(DOCS, copies)
+    assert "links_behind" not in copies[0]  # the gate reads closed: it reads current
+
+    async def opened() -> bool:
+        return True
+
+    monkeypatch.setattr(item_links_write, "served_open", opened)
+    await item_links_write.behind(DOCS, copies)
+    assert copies[0].get("links_behind") == "1"
+    heads[owner] = row
+    assert (await item_links_write.catch_up(DOCS, [owner], lambda: False)).derived == 1
+    assert {to for _, _, to in links.live(owner)} == {"https://tracker.example.com/ENG/12"}
+    record = links.record(owner)
+    assert record is not None and record["state"] == "current"
+    assert profiles.digest_parts(record["profile_digest"])[profiles.TEXT_CLASS] == (
+        profiles.SERVED_TEXT
+    )
+    again = [{"source_uri": owner, "revision": "1"}]
+    await item_links_write.behind(DOCS, again)
+    assert "links_behind" not in again[0]
 
 
 async def test_a_turn_keeps_no_counts_of_an_extractor_of_keys_alone(links: Store) -> None:
@@ -1443,6 +1677,10 @@ def test_the_sync_state_keeps_extractor_counts_only_while_there_are_some() -> No
 # ---- the source list ----
 
 
+async def _not_admin() -> bool:
+    return False
+
+
 async def test_the_list_names_each_sources_extractors_with_their_counts(
     profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1462,8 +1700,12 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
         )
     }
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles("acme", "eng", [SOURCE], entries, {"tickets": state}, {"tickets"})
+    await sources._fill_profiles(
+        "acme", "eng", [SOURCE], entries, {"tickets": state}, {"tickets"}, admin=_not_admin
+    )
     shipped = reference_rules.default_rule("url_references")
+    # The audit's fields, which a list fills for an admin alone (`link_audits.fill_serving`).
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
     assert [e.model_dump() for e in entries[0].extractors] == [
         {
             "id": "ticket_refs",
@@ -1473,6 +1715,7 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
             "linked": 4,
             "dropped": {"x": 1},
             "read_in_part": 2,
+            **unaudited,
         },
         {
             "id": "url_references",
@@ -1482,10 +1725,13 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
             "linked": 0,
             "dropped": {},
             "read_in_part": 0,
+            **unaudited,
         },
     ]
     hidden = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles("acme", "eng", [SOURCE], hidden, {"tickets": state}, set())
+    await sources._fill_profiles(
+        "acme", "eng", [SOURCE], hidden, {"tickets": state}, set(), admin=_not_admin
+    )
     assert [e.matched for e in hidden[0].extractors] == [0, 0]
 
 
@@ -1499,6 +1745,8 @@ async def test_a_list_whose_profile_does_not_decode_notes_it_and_names_none(
     profile_world.store(_profile(extractors=[TICKET]), 1)
     profile_world.rows[0]["value"] = "[]"
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles("acme", "eng", [SOURCE], entries, {}, {"tickets"})
+    await sources._fill_profiles(
+        "acme", "eng", [SOURCE], entries, {}, {"tickets"}, admin=_not_admin
+    )
     assert entries[0].extractors == []
     assert noted == [("knowledge.source.list", "profile_unread")]

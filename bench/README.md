@@ -393,7 +393,17 @@ External harnesses with loom plugged in live in their own folders:
   within an hour (18 of 20 pass by default). It needs a namespace whose catalogue holds a
   document source, else it stops with `withheld`, and reads each answer's ledger row
   through ClickHouse (`--ch-url`) to withhold a line whose answer ran outside corpus
-  mode. Spends model money.
+  mode. `run --set aggregates` asks 20 count questions and passes a line when a counting
+  call of the answer answered (from the ledger) and, where a statement the answer cites
+  read a document set that was cut, the answer gives the count as a lower bound; its
+  `cut_set` questions reach that cut only on a namespace where more documents hold their
+  word than a document set holds (`LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS`). It stops with
+  `withheld` when the instructions or the namespace's guide hold a SQL statement to copy.
+  `run --set unanswerable` asks 20 questions no source answers and passes an answer that
+  holds the corpus abstention ("The indexed sources do not answer this.") with support
+  `none`. Both pass on 18 of 20 by default. The sources answer every question of the
+  other three sets, so each of them also fails when more than `--max-false-abstention`
+  of its answers abstain (10% by default). Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
@@ -572,6 +582,11 @@ Latency, throughput and storage at scale.
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
   shared process.
+- **`search_speed.py`** — a read op's Loom time per stage, paired across builds
+  on the same loaded namespaces, with the ClickHouse statements each request
+  sent and how many ran one after another; its `proxy` adds a network round trip
+  in front of the harness ClickHouse. Free with the fake embedder; run it on a
+  ClickHouse and servers of your own.
 - **`search_reply_chars.py`** — reply characters of a search at the server's
   default bodies: `loom_search` over MCP and `memory.search` over HTTP at `top_k`
   10 and 50, each question of a kept `longmemeval.py` run sent to its namespace.
@@ -903,13 +918,17 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 
 **Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE` is
 set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
-the provider and model the server runs, that the conflict resolver is on, that the server's
-price table (`server/observability/cost_accumulator.py`) prices that model under the name
-the server bills it by, and, on a free local server, that the run can price every model its
-writes may call (below). A canned capture in a throwaway namespace then checks that the
-token is accepted, that the capture succeeds with no pipeline error and spends LLM tokens,
-and that the table prices the model the extraction ran on. Each failure prints one line
-naming the fix.
+the provider and model the server runs, that the conflict resolver is on, that this
+checkout's price table (`server/observability/cost_accumulator.py`) prices that model under
+the name the server bills it by, that on a free local server every other model the run's
+writes may call runs there too (below), and that the table prices each of those other
+models: the extraction verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and,
+while link suggestions are on, theirs. A canned capture in a throwaway namespace then checks
+that the token is accepted, that the capture succeeds with no pipeline error and spends LLM
+tokens, that the table prices the model the extraction ran on, that the server's cost ledger
+books the capture within 10 seconds, and that the ledger books none of its calls of those
+models at $0: the server's own price table prices the ledger, and it can lack a model this
+checkout's prices. Each failure prints one line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
@@ -917,29 +936,43 @@ when a capture failed or the cost cap was reached, with a `withheld` line saying
 no rates.
 
 **Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures and
-the preflight. Each reply's tokens are priced from the server's price table under the name
-the server bills the reply's model by, and `--max-usd` (default 6) stops before the spend
-passes it, counting the captures in flight at the mean cost so far. Captures are posted past
+the preflight. When a case ends, the run reads what the server's cost ledger
+(`cost.summary`) booked to the case's namespace and counts the case at that figure: the
+ledger prices each model call under its own model, the extraction verifiers' and the
+embedder's included. It takes the figure once the ledger holds a successful row for each
+capture and a worker row for each deferred batch, and a second read half a second later
+agrees, the reads' own rows aside; once its reads have gone on for 10 seconds, it takes the
+last read that held every row. Until then each reply's tokens are priced from this
+checkout's price table under the name the server bills the reply's model by, scaled by the
+preflight's ledger figure over its reply's price, since a reply adds the verifiers' tokens
+to the extraction model's. `--max-usd` (default 6) stops before the spend passes it,
+counting the captures in flight at the mean cost so far; a case whose ledger figure differs
+from its scaled replies' price can still carry the spend past it. Captures are posted past
 the exact-prompt cache, so every repeat runs the model again, and inline, so each reply
-carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
-The cap counts the captures' replies only: the conflict resolver and link suggestions run in
-workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and
-their spend is not counted. A capture's reply adds the extraction verifiers' tokens to the
-extraction model's, so a verifier that costs more than the extraction model counts low.
+carries its tokens; with `--deferred` the run polls each batch and prices it at the mean
+until the ledger books the worker's extraction. A case none of whose reads in those 10
+seconds held every row, each refused or short of a row, keeps its replies' price, and so
+does a case cut short when the run is withheld. The `cost` line counts those namespaces, and
+the ops that called a model the server's table does not price, usually an OpenAI-compatible
+embedder's, which the ledger books at $0. What the server books after a case's read is not
+counted: the conflict resolver and link suggestions run in workers, on
+`LOOM_CONFLICT_RESOLVER_MODEL` and `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and their later
+spend is missed.
 
 **A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
 makes that the operator's own server (`server.llm.local.is_free_local_server`), is priced as
 the server bills it: `local`, $0. The run then refuses a model in
 `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
 `LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on,
-`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally: a reply may count
-a verifier's or fallback model's tokens under the local model, and the cap never sees the
-workers'. An empty verifier or fallback model is off; an empty resolver or link-suggestion
-model runs on `LOOM_LLM_MODEL`. The run needs the resolver on, which Loom Lite's local-LLM
-preset turns off, so a local run's rates measure that setup, not the preset's; the `server`
-line names the resolver's model. The run reads these settings from `LOOM_ENV_FILE`, and what
-the server takes at runtime is not there: a Models & keys configuration's local root or
-per-job models, or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL` or
+`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally: a case whose
+ledger has not caught up counts a verifier's or fallback model's tokens under the local
+model, and the cap misses what a worker books after a case's read. An empty verifier or
+fallback model is off; an empty resolver or link-suggestion model runs on `LOOM_LLM_MODEL`.
+The run needs the resolver on, which Loom Lite's local-LLM preset turns off, so a local
+run's rates measure that setup, not the preset's; the `server` line names the resolver's
+model. The run reads these settings from `LOOM_ENV_FILE`, and what the server takes at
+runtime is not there: a Models & keys configuration's local root or per-job models, or an
+Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL` or
 `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`. With those, the run can price at $0 a model the
 server meters. A proxy at the local root that adds its own provider key is invisible to the
 run and to the server's ledger, and both price its model at $0.

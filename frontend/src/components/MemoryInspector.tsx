@@ -44,6 +44,7 @@ import { readSession, writeSession } from "../lib/afterPaint";
 import {
   applyEverywhere,
   getMemory,
+  getNamespace,
   isSingleUser,
   setMemory,
   pinMemory,
@@ -101,7 +102,8 @@ import {
 import { CopyButton } from "./CopyButton";
 import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
-import { CODE_STATE, codeMark } from "../lib/codeState";
+import { CODE_STATE, codeMark, hiddenForCode } from "../lib/codeState";
+import { useAbortableEffect } from "../lib/hooks";
 import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
@@ -1410,7 +1412,7 @@ export function MemoryInspector({
     if (!detail) return;
     const v = detail.value;
     const valueText = typeof v === "string" ? v : v == null ? "" : JSON.stringify(v, null, 2);
-    const lastRecalled = recalledLabel(detail);
+    const lastServed = servedLabel(detail);
     const tags = detail.tags && detail.tags.length ? detail.tags.join(", ") : "—";
     const block = [
       `Key:           ${memoryKey}`,
@@ -1419,7 +1421,7 @@ export function MemoryInspector({
       `Status:        ${statusLabel(detail.status)}`,
       `Created:       ${detail.created_at ? relativeTime(detail.created_at) : "—"}`,
       `Expires:       ${detail.expires_at ? relativeTime(detail.expires_at) : "Never expires"}`,
-      `Last recalled: ${lastRecalled}`,
+      `Last served:   ${lastServed}`,
       `Recall credit: ${creditLabel(detail.recall_count)}`,
       `Tags:          ${tags}`,
       ``,
@@ -2015,7 +2017,12 @@ export function MemoryInspector({
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 {/* One Still true for these marks: with an event it stands beside Edit and Delete,
                     else with the code mark, else with what it names of a replaced decision. */}
-                <CodeMark detail={detail} confirmClears={confirmOffered}>
+                <CodeMark
+                  detail={detail}
+                  place={identity}
+                  confirmClears={confirmOffered}
+                  stillTrue={stillTrueButton !== null}
+                >
                   {!standing?.event && stillTrueButton}
                 </CodeMark>
                 <CodeLinks links={detail.code ?? []} />
@@ -2289,7 +2296,7 @@ export function MemoryInspector({
                         />
                       )}
                     </dd>
-                    <TipRow label="Last recalled" tip={RECALLED_TIP} value={recalledLabel(detail)} />
+                    <TipRow label="Last served" tip={SERVED_TIP} value={servedLabel(detail)} />
                     <TipRow label="Recall credit" tip={CREDIT_TIP} value={creditLabel(detail.recall_count)} />
                     {(() => {
                       // Drop sentinel agents (* wildcard, - no-agent default);
@@ -2300,7 +2307,7 @@ export function MemoryInspector({
                       if (rows.length === 0) return null;
                       return (
                         <>
-                          <dt className="text-text-muted">Recalled by</dt>
+                          <dt className="text-text-muted">Served to</dt>
                           <dd>
                             <div className="flex flex-wrap gap-1">
                               {rows.map((r) => (
@@ -3292,8 +3299,8 @@ function ProvenanceSection({
   );
 }
 
-const RECALLED_TIP =
-  "Times an agent read recalled this memory (a search, a context pack or memory stack, an ask, a " +
+const SERVED_TIP =
+  "Times an agent read served this memory (a search, a context pack or memory stack, an ask, a " +
   "procedure match, a pre-edit file read), across its copies you can read. A read by key and the " +
   "dashboard's own reads are not counted, and a read takes a few seconds to show.";
 const CREDIT_TIP =
@@ -3306,7 +3313,7 @@ const CREDIT_TIP =
  *  than claiming no read. A missing time or the epoch sentinel (ClickHouse toDateTime(0) →
  *  1970-01-01) prints the count alone — the sentinel is truthy, so a plain `? :` would
  *  print "01/01/1970". */
-function recalledLabel(detail: {
+function servedLabel(detail: {
   recall_count?: number;
   last_recalled_at?: string | null;
   served_count?: number | null;
@@ -3456,14 +3463,19 @@ function TrustPanel({ detail, conflictCount }: { detail: MemoryDetail; conflictC
 }
 
 /** The mark on the memory's code, and Still true beside it (the `children`): drawn only while
- *  one stands. `confirmClears`: the decision offers Confirm, which clears it too. */
+ *  one stands. `confirmClears`: the decision offers Confirm, which clears it too. `stillTrue`:
+ *  the drawer shows Still true, here or beside an out-of-date event. */
 function CodeMark({
   detail,
+  place,
   confirmClears,
+  stillTrue,
   children,
 }: {
   detail: MemoryDetail;
+  place: Identity;
   confirmClears: boolean;
+  stillTrue: boolean;
   children: React.ReactNode;
 }) {
   const mark = codeMark(detail);
@@ -3474,11 +3486,42 @@ function CodeMark({
         <Icon name="warning" size="sm" color="var(--color-warn)" aria-hidden="true" className="mt-0.5 shrink-0" />
         <div className="min-w-0 space-y-1">
           <p className="text-sm font-medium text-warn break-words">{withCode(mark)}</p>
+          {hiddenForCode(detail) && (
+            <HiddenForCode key={place.namespace} detail={detail} place={place} stillTrue={stillTrue} />
+          )}
           {confirmClears && <p className="text-xs text-text-muted">Confirm also clears this.</p>}
         </div>
       </div>
       {children && <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>}
     </section>
+  );
+}
+
+/** That search leaves out a memory all of whose linked code is gone. Only a namespace whose
+ *  policy was read says so: under `flag` such a memory is still served. */
+function HiddenForCode({
+  detail,
+  place: { org, namespace },
+  stillTrue,
+}: {
+  detail: MemoryDetail;
+  place: Identity;
+  stillTrue: boolean;
+}) {
+  const [policy, setPolicy] = useState<string | null>(null);
+  useAbortableEffect(
+    async (signal, live) => {
+      const row = await getNamespace({ org, namespace }, { signal });
+      if (live()) setPolicy(row?.code_change_policy ?? "");
+    },
+    [org, namespace],
+  );
+  if (policy === null || !hiddenForCode(detail, policy)) return null;
+  return (
+    <p className="text-xs text-text-muted">
+      Search and recall leave out a memory when all its linked code is gone.
+      {stillTrue && " Still true brings it back."}
+    </p>
   );
 }
 

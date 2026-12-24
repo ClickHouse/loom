@@ -151,6 +151,9 @@ export interface KnowledgeSourceSync {
   /** The purge a revocation of a rolling source's credential started; null or absent when
    *  none was started, and from an older server. */
   revocation?: KnowledgeSourceRevocation | null;
+  /** A page store source that holds its own token: its id pass against its unshare bound;
+   *  null or absent for any other source, before its first turn and from an older server. */
+  unshare?: KnowledgeSourceUnshare | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -340,8 +343,15 @@ export interface KnowledgeSourceTeam {
   private: boolean;
   /** A private team's issues left out at its last full listing; null before one. */
   withheld?: number | null;
-  /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
+  /** The team's copies the caller may read; null to a caller shown its name alone. */
   documents?: number | null;
+  /** A source that keeps private teams for their members: fresh, stale or unknown
+   *  (`containerStateWords`); "" or absent for any other source. */
+  listing_state?: string;
+  /** The same source's read of a private team's members, to a caller shown the team in
+   *  full: ok, unread or members_over_limit (`containerStateWords`); "" or absent
+   *  otherwise. */
+  acl_state?: string;
 }
 
 /** One repository of a github source, as its sync turns left it. */
@@ -360,8 +370,14 @@ export interface KnowledgeSourceRepositoryState {
   stuck_size?: number;
   /** With rate_limited: when its reads go on, ISO UTC. */
   reset_at: string;
-  /** Its issues the source stores. */
+  /** Its issues and pull requests the source stores. */
   documents: number;
+  /** The pull requests among them. Absent from an older server, as are the fields below. */
+  pull_documents?: number;
+  /** "" while its item does not read pull requests. */
+  pulls_status?: "ok" | "backfilling" | "deferred" | "missing_permission" | "";
+  /** Where the listing that reads the earlier pull requests goes on from, ISO UTC. */
+  backfill_stamp?: string;
 }
 
 /** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
@@ -391,12 +407,17 @@ export function stuckLine(r: KnowledgeSourceRepositoryState): string {
   return `Stuck since ${since}: its next page fails at size ${r.stuck_size ?? 0}`;
 }
 
-/** One repository's line in a source's details: its status in words, why, and its copies. */
+/** One repository's line in a source's details: its status in words, why, and its copies,
+ *  with the pull requests among them. */
 export function repositoryLine(r: KnowledgeSourceRepositoryState): string {
   const parts = [repositoryStatusWords(r)];
   if (r.reason) parts.push(r.reason);
   if (r.status === "rate_limited" && r.reset_at) parts.push(`until ${listTimeTitle(r.reset_at) || r.reset_at}`);
-  parts.push(`${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`);
+  const copies = `${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`;
+  const pulls = r.pull_documents ?? 0;
+  parts.push(
+    pulls ? `${copies}, ${fmtInt(pulls)} of them ${pulls === 1 ? "a pull request" : "pull requests"}` : copies,
+  );
   return parts.join("; ");
 }
 
@@ -407,16 +428,21 @@ const TEAM_STATUS_WORDS: Record<string, string> = {
   not_visible: "Not visible to the key: its copies stay",
 };
 
-/** One team's line in a source's details: its status in words, then its counts. A team the
- *  key no longer sees is taken as private when `private` says so, and its copies go. */
+/** One team's line in a source's details: its status in words, then its counts, then how
+ *  a source that keeps private teams for their members read its lists. A team the key no
+ *  longer sees is taken as private when `private` says so, and its copies go. */
 export function teamLine(t: KnowledgeSourceTeam): string {
-  const words =
-    t.status === "not_visible" && t.private
-      ? "Not visible to the key: taken as private; its copies are removed"
-      : (TEAM_STATUS_WORDS[t.status] ?? t.status);
+  let words = TEAM_STATUS_WORDS[t.status] ?? t.status;
+  if (t.status === "not_visible" && t.private) {
+    words = "Not visible to the key: taken as private; its copies are removed";
+  } else if (t.status === "ok" && t.private) {
+    words = "Private: its issues are read";
+  }
   const parts = [words];
   if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
   if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
+  if (t.acl_state) parts.push(containerStateWords(t.acl_state));
+  if (t.listing_state && t.listing_state !== "fresh") parts.push(containerStateWords(t.listing_state));
   return parts.join("; ");
 }
 
@@ -856,6 +882,14 @@ export interface SourceExtractor {
   /** The items its scan stopped short in, so the rest of each went unread; absent from an
    *  older server. */
   read_in_part?: number;
+  /** Its audit, to a namespace admin: how its links are read (strong or lead), its
+   *  correct and incorrect labels, the lower bound of their interval (null with no label)
+   *  and the further correct labels that would promote it (null when it passes or none
+   *  would). Absent for anyone else, from an older server, or while the audit is unread. */
+  serving?: string | null;
+  labels?: number | null;
+  lower_bound?: number | null;
+  labels_to_pass?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */
@@ -897,6 +931,9 @@ export interface KnowledgeSourceKindOptions {
   /** gdrive: whether a copy is derived again before its window ends; absent from an older
    *  server. */
   rolling_rederive?: boolean | null;
+  /** notion: the longest, in seconds, a page unshared from the integration is still
+   *  served; absent from an older server. */
+  unshare_bound_s?: number | null;
   /** slack: who reads the copies of the private channels it reads; absent for public channels. */
   private_channels?: { access: PrivateAccess } | null;
   /** slack: a person stated that the namespace's readers are its private channels' audience. */
@@ -1008,6 +1045,125 @@ export function rollingDaysValid(text: string): boolean {
   if (!/^\d+$/.test(t)) return false;
   const n = Number(t);
   return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
+}
+
+/** What sets the smallest unshare bound a source holds: its sync turns, or its rate budget. */
+export type UnshareBinds = "turns" | "rate";
+
+/** A page store source's id pass against its unshare bound, as its sync turns left it. */
+export interface KnowledgeSourceUnshare {
+  bound_s: number;
+  /** When the last id pass ended; "" before one did. */
+  last_pass_at: string;
+  /** Seconds since then; null before one did. */
+  pass_age_s: number | null;
+  /** The page ids the last pass's search returned: every page the integration shares. */
+  listed: number;
+  /** The pages the source stores, and the smallest bound it holds for them and its listing:
+   *  its sync turns' and its rate budget's. */
+  pages: number;
+  smallest_bound_s: number;
+  /** What sets that smallest bound: the sync turns, or the rate budget for the pages an id
+   *  pass lists. */
+  binds: UnshareBinds;
+  /** Stored pages left to a later pass: past the last pass's lookups, or after a failed lookup. */
+  deferred: number;
+  /** Pages retired past the bound, every pass counted. */
+  missed: number;
+}
+
+/** A page store source's unshare bound, in seconds, as the server takes it. */
+export const UNSHARE_BOUND_MIN_S = 900;
+export const UNSHARE_BOUND_MAX_S = 604_800;
+export const UNSHARE_BOUND_LABEL = "Unshare bound";
+export const UNSHARE_BOUND_HELP =
+  "Up to 7 days, and at least twice the server's sync interval plus four times its longest sync pass (1 h 10 min by default). A page unshared from the integration stops being served within this time; a shorter bound spends more of the source's rate budget.";
+export const UNSHARE_BOUND_PROBLEM = "Unshare bound: 15 min to 7 days, in whole hours and minutes.";
+
+/** `seconds` in hours and minutes: `2 h 30 min`, `2 h`, `45 min`; seconds under one. */
+export function hoursMinutes(seconds: number): string {
+  if (seconds < 60) return `${Math.max(0, Math.floor(seconds))} s`;
+  const minutes = Math.floor(seconds / 60);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (!h) return `${m} min`;
+  return m ? `${fmtInt(h)} h ${m} min` : `${fmtInt(h)} h`;
+}
+
+/** A shared page store source's unshare bound as stored; null for any other source, and
+ *  from a server that does not answer it. */
+export function unshareBoundOf(s: Pick<KnowledgeSource, "kind" | "kind_options">): number | null {
+  const bound = s.kind === "notion" ? s.kind_options?.unshare_bound_s : undefined;
+  return typeof bound === "number" ? bound : null;
+}
+
+/** A bound in seconds as the hours and minutes fields show it; empty for none. */
+export function unshareFields(seconds: number | null): { hours: string; minutes: string } {
+  if (seconds === null) return { hours: "", minutes: "" };
+  return { hours: String(Math.floor(seconds / 3600)), minutes: String(Math.floor((seconds % 3600) / 60)) };
+}
+
+/** The unshare bound the hours and minutes fields hold, in seconds; null for text that is
+ *  no whole number or a bound out of range. An empty field reads as 0. */
+export function unshareSeconds(hours: string, minutes: string): number | null {
+  const [h, m] = [hours.trim() || "0", minutes.trim() || "0"];
+  if (!/^\d+$/.test(h) || !/^\d+$/.test(m)) return null;
+  const seconds = Number(h) * 3600 + Number(m) * 60;
+  return seconds >= UNSHARE_BOUND_MIN_S && seconds <= UNSHARE_BOUND_MAX_S ? seconds : null;
+}
+
+/** An update's refusal of an unshare bound below the smallest the source holds. */
+export interface CadenceRefusal {
+  /** The smallest bound it holds, in seconds. */
+  smallest_s: number;
+  binds: UnshareBinds;
+}
+
+/** That refusal from an update's error; null for any other error, and for a refusal that
+ *  does not say what sets the smallest bound. */
+export function cadenceRefusal(error: unknown): CadenceRefusal | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
+  if (detail.reason !== "cadence_unmeetable" || typeof detail.smallest_s !== "number") return null;
+  if (detail.binds !== "turns" && detail.binds !== "rate") return null;
+  return { smallest_s: detail.smallest_s, binds: detail.binds };
+}
+
+/** What the form says of that refusal, naming what sets the smallest bound. */
+export function cadenceRefusalLine({ smallest_s, binds }: CadenceRefusal): string {
+  const smallest = hoursMinutes(smallest_s);
+  const held =
+    binds === "turns"
+      ? `The server's sync turns hold an unshare bound of ${smallest} at the least`
+      : `This source's rate budget holds an unshare bound of ${smallest} at the least for the pages an id pass lists`;
+  return `${held}. Set at least ${smallest}.`;
+}
+
+/** A page store source's unshare bound, for its details: the bound, the last id pass's age
+ *  and the pages left to a later pass, and a warning naming what sets the smallest bound
+ *  the source holds once it passes the bound; null for any other source. */
+export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | null } | null }): {
+  text: string;
+  warn: string;
+} | null {
+  const held = s.sync?.unshare;
+  if (!held) return null;
+  const age = held.pass_age_s;
+  const deferred = held.deferred;
+  const text = [
+    hoursMinutes(held.bound_s),
+    age === null ? "no id pass yet" : `last id pass ${hoursMinutes(age)} ago`,
+    ...(deferred > 0 ? [`${fmtInt(deferred)} ${deferred === 1 ? "page" : "pages"} left to a later pass`] : []),
+  ].join(" · ");
+  if (held.smallest_bound_s <= held.bound_s) return { text, warn: "" };
+  // A pass lists every page the integration shares, which can be more than the source stores.
+  const listing = Math.max(held.pages, held.listed);
+  const smallest =
+    held.binds === "turns"
+      ? "the server's sync turns hold"
+      : `this source's rate budget holds for the ${fmtInt(listing)} pages an id pass lists`;
+  const warn = `The unshare bound ${hoursMinutes(held.bound_s)} is below the smallest ${smallest} (${hoursMinutes(held.smallest_bound_s)}).`;
+  return { text, warn };
 }
 
 /** A rolling source's window, for its details: whether copies are derived again within it,
@@ -1338,6 +1494,29 @@ export interface KnowledgeSourceRepository {
   id: number;
   private: boolean;
   installed: boolean;
+}
+
+/** What turning a repository's pull requests off removes: its `n` stored pull requests and
+ *  their links, which turning them back on reads again. */
+export function pullsOffLine(repository: string, n: number): string {
+  const stored = n === 1 ? "1 stored pull request" : `${fmtInt(n)} stored pull requests`;
+  return `Turning pull requests off removes ${stored} of ${repository} and their links. Turning them back on reads them again.`;
+}
+
+/** How the reading of a repository's pull requests stands, under its switch and its line
+ *  in the source's details; "" when every one is read or none is asked for. */
+export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
+  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  switch (state?.pulls_status) {
+    case "missing_permission":
+      return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
+    case "backfilling":
+      return `Reading the earlier pull requests over the next passes${since}.`;
+    case "deferred":
+      return `Reading the earlier pull requests waits for GitHub's rate limit${since}.`;
+    default:
+      return "";
+  }
 }
 
 /** One line of a probe's checklist: its step, how it ended and what it found. */
@@ -1844,14 +2023,19 @@ export function sourceConfigText(value: unknown): string {
 /** A stored item as a label, retaining its id and filter values; a Drive filter's `kinds`
  *  as the add form's file type patterns. */
 export function sourceItemText(item: Record<string, unknown>): string {
-  const { type, recursive, ...rest } = item;
+  const { type, recursive, pulls, ...rest } = item;
   const label = (key: string) => ITEM_LABELS[key] ?? key;
   const text = (key: string, value: unknown) =>
     key === "kinds" && Array.isArray(value) ? fileTypePatterns(value.map(String)) : sourceConfigText(value);
   const fields = Object.entries(rest).map(([key, value]) =>
     key === "id" ? sourceConfigText(value) : `${label(key)}: ${text(key, value)}`,
   );
-  return [label(String(type)), ...fields, ...(recursive ? ["(with subfolders)"] : [])].join(" ");
+  return [
+    label(String(type)),
+    ...fields,
+    ...(recursive ? ["(with subfolders)"] : []),
+    ...(pulls === true ? ["(with pull requests)"] : []),
+  ].join(" ");
 }
 
 /** The credential field's label for a kind, in the add and rotate forms. */
@@ -2861,7 +3045,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   github: {
     about:
-      "The issues of GitHub repositories, with their comments, read through an installation of a GitHub App with read-only access to issues and metadata. Loom checks the installation and every repository before anything is stored, and refuses an installation that can write. A private repository needs your statement that this namespace's readers are its intended audience.",
+      "The issues of GitHub repositories, and their pull requests when you turn them on, with their comments, read through an installation of a GitHub App with read-only access to issues and metadata, and to pull requests for those. Loom checks the installation and every repository before anything is stored, and refuses an installation that can write. A private repository needs your statement that this namespace's readers are its intended audience.",
     reads: "The App reads the repositories",
     noCredential: "Paste the App's private key.",
   },
@@ -3127,6 +3311,8 @@ export interface SourceForm {
   githubInstallationId: string;
   /** github: repositories as `owner/name` or their links, one per line. */
   repositories: string;
+  /** github: whether every repository named reads its pull requests too. Off for a new source. */
+  pulls: boolean;
   /** github: the ignore lists every repository named takes, comma-separated as typed. */
   ignoreLabels: string;
   ignoreIssueAuthors: string;
@@ -3300,6 +3486,7 @@ export function emptySourceForm(): SourceForm {
     githubAppId: "",
     githubInstallationId: "",
     repositories: "",
+    pulls: false,
     ignoreLabels: "",
     ignoreIssueAuthors: "",
     ignoreCommentAuthors: "",
@@ -3380,9 +3567,11 @@ export function ignoreEntries(text: string): string[] {
   return pieces(text, LINES, (p) => p.trim());
 }
 
-/** The repository items a github add sends, each with the ignore lists the form names. */
+/** The repository items a github add sends, each with the ignore lists the form names and
+ *  `pulls` when the form reads pull requests. */
 export function githubItems(f: SourceForm): Record<string, unknown>[] {
   const lists = {
+    ...(f.pulls ? { pulls: true } : {}),
     ...(ignoreEntries(f.ignoreLabels).length ? { ignore_labels: ignoreEntries(f.ignoreLabels) } : {}),
     ...(ignoreEntries(f.ignoreIssueAuthors).length
       ? { ignore_issue_authors: ignoreEntries(f.ignoreIssueAuthors) }
