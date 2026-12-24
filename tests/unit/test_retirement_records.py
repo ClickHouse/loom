@@ -424,7 +424,7 @@ def test_a_caller_s_own_mechanism_replaces_the_listing_s_for_what_its_lookup_con
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     files = ((GONE, "f-gone"), (MOVED, "f-moved"), (KEPT, "f-kept"))
     turn = source_sync.TurnResult(copies=[{"source_uri": u, "file_id": f} for u, f in files])
-    whole = asyncio.run(
+    whole, _ = asyncio.run(
         source_sync.retire_absent(
             _source(), LISTED, gone, run(), turn, mechanism_of=lambda file_id: "rule"
         )

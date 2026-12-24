@@ -2652,6 +2652,15 @@ async def retire_absent(
             turn.deferred += await _defer_retired(src, {uri: kept[uri]}, decided, run.pass_id)
             continue
         doomed.setdefault(decided, []).append(uri)
+    await _retire_doomed(src, doomed, run, turn)
+    return whole, settled
+
+
+async def _retire_doomed(
+    src: KnowledgeSource, doomed: Mapping[Decided, list[str]], run: Pass, turn: TurnResult
+) -> None:
+    """Retire `retire_absent`'s confirmed addresses a page at a time, each recorded with how
+    it was decided; those retired join `turn.addresses_touched`."""
     for decided, uris in doomed.items():
         for page in itertools.batched(uris, document_removals.MAX_ADDRESSES):
             pass_context.check_stop()
@@ -2661,7 +2670,6 @@ async def retire_absent(
             )
             turn.removed += len(done)
             turn.addresses_touched.update(done)
-    return whole, settled
 
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:

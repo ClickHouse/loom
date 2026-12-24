@@ -457,18 +457,12 @@ class UnsharePass:
     def of(cls, raw: Any) -> UnsharePass:
         """A stored pass with its non-string ids dropped; a fresh pass when the value is not a
         mapping, a field has another type, or the step is unknown."""
-        if not isinstance(raw, Mapping):
-            return cls()
-        fresh = cls()
-        values: dict[str, Any] = {}
-        for f in fields(cls):
-            value = raw.get(f.name, getattr(fresh, f.name))
-            if isinstance(value, list):
-                value = [v for v in value if isinstance(v, str)]
-            if type(value) is not type(getattr(fresh, f.name)):
-                return cls()
-            values[f.name] = value
-        found = cls(**values)
+        if isinstance(raw, Mapping):
+            raw = {
+                k: [i for i in v if isinstance(i, str)] if isinstance(v, list) else v
+                for k, v in raw.items()
+            }
+        found = _read(cls(), raw)
         return found if found.step in UNSHARE_STEPS else cls()
 
     def state(self) -> dict[str, Any]:
@@ -479,14 +473,16 @@ class UnsharePass:
         """What the bound is counted from: `deferred_since` while pages a pass left wait,
         else the start of the last pass to end, else the first's start."""
         return (
-            _parsed(self.deferred_since) or _parsed(self.covered_from) or _parsed(self.started_at)
+            parse_iso_aware(self.deferred_since)
+            or parse_iso_aware(self.covered_from)
+            or parse_iso_aware(self.started_at)
         )
 
 
 def unshare_due(p: UnsharePass, bound_s: int, now: datetime) -> bool:
     """Whether a turn at `now` goes on with the id pass: one is under way, none has ended,
     or half the bound has passed since the last one to end started."""
-    began = _parsed(p.covered_from)
+    began = parse_iso_aware(p.covered_from)
     return p.step != "done" or began is None or now >= began + timedelta(seconds=bound_s / 2)
 
 
@@ -506,7 +502,7 @@ def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict
     if not isinstance(raw, Mapping):
         return None
     p = UnsharePass.of(raw)
-    done = _parsed(p.done_at)
+    done = parse_iso_aware(p.done_at)
     return {
         "bound_s": bound_s,
         "last_pass_at": p.done_at,
