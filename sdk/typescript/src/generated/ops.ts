@@ -11569,6 +11569,7 @@ export interface KnowledgeListInput {
   since?: string | null;
   until?: string | null;
   uri_prefix?: string[];
+  uri_contains?: string;
   include_superseded?: boolean;
   property_equals?: Record<string, string>;
   exclude_replaced?: boolean;
@@ -12598,6 +12599,7 @@ export interface KnowledgeLiveHit {
   content?: string;
   source: LiveSourceRef;
   source_class?: "external";
+  audience_label?: "personal";
 }
 
 export interface LiveSourceOutcome {
@@ -13138,6 +13140,37 @@ export interface ProfileAnswer {
   changed: boolean;
 }
 
+export interface KnowledgeSourceTranscription {
+  /** Hours of audio the source transcribes in one window: every media file each time its copy is derived again (knowledge_source_rolling_margin_hours before the roll */
+  audio_hours_per_window?: number | null;
+  /** The window in days: the source's rolling window, or the recording listing's 30 days; null when audio_hours_per_window is. */
+  window_days?: number | null;
+  /** Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds). */
+  daily_quota_hours: number;
+  /** Whether the daily quota keeps up: it transcribes every media file of a rolling Drive source within a copy's life (its window less 24 hours), or a recording wind */
+  fits: boolean;
+  /** The media files or meetings the projection counted; a Drive source counts no file its retention or exclusion rules keep out. */
+  files_counted?: number;
+  /** Some lengths were estimated from file size, or were not given. */
+  estimated?: boolean;
+  /** The listing stopped at its bound or at the probe's time limit, or a recording scope's count was scaled from the people listed; the hours are a floor. */
+  cut?: boolean;
+  /** Hours of audio the first sync (a Drive source) or the first backfill (a recording source, over backfill_days) transcribes. */
+  backfill_hours: number;
+  /** A recording source's backfill in days; null for a Drive source. */
+  backfill_days?: number | null;
+  /** Days the first sync or backfill takes at the namespace's daily quota; null when the quota is 0. */
+  backfill_days_at_quota?: number | null;
+  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd); null for a local one or no price. */
+  cost_usd_per_window?: number | null;
+  /** USD the first sync or backfill costs on a priced remote transcriber; null as for cost_usd_per_window. */
+  backfill_cost_usd?: number | null;
+  /** The transcriber the source's audio and video would go to: local or remote; none when this deployment has no transcriber for them, so each item is counted no_ext */
+  route: "local" | "remote" | "none" | "unpriced" | "unread";
+  /** A recording source that keeps the store's own meeting transcripts (transcripts: all, with the credential's scope for them): a counted meeting the store has one  */
+  meeting_transcripts?: boolean;
+}
+
 export interface KnowledgeSourceAddOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -13165,6 +13198,10 @@ export interface KnowledgeSourceAddOutput {
   card?: SourceCardSummary | null;
   /** The link profile stored with the source; left out when none was sent, when the call only probed, and when the source was stored but its profile could not be (`d */
   profile?: ProfileAnswer | null;
+  /** A dry run's projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcrib */
+  transcription?: KnowledgeSourceTranscription | null;
+  /** On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that coul */
+  transcription_unread?: boolean;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -13199,6 +13236,10 @@ export interface KnowledgeSourceCheckOutput {
   users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
+  /** The projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the h */
+  transcription?: KnowledgeSourceTranscription | null;
+  /** True when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that could not be read) */
+  transcription_unread?: boolean;
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -13491,6 +13532,8 @@ export interface KnowledgeSourceSync {
   rolling_since?: string;
   /** Drive only: the copies fetched and derived again before their rolling window ended, since the source began rolling; each is embedded again and charged as any sy */
   rederived_total?: number;
+  /** Drive only: the audio and video copies handed to transcription again before their rolling window ended, since the source began rolling; each job writes a new co */
+  rederive_queued?: number;
   /** Only for a shared Drive source whose copies are in its namespace: the age in seconds of the oldest copy within its window, as the governance pass last read it;  */
   max_derived_age_s?: number;
   /** Only for a shared Drive source whose copies are in its namespace, 0 for every other: the live copies removed at their window's end, a day before it, because non */
@@ -17475,6 +17518,7 @@ export interface MemorySearchHit {
   next?: string;
   source_resource_id?: string;
   source_class?: string;
+  audience_label?: string;
   verified?: boolean;
   use_guidance?: UseGuidance | null;
   event?: EventFlag | null;
@@ -18159,6 +18203,8 @@ export interface MemoryChangeRequestsOutput {
 }
 
 export interface MemoryChangesInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   reply_chars?: number | null;
   reply_offset?: number | null;
   reply_item_offset?: number | null;
@@ -18197,6 +18243,7 @@ export interface MemoryChange {
 }
 
 export interface MemoryChangesOutput {
+  audience?: string | null;
   since: string; // date-time
   until: string; // date-time
   changes: MemoryChange[];
@@ -18207,6 +18254,8 @@ export interface MemoryChangesOutput {
 }
 
 export interface MemoryCleanUpInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   reply_chars?: number | null;
   reply_offset?: number | null;
   reply_item_offset?: number | null;
@@ -18216,6 +18265,7 @@ export interface MemoryCleanUpInput {
   group?: "misleading" | "unused" | "not_served" | null;
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CleanUpGroup {
@@ -18236,9 +18286,11 @@ export interface CleanUpRow {
   served_days?: number;
   last_served_on?: string;
   source_ref?: string;
+  source_class?: string;
 }
 
 export interface MemoryCleanUpOutput {
+  audience?: string | null;
   groups?: CleanUpGroup[];
   rows?: CleanUpRow[];
   next_cursor?: string | null;
@@ -26141,6 +26193,7 @@ export interface LiveSearchHit {
   live?: true;
   source_class?: "external";
   source?: LiveSourceRef | null;
+  audience_label?: "personal";
 }
 
 export interface LiveRowHit {
@@ -26211,6 +26264,7 @@ export interface CatalogSearchHit {
   probe_state?: "ok" | "failing" | "unknown" | null;
   evidence?: "discovery";
   next?: NextCall | null;
+  audience_label?: string;
 }
 
 export interface SearchQueryOutput {
@@ -30107,8 +30161,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.consolidate_apply", group: "memory", method: "consolidateApply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 35000, audit: true, readOnly: false },

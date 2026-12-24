@@ -3749,10 +3749,16 @@ that hold more than what waits, while nothing waits in them.
   row, in a dialog that shows the whole content and records only the hash of the text
   shown; for a document, the dialog says what the review covers and what the extraction
   did not read, and for a correction request it asks what is wrong and files it as a
-  report on the content read before it records the review. An admin names the first
-  steward and the review interval from a memory's More menu or a document's row menu on
-  the Documents page, changes or removes a steward and ends stewardship from the row, and names
-  the fallback steward. Under the fallback steward, the **Weekly reminder** line shows
+  report on the content read before it records the review. An admin chooses
+  **Add for review**, finds a shared memory or document, then picks an owner and a
+  review interval. For matching memory keys, check the writing agent. The picker
+  skips keys starting with `chunk:`, which open passages, and the writer `*`, which
+  matches any writer. A memory by an unnamed writer and one by the default
+  writer can have the same key. The first review
+  is due immediately. An admin can also start from the memory's More menu or the
+  document's row menu on the Documents page. The row in the queue lets an admin
+  change or remove an owner or stop scheduling reviews. A backup owner covers items
+  already on the list. Under the backup owner, the **Weekly reminder** line shows
   the task inbox the namespace's [weekly
   reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
   change the namespace's settings picks one of the namespace's inboxes or turns the

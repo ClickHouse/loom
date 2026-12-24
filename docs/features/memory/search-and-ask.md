@@ -405,11 +405,12 @@ search could not read the writer). An undecided memory's line names both,
 `(undecided, this session only)`. `memory.list` takes `applies` (`session`, `branch` or
 `person`) to list one scope's memories.
 
-`fact_branch` is the `branch:` tag as stored when it is a branch name in the form a line
-names one: up to 200 lowercase letters, digits and `._/+-`. A memory saved with
+`fact_branch` is the first `branch:` tag, as stored, that is a branch name in the form a
+line names one: up to 200 lowercase letters, digits and `._/+-`. A memory saved with
 `only_for: "branch"` always stores that form. A tag in any other form, such as
-`branch:Feature/Retry` written without `only_for`, matches no line's branch, so
-`fact_branch` is left out and the label reads `(applies to one branch)`.
+`branch:Feature/Retry` written without `only_for`, matches no line's branch, so when no
+tag is in that form `fact_branch` is left out and the label reads
+`(applies to one branch)`.
 
 A session memory ends once its session lineage has had no run open for
 `LOOM_MEMORY_SESSION_SCOPE_IDLE_SECONDS` (a day by default); a run opened again in the

@@ -118,7 +118,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -127,9 +128,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -137,9 +139,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 5
+      "unlabelled": 3
      }
     }
    },
@@ -290,7 +306,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -299,9 +316,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -309,9 +327,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 5
+      "unlabelled": 3
      }
     }
    },
@@ -464,7 +496,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -473,9 +506,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -483,9 +517,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 5
+      "unlabelled": 3
      }
     }
    },
@@ -629,7 +677,8 @@
         "said": "user",
         "ts": "2026-07-14 11:07",
         "title": "Where to go",
-        "content_excerpt": "which location are you on?"
+        "content_excerpt": "which location are you on?",
+        "audience_label": "personal"
        },
        {
         "ref": "session:9c01#1",
@@ -638,7 +687,8 @@
         "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
-        "namespace": "team"
+        "namespace": "team",
+        "audience_label": "personal"
        }
       ]
      }
@@ -649,9 +699,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -659,9 +710,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 5
+      "unlabelled": 3
      }
     }
    },
@@ -814,7 +879,8 @@
         "by": "bob",
         "content_excerpt": "the other thread"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -823,9 +889,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -833,9 +900,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 5
+      "unlabelled": 3
      }
     }
    },
@@ -996,7 +1077,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -1005,9 +1087,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -1015,9 +1098,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 5
+      "unlabelled": 3
      }
     }
    },
@@ -1169,7 +1266,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -1178,9 +1276,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -1188,9 +1287,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 5
+      "unlabelled": 3
      }
     }
    },
@@ -1373,7 +1486,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -1382,9 +1496,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -1392,9 +1507,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 6
+      "unlabelled": 4
      }
     }
    },
@@ -1613,6 +1742,15 @@
       "error": "boom",
       "results": []
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [],
+      "audience_labels": [],
+      "machine_authored": false,
+      "items": [],
+      "unlabelled": 3
+     }
     }
    },
    "asked": {
@@ -1764,7 +1902,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -1773,9 +1912,10 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
        {
         "ref": "",
@@ -1783,9 +1923,23 @@
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 5
+      "unlabelled": 3
      }
     }
    },
@@ -1892,7 +2046,8 @@
         "agent": "pr-bot",
         "source": "fact"
        }
-      ]
+      ],
+      "audience_label": "unknown"
      },
      "knowledge": {
       "results": [
@@ -1938,7 +2093,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -1947,19 +2103,55 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "fp/ttl",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
        {
         "ref": "",
         "namespace": "team",
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 6
+      "unlabelled": 1
      }
     }
    },
@@ -2066,7 +2258,8 @@
         "agent": "pr-bot",
         "source": "fact"
        }
-      ]
+      ],
+      "audience_label": "unknown"
      },
      "knowledge": {
       "results": [
@@ -2112,7 +2305,8 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
      }
     },
     "_meta": {
@@ -2121,19 +2315,55 @@
        "unknown"
       ],
       "audience_labels": [
+       "personal",
        "unknown"
       ],
-      "machine_authored": false,
+      "machine_authored": true,
       "items": [
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "fp/ttl",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
        {
         "ref": "",
         "namespace": "team",
         "source_class": "unknown",
         "audience_label": "unknown",
         "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
        }
       ],
-      "unlabelled": 6
+      "unlabelled": 1
      }
     }
    },
@@ -2242,6 +2472,15 @@
      "conversations": {
       "results": [],
       "skipped": "sections"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [],
+      "audience_labels": [],
+      "machine_authored": false,
+      "items": [],
+      "unlabelled": 2
      }
     }
    },
@@ -2384,7 +2623,36 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
