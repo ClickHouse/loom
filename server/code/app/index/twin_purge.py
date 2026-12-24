@@ -14,12 +14,13 @@ so no row a writer is still holding is touched.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import TYPE_CHECKING, Any
 
+from server.code.store.index.prefix_twin import is_prefix_twin
 from server.core.errors import caller_text
 from server.core.vectors.code_tables import mapping
-from server.core.vectors.prefix import parse_prefix_label
 from server.settings import settings
 from server.workers import pass_context
 
@@ -42,23 +43,26 @@ async def maybe_purge(
     """Purge each configured twin of `cfg`'s namespace that needs it when the last attempt
     is an interval old. The time is recorded first (`code_index_state` key `twin_purge`, the
     Unix seconds), so a purge that fails is a pass error and is tried again an interval
-    later, not on every pass. Like every unit of the walk, a purge starts only before the
-    pass budget's stop (`budget`), and its statements end by the pass's deadline, which
-    erasure waits for, and within `code_compaction_timeout_s` of the start: a statement cut
-    there is a pass error. `head` is the steady-state steps' argument."""
+    later, not on every pass. A purge runs only in a supervised pass: like every unit of the
+    walk it starts only before the pass budget's stop (`budget`), and its statements end by
+    the pass's deadline, which erasure waits for; a statement cut there is a pass error. A
+    refresh's pass has no deadline and purges nothing. `head` is the steady-state steps'
+    argument."""
     interval = settings.code_twin_purge_interval_seconds
-    labels = [label for label in mapping() if parse_prefix_label(label) is not None]
-    if interval <= 0 or not labels or (budget is not None and budget.exhausted()):
+    labels = [label for label in mapping() if is_prefix_twin(label)]
+    # The copy rewrites every live row of the namespace's twin, and a cut insert runs on in
+    # ClickHouse: only the pass deadline, which erasure waits for, bounds it safely.
+    left = pass_context.time_left()
+    if interval <= 0 or not labels or not 0 < left < math.inf:
+        return
+    stop_at = time.monotonic() + left
+    if budget is not None and budget.exhausted():
         return
     try:
         last = await repo.get_state_or_none(cfg.org, cfg.namespace, STATE_KEY)
         now = time.time()
         if last and now - float(last) < interval:
             return
-        # The copy rewrites every live row of the namespace's twin, and a cut insert runs on
-        # in ClickHouse: the bound keeps it inside the pass.
-        seconds = min(settings.code_compaction_timeout_s, pass_context.time_left())
-        stop_at = time.monotonic() + seconds
         await repo.set_state(cfg.org, cfg.namespace, STATE_KEY, str(int(now)))
         cutoff = int((now - interval) * 1e9)
         ratio = settings.code_twin_purge_min_ratio
@@ -73,6 +77,7 @@ async def maybe_purge(
                     cfg.label,
                     *counted,
                 )
-    except Exception as e:  # the next purge drops what a failed one copied
+    except Exception as e:  # the rest of the walk must run
+        # The next purge drops what a failed one copied.
         result.errors.append(f"{cfg.label}: {STATE_KEY}: {caller_text(e)}")
         logger.exception("code_ingest: twin purge failed for %s", cfg.label)

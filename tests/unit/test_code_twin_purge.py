@@ -3,10 +3,10 @@
 On clickhouse-local, the purge leaves one row per key the twin and `loom.code_chunks` both
 serve and the rows written since its cutoff, every column of a kept row as it was, and
 another namespace's rows; a key the twin serves and the index dropped goes, and below the
-ratio nothing is written. On fakes, each statement ends by the purge's stop, and the pass
-step records its time before it purges, runs once an interval per namespace, ends by the
-pass's deadline and reports a failed purge as a pass error. The interval setting refuses a
-value shorter than a pass."""
+ratio nothing is written. On fakes, each statement ends by the purge's stop and a write is
+sent once, and the pass step purges only in a supervised pass, records its time before it
+purges, runs once an interval per namespace, ends by the pass's deadline and reports a
+failed purge as a pass error. The interval setting refuses a value shorter than a pass."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefix_twin as pt_store
 from server.code.store.index.base import write_fence
-from server.core.ch import statement_timeout_var
+from server.core.ch import _check_attempt, statement_timeout_var
 from server.core.vectors import code_tables as vt
 from server.settings import settings
 from server.settings.catalog import CodeSettings
@@ -281,6 +281,25 @@ async def test_each_statement_ends_by_the_purges_stop(
     assert len(late.sent) == 2
 
 
+class _Retried(_Statements):
+    """Sends each write twice, as the client retries after a transient error, running the
+    check the client runs before each attempt."""
+
+    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
+        for _attempt in range(2):
+            _check_attempt()
+            self._send(sql)
+
+
+async def test_a_write_is_sent_once(twin_configured: None) -> None:
+    ch = _Retried()
+    # A retry would get the time left when its statement was first sent.
+    with pytest.raises(TimeoutError, match="retry"):
+        await _purge(ch)
+    _weight, copy = ch.sent
+    assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
+
+
 class _Repo:
     """The state rows and purges the pass step reads and sends, in order."""
 
@@ -310,11 +329,22 @@ NOW = 1_800_000_000.0
 
 
 async def _step(
-    repo: _Repo, monkeypatch: pytest.MonkeyPatch, budget: PassBudget | None = None
+    repo: _Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: PassBudget | None = None,
+    *,
+    left: float | None = 600.0,
 ) -> CodeIngestResult:
+    """The step in a supervised pass `left` seconds before its deadline, or in a pass with
+    no deadline, as a refresh's is, when `left` is None."""
     monkeypatch.setattr(twin_purge.time, "time", ManualClock(NOW).time)
     result = CodeIngestResult()
-    await twin_purge.maybe_purge(repo, CFG, "head", result, budget=budget)
+    ctx = pass_context.begin("code_ingest")
+    try:
+        ctx.deadline_at = None if left is None else time.monotonic() + left
+        await twin_purge.maybe_purge(repo, CFG, "head", result, budget=budget)
+    finally:
+        pass_context.clear()
     return result
 
 
@@ -325,11 +355,11 @@ async def test_the_step_records_its_time_then_purges_each_twin_once_an_interval(
     repo = _Repo(last=str(int(NOW) - 7200))
     with caplog.at_level("INFO", logger=twin_purge.__name__):
         assert not (await _step(repo, monkeypatch)).errors
-    # Outside a pass, `code_compaction_timeout_s` bounds the purge.
-    ratio, deadline = settings.code_twin_purge_min_ratio, settings.code_compaction_timeout_s
+    # Its statements have the pass's ten minutes left.
+    ratio = settings.code_twin_purge_min_ratio
     assert repo.calls == [
         ("state", "o", "n", "twin_purge", str(int(NOW))),
-        ("purge", "o", "n", LABEL, int((NOW - 3600) * 1e9), ratio, deadline),
+        ("purge", "o", "n", LABEL, int((NOW - 3600) * 1e9), ratio, 600),
     ]
     assert f"purged twin {LABEL} of o/n: 12 rows over 5 live keys" in caplog.text
 
@@ -343,20 +373,27 @@ async def test_a_purge_started_by_the_budgets_stop_ends_by_the_passs_deadline(
 ) -> None:
     monkeypatch.setattr(settings, "code_twin_purge_interval_seconds", 3600)
     started = time.monotonic()
-    ctx = pass_context.begin("code_ingest")
-    try:
-        ctx.deadline_at = started + 200
-        repo = _Repo()
-        # A second before the budget's stop, the purge still has the deadline's tail.
-        await _step(repo, monkeypatch, PassBudget(started, started + 1))
-        (state, purge) = repo.calls
-        assert state[0] == "state" and 190 <= purge[-1] <= 200
-        # A budget already spent leaves the purge, and its time, to a later pass.
-        spent = _Repo()
-        await _step(spent, monkeypatch, PassBudget(started, started - 1))
-        assert not spent.calls
-    finally:
-        pass_context.clear()
+    repo = _Repo()
+    # A second before the budget's stop, the purge still has the deadline's tail.
+    await _step(repo, monkeypatch, PassBudget(started, started + 1), left=200)
+    (state, purge) = repo.calls
+    assert state[0] == "state" and 190 <= purge[-1] <= 200
+    # A budget already spent leaves the purge, and its time, to a later pass.
+    spent = _Repo()
+    await _step(spent, monkeypatch, PassBudget(started, started - 1), left=200)
+    assert not spent.calls
+
+
+@pytest.mark.parametrize("left", [None, 0.0])
+async def test_a_pass_with_no_deadline_or_no_time_left_purges_nothing(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch, left: float | None
+) -> None:
+    """A refresh's pass has no deadline, and erasure does not wait for a statement it left
+    running; at its deadline a pass has no time for one."""
+    monkeypatch.setattr(settings, "code_twin_purge_interval_seconds", 3600)
+    repo = _Repo()
+    await _step(repo, monkeypatch, left=left)
+    assert not repo.calls
 
 
 @pytest.mark.parametrize("interval, twin", [(0, True), (3600, False)])

@@ -1197,11 +1197,13 @@ and a tombstone is the newest row of its key. Once per
 `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours) the ingest pass counts a namespace's
 twin rows and live keys, and when the rows reach `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times the
 keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It
-records the time first, so a failed purge waits an interval. Like any unit of the walk, it
-starts only before the pass budget's stop, and its statements end by the pass's deadline,
-which erasure waits for. It copies each key whose newest
-twin row is live and older than the interval, and which the base label's table also serves,
-to one version past the cutoff, then deletes every row up to the cutoff in one lightweight
+records the time first, so a failed purge waits an interval. It runs only in a supervised
+pass: like any unit of the walk it starts only before the pass budget's stop, its statements
+end by the pass's deadline, which erasure waits for, and a write is not retried. A refresh
+(`code.refresh`) runs its pass with no deadline and purges nothing, so with
+`LOOM_CODE_INGEST_ENABLED=false` no twin is purged. It copies each key whose newest twin row
+is live and older than the interval, and which the base label's table also serves, to one
+version past the cutoff, then deletes every row up to the cutoff in one lightweight
 `DELETE`. The delete's predicate is constant, which replicated engines accept, and it
 reaches the parts one at a time after it returns: until then a dropped key's older version
 may show in the shortlist. The rerank drops it, since it re-reads each key on the base

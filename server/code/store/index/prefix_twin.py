@@ -11,7 +11,7 @@ from typing import Any
 
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index.base import CodeRepoBase, _fenced
-from server.core.ch import statement_timeout
+from server.core.ch import checked_attempts, statement_timeout
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
@@ -92,12 +92,21 @@ SETTINGS lightweight_deletes_sync = 0"""
 
 @contextmanager
 def _until(stop_at: float) -> Iterator[None]:
-    """The statements of the block end by `stop_at` (`time.monotonic()`); past it, the block
-    raises TimeoutError before it sends one."""
+    """The statements of the block end by `stop_at` (`time.monotonic()`): past it, the block
+    raises TimeoutError before it sends one, and a write it sends is not retried, since a
+    retry would get the whole time left again."""
     left = stop_at - time.monotonic()
     if left <= 0:
         raise TimeoutError("the purge's time ran out")
-    with statement_timeout(left):
+    sent = False
+
+    def once() -> None:
+        nonlocal sent
+        if sent:
+            raise TimeoutError("a retry would outlast the purge's time")
+        sent = True
+
+    with statement_timeout(left), checked_attempts(once):
         yield
 
 
@@ -110,11 +119,11 @@ class PrefixTwinMixin(CodeRepoBase):
         ending by `stop_at` (`time.monotonic()`). Returns the rows and live keys it counted,
         or None below the ratio. Raises when the label is not a configured prefix twin, and
         TimeoutError when `stop_at` passes before a statement."""
-        parsed = parse_prefix_label(label)
-        if parsed is None or label not in mapping():
+        if not is_prefix_twin(label):
             raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
-        table = code_vector_table(label)
-        base = parsed[1]
+        parsed = parse_prefix_label(label)
+        assert parsed is not None  # a configured twin's label parses
+        table, base = code_vector_table(label), parsed[1]
         params = {"org": org, "ns": ns, "label": label, "base": base, "cutoff": cutoff}
         with _until(stop_at):
             weight = await self._ch.query_one(weight_sql(table), params)

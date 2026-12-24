@@ -408,7 +408,8 @@ A merge keeps the newest row of every key, so a prefix twin also keeps a tombsto
 chunk the index dropped. The ingest pass purges a namespace's twin every
 `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours; 0 turns it off) once its rows reach
 `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times its live keys: it rewrites each live chunk's row and
-removes the rest with a lightweight `DELETE`, logged as `purged twin`. A failed purge is a
+removes the rest with a lightweight `DELETE`, logged as `purged twin`. Only the ingest
+worker purges, so with `LOOM_CODE_INGEST_ENABLED=false` nothing does. A failed purge is a
 pass error, retried an interval later
 ([embeddings and vector tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
 
