@@ -243,7 +243,15 @@ export function ReviewItemPicker({
             : "Search by any part of the path or by words in the document. Choose a shared copy stored in this namespace."}
         </p>
         {tooLong ? (
-          <Alert state="danger" role="alert" text={isMemory ? "Use up to 200 characters to search for a memory." : "Use up to 2,048 characters to search for a document."} />
+          <Alert
+            state="danger"
+            role="alert"
+            text={
+              isMemory
+                ? "Use up to 200 characters to search for a memory."
+                : "Use up to 2,048 characters to search for a document."
+            }
+          />
         ) : !result ? (
           <Loading label={isMemory ? "Loading shared memories" : "Loading documents"} />
         ) : "error" in result ? (
@@ -284,7 +292,8 @@ export function ReviewItemPicker({
                   </button>
                   {(textOnly || preview) && (
                     <div className="line-clamp-2 break-words text-sm text-text-muted">
-                      {textOnly && (preview ? "Text match · " : "Text match")}{preview}
+                      {textOnly && (preview ? "Text match · " : "Text match")}
+                      {preview}
                     </div>
                   )}
                 </ListRow>

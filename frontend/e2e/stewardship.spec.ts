@@ -325,8 +325,18 @@ for (const [kind, width, writer] of [
                   { ...row, agent: "-", value: "The default writer" },
                   { ...row, agent: "", value: "The unnamed writer" },
                   { ...row, agent: "former", expired: true, value: "An expired memory" },
-                  { ...row, agent: "old", expires_at: new Date(Date.now() - 60000).toISOString(), value: "Awaiting demotion" },
-                  { ...row, agent: "current", expires_at: new Date(Date.now() + 86400000).toISOString(), value: "Valid until tomorrow" },
+                  {
+                    ...row,
+                    agent: "old",
+                    expires_at: new Date(Date.now() - 60000).toISOString(),
+                    value: "Awaiting demotion",
+                  },
+                  {
+                    ...row,
+                    agent: "current",
+                    expires_at: new Date(Date.now() + 86400000).toISOString(),
+                    value: "Valid until tomorrow",
+                  },
                   { ...row, agent: undefined, value: "No agent field" },
                   { ...row, user_id: "", value: "No user field" },
                   { ...row, session_id: "", value: "No session field" },
@@ -487,7 +497,9 @@ test("a page without eligible items still leads to the next shared item", async 
 });
 
 for (const ignores of [false, true]) {
-  test(`a filename fragment finds the right document when the path filter is ${ignores ? "ignored" : "applied"}`, async ({ page }) => {
+  test(`a filename fragment finds the right document when the path filter is ${ignores ? "ignored" : "applied"}`, async ({
+    page,
+  }) => {
     await installApi(page);
     await page.route("**/v1/stewardship.list", (route) =>
       route.fulfill({ json: { items: [], counts: { total: 0 }, truncated: false } }),
