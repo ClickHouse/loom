@@ -303,6 +303,7 @@ async def test_a_head_written_as_the_rewrite_ran_that_a_hold_covers_waits(
     first = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
     world.add(first, sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
     loads_at_each_read: list[int] = []
+    handed_a_set: list[bool] = []
 
     async def held_documents(
         org: str, ns: str, uris: Sequence[str], **kw: Any
@@ -310,6 +311,7 @@ async def test_a_head_written_as_the_rewrite_ran_that_a_hold_covers_waits(
         assert org == ORG
         if PLANNING in uris:
             loads_at_each_read.append(world.loads.count(("current", PLANNING)))
+            handed_a_set.append(kw.get("held") is not None)
         heads = {u: world.live.get((ns, u)) for u in uris}
         return {u: (7,) for u, d in heads.items() if d is not None and "plans" in d.source_names}
 
@@ -325,6 +327,8 @@ async def test_a_head_written_as_the_rewrite_ran_that_a_hold_covers_waits(
     assert not [c for c in world.calls if c.startswith("purge_below:") and PLANNING in c]
     # Each hold read follows the load of the head it covers.
     assert loads_at_each_read == [1, 2]
+    # The page's read is handed the held set it read; the second try reads its own.
+    assert handed_a_set == [True, False]
 
 
 async def test_a_head_written_as_the_rewrite_ran_with_nothing_to_change_that_a_hold_covers_waits(
