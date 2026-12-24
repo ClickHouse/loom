@@ -68,7 +68,7 @@ log = logging.getLogger(__name__)
 
 _SOURCE_CLASS: Final = "derived"
 _ATTEMPTS: Final = 3  # not a setting: tries of one namespace on a transient store error
-_BACKOFF_SECONDS: Final = 1.0
+_BACKOFF_SECONDS: Final = 1.0  # not a setting: the pause before each further try grows by it
 
 
 @dataclass
