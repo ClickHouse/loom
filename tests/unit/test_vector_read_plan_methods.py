@@ -7,12 +7,13 @@ A defect these fail on: a namespace ranked by another path than its method; one 
 state read once per namespace, so that an unreadable one costs a read and a warning
 each; a scan named `codes_first` while it sends no codes; a brute-force request that
 keeps a namespace off the exact scan; a past-time or hidden read, or one whose filters
-or label removals keep too few of a graph's rows, sent to the graph; a share at the cut
-sent to the scan, or an unread one sent to the graph; an unread removal summary that
-sends every graph to its scan, or that over-fetches every graph read; a status that
-depends on its reader's removals; a filter count kept under a value that changes at
-every search; a graph read past the candidate ceiling; a page too large for any graph
-read through one; and coverage that does not name each namespace's path and skip.
+or label removals keep too few of a graph's rows, sent to the graph; removals weighed
+by anything but a count of the chunk rows they leave, the graph's own unit; a share at
+the cut sent to the scan, or an unread one sent to the graph; an unread removal summary
+that sends every graph to its scan, or that over-fetches every graph read; a status
+that depends on its reader's removals; a filter count kept under a value that changes
+at every search; a graph read past the candidate ceiling; a page too large for any
+graph read through one; and coverage that does not name each namespace's path and skip.
 """
 
 from __future__ import annotations
@@ -59,10 +60,10 @@ def _method(configured: str, serving: str | None = None, phase: str = "ready") -
     )
 
 
-def _index(namespace: str) -> vi.IndexState:
+def _index(namespace: str, rows: int = ROWS) -> vi.IndexState:
     """A graph a search may read: `ready` for the newest reset, the model and the width,
-    written twenty seconds ago, over `ROWS` index rows."""
-    held = {"reset": 1, "model": MODEL, "width": WIDTH, "estimate": 100, "rows": ROWS}
+    written twenty seconds ago, over `rows` index rows."""
+    held = {"reset": 1, "model": MODEL, "width": WIDTH, "estimate": 100, "rows": rows}
     return vi.index_state(
         {
             "org": ORG,
@@ -79,15 +80,18 @@ def _index(namespace: str) -> vi.IndexState:
 
 
 class _World:
-    """What the plan reads: each namespace's method, the graphs' states, the label scope
-    and the count of the rows the request's filters keep."""
+    """What the plan reads: each namespace's method, the graphs' states, the label scope,
+    the count of the chunk rows the request's filters keep (`counted`) and the count of
+    those its label removals leave (`label_counted`)."""
 
     def __init__(self) -> None:
         self.methods: dict[str, MethodState] = {}
         self.matches: dict[str, int | Exception] = {}
         self.unheld: dict[str, tuple[str, ...]] = {}
-        self.est_hidden: dict[str, int] = {}
+        self.readable: dict[str, int] = {}
+        self.rows: dict[str, int] = {}
         self.counted: list[str] = []
+        self.label_counted: list[str] = []
         self.state_reads = 0
 
     def on(self, namespace: str, method: MethodState) -> None:
@@ -106,23 +110,30 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
         return w.methods[ns]
 
     async def verified_states(spec: Any, org: str) -> index_state.Verified:
-        graphs = {ns: _index(ns) for ns, m in w.methods.items() if m.serving == "hnsw"}
+        graphs = {
+            ns: _index(ns, w.rows.get(ns, ROWS))
+            for ns, m in w.methods.items()
+            if m.serving == "hnsw"
+        }
         return index_state.Verified(graphs, 10**12, time.monotonic())
 
     async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
         return copy_freshness.Withheld()
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(
-            targets=tuple(sorted(targets)), unheld=w.unheld, est_hidden=w.est_hidden
-        )
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), unheld=w.unheld)
 
-    async def filter_matches(org: str, namespace: str, **_: Any) -> int:
+    async def filter_matches(org: str, namespace: str, *, filters: list[str], **_: Any) -> int:
+        labelled = any("NOT hasAny(reach_removed" in term for term in filters)
+        if labelled and len(filters) == 1:
+            w.label_counted.append(namespace)
+            return w.readable.get(namespace, ROWS)
         w.counted.append(namespace)
         found = w.matches.get(namespace, ROWS)
         if isinstance(found, Exception):
             raise found
-        return found
+        # Under the removals too, the filters keep the same share of the rows they leave.
+        return found * w.readable.get(namespace, ROWS) // ROWS if labelled else found
 
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     monkeypatch.setattr(methods, "method_from", method_from)
@@ -164,7 +175,7 @@ async def test_each_namespace_takes_the_path_of_its_method(world: _World) -> Non
     assert _paths(plan) == {"e": ("exact", None), "c": ("codes_first", None), "h": ("hnsw", None)}
     assert plan.by_method() == {"exact": ("e",), "codes_first": ("c",)}
     (graph,) = plan.graph()
-    assert (graph.count, graph.postfilter, graph.rows) == (80, None, ROWS)
+    assert (graph.count, graph.fallback, graph.rows) == (80, None, ROWS)
     assert world.state_reads == 1
 
 
@@ -288,7 +299,7 @@ async def test_a_filter_share_under_the_cut_takes_the_scan(
     leg = plan.leg("h")
     if graph:
         assert (leg.method, leg.skipped) == ("hnsw", None)
-        assert (leg.count, leg.postfilter, leg.share) == (800, "filtered", kept / ROWS)
+        assert (leg.count, leg.fallback, leg.share) == (800, "filtered", kept / ROWS)
     else:
         assert (leg.method, leg.skipped) == (SCAN, "filtered")
     assert world.counted == ["h"]
@@ -311,7 +322,7 @@ async def test_a_count_past_the_builds_rows_plans_a_share_of_one(world: _World) 
 
     leg = (await _plan(_q("h", tags=["policy"]))).leg("h")
 
-    assert (leg.method, leg.postfilter, leg.share, leg.count) == ("hnsw", "filtered", 1.0, 800)
+    assert (leg.method, leg.fallback, leg.share, leg.count) == ("hnsw", "filtered", 1.0, 800)
 
 
 async def test_a_since_filter_count_is_kept_for_the_next_search(world: _World) -> None:
@@ -328,45 +339,63 @@ async def test_a_since_filter_count_is_kept_for_the_next_search(world: _World) -
 
 
 @pytest.mark.parametrize(
-    ("hidden", "path"),
+    ("readable", "path"),
     [
-        (800, (SCAN, "permission")),  # 0.2 of the rows left
+        (200, (SCAN, "permission")),  # 0.2 of the rows left
         (500, ("hnsw", None)),  # 0.5 left: read through the graph, post-filtered
     ],
 )
 async def test_label_removals_that_leave_too_few_rows_take_the_scan(
-    world: _World, hidden: int, path: tuple[str, str | None]
+    world: _World, readable: int, path: tuple[str, str | None]
 ) -> None:
-    """The share the removals leave, by the summary's estimates, is held against the cut
-    before any filter is counted: a namespace they send to its scan takes no count, and
-    a graph read keeps the smaller of the two shares."""
+    """The share of the chunk rows the removals leave is counted and held against the
+    cut before any filter is counted: a namespace they send to its scan takes no filter
+    count, and the filter count of a graph read runs under the removals too, so the read
+    plans on the share both leave."""
     world.on("h", _method("hnsw"))
     world.unheld = {"h": ("acme/private",)}
-    world.est_hidden = {"h": hidden}
+    world.readable = {"h": readable}
+    world.matches = {"h": 800}
 
     plan = await _plan(_q("h", tags=["policy"]))
 
     assert _paths(plan) == {"h": path}
+    assert world.label_counted == ["h"]
     if path[0] == "hnsw":
         leg = plan.leg("h")
-        assert (leg.postfilter, leg.share, leg.count) == ("filtered", 0.5, 800)
+        assert (leg.fallback, leg.share, leg.count) == ("filtered", 0.4, 800)
         assert world.counted == ["h"]
     else:
         assert world.counted == []
 
 
+async def test_removals_are_weighed_by_the_chunk_rows_they_hide(world: _World) -> None:
+    """A removal is weighed in the graph's unit. A namespace of 1,000 documents of 20
+    chunks each is 20,000 index rows: a removal on 900 of the documents hides 18,000 of
+    them, and sends the namespace to its scan, though it hides 900 heads of 20,000. One
+    that the namespace's memories carry and none of its chunks hides no index row: the
+    graph is read at its usual candidates."""
+    rows = 20_000
+    world.rows = {"h": rows}
+    world.on("h", _method("hnsw"))
+    world.unheld = {"h": ("acme/private",)}
+
+    world.readable = {"h": rows - 18_000}
+    assert _paths(await _plan(_q("h"))) == {"h": (SCAN, "permission")}
+
+    vector_index_read.reset_skips()  # the count is kept a minute
+    world.readable = {"h": rows}
+    leg = (await _plan(_q("h"))).leg("h")
+    assert (leg.method, leg.fallback, leg.share, leg.count) == ("hnsw", "permission", 1.0, 80)
+    assert world.label_counted == ["h", "h"]
+
+
 @pytest.mark.parametrize(
-    ("scope", "share", "count"),
+    ("scope", "readable", "share", "count"),
     [
-        (label_scope.LabelScope(targets=("h",), summary_unread=True), 1.0, 80),
-        (label_scope.LabelScope(targets=("h",), unheld={"h": ("acme/private",)}), 1.0, 80),
-        (
-            label_scope.LabelScope(
-                targets=("h",), unheld={"h": ("acme/private",)}, est_hidden={"h": 10}
-            ),
-            0.99,
-            800,
-        ),
+        (label_scope.LabelScope(targets=("h",), summary_unread=True), ROWS, 1.0, 80),
+        (label_scope.LabelScope(targets=("h",), unheld={"h": ("acme/private",)}), ROWS, 1.0, 80),
+        (label_scope.LabelScope(targets=("h",), unheld={"h": ("acme/private",)}), 990, 0.99, 800),
     ],
     ids=["summary_unread", "none_hidden", "some_hidden"],
 )
@@ -374,16 +403,18 @@ async def test_removals_alone_over_fetch_only_for_the_rows_they_hide(
     world: _World,
     monkeypatch: pytest.MonkeyPatch,
     scope: label_scope.LabelScope,
+    readable: int,
     share: float,
     count: int,
 ) -> None:
     """Removals that were not read (a failed read, or more than `label_removals_max`)
-    give no estimate: the graph is read post-filtered at the candidates it asks for with
-    no removal, every row planned as kept, and the label predicate on the keyed read
-    decides each row; no namespace is sent to its scan for them, nor counted as
-    rescoring more. So is a removal the estimates say hides no row. One that hides some
+    name no entry to count: the graph is read post-filtered at the candidates it asks
+    for with no removal, every row planned as kept, and the label predicate on the keyed
+    read decides each row; no namespace is sent to its scan for them, nor counted as
+    rescoring more. So is a removal whose count leaves every row. One that hides some
     asks for `vector_filter_fetch_multiplier` times the candidates."""
     world.on("h", _method("hnsw"))
+    world.readable = {"h": readable}
 
     async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
         return scope
@@ -392,9 +423,37 @@ async def test_removals_alone_over_fetch_only_for_the_rows_they_hide(
 
     leg = (await _plan(_q("h"))).leg("h")
 
-    assert (leg.method, leg.skipped, leg.postfilter) == ("hnsw", None, "permission")
+    assert (leg.method, leg.skipped, leg.fallback) == ("hnsw", None, "permission")
     assert (leg.share, leg.count) == (share, count)
     assert world.counted == []
+    assert world.label_counted == ([] if scope.summary_unread else ["h"])
+
+
+async def test_the_removal_count_reads_the_namespace_s_own_rows_under_its_entries(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count runs under the label condition of the namespace alone: its own rows,
+    no shadow, less those carrying an entry the request does not hold."""
+    asked: list[tuple[list[str], dict[str, Any]]] = []
+
+    async def filter_matches(
+        org: str, namespace: str, *, filters: list[str], params: dict[str, Any], **_: Any
+    ) -> int:
+        asked.append((filters, params))
+        return ROWS
+
+    monkeypatch.setattr(repo, "filter_matches", filter_matches)
+    world.on("h", _method("hnsw"))
+    world.on("w", _method("hnsw"))
+    world.unheld = {"h": ("acme/private#0:everyone",)}
+
+    await _plan(_q("h", "w"))
+
+    ((filters, params),) = asked
+    assert filters == [
+        "(((namespace = {kept_t0:String}) AND NOT hasAny(reach_removed, {kept_u0:Array(String)})))"
+    ]
+    assert params == {"kept_t0": "h", "kept_u0": ["acme/private#0:everyone"]}
 
 
 async def test_the_status_plans_without_its_readers_removals(world: _World) -> None:
@@ -402,11 +461,11 @@ async def test_the_status_plans_without_its_readers_removals(world: _World) -> N
     the index status, which says what the namespace serves whoever asks, serving."""
     world.on("h", _method("hnsw"))
     world.unheld = {"h": ("acme/private",)}
-    world.est_hidden = {"h": 800}
+    world.readable = {"h": 200}
 
     assert _paths(await _plan(_q("h"))) == {"h": (SCAN, "permission")}
     unheld = await vector_index_read.plan(_q("h"), object(), removals=False)  # type: ignore[arg-type]
-    assert (unheld.leg("h").method, unheld.leg("h").postfilter) == ("hnsw", None)
+    assert (unheld.leg("h").method, unheld.leg("h").fallback) == ("hnsw", None)
     skip = await vector_index_read.default_search_skip(
         ORG,
         "h",
@@ -415,17 +474,17 @@ async def test_the_status_plans_without_its_readers_removals(world: _World) -> N
         ch=object(),  # type: ignore[arg-type]
     )
     assert skip == ""
+    assert world.label_counted == ["h"]
 
 
 async def test_with_nothing_unheld_the_plan_is_unchanged(world: _World) -> None:
     world.on("h", _method("hnsw"))
-    world.est_hidden = {"h": 900}  # an estimate without a removal the request lacks
-    scope = label_scope.LabelScope(targets=("h",))
-    assert label_scope.removal_share(scope, "h", ROWS) is None
+    world.readable = {"h": 100}  # a count no removal the request lacks asks for
 
     leg = (await _plan(_q("h"))).leg("h")
 
-    assert (leg.method, leg.postfilter, leg.count, leg.share) == ("hnsw", None, 80, 1.0)
+    assert (leg.method, leg.fallback, leg.count, leg.share) == ("hnsw", None, 80, 1.0)
+    assert world.label_counted == []
 
 
 async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
@@ -440,7 +499,7 @@ async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
     plan = await _plan(_q("h", "w", tags=["policy"], top_k=30))
 
     assert {leg.count for leg in plan.graph()} == {1000}
-    assert {leg.postfilter for leg in plan.graph()} == {"filtered"}
+    assert {leg.fallback for leg in plan.graph()} == {"filtered"}
 
 
 async def test_a_page_past_the_ceiling_takes_the_scan(world: _World) -> None:

@@ -227,7 +227,7 @@ SKIP_FAILED: Final = "failed"
 # The request reads the chunks live at a past record time, which no index holds.
 SKIP_VERSION_RESOLVED: Final = "version_resolved"
 # The label removals the request does not hold leave too small a share of the
-# namespace's rows for the graph (`label_scope.removal_share`).
+# namespace's rows for the graph, or a read under them alone came back short.
 SKIP_PERMISSION: Final = "permission"
 SKIP_REASONS: Final = (
     SKIP_BUILDING,

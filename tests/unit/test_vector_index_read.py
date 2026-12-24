@@ -8,8 +8,10 @@ one of another reset, model or width, or one stamped before a process below the
 migration beat; an oversized, past-time or brute-force request sent to an index, or a
 filtered one whose filters keep too few of its rows; a graph read that asks for more
 candidates than the ceiling, or that the engine's cap would turn into a scan; a filtered
-read that is refilled more than once or served short, or that names `filtered` when
-only label removals filtered it; a retired version sent to the keyed read; a short page
+read that is refilled more than once, past the rescoring bound or by reading again the
+keys it read, or served short, or that names `filtered` when only label removals
+filtered it; label removals weighed by anything but a count of the chunk rows they
+leave; a retired version sent to the keyed read; a short page
 served as whole; a failed or slow index read that fails the search or is tried again at
 once; two lists merged out of distance order; an answer that does not name the method
 or the reason; a fallback counted against a provider; a distance that differs between
@@ -588,12 +590,7 @@ async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: Manual
 @pytest.mark.parametrize(
     ("scope", "asked"),
     [
-        (
-            label_scope.LabelScope(
-                targets=("docs",), unheld={"docs": ("acme/private",)}, est_hidden={"docs": 500}
-            ),
-            800,
-        ),
+        (label_scope.LabelScope(targets=("docs",), unheld={"docs": ("acme/private",)}), 800),
         (label_scope.LabelScope(targets=("docs",), summary_unread=True), 80),
     ],
     ids=["half_hidden", "summary_unread"],
@@ -601,11 +598,11 @@ async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: Manual
 async def test_a_page_label_removals_leave_short_is_scanned_as_permission(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, asked: int
 ) -> None:
-    """A request with no filter whose label removals leave half the rows by the summary's
-    estimate reads the graph post-filtered under the label predicate, at ten times its
-    candidates; removals that were not read (a share of 1) read it at its own. A page
-    that stays short at the ceiling falls to the scan, named `permission`, with no
-    count, no note and no skip of its index."""
+    """A request with no filter whose label removals leave half the chunk rows, by a
+    count under the label predicate, reads the graph post-filtered under it, at ten times
+    its candidates; removals that were not read name no entry to count and read it at
+    its own. A page that stays short at the ceiling falls to the scan, named
+    `permission`, with no note and no skip of its index."""
 
     async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
         return scope
@@ -616,7 +613,9 @@ async def test_a_page_label_removals_leave_short_is_scanned_as_permission(
 
     hits, report = await _search(_q(), ch)
 
-    assert "count" not in ch.kinds()
+    counts = [sql for kind, sql, _params, _s in ch.calls if kind == "count"]
+    assert len(counts) == len(scope.unheld)
+    assert all("NOT hasAny(reach_removed, {kept_u0:Array(String)})" in sql for sql in counts)
     assert [params["c"] for kind, _sql, params, _s in ch.calls if kind == "candidates"] == [
         asked,
         1000,
@@ -640,6 +639,31 @@ async def test_a_refill_that_fills_the_page_serves_it(clock: ManualClock) -> Non
     assert ch.kinds().count("candidates") == 2 and "scan" not in ch.kinds()
     assert [h.source_uri for h in hits] == [f"doc://{n:04d}" for n in range(900, 910)]
     assert report.ranked == {"docs": "hnsw"} and report.vector_index_skipped() == []
+    # The refill reads only the 200 keys the first read did not.
+    keyed = [
+        key for kind, _sql, params, _s in ch.calls if kind == "keyed" for key in params["keys"]
+    ]
+    assert len(keyed) == len(set(keyed)) == 1000
+
+
+async def test_a_refill_past_the_rescoring_bound_falls_to_the_scan_at_once(
+    clock: ManualClock,
+) -> None:
+    """A filtered read whose planned candidates stay under the rescoring bound is not
+    refilled where the ceiling would pass it: an estimate of 7,000 rescores 35,000 rows
+    at 800 candidates and 43,750 at 1,000, so its short page falls to the scan, named
+    `filtered`, after one graph read."""
+    _hold(_state(detail={"rows": 1000, "estimate": 7_000}))
+    ch = _filtered_index(live=3)
+
+    hits, report = await _search(_q(tags=["policy"]), ch)
+
+    assert [params["c"] for kind, _sql, params, _s in ch.calls if kind == "candidates"] == [800]
+    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
+        ("docs", "filtered")
+    ]
+    assert degradations.current() == [] and len(vector_index_read._skips) == 0
 
 
 async def test_the_graph_takes_its_candidate_list_from_the_setting(

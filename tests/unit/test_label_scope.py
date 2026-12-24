@@ -194,64 +194,6 @@ def test_present_names_the_target_of_a_shadow() -> None:
         assert label_scope.present(name) == name
 
 
-def test_the_removal_share_is_what_the_unheld_entries_leave_of_a_namespace() -> None:
-    """Fails when a read plans by the share of a namespace's rows its label removals
-    leave from anything but the unheld entries' estimates, or when an unread summary (a
-    failed read, or more removals than `label_removals_max`) plans on fewer than every
-    row: with no estimate the predicate on the read decides each row."""
-    scope = LabelScope(targets=("a", "b"), unheld={"a": ("r#0:public",)}, est_hidden={"a": 300})
-    assert label_scope.removal_share(scope, "a", 1000) == 0.7
-    assert label_scope.removal_share(scope, "a", 200) == 0.0  # an estimate past the rows
-    assert label_scope.removal_share(scope, "b", 1000) is None  # nothing unheld there
-    unread = LabelScope(targets=("a",), summary_unread=True)
-    assert label_scope.removal_share(unread, "a", 1000) == 1.0
-    assert label_scope.removal_share(unread, "b", 1000) == 1.0  # whatever its rows carry
-    # The estimate is no part of the scope's identity: two equal conditions compare equal.
-    assert replace(scope, est_hidden={}) == scope
-
-
-async def test_the_loader_sums_the_estimates_of_the_entries_a_target_leaves_out(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the loader's estimate of a target's hidden rows counts an entry the
-    request holds, or misses one it leaves out."""
-    from server.auth import authz, namespace_labels
-
-    async def primitives(org: str, names: Any) -> label_scope.Primitives:
-        return label_scope.Primitives(everyone_direct=frozenset({"kept"}))
-
-    async def row_reach(org: str, namespace: str) -> bool:
-        return False
-
-    monkeypatch.setattr(namespace_labels, "primitives", primitives)
-    monkeypatch.setattr(authz, "row_reach", row_reach)
-    removals = (
-        Removal("t", "gone", 0, "everyone", est_rows=40),
-        Removal("t", "lapsed", 0, "everyone", est_rows=2),
-        Removal("t", "kept", 0, "everyone", est_rows=500),
-        Removal("u", "kept", 0, "everyone", est_rows=7),
-    )
-
-    found = await namespace_labels._scope("acme", ("t", "u"), removals)
-
-    assert found.unheld == {"t": ("gone#0:everyone", "lapsed#0:everyone")}
-    assert found.est_hidden == {"t": 42}
-    assert label_scope.removal_share(found, "t", 100) == pytest.approx(0.58)
-    assert label_scope.removal_share(found, "u", 100) is None
-
-
-async def test_removals_past_the_cap_plan_on_every_row() -> None:
-    """Fails when an org past `label_removals_max`, whose removals no read loads, sends
-    every graph read of its namespaces to the scan: the scope is unread, and its share
-    plans on every row."""
-    from server.auth import namespace_labels
-
-    found = await namespace_labels._scope("acme", ("t",), None)
-
-    assert found.summary_unread
-    assert label_scope.removal_share(found, "t", 100) == 1.0
-
-
 async def test_without_a_loader_a_scope_is_the_plain_filter() -> None:
     """Fails when a process with no loader (the CLI, a unit test) reads anything but the
     plain namespace filter, or the readiness check passes without one."""

@@ -15,19 +15,20 @@ named with the reason:
   (`filtered`), or this process saw a read of it fail in the last 30 s (`failed`);
 - the request needs more candidates than `vector_index_candidate_ceiling` (`page_size`);
 - the label removals the request does not hold leave less than
-  `vector_filter_postfilter_min_share` of the graph's rows (`permission`), by the
-  summary's estimates; or the request's filters do (`filtered`), by a count of the
-  rows they keep that stops at a quarter second and is kept a minute;
+  `vector_filter_postfilter_min_share` of the graph's rows (`permission`), or the
+  request's filters keep less than that of what the removals leave (`filtered`), each
+  by a count of the namespace's chunk rows, the graph's own unit, that stops at a
+  quarter second and is kept a minute;
 - the rows the graphs rescore pass the bound (`merging`).
 
 A namespace whose `hnsw` is the class default, with no `method` row, is ranked by its
 scan with no reason: a build begins only for a namespace whose `method` row says `hnsw`
 (`state.indexed_namespaces`), so no graph is planned for it.
 
-A graph read under filters, or under removals the estimates say hide rows, asks for
+A graph read under filters, or under removals the count says hide rows, asks for
 `vector_filter_fetch_multiplier` times its candidates, at most the ceiling. Removals that
-were not read give no estimate: the read asks for its usual candidates under the label
-predicate, and a page they leave short takes the refill and the fallback below.
+were not read name no entry to count: the read asks for its usual candidates under the
+label predicate, and a page they leave short takes the refill and the fallback below.
 
 The index proposes keys with exact distances, and `loom.chunks` decides what is
 returned: the keyed read applies the leg's own scope, its filters and label predicate
@@ -46,10 +47,12 @@ fewer rows than asked for and every unflagged key was read. When a full page of 
 rows is among the nearest candidates, every live chunk nearer than the last of them is
 among those candidates too: an index row whose chunk is gone costs a spare key or a
 fallback, never a miss. A filtered read whose page is short asks the graph once more at
-the ceiling; still short, its namespaces take their scan, named `filtered`. Fewer rows
-than asked for, and fewer than the builds counted when they vouched for the indexes,
-are no page: the index table loses rows only by a partition drop, so such an index is
-empty or being filled again, and the scan answers.
+the ceiling, where the rows its group rescores there stay under the bound, and reads
+only the keys the first read did not; still short, or with no such refill, its
+namespaces take their scan, named `filtered` (`permission` when only label removals
+filter it). Fewer rows than asked for, and fewer than the builds counted when they
+vouched for the indexes, are no page: the index table loses rows only by a partition
+drop, so such an index is empty or being filled again, and the scan answers.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
@@ -64,7 +67,7 @@ import hashlib
 import json
 import logging
 import math
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
@@ -153,15 +156,18 @@ class LegPlan:
     method: Method
     # Why the namespace is not ranked by its method; None when it is.
     skipped: str | None = None
-    # A graph leg's candidates; the reason a page its post-filter leaves short at the
-    # ceiling falls back with (`filtered` under the request's filters, `permission` under
-    # label removals alone), None when nothing filters the read; the share of the graph's
-    # rows the plan expects the filters to keep; and the index rows the build counted
-    # when it vouched for the graph.
+    # The candidates a graph leg asks for.
     count: int = 0
-    postfilter: str | None = None
+    # The reason a graph page left short by what filters the read falls to the scan with:
+    # `filtered` under the request's filters, `permission` under label removals alone;
+    # None when nothing filters the read, and a short page is a failed read.
+    fallback: str | None = None
+    # The share of the graph's rows the plan expects the filters and removals to keep.
     share: float = 1.0
+    # The index rows the build counted when it vouched for the graph.
     rows: int = 0
+    # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
+    rescored: int = 0
 
 
 @dataclass(frozen=True)
@@ -215,8 +221,8 @@ def _scanned(leg: LegPlan, reason: str) -> LegPlan:
 _skips: TtlCache[tuple[str, str], bool] = TtlCache(
     vi.INDEX_SKIP_SECONDS, name="knowledge.index_skips", maxsize=10_000
 )
-# The share of a namespace's index rows the request's filters keep, by (org, namespace,
-# model, digest of the filters and their values).
+# The share of a namespace's index rows the request's filters, or the label removals it
+# does not hold, keep, by (org, namespace, model, digest of the terms and their values).
 _shares: TtlCache[tuple[str, str, str, str], float] = TtlCache(
     _SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
 )
@@ -262,6 +268,29 @@ def _postfilter_count(base: int) -> int:
     `vector_filter_fetch_multiplier` times `base`, at most the ceiling."""
     want = math.ceil(base * settings.vector_filter_fetch_multiplier)
     return min(want, settings.vector_index_candidate_ceiling)
+
+
+def _rescored(legs: Iterable[LegPlan], count: int = 0) -> float:
+    """The rows reads of `legs` rescore at full precision, each at its own count, or at
+    `count` when one is given. The builds recorded their estimates for their own count."""
+    return sum(vi.rescored_by(leg.rescored, count or leg.count) for leg in legs)
+
+
+def _refill(legs: Sequence[LegPlan]) -> int:
+    """The candidates a group of filtered legs whose page came back short asks the graph
+    for once more: the ceiling, where that adds candidates and the rows the group
+    rescores there stay under the bound; 0 otherwise, and the page falls to the scan."""
+    ceiling = settings.vector_index_candidate_ceiling
+    if legs[0].count < ceiling and _rescored(legs, ceiling) < vi.RESCORING_BOUND_ROWS:
+        return ceiling
+    return 0
+
+
+def _readable(scope: label_scope.LabelScope, namespace: str, params: dict[str, Any]) -> str:
+    """The label condition on the namespace's own rows under `scope`, bound in `params`:
+    the rows the removals the request does not hold leave it, and no shadow row."""
+    own = dataclasses.replace(label_scope.without_shadows(scope), targets=(namespace,))
+    return label_scope.namespaces_sql(own, params, prefix="kept")
 
 
 async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: bool = True) -> Plan:
@@ -312,69 +341,24 @@ async def _graph_legs(
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return [LegPlan(ns, scan, vi.SKIP_UNVERIFIED) for ns in graph]
-    # The term that leaves withheld copies out is a filter the graph cannot count: the
-    # namespaces it names are scanned. The leg's WHERE reads the same kept stamps.
-    held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
-    narrowed = {namespace for namespace, _source in held.pairs} | held.unread
-    out: list[LegPlan] = []
-    kept: list[str] = []
-    for ns in graph:
-        if ns not in verified.states:
-            why = vi.SKIP_BUILDING
-        else:
-            why = verified.refusal(ns, model=q.embedding_model, width=len(q.query_vec))
-        if not why and ns in narrowed:
-            why = vi.SKIP_FILTERED
-        if not why and _skipped(q.org, ns):
-            why = vi.SKIP_FAILED
-        if why:
-            out.append(LegPlan(ns, scan, why))
-        else:
-            kept.append(ns)
+    out, kept = await _refused(q, graph, verified, ch, scan=scan)
     base = _graph_count(q)
     if base is None:
         return [*out, *(LegPlan(ns, scan, vi.SKIP_PAGE_SIZE) for ns in kept)]
-    rows = {ns: verified.states[ns].counted_rows() for ns in kept}
-    cut = settings.vector_filter_postfilter_min_share
-    # The label removals first: a namespace they send to its scan takes no filter count.
-    left: dict[str, float | None] = dict.fromkeys(kept)
-    if removals:
-        scope = await label_scope.scope(q.org, q.namespaces)
-        left = {ns: label_scope.removal_share(scope, ns, rows[ns]) for ns in kept}
-    for ns in [ns for ns, share in left.items() if share is not None and share < cut]:
-        out.append(LegPlan(ns, scan, vi.SKIP_PERMISSION))
-        kept.remove(ns)
+    scope = await label_scope.scope(q.org, q.namespaces) if removals else None
     filters, bound = search._filters(q)
-    shares: dict[str, float | None] = dict.fromkeys(kept, 1.0)
-    if filters:
-        found = await asyncio.gather(
-            *(_filter_share(q, ns, rows[ns], filters, bound, ch) for ns in kept)
+    legs = await asyncio.gather(
+        *(
+            _leg(q, ns, state, base, scope, filters, bound, scan=scan, ch=ch)
+            for ns, state in kept.items()
         )
-        shares = dict(zip(kept, found, strict=True))
-    post_count = _postfilter_count(base)
-    short = vi.SKIP_FILTERED if filters else vi.SKIP_PERMISSION
-    read: list[LegPlan] = []
-    for ns in kept:
-        share, removed = shares[ns], left[ns]
-        if share is None or share < cut:
-            out.append(LegPlan(ns, scan, vi.SKIP_FILTERED))
-        elif removed is None and not filters:
-            read.append(LegPlan(ns, "hnsw", count=base, rows=rows[ns]))
-        else:
-            planned = share if removed is None else min(share, removed)
-            # Removals that hide no row by the estimates, or were not read, ask for no
-            # more candidates: the refill covers a page they leave short.
-            count = post_count if filters or planned < 1.0 else base
-            read.append(
-                LegPlan(ns, "hnsw", count=count, postfilter=short, share=planned, rows=rows[ns])
-            )
-    # The builds recorded the estimate for their own candidate count; these reads' are larger.
-    rescored = sum(
-        vi.rescored_by(verified.states[leg.namespace].rescored_rows(), leg.count) for leg in read
     )
-    if rescored >= vi.RESCORING_BOUND_ROWS:
+    read = [leg for leg in legs if leg.method == "hnsw"]
+    out += [leg for leg in legs if leg.method != "hnsw"]
+    if _rescored(read) >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
-    cut_reads = sum(leg.count == post_count for leg in read if leg.postfilter)
+    post_count = _postfilter_count(base)
+    cut_reads = sum(leg.count == post_count for leg in read if leg.fallback)
     if cut_reads and post_count == settings.vector_index_candidate_ceiling:
         log.debug(
             "vector index read: org %s, %d filtered graph reads at the candidate ceiling",
@@ -384,30 +368,117 @@ async def _graph_legs(
     return [*out, *read]
 
 
-async def _filter_share(
+async def _refused(
+    q: search.HybridSearchQuery,
+    graph: list[str],
+    verified: index_state.Verified,
+    ch: search._CHClient,
+    *,
+    scan: Method,
+) -> tuple[list[LegPlan], dict[str, vi.IndexState]]:
+    """The namespaces of `graph` whose graph may not serve the request, each sent to
+    `scan` with why, and the states of the others."""
+    # The term that leaves withheld copies out is a filter the graph cannot count: the
+    # namespaces it names are scanned. The leg's WHERE reads the same kept stamps.
+    held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+    narrowed = {namespace for namespace, _source in held.pairs} | held.unread
+    out: list[LegPlan] = []
+    kept: dict[str, vi.IndexState] = {}
+    for ns in graph:
+        state = verified.states.get(ns)
+        if state is None:
+            why = vi.SKIP_BUILDING
+        else:
+            why = verified.refusal(ns, model=q.embedding_model, width=len(q.query_vec))
+        if not why and ns in narrowed:
+            why = vi.SKIP_FILTERED
+        if not why and _skipped(q.org, ns):
+            why = vi.SKIP_FAILED
+        if state is None or why:
+            out.append(LegPlan(ns, scan, why))
+        else:
+            kept[ns] = state
+    return out, kept
+
+
+async def _leg(
+    q: search.HybridSearchQuery,
+    namespace: str,
+    state: vi.IndexState,
+    base: int,
+    scope: label_scope.LabelScope | None,
+    filters: list[str],
+    bound: dict[str, Any],
+    *,
+    scan: Method,
+    ch: search._CHClient,
+) -> LegPlan:
+    """The leg of a namespace whose graph may serve the request at `base` candidates,
+    by the share of its rows the request reads: the rows the label removals of `scope`
+    it does not hold leave, which under `vector_filter_postfilter_min_share` send it to
+    `scan` as `permission`, then those its `filters` keep of them, as `filtered`."""
+    rows = state.counted_rows()
+    cut = settings.vector_filter_postfilter_min_share
+    terms, params = list(filters), dict(bound)
+    share = 1.0
+    if scope is not None and scope.unheld.get(namespace):
+        # Counted in the graph's own rows, not taken from the summary: its estimates count
+        # the heads of every labelled table, and a document is many chunk rows.
+        label: dict[str, Any] = {}
+        term = _readable(scope, namespace, label)
+        readable = await _kept_share(q, namespace, rows, [term], label, ch)
+        if readable is None or readable < cut:
+            return LegPlan(namespace, scan, vi.SKIP_PERMISSION)
+        share = readable
+        terms.append(term)
+        params |= label
+    if filters:
+        kept = await _kept_share(q, namespace, rows, terms, params, ch)
+        if kept is None or kept < cut:
+            return LegPlan(namespace, scan, vi.SKIP_FILTERED)
+        share = kept
+    rescored = state.rescored_rows()
+    if not terms and not (scope is not None and scope.summary_unread):
+        return LegPlan(namespace, "hnsw", count=base, rows=rows, rescored=rescored)
+    # Removals that hide no row, or were not read, ask for no more candidates: the refill
+    # covers a page they leave short.
+    return LegPlan(
+        namespace,
+        "hnsw",
+        count=_postfilter_count(base) if filters or share < 1.0 else base,
+        fallback=vi.SKIP_FILTERED if filters else vi.SKIP_PERMISSION,
+        share=share,
+        rows=rows,
+        rescored=rescored,
+    )
+
+
+async def _kept_share(
     q: search.HybridSearchQuery,
     namespace: str,
     rows: int,
-    filters: list[str],
-    bound: dict[str, Any],
+    terms: list[str],
+    params: dict[str, Any],
     ch: search._CHClient,
 ) -> float | None:
-    """The share of the namespace's `rows` index rows the request's filters keep, at
-    most 1; None when it is unknown: no count of the graph's rows, or a count that
-    failed."""
+    """The share of the namespace's `rows` index rows that `terms`, with their `params`,
+    keep, at most 1; None when it is unknown: no count of the graph's rows, or a count
+    that failed."""
     if rows <= 0:
         return None
     # `since` is counted back from now, a new value at every request: the key takes the
     # request's `since_seconds` in its place.
-    values = sorted((name, value) for name, value in bound.items() if name != "since")
-    text = json.dumps([filters, values, q.since_seconds], default=str)
+    values = sorted(
+        (name, q.since_seconds if name == "since" else value) for name, value in params.items()
+    )
+    text = json.dumps([terms, values], default=str)
     key = (q.org, namespace, q.embedding_model, hashlib.sha256(text.encode()).hexdigest())
     share = _shares.get(key)
     if share is not None:
         return share
     try:
         n = await repo.filter_matches(
-            q.org, namespace, model=q.embedding_model, filters=filters, params=bound, ch=ch
+            q.org, namespace, model=q.embedding_model, filters=terms, params=params, ch=ch
         )
     except Exception as e:  # noqa: BLE001 — an unread count is answered by the scan, which is always right
         log.warning(
@@ -416,7 +487,7 @@ async def _filter_share(
             error_summary(e),
         )
         return None
-    # The count reads every version under the filters and `rows` are the build's: a
+    # The count reads every version under the terms and `rows` are the build's: a
     # namespace grown since, or holding retired versions, can count more than `rows`.
     share = min(1.0, n / rows)
     _shares.put(key, share)
@@ -482,16 +553,46 @@ class _Read(NamedTuple):
     full: bool
 
 
+@dataclass
+class _Found:
+    """The keyed reads of one group of graph legs: the scope they read under, the chunks
+    they found and every key they read, so that a refill reads only the keys it adds."""
+
+    where: list[str]
+    params: dict[str, Any]
+    hits: list[search.ChunkHit] = field(default_factory=list)
+    keys: set[ChunkKey] = field(default_factory=set)
+
+    @classmethod
+    async def under(
+        cls, q: search.HybridSearchQuery, legs: Sequence[LegPlan], ch: search._CHClient
+    ) -> _Found:
+        """No read yet, under the leg's scope over the namespaces of `legs`."""
+        namespaces = tuple(leg.namespace for leg in legs)
+        where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
+        # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
+        return cls(where, {name: v for name, v in params.items() if name not in ("q", "top_k")})
+
+    async def read(self, nearest: Mapping[ChunkKey, float], ch: search._CHClient) -> None:
+        """Read the keys of `nearest` that no earlier read of the group read."""
+        fresh = {key: distance for key, distance in nearest.items() if key not in self.keys}
+        self.keys.update(fresh)
+        self.hits += await _keyed(fresh, self.where, self.params, ch)
+
+
 async def _whole_page(
-    q: search.HybridSearchQuery, legs: Sequence[LegPlan], ch: search._CHClient, count: int
+    q: search.HybridSearchQuery,
+    legs: Sequence[LegPlan],
+    ch: search._CHClient,
+    count: int,
+    found: _Found,
 ) -> _Read:
-    """The two statements of a graph read of `legs` at `count` candidates: the live
-    chunks among the nearest candidates, nearest first, read under the leg's scope."""
-    namespaces = tuple(leg.namespace for leg in legs)
+    """A graph read of `legs` at `count` candidates: the live chunks among the nearest
+    candidates, with those an earlier read of the group found (`found`), nearest first."""
     limit = int(q.top_k)
     candidates = await repo.candidates(
         q.org,
-        namespaces,
+        tuple(leg.namespace for leg in legs),
         model=q.embedding_model,
         vector=q.query_vec,
         count=count,
@@ -502,16 +603,14 @@ async def _whole_page(
     full = len(candidates) >= count
     if len(candidates) < min(count, sum(leg.rows for leg in legs)):
         return _Read(None, full)  # a partition was dropped since the builds counted the rows
-    where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
-    # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
-    params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
     # A read under filters reads as many keys as the share it expects them to keep needs.
     share = min(leg.share for leg in legs)
     nearest, more = nearest_unretired(candidates, math.ceil((limit + CANDIDATE_SPARE_KEYS) / share))
-    hits = await _keyed(nearest, where, params, ch)
-    if len(hits) < limit and more and legs[0].postfilter:
-        rest, more = nearest_unretired(candidates, count)
-        hits += await _keyed({k: d for k, d in rest.items() if k not in nearest}, where, params, ch)
+    await found.read(nearest, ch)
+    if len(found.hits) < limit and more and legs[0].fallback:
+        nearest, more = nearest_unretired(candidates, count)
+        await found.read(nearest, ch)
+    hits = found.hits
     hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
     # Fewer candidates than asked for are the whole of the indexes.
     if len(hits) < limit and (more or full):
@@ -548,11 +647,11 @@ async def page(q: search.HybridSearchQuery, plan: Plan, ch: search._CHClient) ->
     for one count, the top-K live chunks by cosine distance, then by key. A group whose
     read failed, passed its time limit or gave no whole page falls to its scan: the
     process then skips those namespaces' indexes for `INDEX_SKIP_SECONDS`. A filtered
-    group whose page stays short at the ceiling falls with `filtered` (or `permission`
-    when only label removals filter it), and its indexes are read again."""
+    group whose page stays short at the ceiling, or for which the rescoring bound allows
+    no refill, falls with its legs' `fallback`, and its indexes are read again."""
     groups: dict[tuple[int, str | None], list[LegPlan]] = {}
     for leg in plan.graph():
-        groups.setdefault((leg.count, leg.postfilter), []).append(leg)
+        groups.setdefault((leg.count, leg.fallback), []).append(leg)
     reads = await asyncio.gather(*(_group_page(q, legs, ch) for legs in groups.values()))
     hits: list[search.ChunkHit] = []
     fell: dict[str, str] = {}
@@ -568,12 +667,13 @@ async def _group_page(
     q: search.HybridSearchQuery, legs: list[LegPlan], ch: search._CHClient
 ) -> list[search.ChunkHit] | str:
     """One group's page, or why it fell to the scan."""
-    count, post = legs[0].count, legs[0].postfilter
-    ceiling = settings.vector_index_candidate_ceiling
+    fallback = legs[0].fallback
     try:
-        got = await _whole_page(q, legs, ch, count)
-        if got.hits is None and post and got.full and count < ceiling:
-            got = await _whole_page(q, legs, ch, ceiling)  # the refill, once
+        found = await _Found.under(q, legs, ch)
+        got = await _whole_page(q, legs, ch, legs[0].count, found)
+        refill = _refill(legs) if got.hits is None and fallback and got.full else 0
+        if refill:
+            got = await _whole_page(q, legs, ch, refill, found)  # once
     except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
         log.warning(
             "vector index read failed for org %s; its namespaces are scanned: %s",
@@ -583,8 +683,8 @@ async def _group_page(
         got = _Read(None, False)
     if got.hits is not None:
         return got.hits[: int(q.top_k)]
-    if post and got.full:
-        return post
+    if fallback and got.full:
+        return fallback
     for leg in legs:
         _skips.put((q.org, leg.namespace), True)
     return vi.SKIP_FAILED

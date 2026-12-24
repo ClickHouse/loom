@@ -522,11 +522,10 @@ async def _scope(
     p = await primitives(org, {*of_target, *(r.namespace for e in of_target.values() for r in e)})
     reach: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
-    est_hidden: dict[str, int] = {}
     for target, entries in of_target.items():
         facts = label_scope.grant_facts(target, {r.namespace for r in entries}, p)
         gone = label_scope.lapsed(entries, facts)
-        left_out: dict[str, int] = {}
+        left_out = set()
         for r in entries:
             if r.entry not in gone:
                 continue
@@ -539,12 +538,10 @@ async def _scope(
                     reach[r.namespace] = verdict is True
                 if reach[r.namespace]:
                     continue
-            left_out[r.entry] = r.est_rows
+            left_out.add(r.entry)
         if left_out:
             unheld[target] = tuple(sorted(left_out))
-            # A row that carries two entries counts twice: the estimate errs toward hidden.
-            est_hidden[target] = sum(left_out.values())
-    return LabelScope(targets=targets, unheld=unheld, est_hidden=est_hidden)
+    return LabelScope(targets=targets, unheld=unheld)
 
 
 async def removal_holders(org: str, targets: Iterable[str]) -> set[tuple[str, int]]:

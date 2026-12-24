@@ -1648,16 +1648,19 @@ ceiling. A read cut at the ceiling changes no option of the request: its page is
 graph page or its namespaces fall back to the scan, so `applied` names no cut. The keyed
 read below applies the leg's whole `WHERE`, its filters included, so a filter added
 later only costs recall until the count is taught it. The label removals a request does
-not hold filter the same way, by the share of a namespace's rows the summary estimates
-they leave (`label_scope.removal_share`): under the cut the namespace is ranked by its
-scan, named `permission`. When the summary could not be read, or the org holds more
-removals than `LOOM_LABEL_REMOVALS_MAX`, there is no estimate: the graph read takes
-every row as kept and asks for the candidates it would with no removal, so its
-rescoring estimate is unchanged; the label predicate hides each row that carries an
-entry the request does not hold, and a page it leaves short is read once more at the
-ceiling, then falls back. Removals estimated to hide no row are read the same way. The
-status of an index plans without the reader's removals, so it says what the namespace
-serves whoever asks. The copies of an assigned source that are withheld are left out by
+not hold filter the same way, and are counted first, by the same count under the
+label condition of the namespace's own rows: under the cut the namespace is ranked by
+its scan, named `permission`, and its filters are not counted. The filter count of a
+namespace they narrow runs under that condition too, so the share it plans on is what
+both leave. The count is of chunk rows, the graph's own unit; the label summary's
+estimates count the heads of every labelled table, and one document is many chunk
+rows. When the summary could not be read, or the org holds more removals than
+`LOOM_LABEL_REMOVALS_MAX`, there is no entry to count: the graph read takes every row as
+kept and asks for the candidates it would with no removal, so its rescoring estimate is
+unchanged; the label predicate hides each row that carries an entry the request does
+not hold, and a page it leaves short takes the refill below, then falls back. Removals
+whose count leaves every row are read the same way. The status of an index plans
+without the reader's removals, so it says what the namespace serves whoever asks. The copies of an assigned source that are withheld are left out by
 a term the plan cannot count, so a namespace that holds a withheld source is scanned
 while it does.
 
@@ -1697,9 +1700,10 @@ fewer rows than it was asked for, and fewer than the builds counted when they la
 vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
 `chunk_vectors` loses rows only by a partition drop, so such an index is empty or being
 filled again. A filtered read whose page is short asks the graph once more at the
-ceiling; still short, its namespaces are ranked by their scan, named `filtered` (or
-`permission` when only label removals filter it), and their indexes are read again by
-the next search. Otherwise, and when either statement fails or passes its limit, the
+ceiling, when the rows its namespaces rescore there stay under the rescoring bound, and
+reads only the keys the first read did not; still short, or with no such refill, its
+namespaces are ranked by their scan, named `filtered` (or `permission` when only label
+removals filter it), and their indexes are read again by the next search. Otherwise, and when either statement fails or passes its limit, the
 scan runs for those namespaces and the process leaves their indexes alone for 30 s. The
 two lists merge by distance: both tables store a chunk's vector as `Array(BFloat16)`, so
 both statements compute the same cosine distance for a key.

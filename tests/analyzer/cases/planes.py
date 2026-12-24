@@ -1066,8 +1066,9 @@ _INDEX_READ_ROWS = rows_by_substring(
 
 async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document search through a namespace's vector index: the state it reads, the
-    count of the rows a filter keeps, the candidate statement and the keyed read of
-    `loom.chunks`."""
+    counts of the rows a filter keeps and of those label removals leave, the candidate
+    statement and the keyed read of `loom.chunks`."""
+    from server.core import label_scope
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as S
     from server.knowledge.app import search, vector_index_read
@@ -1091,6 +1092,10 @@ async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     )
     await repo.filter_matches(ORG, NS, model=MODEL, filters=filters, params=bound, ch=ch)
+    removed = label_scope.LabelScope(targets=(NS,), unheld={NS: ("acme/private#0:everyone",)})
+    labelled: dict[str, Any] = {}
+    term = vector_index_read._readable(removed, NS, labelled)
+    await repo.filter_matches(ORG, NS, model=MODEL, filters=[term], params=labelled, ch=ch)
     leg = vector_index_read.LegPlan(NS, "hnsw", count=vi.candidate_count(4))
     try:
         assert not (await vector_index_read.page(query, vector_index_read.Plan((leg,)), ch)).fell

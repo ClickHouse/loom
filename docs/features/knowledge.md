@@ -3844,12 +3844,13 @@ off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts
 A filtered search reads the index when its filters keep at least
 `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that
 stops at a quarter second and is kept a minute; label removals the caller does not hold
-are weighed the same way, by the label summary's estimates. The index read then asks for
-`LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most
+are weighed the same way, by a count of the chunk rows they leave. The index read then
+asks for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most
 `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` (1,000), and the filters apply to the chunks read
-for them; label removals the summary has no estimate for add no candidates. A page
-they leave short is read once more at the ceiling, then ranked by the scan, named
-`filtered`, or `permission` when only label removals filtered it. Under the share the
+for them; label removals the server could not read add no candidates. A page they
+leave short is read once more at the ceiling, where that stays within the rows an
+index read may rescore, then ranked by the scan, named `filtered`, or `permission` when
+only label removals filtered it. Under the share the
 scan ranks the namespace: it filters before it ranks and is exact. The filters
 are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
 `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"` and
