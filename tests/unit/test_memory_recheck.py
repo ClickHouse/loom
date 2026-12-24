@@ -1612,6 +1612,7 @@ async def test_a_search_hit_of_a_passage_alone_is_due_only_while_its_head_is_cur
             "status": status,
             "source_class": "asserted",
             "verified_by": "human:reviewer",
+            "verified_sha256": "c" * 64,
             "content_sha256": "c" * 64,
             "recheck_at": _NOW - timedelta(days=1),
         }
@@ -1626,7 +1627,9 @@ async def test_a_search_hit_of_a_passage_alone_is_due_only_while_its_head_is_cur
     assert hit.use_guidance is not None
     assert hit.recheck_due is due
     assert (hit.use_guidance.next_step == "recheck_source") is due
-    assert hit.use_guidance.review != "human"
+    # The head reads as reviewed by a person; the passage takes none of it.
+    assert guidance_for_row((await heads([key]))[key]).review == "human"
+    assert hit.use_guidance.review == "unknown"
 
 
 @pytest.mark.asyncio
