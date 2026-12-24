@@ -71,9 +71,11 @@ class _TableCH:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def _matches(self, r: dict[str, Any], params: dict[str, Any]) -> bool:
+        # The namespace condition is the label scope's (`label_scope.where`): one target,
+        # with no removal to leave out, binds its name as `ls_t0`.
         if (
             r["org"] != params["org"]
-            or r["namespace"] != params["ns"]
+            or r["namespace"] != params["ls_t0"]
             or r["scope"] != params["scope"]
         ):
             return False
@@ -184,6 +186,7 @@ def test_the_keyed_read_keeps_every_state_and_identity_filter_on_both_sides() ->
     _run(ch, user_id="u1")
     sql, params = ch.calls[0]
     for clause in (
+        "(namespace = {ls_t0:String})",
         "scope = {scope:String}",
         "agent = {agent:String}",
         "user_id = {user_id:String}",
