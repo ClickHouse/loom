@@ -167,6 +167,9 @@ export async function searchMemory(
    *  took up, each with its `namespace` and `author`. A server one release behind refuses
    *  the scope, so it sends none. */
   taken_up_results?: SearchHit[];
+  /** The reader's own private notes about the namespace that match, at most three, most
+   *  similar first, each with its `namespace`. */
+  private_results?: SearchHit[];
   /** The namespaces read: the addressed one, then each other one whose read completed. */
   namespaces_searched?: string[];
   /** The caller's namespaces the search did not read. */

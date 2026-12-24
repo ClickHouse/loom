@@ -52103,6 +52103,7 @@
                 "link",
                 "item",
                 "item_json",
+                "exclude_data_source",
                 "include",
                 "meeting_id",
                 "config",
@@ -52315,6 +52316,21 @@
                "required": false,
                "help": "An item to read as JSON, such as {\"type\": \"folder\", \"id\": \"...\"}; repeatable",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--exclude-data-source"
+               ],
+               "dest": "exclude_data_source",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "notion, beside a workspace item: a data source whose rows are not read, by its id or a link to it (an exclude_data_source item); repeatable",
+               "metavar": "ID_OR_LINK"
               },
               {
                "option_strings": [
@@ -52745,6 +52761,7 @@
                 "link",
                 "item",
                 "item_json",
+                "exclude_data_source",
                 "include",
                 "remove_link",
                 "remove_item",
@@ -52963,6 +52980,21 @@
                "required": false,
                "help": "An item to read as JSON, such as {\"type\": \"folder\", \"id\": \"...\"}; repeatable",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--exclude-data-source"
+               ],
+               "dest": "exclude_data_source",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "notion, beside a workspace item: a data source whose rows are not read, by its id or a link to it (an exclude_data_source item); repeatable",
+               "metavar": "ID_OR_LINK"
               },
               {
                "option_strings": [
