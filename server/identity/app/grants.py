@@ -628,10 +628,10 @@ async def _decidable(
     token's own role at admin, which a `writer` sign-in lacks, and it refuses everyone a
     namespace whose settings carry a default label (`namespace_labels.filter_reach`): a
     request there that `grants.approve` would refuse the caller is not listed to it. A
-    request on a namespace with no admin waits on
-    whoever the gate admits as its admin (the org's admins, whom `namespace.adopt` also
-    admits, and a flat admin token whose claim covers it), so a restricted namespace,
-    which no org authority or claim of `*` reaches, is never named to them. The gate runs
+    request on a namespace with no admin waits on whoever the gate admits as its admin
+    (the org's admins, whom `namespace.adopt` also admits, and a flat admin token whose
+    claim covers it), so a restricted namespace, which no org authority or claim of `*`
+    reaches, is never named to them. The gate runs
     after the read, so windows are read until `limit` rows pass, the rows run out or
     `_MAX_WINDOWS` were read; then one more read takes the requests in the subject's own
     namespaces from where the windows stopped, through the gate too."""

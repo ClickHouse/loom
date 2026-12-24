@@ -683,16 +683,19 @@ statement reads only the namespaces its map names at admin. A grant of the subje
 stands in for the gate. On a restricted namespace that gate also needs the token's own
 role at admin, beside the direct admin grant and the name in its claim, so the request is
 listed to the sign-in of an org admin or platform admin who administers the namespace, or
-to a token naming it at `admin`, and not to the `writer` sign-in of a person who is no org
-admin, which `grants.approve` refuses there too. A namespace whose settings carry a
+to a token an operator mints at `admin` there in such an admin's name (`loom mint-token`),
+and not to the `writer` sign-in of a person who is no org admin, which `grants.approve`
+refuses there too. A token a person makes (`loom token create`, the dashboard,
+`admin/token.mint`) holds at most `writer` on a restricted namespace, so it never lists
+or decides those requests. A namespace whose settings carry a
 default label, which the gate refuses to every caller
 ([labels](labels.md#a-namespace-with-a-default-label)), has its requests listed to no
 one. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
 at most four a poll; behind a longer run of refused rows, older requests are not listed
 until that run shrinks, while one more read past the cap takes the older requests in the
-caller's own namespaces and lists those the gate admits. The gate keeps out another
-org's admins and every restricted namespace, which no org authority reaches, so the list
-never names one to an org admin who may not know of it.
+caller's own namespaces and lists those the gate admits. On a namespace with no admin,
+the gate keeps out another org's admins and every restricted namespace, which no org
+authority reaches, so the list never names one to an org admin who may not know of it.
 With no one able to decide it, `namespace.join` refuses a request on a restricted
 namespace with no admin (409, `reason: "no_admin"`) instead of filing it. The caller
 already knows the name there: they hold a grant or request on it, or it is a listed

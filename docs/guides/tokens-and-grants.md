@@ -971,17 +971,21 @@ A restricted namespace (by its directory row or, for a repository, its config) a
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
 waits for an admin, as on `approval`. That admin decides it from a token the
 [restricted gate](#restricted-namespaces-classificationrestricted) admits at `admin`: one
-whose own role is `admin` or above, such as the sign-in of an org admin or a token minted
-with `--namespace-role <ns>=admin`; a `writer` sign-in cannot. To a caller with no grant
-or request there the namespace answers as for an absent name, except a repository (a `code` directory row) whose rule
-resolves to `approval`, which takes their request.
+whose own role is `admin` or above and whose subject holds an admin grant there, which is
+the sign-in of an org or platform admin who administers it, or a token an operator mints
+in that admin's name (`loom mint-token --subject <admin> --namespace-role <ns>=admin`).
+A `writer` sign-in cannot, and a token from `loom token create`, the dashboard or
+`admin/token.mint` holds at most `writer` there, so an admin of a restricted namespace who
+is no org admin asks an org admin or an operator to decide its requests. To a caller with
+no grant or request there the namespace answers as for an absent name, except a repository
+(a `code` directory row) whose rule resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them on a token `grants.approve` admits there (not on a token whose role map leaves the
 namespace out, on a service account's token whose creator is not an admin there, or, on a
 restricted namespace, on a token whose own role is below admin, such as a `writer`
-sign-in), the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
-first four are emailed. From a terminal, `loom namespace requests` lists the requests you
+sign-in), the dashboard's pending-approvals bell shows it, and, when the server sends
+mail, the first four are emailed. From a terminal, `loom namespace requests` lists the requests you
 may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
 role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
 many wait. A namespace can have no admin: one registered by its first write (a
