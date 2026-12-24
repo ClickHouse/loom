@@ -18,7 +18,7 @@ from server.core.errors import ValidationError
 from server.core.tag_sql import TagFilter, tag_where
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_bulk import MemoryBulkGetInput
-from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
+from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS, PrivateNoteOptional
 from server.memory.api.models_crud import (
     CodeStateOptional,
     DependenciesOptional,
@@ -71,6 +71,8 @@ _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
     "resolved_from",
     "next",
+    "searched",  # only on a miss
+    "namespace",  # only when a private note answers for a team key
     "coverage",
     "instruction_refs",
     "events",
@@ -79,6 +81,7 @@ _NOT_ON_A_PLAIN_READ = {
     "names_replaced",  # only when the memory names something a replaced decision was about
     "names_replaced_more",
     *_UNSCOPED,
+    *PrivateNoteOptional.model_fields,
     *CodeStateOptional.model_fields,
     *DependenciesOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
@@ -100,6 +103,7 @@ _NOT_ON_A_PLAIN_READ = {
 # linked to no code; the decision trust fields on a row that is no decision; `kind_state`
 # on a row of no kind, and `protected` on a memory the namespace's protection does not cover.
 _NOT_ON_TODAYS_LIST = {
+    "expired",  # only on a row past its expiry
     "canonical_key",
     "actor",
     "source_class",
@@ -108,6 +112,7 @@ _NOT_ON_TODAYS_LIST = {
     "kind_state",
     "protected",
     *_UNSCOPED,
+    *PrivateNoteOptional.model_fields,
     *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
@@ -133,6 +138,27 @@ def test_get_payload_without_fields_is_unchanged() -> None:
     # every declared field is on the wire, except those `_NOT_ON_A_PLAIN_READ` names
     assert set(plain) == set(MemoryGetOutput.model_fields) - _NOT_ON_A_PLAIN_READ
     assert "_projection" not in plain
+
+
+def test_read_payloads_keep_the_fields_that_explain_a_miss_or_a_private_hit() -> None:
+    miss = MemoryGetOutput(found=False, searched="team and private notes")
+    assert miss.model_dump(mode="json")["searched"] == "team and private notes"
+    note = MemoryGetOutput(found=True, namespace="personal", tags=["private-to:team"])
+    hit = note.model_dump(mode="json")
+    assert (hit["namespace"], hit["private"], hit["private_to"]) == ("personal", True, "team")
+
+
+def test_list_payload_keeps_private_and_expired_marks() -> None:
+    entry = _MemoryListEntry(
+        memory_key="lesson_1",
+        memory_type="semantic",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        tags=["private-to:team"],
+        expired=True,
+    ).model_dump(mode="json")
+    assert (entry["private"], entry["private_to"], entry["expired"]) == (True, "team", True)
 
 
 def test_get_events_ride_only_when_the_memory_names_one() -> None:
