@@ -65,7 +65,6 @@ from server.memory.app.ask.source_context import (
 from server.memory.app.ask.state import (
     _LAST_COUNT_RECOMPUTED,
     _LAST_SYNTH_MODEL,
-    _premise_verdict_of_last_call,
     _retain_task_result,
     _set_request_overrides,
     _synth_telemetry,
@@ -219,7 +218,7 @@ def _synthesized_result(
         deferred_consistency=deferred_run,
         premise_conflict=premise.memory_key if premise.conflict else "",
         premise_note=premise_text,
-        premise_verdict=_premise_verdict_of_last_call(),
+        premise_verdict=ans.premise_verdict,
         attribution_note=str(_attr.LAST_ATTRIBUTION.get() or ""),
         identifier_chase_hops=run.chase_hops_done,
         identifier_chase_added=len(run.chase_added),

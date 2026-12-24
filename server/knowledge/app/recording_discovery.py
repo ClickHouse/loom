@@ -25,6 +25,21 @@ transcript, read from its meeting transcript, when the source reads meeting tran
 A summaries listing the store refuses leaves the turn incomplete and keeps the user's
 recordings.
 
+While the source follows the store, a full listing also lists each user's trash for the
+window, and once the user's window is written records for removal the stored copies of
+each trashed meeting no listing of the turn names live (`record_store_deleted`), each
+meeting once a turn; a window the turn does not finish records none of its trash, which
+the next turn lists again. A trashed meeting only its summary still lists is not written
+first. A meeting in both listings moved between the two requests, so it is kept and the
+next full listing settles it. A trashed recording with no transcript file says nothing of
+the meeting transcript a copy may have been read from, and a trash listing the store
+refuses says nothing at all: neither records anything, since absence is never evidence.
+At the turn's end, the follow candidates of each meeting it listed live with a transcript
+file, transcript and summary, are cancelled (`_cancel_shown`): the store shows the
+meeting, as after a person restores it from the trash. Following turned off during the
+turn stops the trash requests at the next save of the position, or at once when the turn
+has a trashed meeting to record.
+
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
 saved at most every CHECKPOINT_EVERY_S and at each window boundary, and the turn's end
@@ -52,19 +67,24 @@ from typing import Any
 
 from server.clients import recording, upstream_draw
 from server.core.ch import own_write_reads, query_tag
+from server.knowledge.app import document_removals, store_check, sync_health
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app import sync_health
 from server.knowledge.app.source_sync_recording import (
     ZoomDiscussionSource,
     fetch_and_write,
     listing_item,
     listing_meta,
+    record_store_deleted,
     summary_step,
     titled_anew,
 )
 from server.knowledge.domain import recording_scope
-from server.knowledge.domain.recording_copies import summary_address, summary_revision
+from server.knowledge.domain.recording_copies import (
+    MEETING_REVISION,
+    summary_address,
+    summary_revision,
+)
 from server.knowledge.domain.recording_scope import (
     CHECKPOINT_EVERY_S,
     INCREMENTAL_BATCH,
@@ -78,6 +98,7 @@ from server.knowledge.domain.recording_scope import (
     window_days,
 )
 from server.knowledge.domain.sources import KnowledgeSource, full_request_waits, home, source_key
+from server.knowledge.domain.store_check import follow_change_id
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import sources as source_store
 from server.workers import pass_context
@@ -126,6 +147,7 @@ class _Walk:
         source: ZoomDiscussionSource,
     ) -> None:
         self.src, self.result, self.now = src, result, now
+        self.source = source
         self.token = source.session.token
         # Each user's summaries are listed, and a meeting they alone name is listed when it
         # can be read from its meeting transcript.
@@ -141,6 +163,14 @@ class _Walk:
         # listing named them: a meeting a summaries listing alone named is handed again
         # when a recordings listing names it later in the turn.
         self.seen: dict[str, bool] = {}
+        # The addresses of the meetings a listing that read the trash too named live with a
+        # transcript file, whose follow candidates the turn's end cancels.
+        self.shown: set[str] = set()
+        # The addresses of each user's trashed meetings, by the user's key, until their
+        # window is written, and those handed to be recorded this turn: a window cut short
+        # records none, and a meeting two users list (one person named twice) is handed once.
+        self.trashed: dict[str, set[str]] = {}
+        self.trash_handed: set[str] = set()
         self.digest = recording_scope.config_sha256(rs)
         changed = detail.get("config_sha256") != self.digest
         window: tuple[date, date] | None = None
@@ -186,6 +216,12 @@ class _Walk:
         }
         self.advance(window=True)
 
+    @property
+    def trash(self) -> bool:
+        """Whether the walk lists each user's trash too: a full listing of a source that
+        follows the store, until a re-read finds following turned off."""
+        return self.full and self.source.follows_store
+
     def advance(self, *, window: bool = False) -> None:
         """The position as the state records it, and the users walked of its window; with
         `window`, the window changed, and with it the days listed."""
@@ -197,9 +233,14 @@ class _Walk:
             state["days_listed"] = sum(map(window_days, self.windows[: self.cursor.window]))
 
     def user_done(self, key: str) -> None:
+        """The user's window is written: the position moves past them, and their trashed
+        meetings are handed to be recorded (`record_store_deleted`)."""
         self.cursor = replace(self.cursor, user_key=key)
         self.result.kind_state["window_advanced_at"] = _iso(_now())
         self.advance()
+        if trashed := self.trashed.pop(key, None):
+            self.source.deleted_to_record |= trashed - self.trash_handed
+            self.trash_handed |= trashed
 
     def user_gone(self, key: str) -> None:
         """A user the store no longer knows, counted once a full listing."""
@@ -250,7 +291,8 @@ class _Walk:
 
     async def checkpoint(self) -> None:
         """Save the position now, every other key of the state kept: insurance against a
-        crash, which the turn's end records again."""
+        crash, which the turn's end records again. A walk that lists the trash reads
+        following again, so a switch turned off stops its trash requests."""
         keys = (
             "window_cursor",
             "days_listed",
@@ -266,6 +308,8 @@ class _Walk:
             self.src, {k: self.result.kind_state[k] for k in keys}
         ):
             raise sync.SourceGone(source_key(self.src.org, self.src.namespace, self.src.name))
+        if self.trash:
+            self.source.follows_store = await store_check.follows(self.src)
 
 
 def _older(wait: object, oldest: date) -> bool:
@@ -285,20 +329,16 @@ async def turn(
     source: ZoomDiscussionSource,
 ) -> None:
     """Walk the scope's users from the stored position, writing each listed meeting not
-    stored yet through `source`, on an open session."""
+    stored yet through `source`, on an open session; then cancel the follow candidates of
+    the meetings it showed live (`_cancel_shown`)."""
     with query_tag(DISCOVERY_TAG):
-        await _turn(src, detail, run, rs, result, source)
+        walk = _Walk(src, rs, detail, result, _now(), source)
+        await _turn(src, detail, run, walk)
+        await _cancel_shown(walk)
 
 
-async def _turn(
-    src: KnowledgeSource,
-    detail: dict[str, Any],
-    run: sync.Pass,
-    rs: RecordingScope,
-    result: sync.TurnResult,
-    source: ZoomDiscussionSource,
-) -> None:
-    walk = _Walk(src, rs, detail, result, _now(), source)
+async def _turn(src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass, walk: _Walk) -> None:
+    source, result = walk.source, walk.result
     # A full walk is one listing over all its turns, named by its start.
     source.judge_in(detail, walk.cursor.started_at.isoformat() if walk.full else None)
     sync.start_waits(result, detail)
@@ -318,6 +358,7 @@ async def _turn(
                 if not await _write(src, walk, run, source, entries, stored):
                     return  # this user's window is not done
                 walk.user_done(key)
+                await record_store_deleted(src, source)
                 if _monotonic() - saved >= CHECKPOINT_EVERY_S:
                     await walk.checkpoint()
                     saved = _monotonic()
@@ -455,6 +496,8 @@ async def _listed(
         if summaries is None:
             return None
         entries += _with_summaries(entries, summaries, key, add=walk.summary_meetings)
+    if walk.trash and not await _trash_listed(src, walk, key, user, w, entries):
+        return None
     log.debug(
         "recording discovery %s: window %d user %s listed %d meetings",
         src.source_id,
@@ -495,6 +538,83 @@ async def _summaries_listed(
     if listing.cut:
         walk.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
     return listing.summaries
+
+
+async def _trash_listed(
+    src: KnowledgeSource,
+    walk: _Walk,
+    key: str,
+    user: str,
+    w: int,
+    entries: list[dict[str, Any]],
+) -> bool:
+    """One user's trash of a window: each trashed meeting with a transcript file that no
+    recordings listing of the turn names, `entries` among them, kept in `walk.trashed`
+    until the user's window is written and taken out of `entries`, so a meeting only its
+    summary still lists is not written first; the meetings `entries` lists live with a
+    transcript file added to `walk.shown`. False when the store's rate limit ends the
+    turn. Any other refusal keeps none."""
+    try:
+        listing = await _walk_window(
+            functools.partial(recording.user_recordings, trash=True),
+            user,
+            walk.windows[w],
+            walk,
+        )
+    except recording.RateLimited:
+        _rate_limited(walk.result)
+        return False
+    except (recording.PageTokenExpired, recording.UserGone, recording.VendorError) as e:
+        log.info(
+            "recording discovery %s: the trash of user %s was not listed: %s",
+            src.source_id,
+            key,
+            type(e).__name__,
+        )
+        return True
+    live = [f for f in entries if SUMMARY_ONLY not in f]
+    listed = {f["id"] for f in live}
+    trashed: dict[str, str] = {}
+    for entry in listing.meetings:
+        f = listing_entry(entry, user_key=key)
+        if (
+            f is not None
+            and _with_transcript_file(f)
+            and f["id"] not in listed
+            and walk.seen.get(f["id"]) is not True
+        ):
+            trashed[f["id"]] = f["uri"]
+    if trashed:
+        entries[:] = [f for f in entries if f["id"] not in trashed]
+        walk.trashed[key] = set(trashed.values())
+    walk.shown.update(f["uri"] for f in live if _with_transcript_file(f))
+    return True
+
+
+def _with_transcript_file(f: dict[str, Any]) -> bool:
+    """Whether a listed meeting has a transcript file: a listing, live or of the trash, of
+    one with none says nothing of the meeting transcript a copy may have been read from,
+    which the store may keep or delete apart from the recording."""
+    return not f["modifiedTime"].endswith(MEETING_REVISION)
+
+
+async def _cancel_shown(walk: _Walk) -> None:
+    """The follow candidates of the meetings the turn listed live with a transcript file
+    (`walk.shown`), transcript and summary, cancelled while the source follows the store:
+    the store shows them again (a person restored a trashed meeting), so what a trash
+    listing or a store check recorded of them is stale, however long the share guard held
+    it (`document_removals.cancel_candidates_at`, a read of the follow change's open
+    candidates, usually none)."""
+    if not walk.shown or not walk.source.follows_store:
+        return
+    summaries = (a for u in walk.shown if (a := summary_address(u)) is not None)
+    await document_removals.cancel_candidates_at(
+        walk.src.org,
+        walk.src.namespace,
+        {*walk.shown, *summaries},
+        cause="store_deleted",
+        change_id=follow_change_id(walk.src.source_id),
+    )
 
 
 async def _walk_window[L](

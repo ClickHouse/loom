@@ -68,7 +68,7 @@ log = logging.getLogger("loom.knowledge.source_sync")
 
 ORPHANS_PER_TURN = 500  # not a setting: the orphaned summaries one statement lists
 MOVED_PER_TURN = 100  # not a setting: the summaries behind their transcript one page lists
-# Not a setting: how often a turn that did not read every copy looks for summaries to
+# not a setting: how often a turn that did not read every copy looks for summaries to
 # retire, each look two statements over every copy of the source.
 SWEEP_EVERY_S = 3600
 # The sync-state keys: the meetings whose summary was judged with nothing to write, each

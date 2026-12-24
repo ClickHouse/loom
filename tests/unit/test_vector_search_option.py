@@ -3,23 +3,22 @@
 writes, weighs and refuses, and what `knowledge.vector_search_status` answers.
 
 A defect these fail on: a refusal with another status, reason or sentence, or one that an
-unreadable fact lets through; a refused or dry-run call that writes a row; a `method`
-row written before the build row that keeps the old method serving, or a graph queued
-with no reset before it; a set that plans from, or answers with, state rows read
-without sequential consistency; a method set again that writes, or a failed build set
-again that is not queued; `brute_force` or `default`
+unreadable fact lets through; a refused or dry-run call that writes a row; a `method` row
+written before the build row that keeps the old method serving, or a graph queued with no
+reset before it; a set that plans from, or answers with, state rows read without
+sequential consistency, or plans from a state that could not be read; a method set again
+that writes, or a failed build set again that is not queued; `brute_force` or `default`
 served as another method than the class's scan or default, or not named in `applied`; a
 memory set that writes the documents row; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
-another class; a deployment share shown to anyone but a platform admin; a budget
-refusal answered as a deployment state, or one of a router of no bytes; `ivf` set over a
-graph nothing would drop; a dry run that prices a build no change starts, or another
-table's parts; a set that reads the budget again for its answer, or a failed write that
-leaves the cached state; a graph that follows the class default reported as coming; a
-status field left outside its one home; a
-reason without its sentence, or a sentence that names a method by its id; a status whose
-`serving` disagrees with what a search does; and a copy whose progress is another figure
-than the one the CLI and the dashboard print.
+another class; a deployment share shown to anyone but a platform admin; a budget refusal
+answered as a deployment state, or one of a router of no bytes; `ivf` set over a graph
+nothing would drop; a dry run that prices a build no change starts, or another table's
+parts; a set that reads the budget again for its answer, or a failed write that leaves the
+cached state; a graph that follows the class default reported as coming; a status field
+left outside its one home; a reason without its sentence, or a sentence that names a
+method by its id; a status whose `serving` disagrees with what a search does; and a copy
+whose progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -650,6 +649,43 @@ async def test_a_set_reads_the_state_with_sequential_consistency(
 
     assert answer.changed and _scope(answer).configured == "hnsw"
     assert len(reads) >= 2 and all(reads)
+
+
+async def test_a_state_clickhouse_does_not_answer_refuses_the_set_with_its_error(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, in ClickHouse mode, the planner's read of a state the store did not
+    answer is taken for a state with no rows or turned into another error: a set would
+    plan from nothing. `fresh_slot_values` raises the client's own error, the cached
+    `slot_values` reads the same failure as no state (None), and the set raises the error
+    and writes no row."""
+    from clickhouse_connect.driver.exceptions import OperationalError
+
+    from server.core import ch
+
+    failure = OperationalError("Error HTTPConnectionPool: connection refused")
+
+    class Down:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
+            raise failure
+
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(index_state, "slot_values", _SLOT_VALUES)
+    monkeypatch.setattr(index_state, "fresh_slot_values", _FRESH_SLOT_VALUES)
+    monkeypatch.setattr(index_state, "_default_client", lambda: Down())
+    monkeypatch.setattr(ch, "get_client", lambda: object())
+    assert not index_state.in_postgres(DOCUMENT_INDEX)
+
+    with pytest.raises(OperationalError) as raised:
+        await index_state.fresh_slot_values(DOCUMENT_INDEX, ORG)
+    assert raised.value is failure
+    assert await index_state.slot_values(DOCUMENT_INDEX, ORG) is None
+
+    world.row["method"] = "codes_first"
+    with pytest.raises(OperationalError) as refused:
+        await _set()
+    assert refused.value is failure
+    assert world.written == []
 
 
 # --- What the status lists ---

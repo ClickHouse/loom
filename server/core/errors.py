@@ -103,9 +103,11 @@ class ValidationError(LoomServerError):
     that are in `declared` and `declared_more`; and nothing was written.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
-    `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
-    answers it with `reason` `closure_needs_one_relation`, or `relation_not_transitive`
-    with `relation`.
+    `pair_invalid` or `keep_invalid`, and its `field`. `tracker.source.set_mapping`
+    answers it with `reason` `store_switch_unsupported` and `field` for `store` or
+    `store_spec` on a build without tracker store switching. `facts.traverse` with
+    `closure` answers it with `reason` `closure_needs_one_relation`, or
+    `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
@@ -351,10 +353,13 @@ class ValidationError(LoomServerError):
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
     `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
-    for `labels` or `derived_from` naming a derived shadow, `label_person` for one naming
-    a person's label entry (`user:`), `label_alias` for `@me` from a writer with no
-    personal collection, and `declares_derivation_required` for `derived_from_complete`.
-    Nothing was written."""
+    for `labels` or `derived_from` naming a derived shadow, `label_person` for an item of
+    `derived_from` whose namespace is a person's label entry (`user:`), or for such an
+    entry in the `labels` of a writer under the person rules, `label_alias` for
+    `@me` from a writer with no personal collection, `declares_derivation_required` for
+    `derived_from_complete` from a writer not registered with `--declares-derivation`, and
+    `person_entry_user` for a write whose label holds a person's entry while the request
+    names another `user_id`. Nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -364,13 +369,23 @@ class DerivationRequiredError(ValidationError):
     """422 VALIDATION_FAILED, reason `derivation_required`: a bot's write that declares no
     derivation while its run recorded no read, or that declares content from outside Loom
     (`labels: []`) after its run read; `namespaces` names what its run read, empty when it
-    read nothing. Over MCP the message is `mcp_message`, which names only the fields MCP
-    lists."""
+    read nothing. A personal agent's write that sends no run and declares nothing, into a
+    namespace that labels people's writes, names that setting in `setting`
+    (`label_person_writes`). Over MCP the message is `mcp_message`, which names only the
+    fields MCP lists."""
 
     def __init__(
-        self, message: str, *, namespaces: Sequence[str] = (), mcp_message: str = ""
+        self,
+        message: str,
+        *,
+        namespaces: Sequence[str] = (),
+        mcp_message: str = "",
+        setting: str = "",
     ) -> None:
-        super().__init__(message, reason="derivation_required", namespaces=list(namespaces))
+        extra: dict[str, Any] = {"setting": setting} if setting else {}
+        super().__init__(
+            message, reason="derivation_required", namespaces=list(namespaces), **extra
+        )
         self.mcp_message = mcp_message
 
 
@@ -395,7 +410,8 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from. Not retryable."""
+    label is computed from; `persons`, the label names more than one person, from the
+    reads, the declared labels or the cited items (`limit` 1). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -2064,7 +2080,8 @@ class OverloadedError(LoomServerError):
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
     a `namespace.restore` whose snapshot's grants list one before every live replica
     serves field classes, a live source's add, rotate or remove while a live replica
-    lacks the live source tables, and a group consent
+    lacks the live source tables, a person erasure (`erasure.request`, scope `speaker`)
+    whose preview record holds a derived document, memory or shadow row, and a group consent
     (`delegation.admin_consent.set`) or a member's opt-out of one (`delegation.revoke`); a
     live source's add, rotate or remove while another change of the namespace's live
     sources holds their claim (`retry_after_s` 1; nothing was written); an archive import
@@ -2302,10 +2319,11 @@ class BackendUnavailableError(LoomServerError):
     audit notes answers it with `reason: "audit_key_unavailable"` and a 5 s wait while no
     audit key is active or its private part does not open there.
 
-    The proof is not read when it runs past its deadline, or when the store is too busy
-    to run one of its statements: every pooled connection in use, or ClickHouse short of
-    shared memory or at its limit of simultaneous queries. The session-content gate runs
-    it before the body is validated, so resending that refusal is safe on any op.
+    The proof is not read when it runs past its deadline, when the store could not answer
+    one of its statements (no connection, every pooled connection in use, or a state of
+    the store's own that clears by itself), or when the process's ClickHouse client
+    reconnected while the proof ran. The session-content gate runs it before the body is
+    validated, so resending that refusal is safe on any op.
 
     `entity.decide` answers it with `reason: "identity_unavailable"` when the identity
     of its names could not be read with sequential consistency in its slice, and nothing
@@ -2458,10 +2476,17 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
     or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`."""
+    label is unknown and nothing was stored. Retryable after `retry_after_s`, but for a
+    person's write from a run that lost reads, into a namespace that labels people's
+    writes (`run_incomplete`): that one passes only from a new run (the message says so),
+    so it carries no retry hint and is classed `configuration`, which no SDK resends."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, retry_after_s=5, reason="derivation_pending")
+    def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
+        if not run_incomplete:
+            super().__init__(message, retry_after_s=5, reason="derivation_pending")
+            return
+        super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
+        self.extra["category"] = "configuration"
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

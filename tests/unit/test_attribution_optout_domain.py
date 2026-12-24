@@ -23,8 +23,10 @@ from server.knowledge.domain.attribution_optout import (
     entry_of,
     forget_adder,
     hint_of,
+    match_listed,
     parse_person,
     relabel,
+    relabel_matched,
 )
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, Participant
 from server.knowledge.domain.transcripts import Entry, recording_turn_map, speaker_ref
@@ -187,6 +189,21 @@ def test_a_chat_an_empty_list_and_a_map_naming_no_one_come_back_unchanged() -> N
     assert relabel(chat, listed) == (chat, 0)
     assert relabel(item, OptOut("acme", ())) == (item, 0)
     assert relabel(item, OptOut("acme", (_entry("cy@example.com"),))) == (item, 0)
+
+
+def test_the_match_names_what_a_relabel_reads_as_participant() -> None:
+    """`match_listed` is the match `relabel` acts on: Ana's turns and participant entry,
+    and nothing for a chat or an empty list; `relabel_matched` given it relabels alike."""
+    item = _item()
+    listed = OptOut("acme", (_entry("ana@example.com"),))
+    m = match_listed(item, listed)
+    assert (m.turn_ids, m.participants) == ((1, 3), (0,))  # Ana's two turns and her entry
+    out, relabelled = relabel(item, listed)
+    assert relabelled == len(m.turn_ids) and out.turn_map.participants == (BEN,)
+    assert relabel_matched(item, m) == (out, relabelled)
+    chat = dataclasses.replace(item, turn_map=dataclasses.replace(item.turn_map, kind="chat"))
+    for none in (match_listed(chat, listed), match_listed(item, OptOut("acme", ()))):
+        assert (none.turn_ids, none.participants) == ((), ())
 
 
 def test_a_relabel_of_its_own_output_changes_nothing() -> None:

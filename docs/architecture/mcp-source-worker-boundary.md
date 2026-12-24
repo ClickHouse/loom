@@ -325,7 +325,7 @@ ref `loom`, from the list it is given.
 A source in a shared namespace has no host: an operator runs the engine's turns as a
 process, `loom-source-sync` (`source_worker/loom_source_worker/sync_main.py`), over
 `ServiceBackend` (`service_backend.py`) and `HttpLoom` (`loom_client.py`), which sends
-the five turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
+the six turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
 read service, because the two hold different things:
 
 |                         | The dialed read service (`loom-source-worker`)                    | The sync worker (`loom-source-sync`)                                       |

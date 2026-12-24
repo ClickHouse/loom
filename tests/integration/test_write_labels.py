@@ -181,7 +181,7 @@ async def test_reads_everyone_in_the_org_reaches_leave_the_label(
     read = Evidence(
         token_run=tuple(f"{n}#0" for n in (*everyone, *restricted)), token_recorded=True
     )
-    got = compute(read, facts, "bot", "service_account", max_namespaces=16)
+    got = compute(read, facts, "bot", "service_account", max_namespaces=16, family=X.family)
     assert isinstance(got, LabelSet)
     assert got.entries == tuple(f"{n}#0" for n in restricted)
     assert got.reach_removed == tuple(f"{n}#0:everyone" for n in everyone)

@@ -308,6 +308,23 @@ def _run_reads_gate_never_opened() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _person_identities_closed() -> Iterator[None]:
+    """The person identities' gate reads closed, with no fleet read: a turn-map write
+    stamps no participant's keys. A test of identification opens it with
+    `monkeypatch.setattr(person_identity, "identities_open", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.memory.app import person_identity
+
+    async def closed() -> bool:
+        return False
+
+    real = person_identity.identities_open
+    person_identity.identities_open = closed  # type: ignore[assignment]
+    yield
+    person_identity.identities_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with
@@ -2132,14 +2149,14 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
 
         namespace_labels._load = _none  # type: ignore[assignment]
         namespace_labels._load_removals = _no_removals  # type: ignore[assignment]
-    # A test that boots the token state installs the label scope loader; the next one
-    # starts without it.
-    loader = label_scope._loader
+    # A test that boots the token state installs the label scope loader and its bot
+    # resolver; the next one starts without them.
+    loader, bot_of = label_scope._loader, namespace_labels._bot_of
     yield
     namespace_labels._load = before  # type: ignore[assignment]
     namespace_labels._load_removals = removals  # type: ignore[assignment]
     namespace_labels._unread_at.clear()
-    label_scope._loader = loader
+    label_scope._loader, namespace_labels._bot_of = loader, bot_of
 
 
 @pytest.fixture(autouse=True)

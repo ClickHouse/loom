@@ -63,6 +63,7 @@ from server.core import instances, naming, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
@@ -684,7 +685,7 @@ def _refuse_shadow(namespace: str) -> None:
     state, no index, cluster or copy holds one of its rows, so none mixes into its
     target's."""
     if naming.is_shadow(namespace):
-        raise ValueError(f"no index state for a derived shadow: {namespace}")
+        raise ValueError(f"no index state for a derived shadow: {quoted_name(namespace)}")
 
 
 # --- The cached state of an org ---

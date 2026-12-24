@@ -100,11 +100,11 @@ grants_pending_for_me = Operation(
     output_model=GrantsPendingForMeOutput,
     handler=handle_grants_pending_for_me,
     idempotent=True,
-    # Org-level: the caller's own admin grants decide which namespaces'
-    # queues are read, and for a flat token holding admin or above the
-    # per-namespace gate decides which namespaces with no admin are added;
-    # the transport's role gate is the floor, the query and that gate are
-    # the scope.
+    # Org-level: the subject's admin grants decide which namespaces' queues
+    # are read, a flat token holding admin or above also reads the namespaces
+    # with no admin, and the per-namespace gate grants.approve checks keeps
+    # each row; the transport's role gate is the floor, the query and that
+    # gate are the scope.
     required_role=Role.VIEWER,
     audit=False,
     deployment_scoped=True,

@@ -240,8 +240,9 @@ cargo run --manifest-path sdk/rust/Cargo.toml --example agent_memory -- --help
 
 Set `LOOM_BASE_URL` and an appropriate token as above. `agent_memory`,
 `document_search` and `support_agent_memory` use `LOOM_ORG` (default `dev`).
-When `LOOM_NAMESPACE` is unset, they register a unique bench namespace and retain
-it as history. When it is set, it must already be registered and authorized.
+When `LOOM_NAMESPACE` is unset, they register a unique bench namespace with no
+owner and retain it as history. When it is set, it must already be registered
+and authorized.
 Use a fresh namespace for semantic scenarios to avoid unrelated results.
 The other four require explicit existing namespaces.
 

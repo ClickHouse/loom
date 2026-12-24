@@ -443,7 +443,12 @@ class World:
                 "held": False,
                 "matched": sorted(sm.label_hash(ORG, x) for x in m_all.labels),
                 "turns": [
-                    {"hash": h, "id": sm.passage_identity(d.turn_map, t)} for h, t in bodies.items()
+                    {
+                        "hash": h,
+                        "id": sm.passage_identity(d.turn_map, t),
+                        "label": sm.selection_hash(ORG, t.speaker),
+                    }
+                    for h, t in bodies.items()
                 ],
             }
             rows.append((speaker_items.PREVIEW_DOC, ns, d.source_uri, speaker_items.dumps(value)))
@@ -1016,7 +1021,7 @@ class World:
         monkeypatch.setattr(hold_waits.store, "write", write_waits)
         monkeypatch.setattr(hold_waits.store, "stored_rows", stored_rows)
         monkeypatch.setattr(source_rules, "retitle_document_notes", retitle_document_notes)
-        monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
+        monkeypatch.setattr(speaker_saga, "drop_answer_caches", drop_caches)
         return w
 
 

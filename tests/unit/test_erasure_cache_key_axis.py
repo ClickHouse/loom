@@ -435,6 +435,12 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", _prec)
     monkeypatch.setattr(memory_repo, "delete_code_answers_by_key", _code)
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
+    purged: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
+
+    async def _purge_requests(org, namespace, keys, *, ch=None):
+        purged.append((org, namespace, list(keys)))
+
+    monkeypatch.setattr("server.memory.store.change_requests.purge_keys", _purge_requests)
     inp = SimpleNamespace(
         org="o",
         memory_id=_MEMORY,
@@ -463,6 +469,8 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         ("code", "o", "user_employer"),
         ("prec", "o", "user_employer"),
     ]
+    # The requests agents made to change the key go too: one may quote the redacted text.
+    assert purged == [("o", "n", [("a", "u", "s", "user_employer")])]
 
 
 # ---------------------------------------------------------------------------
