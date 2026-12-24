@@ -1438,20 +1438,20 @@ those over HTTP or MCP.
 
 See the [Extraction section](../../reference/configuration.md#extraction) unless noted.
 
-| Setting                                                   | Effect                                                                                                            |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                                                  |
-| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                                   |
-| `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped.                          |
-| `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                                    |
-| `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                                                  |
-| `LOOM_MEMORY_EXTRACT_COVERAGE_SWEEP_*`                    | A second reading of turns the first pass cited nowhere (one more call).                                           |
-| `LOOM_MEMORY_EXTRACT_VALUE_UPDATES`                       | Off by default: supersede an older memory when a fresh one restates it with a different value.                    |
-| `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS`                     | Off by default: file the assistant's rules about itself for review.                                               |
-| `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`               | Off by default: take a request's `source_class`. Turn it on once every replica and extraction worker takes it.    |
-| `LOOM_EXTRACTION_QUEUE_*`, `LOOM_EXTRACTION_DEFER_AGENTS` | The deferred queue: cadence, pass deadline, lease, attempts, concurrency, forced deferral, prompt cache lifetime. |
-| `LOOM_OBSERVE_EXTRACT_*`                                  | The observe plane's distillation worker (off by default; makes model calls).                                      |
-| `LOOM_MEMORY_CHUNKS_MAX_PER_CALL`                         | Verbatim chunks one call writes ([Chunking](../../reference/configuration.md#chunking)).                          |
+| Setting                                                   | Effect                                                                                                                                        |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                                                                              |
+| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                                                               |
+| `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped; with none left the check is off and health lists it. |
+| `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                                                                |
+| `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                                                                              |
+| `LOOM_MEMORY_EXTRACT_COVERAGE_SWEEP_*`                    | A second reading of turns the first pass cited nowhere (one more call).                                                                       |
+| `LOOM_MEMORY_EXTRACT_VALUE_UPDATES`                       | Off by default: supersede an older memory when a fresh one restates it with a different value.                                                |
+| `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS`                     | Off by default: file the assistant's rules about itself for review.                                                                           |
+| `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`               | Off by default: take a request's `source_class`. Turn it on once every replica and extraction worker takes it.                                |
+| `LOOM_EXTRACTION_QUEUE_*`, `LOOM_EXTRACTION_DEFER_AGENTS` | The deferred queue: cadence, pass deadline, lease, attempts, concurrency, forced deferral, prompt cache lifetime.                             |
+| `LOOM_OBSERVE_EXTRACT_*`                                  | The observe plane's distillation worker (off by default; makes model calls).                                                                  |
+| `LOOM_MEMORY_CHUNKS_MAX_PER_CALL`                         | Verbatim chunks one call writes ([Chunking](../../reference/configuration.md#chunking)).                                                      |
 
 ## Workers
 

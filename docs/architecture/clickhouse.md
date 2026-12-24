@@ -14,13 +14,13 @@ table families, how Loom uses engines, indexes and views, and how migrations run
 
 ## Goals and non-goals
 
-| Goals                                                                                     | Non-goals                                                                                   |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| One engine for every plane (ClickHouse authority), so a read never joins across stores.   | Cross-table transactions. A primary row lands first; derived rows follow.                   |
-| Every row names its tenant, writer (`actor`) and content (`content_sha256`).              | Transaction-time history on every table. The version mirror covers `loom.memory`.           |
-| Mutable state as append-only versions: a write is an INSERT, a read is deterministic.     | In-place updates on the request path. Updates are new versions or batched background folds. |
-| Nothing that holds memory content expires unless its writer or the operator asked for it. | Default retention on facts, documents, conversations or the graph.                          |
-| Every table classified for erasure.                                                       | A compliance guarantee.                                                                     |
+| Goals                                                                                     | Non-goals                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One engine for every plane (ClickHouse authority), so a read never joins across stores.   | Cross-table transactions. A primary row lands first; derived rows follow.                                                                                 |
+| Every row names its tenant, writer (`actor`) and content (`content_sha256`).              | Transaction-time history on every table. The version mirrors, which a past-time read reads, cover `loom.memory`, `loom.shared` and `loom.memory_records`. |
+| Mutable state as append-only versions: a write is an INSERT, a read is deterministic.     | In-place updates on the request path. Updates are new versions or batched background folds.                                                               |
+| Nothing that holds memory content expires unless its writer or the operator asked for it. | Default retention on facts, documents, conversations or the graph.                                                                                        |
+| Every table classified for erasure.                                                       | A compliance guarantee.                                                                                                                                   |
 
 ## Table families
 
@@ -3799,7 +3799,10 @@ caller, the check under a tombstone write and the read by address beside a rewri
 version purge of a source's pass among them (`server/knowledge/store/legal_holds.py`), the
 directory read of a person's spellings, the revocation snapshot and the keyed and outright
 revocation reads, the grant load, the reads of the restricted or closed directory rows of
-one org and of several, the provisioning decision of a cell that requires SCIM
+one org and of several, the read of an org's namespace kinds and soft-deleted
+namespaces, which an op addressed by a memory id alone leaves out of the holders of the
+id (a Postgres statement under the Postgres authority), the provisioning decision of a
+cell that requires SCIM
 provisioning (under the Postgres authority its reads of the tables that moved are Postgres
 statements), the SCIM deactivation check (a Postgres statement under the Postgres
 authority), the provisioning census of `loom cell attach` and `loom cell update` with

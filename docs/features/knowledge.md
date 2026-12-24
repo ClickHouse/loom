@@ -379,8 +379,8 @@ operation.
   ([private channels](../guides/slack-channels.md#private-channels)). A tracker source's
   private teams are chosen in the dashboard's **Private teams** choice, whose members
   option is shown where the deployment offers it, or with the `private_teams` kind
-  option, and the attestation that namespace access needs with
-  `loom knowledge source add --private-teams-attested`
+  option. The attestation that namespace access needs is the statement ticked under that
+  choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
@@ -777,7 +777,10 @@ pick's own grants were read whole and none names the person as writer or admin, 
 Account field says that a connected account needs a grant in their own name. Link
 parsing, Check and Add go to the pick. A passed check shows the destination with who can
 see it, the account and what was found, then the server's rule under "Of the people who
-can see" the destination. Changing the pick asks for a new check. Add reads who can see
+can see" the destination. Changing the pick asks for a new check and clears each
+statement given for the earlier pick, which the person gives again for the new one: a
+tracker's for every reader of the namespace, a github source's for its private
+repositories, and a slack source's that the members were told. Add reads who can see
 the pick once more: with the same people the source is added there; with other people,
 or when that read fails or is refused, nothing is added and the dialog says which. A
 source added to another place than the one in view is reported with the place's title
@@ -5116,10 +5119,14 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   customer requests no public team of the source reaches. A team that drops out of what
   the key's account sees, and none of whose issues the key can open any more, is taken
   as private too: that is how a team made private to accounts the key's is not among
-  looks. To read private teams, choose at add who reads their issues: in the dashboard,
-  Add a source's **Private teams** choice (**Members of each private team**, shown where
-  the deployment runs sign-in and mirrored sources, or **Every reader of the namespace**,
-  with the attestation to tick), or with the CLI:
+  looks. To read private teams, choose at add who reads their issues, in the dashboard or
+  with the CLI. Add a source's **Private teams** choice offers **Members of each private
+  team** where the source list of the namespace the source goes to offers it: where the
+  deployment runs sign-in and mirrored sources, to an admin of that namespace. That holds
+  on the Documents page, for the **Destination** picked, **My files** included, and in a
+  repository card's Sources. The choice is not offered until the list of the place picked
+  has answered, nor when that read fails. **Every reader of the namespace** comes with the
+  attestation to tick, given again after another **Destination** is picked. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -5759,7 +5766,8 @@ an alias of a document's address counts for the document, and one at the address
 read. `linked_to` keeps live documents, each as the copy its link resolves to; an entity
 end, a deleted item and an address that names no stored document keep nothing.
 
-Each filter reads within bounds and refuses rather than filter part of what it names:
+Each filter reads within bounds and, past a bound, refuses rather than filter part of
+what it names:
 
 - **Links of the item.** `linked_to` reads at most `knowledge_links_traverse_max_nodes`
   (2,500) links of its item; an item with more answers 422 `VALIDATION_FAILED`,
@@ -5774,6 +5782,10 @@ Each filter reads within bounds and refuses rather than filter part of what it n
 - **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
   answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
   read.
+
+When the finding records cannot be read, a link with a finding at an end or owned by one
+counts for neither filter, and the answer's `degraded` names
+`knowledge: finding_records_unread`.
 
 A relation the addressed namespace does not register answers 422 `relation_unknown`
 with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
@@ -6848,7 +6860,9 @@ older revision of it; `gone` when it is deleted; or `unresolved` for an entity t
 resolves to no record, or only to leads. A node whose item moved names the address the
 link holds in `moved_from`. An address is one node: when the links to one address find
 items in different namespaces, all of them name the first live item a link finds in key
-order (below), else the first deleted one.
+order (below), else the first deleted one. When the finding records cannot be read, the
+answer leaves out every link that has a finding at an end or is owned by one, and
+`degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -7953,6 +7967,13 @@ sources, or those the set's `sources` and `kinds` select, before any document is
 holds the items a search ordered by date with the same filters lists, the items the same
 filters count.
 
+**People.** A count over a field the sources declare as `person` is refused with
+`person_grouping_denied` where a namespace the search reads turned
+[person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
+`fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
+row. A filter on one person still works there: `facets: {"assignee": "<address>"}`
+keeps that person's items, and the other fields are counted.
+
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` (null when they could not be read), and
 `facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
@@ -8018,8 +8039,10 @@ for a field no selected source declares, with `declared` and `declared_more`;
 `facet_type_conflict` for a field the selected sources declare as two types, with `types`
 (`sources` names the ones that agree); `facet_filter_op` for a filter other than those
 above; `aggregate_type` for an aggregate over a field of a type it does not take, with
-`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
-filter.
+`field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a search's facet
+filter; and `person_grouping_denied` for a `group_by` over a person field where the
+namespace turned [person grouping](namespaces-and-sharing.md#person-grouping) off, while a
+`where` on one person and an aggregate over the field are served.
 
 ```bash
 loom call knowledge.query \

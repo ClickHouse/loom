@@ -3,7 +3,7 @@
 The Strands SDK's Memory Manager consumes any object with ``add()`` and
 ``search()`` (its ``MemoryStore`` protocol) and folds the results into the
 model input before each call. This adapter gives a Strands agent loom's
-memory — dedup on write, conflict detection, bitemporal validity,
+memory — dedup on write, conflict detection, validity dates,
 calibrated abstention — through the SDK's own ``Agent``.
 
 Usage::

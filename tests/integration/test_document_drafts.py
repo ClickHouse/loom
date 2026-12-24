@@ -1556,7 +1556,7 @@ async def test_a_user_erasure_leaves_another_writers_document_naming_no_one(
         parameters={"org": ORG, "ns": ns},
     ).result_rows
     assert all(f"human:{subject}" not in row for row in names), names
-    residue = await census.table_residue(ORG, "user", user_id, spellings=[user_id])
+    residue = await census.table_residue(ORG, "user", user_id, contact_keys=[], spellings=[user_id])
     assert residue["loom.documents"] == 0
     # the draft they decided goes whole
     assert await living_steps.delete_drafts_by_user(ORG, [user_id]) > 0

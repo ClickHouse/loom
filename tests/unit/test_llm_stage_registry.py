@@ -23,27 +23,42 @@ _PATTERNS = (
 )
 
 
-# Only these constructors use the keyword to describe a record or a candidate order.
+# Only these sites use `stage` for a record, a candidate order or a memory's stage: a
+# constructor's keyword, or an assignment to an object's attribute (`hit.stage`).
 _NOT_LLM = {
     ("last_touched", "server/code/app/why.py"): "CodeBlameRangeInput",
     ("decided", "server/tasks/app/questions.py"): "DecisionRecordInput",
     ("proposed", "server/memory/app/decision_extract.py"): "DecisionRecordInput",
+    ("undecided", "server/memory/app/search/guidance.py"): "hit.stage",
 }
 
 
-def _record_stages(text: str, rel: str) -> set[tuple[int, int, str]]:
-    """Positions of exempt keywords, so a model call in the same file still counts."""
-    exempt = {name: ctor for (name, file), ctor in _NOT_LLM.items() if file == rel}
+def _site_stages(node: ast.AST, name: str, site: str) -> set[tuple[int, int, str]]:
+    """Where `node` writes the literal `name` at `site`: the `stage` keyword of a call of the
+    constructor `site`, or the target of `site = "name"` when `site` is an attribute."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == site:
+        return {(kw.lineno, kw.col_offset, name) for kw in node.keywords if kw.arg == "stage"}
+    if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)):
+        return set()
+    return {
+        (target.end_lineno, target.end_col_offset - len("stage"), name)
+        for target in node.targets
+        if isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and f"{target.value.id}.{target.attr}" == site
+    }
+
+
+def _exempt_sites(text: str, rel: str) -> set[tuple[int, int, str]]:
+    """Positions of exempt sites, so a model call in the same file still counts."""
+    exempt = {name: site for (name, file), site in _NOT_LLM.items() if file == rel}
     if not exempt:
         return set()
     return {
-        (kw.lineno, kw.col_offset, name)
+        found
         for node in ast.walk(ast.parse(text))
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        for name, constructor in exempt.items()
-        if node.func.id == constructor
-        for kw in node.keywords
-        if kw.arg == "stage"
+        for name, site in exempt.items()
+        for found in _site_stages(node, name, site)
     }
 
 
@@ -52,7 +67,7 @@ def stage_literals(root: Path = ROOT) -> dict[str, list[str]]:
     for path in sorted(root.rglob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
         rel = str(path.relative_to(root.parent))
-        ignored = _record_stages(text, rel)
+        ignored = _exempt_sites(text, rel)
         for pat in _PATTERNS:
             for m in pat.finditer(text):
                 if ignored:
@@ -77,9 +92,24 @@ def test_a_decision_stage_does_not_hide_a_model_stage(tmp_path: Path) -> None:
     }
 
 
+def test_a_memory_stage_does_not_hide_a_model_stage(tmp_path: Path) -> None:
+    target = tmp_path / "server/memory/app/search/guidance.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        'hit.stage = "undecided"\n'
+        'row.stage = "undecided"\n'
+        '_call(stage="undecided")\n'
+        'with llm_stage("undecided"):\n    pass\n'
+    )
+    assert stage_literals(tmp_path / "server") == {
+        "undecided": ["server/memory/app/search/guidance.py"] * 3
+    }
+
+
 def test_each_listed_non_llm_literal_is_still_in_its_file() -> None:
-    for literal, rel in _NOT_LLM:
-        assert f'stage="{literal}"' in (ROOT.parent / rel).read_text(), (literal, rel)
+    for (literal, rel), site in _NOT_LLM.items():
+        written = f'{site} = "{literal}"' if "." in site else f'stage="{literal}"'
+        assert written in (ROOT.parent / rel).read_text(), (literal, rel)
 
 
 def test_every_stage_literal_is_registered() -> None:

@@ -99,12 +99,13 @@ from server.erasure.store.speaker_items import (
     dumps,
 )
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification
+from server.identity.app import direct_roles, namespace_classification, namespace_kinds
 from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
+from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
@@ -182,6 +183,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    entity_person_erasure,
     run_reads,
 )
 from server.memory.store import (
@@ -438,7 +440,7 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=("docs",)),
+        scope=SimpleNamespace(namespaces=("docs",), emails=()),
         namespaces=(),
         recorded=recorded,
         person=HashedPerson(
@@ -1075,6 +1077,15 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
         await read()
 
 
+async def _directory_rows(client: _SettingsRecorder) -> None:
+    """The read of an org's namespace kinds and soft-deleted namespaces, with no snapshot
+    kept: a short answer keeps a soft-deleted holder of a memory id, whose row an op
+    addressed by the id alone then reads or writes."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_kinds, "_cache", {})
+        assert await namespace_kinds.deleted("acme", fail_closed=True) == frozenset()
+
+
 class _AddStopped(Exception):
     pass
 
@@ -1364,6 +1375,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "user_id",
         "ada",
         ch=c,  # type: ignore[arg-type]
+        contact_keys=[],
         spellings=["ada"],
     ),
     "speaker erasure census": _speaker_census,
@@ -1512,6 +1524,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "ceiling people or groups granted": lambda c: (
         ceiling_access.namespaces_granted_to_people_or_groups("acme", ["team"])
     ),
+    # A namespace's person grouping decides whether a facet count is refused.
+    "person grouping": lambda c: namespaces_repo.person_grouping(
+        "acme",
+        ["team"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
@@ -1525,6 +1543,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erased user's alias addresses": lambda c: alias_rows.addresses_of(
         "acme", ["ada", "ada@example.com"], c
     ),
+    # A person's entity records, which name every row the person erasure deletes, and the
+    # counts of those rows left, which gate the records' delete and pass the census.
+    "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
+    "person entity rows left": lambda c: saga_steps.entity_person_residue("acme", ["k"], ["eng"]),
     "org deletion count": _org_deletion_count,
     "repository add registry read": _repo_add_registry_read,
     "erased receipt markers": _receipt_marking,
@@ -1576,6 +1598,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "restricted namespaces of several orgs": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_sets(["acme", "globex"])
     ),
+    "namespace kinds and soft-deleted namespaces of an org": _directory_rows,
     # `loom sql-access grant` refuses a scope that names one of them.
     "restricted namespaces a SQL grant refuses": lambda c: sql_access_store.restricted(
         "acme",

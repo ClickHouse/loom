@@ -359,6 +359,17 @@ class Settings(
         on (`follow_llm_configuration`)."""
         return self.llm_disabled() and "memory_conflict_resolver_enabled" in self._inferred_fields
 
+    def conflict_resolver_left_off(self) -> bool:
+        """Whether the conflict resolver is off though a load of the LLM in force would turn
+        it on: no source set its switch, the environment named no real LLM, and a saved
+        configuration moves the switch only over LOOM_LLM_PROVIDER=none
+        (`follow_llm_configuration`)."""
+        return (
+            not self.memory_conflict_resolver_enabled
+            and "memory_conflict_resolver_enabled" in self._inferred_fields
+            and self._conflict_resolver_default()
+        )
+
     def ch_users_per_statement(self) -> bool:
         """Whether a statement can run as a ClickHouse user other than Loom's own (the
         analyst user, `LOOM_CH_READER_USER`). chDB runs every statement as its one user:

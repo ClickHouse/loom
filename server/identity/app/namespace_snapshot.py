@@ -27,6 +27,7 @@ from server.identity.api.models import (
     _SnapshotTypeRow,
 )
 from server.identity.app import namespace as _registry
+from server.identity.app import namespace_kinds
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -194,8 +195,11 @@ async def handle_namespace_snapshot(
 async def _restore_payload(
     input: NamespaceRestoreInput, version_base: int
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Validate all restored values before the namespace or its grants change. Returns the
-    rows, and how many the restore leaves out as erased and as protected."""
+    """Check the restored rows before the namespace or its grants change: what the columns
+    can hold, the blacklist, the org's memories limit and the required suites. The texts
+    the target's writers deleted are read after both are written
+    (`memory_snapshot.refuse_forgotten`). Returns the rows, and how many the restore
+    leaves out as erased and as protected."""
     memories, erased = await memory_snapshot.without_erased(
         input.org, input.target_namespace, input.payload.memories
     )
@@ -210,7 +214,7 @@ async def _restore_payload(
         )
     )
     rows, protected = await memory_snapshot.without_protected(rows, ch=get_client())
-    await blacklist_guard.enforce_rows(rows)
+    await blacklist_guard.enforce_named(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
     # whole here, counting each key whose last restored row is live as a new head.
     last: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -249,6 +253,8 @@ async def _write_target_row(
         if not pg.enabled():
             # The claim cap reads account ties from this table.
             await grant_cache.changed(input.org)
+            # Brought back: an op by memory id here counts it a holder of its ids at once.
+            namespace_kinds.forget(input.org)
         return
     if existing is not None:
         return
@@ -366,6 +372,9 @@ async def handle_namespace_restore(
         await _write_target_row(input, target_existing, caller, now)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
+    # Outside the claim on the target: the read grows with the payload and with what the
+    # target's writers deleted, and the claim bounds a change to seconds.
+    await memory_snapshot.refuse_forgotten(rows, ch=ch)
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
     pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)

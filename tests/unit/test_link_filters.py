@@ -1,6 +1,7 @@
 """A search's link filters: `linked_to` keeps the documents a visible link reaches from
 the item it names, `not_linked` leaves out each candidate that holds a visible link of
-its relations, and each filters exactly or refuses with the narrowing to send."""
+its relations, and each refuses past a bound with the narrowing to send rather than filter
+part of what it names."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
-from server.knowledge.app import item_links_read, knowledge_search, link_filters
+from server.knowledge.app import findings, item_links_read, knowledge_search, link_filters
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, StrongOnly
 from server.knowledge.app.knowledge_search import SearchScope
@@ -36,8 +37,11 @@ from server.knowledge.domain.addresses import key
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.item_links import RowPosition
 from server.knowledge.store.item_links import CandidateFilter
+from server.memory.app import records
+from server.observability import degradations
 from server.settings import settings
 from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.unit.test_findings_read import Records
 
 ROOT = Path(__file__).resolve().parents[2]
 ISSUE = "issues/1.md"
@@ -418,6 +422,28 @@ async def test_a_copy_the_request_withholds_is_no_candidate(world: FilterWorld) 
     # Stamps unread now may be read by a leg later, which then serves the copy.
     world.held = Withheld(unread=frozenset({"pub"}))
     assert await unlinked() == (("pub", copy),)
+
+
+async def test_a_finding_whose_records_cannot_be_read_holds_no_link_and_says_so(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `not_linked` leaves out a document whose one link of its relations a
+    finding owns while the finding records cannot be read, or answers without naming
+    `knowledge: finding_records_unread` in `degraded`."""
+    stored = Records()
+    monkeypatch.setattr(records, "key_heads", stored.key_heads)
+    monkeypatch.setattr(records, "schema_row", stored.schema_row)
+    monkeypatch.setattr(findings, "request_narrowed", lambda: False)
+    finding = stored.put("pub", "k1", {"item": ISSUE, "summary": "the fix"})
+    world.doc(ISSUE)
+    world.link(finding, finding, ISSUE, relation="fixes")
+
+    assert await unlinked() == (("pub", ISSUE),)
+    stored.fail = True
+    with degradations.scoped():
+        assert await unlinked() == ()
+        notes = degradations.current()
+    assert "knowledge: finding_records_unread (ConnectionError)" in notes, notes
 
 
 async def test_a_busy_candidate_is_read_to_its_first_link(

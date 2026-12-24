@@ -5,19 +5,22 @@ words out of every later discussion write (docs/architecture/speaker-erasure.md)
 
 Steps, in order: `speaker.suppress` (entries first, closing the race with a sync),
 `speaker.decisions` (quotes are matched on the person's turns at the head and in the
-versions below it, so before the rewrite and the purge), `speaker.rewrite`,
-`speaker.code_rows` (the code plane's rows by the person's code-host logins, stripped of
-their text), `speaker.receipts` (the read receipts and ledger rows that name the person by
-an identifier that is no Loom user id), `speaker.purge_versions`, then `verify.residue`. The
-decisions, rewrite and purge steps cover each mirror the request includes as well. Each step
-is idempotent per page. `speaker.suppress` first copies the preview record under the
-erasure's id: each document the preview listed with every name it matched, which the stored
-edits narrow. The decisions and rewrite steps record what they are about to change in
-`loom.speaker_erasure_items` before the write, and the purge acts on what they recorded; the
-receipts step records nothing and finds its rows again on each run. Every list is read page
-by page, so no count of the person's items stops an erasure. A legal hold wins: a held
-document is listed, left, and erased by the release runner registered at the end of this
-module.
+versions below it, so before the rewrite and the purge), `speaker.entities` (the person's
+entity records in reach and the rows naming them, found by the scope's emails),
+`speaker.rewrite`, `speaker.code_rows` (the code plane's rows by the person's code-host
+logins, stripped of their text), `speaker.receipts` (the read receipts and ledger rows that
+name the person by an identifier that is no Loom user id), `speaker.purge_versions`, then
+`verify.residue`. The decisions, rewrite and purge steps cover each mirror the request
+includes as well. Each step is idempotent per page. `speaker.suppress` first copies the
+preview record under the erasure's id: each document the preview listed with every name it
+matched, which the stored edits narrow. The decisions and rewrite steps record what they
+are about to change in `loom.speaker_erasure_items` before the write, and the purge acts on
+what they recorded; the receipts and entities steps record nothing and find their rows
+again on each run. Every list is read page by page, so no count of the person's items stops
+an erasure. A legal hold wins: a held document is listed, left, and erased by the release
+runner registered at the end of this module. The entities step binds no hold: it plans from
+the records it deletes last, so no release could find a held document's mention links of
+the person again.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
-from server.core import governance_journal, leases, pg
+from server.core import governance_journal, keyed_hash, leases, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
 from server.core.datetimes import naive_utc_now
@@ -119,7 +122,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
 from server.memory.domain.lineage import MemoryKey, pr_citation
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -148,6 +151,7 @@ SPEAKER_RUN_S = 600.0  # not a setting: recovery's MAX_PASS_SECONDS is sized to 
 SPEAKER_STEP_NAMES = (
     "speaker.suppress",
     "speaker.decisions",
+    "speaker.entities",
     "speaker.rewrite",
     "speaker.code_rows",
     "speaker.receipts",
@@ -1398,6 +1402,39 @@ async def step_decisions(run: SpeakerRun) -> int:
 
 
 # ============================================================
+# speaker.entities
+# ============================================================
+
+
+def entity_reach(scope: SpeakerScope) -> tuple[str, ...] | None:
+    """The namespaces the person's entity rows are erased in: every namespace of the org
+    (None) under an org-wide confirmation, as for decisions (`in_reach`), the stored
+    scope's under a namespace admin's."""
+    return None if scope.decisions_reach == "org" else scope.namespaces
+
+
+async def _entity_keys(run: SpeakerRun) -> list[str]:
+    """The person keys of the stored scope's emails, already `person_hash` values: the
+    keys a record holding one of them stores. EntityKeyUnavailable while the entity hash
+    key cannot be loaded."""
+    await entity_key.ensure()
+    return keyed_hash.contact_keys(run.scope.emails)
+
+
+async def step_entities(run: SpeakerRun) -> int:
+    """The person's entity records in reach, those joined to them, their aliases, pair
+    rows and the mention links naming them (`saga_steps.erase_entity_person`), found by
+    the stored scope's emails. A scope with no email reads nothing."""
+    from server.erasure.app.saga_steps import erase_entity_person  # it imports this module
+
+    if not run.scope.emails:
+        return 0
+    return await erase_entity_person(
+        run.org, await _entity_keys(run), user_id=None, namespaces=entity_reach(run.scope)
+    )
+
+
+# ============================================================
 # speaker.rewrite
 # ============================================================
 
@@ -2307,9 +2344,10 @@ async def speaker_residue(run: SpeakerRun) -> dict[str, int]:
     documents, the documents past the preview's a stored version of which names the
     person that the saga did not record, late or recorded decisions still stored, rule notes
     still naming the person, receipts, ledger rows and spend rollup rows still naming
-    them, and code rows of the person's logins, read again, that still hold text.
-    Decision statements: a short count passes an erasure with rows live. Every list is
-    read a page at a time."""
+    them, code rows of the person's logins, read again, that still hold text, and the
+    person's entity rows in the erasure's reach. Decision statements: a short count passes
+    an erasure with rows live. Every list is read a page at a time. EntityKeyUnavailable
+    while the entity hash key cannot be loaded and the scope holds an email."""
     with decision_reads():
         return await _speaker_residue(run)
 
@@ -2483,6 +2521,13 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     )
     for table, n in code.items():
         _bump(out, table, n)
+    if run.scope.emails:
+        from server.erasure.app.saga_steps import entity_person_residue
+
+        person_keys = await _entity_keys(run)
+        reach = entity_reach(run.scope)
+        for table, n in (await entity_person_residue(run.org, person_keys, reach)).items():
+            _bump(out, table, n)
     return out
 
 
@@ -2518,6 +2563,7 @@ SpeakerStep = tuple[str, Callable[[SpeakerRun], Awaitable[int]]]
 SPEAKER_STEPS: tuple[SpeakerStep, ...] = (
     ("speaker.suppress", step_suppress),
     ("speaker.decisions", step_decisions),
+    ("speaker.entities", step_entities),
     ("speaker.rewrite", step_rewrite),
     ("speaker.code_rows", step_code_rows),
     ("speaker.receipts", step_receipts),

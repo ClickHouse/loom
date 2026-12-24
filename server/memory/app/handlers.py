@@ -2391,26 +2391,13 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
 
 
 async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
-    """The one namespace whose history holds `memory_id` and that the caller reaches;
-    None when it reaches none or several, or a grant could not be read. An id deleted
-    since has no live head, so a read of the past finds its namespace here and notes
-    it for the call's ledger row (`request_work.note_row_namespace`)."""
-    from server.auth.authz import row_reach
-    from server.auth.fail_closed import note_answered_unverified
+    """The one namespace whose history holds `memory_id` and that the caller reaches, as
+    `id_namespace.one_reached_holder` answers it for a live head. An id deleted since
+    has no live head, so a read of the past finds its namespace here."""
+    from server.memory.app.id_namespace import one_reached_holder
     from server.memory.store import past_time as past_time_store
 
-    reachable: list[str] = []
-    for ns in await past_time_store.namespaces_of_id(org, memory_id):
-        verdict = await row_reach(org, ns)
-        if verdict is None:
-            note_answered_unverified()
-            return None
-        if verdict:
-            reachable.append(ns)
-    if len(reachable) != 1:
-        return None
-    request_work.note_row_namespace(org, reachable[0])
-    return reachable[0]
+    return await one_reached_holder(org, await past_time_store.namespaces_of_id(org, memory_id))
 
 
 async def _memory_get_by_id_at(
@@ -2517,13 +2504,16 @@ def _not_served() -> MemoryGetByIdOutput:
 
 
 async def handle_memory_get_by_id(
-    input: MemoryGetByIdInput, *, to_reader: bool = False
+    input: MemoryGetByIdInput, *, to_reader: bool = False, in_namespace: str | None = None
 ) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
     non-tombstoned). `to_reader`: with the state of the code it is linked to and what it
-    names that a replaced decision was about. Returns found=False if no row matches."""
+    names that a replaced decision was about. `in_namespace`: the namespace an in-process
+    caller names for the row, read there and in no other holder of the id; a read with a
+    time field resolves by the id alone and takes none. Returns found=False if no row
+    matches."""
     import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id
+    from server.memory.app.id_namespace import namespace_for_id, namespace_named
 
     instants = past_time.instants_of(
         "memory.get_by_id",
@@ -2532,10 +2522,15 @@ async def handle_memory_get_by_id(
         stated_dates_only=input.stated_dates_only,
     )
     if instants is not None:
+        if in_namespace is not None:
+            raise ValueError("a read at a past time takes no named namespace")
         return await _memory_get_by_id_at(input, instants)
     # Addressed by an org-wide id: the transport had no namespace to bind, so a
     # namespace the caller cannot read is hidden, not refused.
-    namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
+    if in_namespace is None:
+        namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
+    else:
+        namespace = await namespace_named(input.org, in_namespace)
     if namespace is None:
         return MemoryGetByIdOutput(found=False)
     row = await memory_repo.get_by_id(
