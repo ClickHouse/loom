@@ -451,13 +451,16 @@ async def test_a_path_fragment_matches_the_public_address_inside_an_exact_prefix
     _state, _plan, add = world
     uri = "gdrive:Handbook/Bücher_5%/ΚΟΣΜΟΣ.md"
     add(uri, 100)
-    add("gdrive:Handbook/Guide", 90)
+    add("gdrive:Handbook/Guide#native", 90)
     add("gdrive:Elsewhere/Bücher_5%", 80)
     selected = await collect(world, uri_prefix=["gdrive:Handbook/"], uri_contains="BÜCHER_5%")
     assert [row["source_uri"] for row in selected] == [uri]
     for fragment in ("ΚΟΣ", "κος"):
         assert [row["source_uri"] for row in await collect(world, uri_contains=fragment)] == [uri]
     assert not await collect(world, uri_prefix=["gdrive:handbook/"], uri_contains="bücher")
+    [native] = await collect(world, uri_contains="#NATIVE")
+    assert native["source_uri"] == "gdrive:Handbook/Guide#native"
+    assert not await collect(world, uri_contains=f"#{SID}")
 
 
 async def test_empty_uri_prefix_does_not_override_a_nonempty_filter(world):

@@ -109,7 +109,14 @@ async def test_path_fragments_apply_before_paging_and_preserve_the_original_addr
     async with Agent(
         org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=token
     ) as a:
-        for i, uri in enumerate([*wanted, "Elsewhere/Bücher.md", "Runbooks/Draft_1%.md"]):
+        addresses = [
+            *wanted,
+            "Elsewhere/Bücher.md",
+            "Runbooks/Draft_1%.md",
+            "Runbooks/DraftX1%.md",
+            "Runbooks/Draft_1X.md",
+        ]
+        for i, uri in enumerate(addresses):
             await a.knowledge.add(content=f"Check the service at {i}.", source_uri=uri)
         for order in ("ingested", "recent"):
             args = dict(uri_contains="BÜCHER", uri_prefix=["Runbooks/"], limit=1, order=order)
