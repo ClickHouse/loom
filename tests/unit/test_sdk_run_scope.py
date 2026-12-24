@@ -349,7 +349,9 @@ async def test_an_item_that_names_no_memory_is_refused_where_it_is_named(
     from the line that named it. An empty list is refused as a full one is, so a result
     passed without its star fails whether or not the search found anything."""
     t: Any = agent.transport
-    with pytest.raises(TypeError, match="by its key or by a hit, not by a "):
+    # The refusal ends with the item's type and prints none of the item.
+    refusal = f"by its key or by a hit: got {type(item).__name__}$"
+    with pytest.raises(TypeError, match=refusal):
         async with agent.run_scope(goal="g") as run:
             run.used("k")
             run.used(item)
@@ -357,8 +359,52 @@ async def test_an_item_that_names_no_memory_is_refused_where_it_is_named(
     done = t.payload("/v1/run.complete")
     assert (done["status"], done["memories_used"]) == ("failed", ["k"])
     for name in (run.misled, run.delivered):
-        with pytest.raises(TypeError, match="by its key or by a hit"):
+        with pytest.raises(TypeError, match=refusal):
             name(item)
+
+
+async def test_a_refusal_in_delivered_bounds_no_credit(agent: Agent) -> None:
+    """Fails when `delivered()` bounds the credit before it names its items: a result
+    passed without its star would then close the run with no key used."""
+    t: Any = agent.transport
+    with pytest.raises(TypeError, match="got list$"):
+        async with agent.run_scope(goal="g") as run:
+            run.used("k")
+            run.delivered("shown", [MemorySearchHit("k", "semantic", "x")])
+    assert run.delivered_keys is None
+    done = t.payload("/v1/run.complete")
+    assert (done["status"], done["memories_used"]) == ("failed", ["k"])
+
+
+@pytest.mark.parametrize("key", [7, ["k"], {"k": 1}])
+async def test_a_hit_whose_key_is_no_text_is_refused(agent: Agent, key: Any) -> None:
+    """Fails when the key is sent as its printed form, which names no memory."""
+    async with agent.run_scope(goal="g") as run:
+        for name in (run.used, run.misled, run.delivered):
+            with pytest.raises(TypeError, match=f"text memory_key: got {type(key).__name__}$"):
+                name({"memory_key": key, "version": V})
+    assert (run.used_keys, run.misled_keys, run.delivered_keys) == ([], [], None)
+
+
+async def test_a_hit_of_another_namespace_names_nothing(agent: Agent) -> None:
+    """Fails when a hit of another namespace is reported by its key: the run's own
+    namespace reads the report, so a memory of the same name there would take the
+    credit, with the other row's version."""
+    t: Any = agent.transport
+    here, there = agent.namespace, f"{agent.namespace}-other"
+    async with agent.run_scope(goal="g") as run:
+        run.used(
+            MemorySearchHit("shared-name", "semantic", "x", version=V, namespace=there),
+            {"memory_key": "theirs", "version": V, "namespace": there},
+            MemorySearchHit("ours", "semantic", "x", version=V + 1, namespace=here),
+        )
+        run.misled({"memory_key": "shared-name", "namespace": there})
+        run.delivered(MemorySearchHit("shared-name", "semantic", "x", namespace=there), "ours")
+    done = t.payload("/v1/run.complete")
+    assert done["memories_used"] == ["ours"]
+    assert done["used_versions"] == [str(V + 1)]
+    assert "memories_misled" not in done
+    assert run.delivered_keys == ["ours"]
 
 
 @pytest.mark.parametrize("item", [None, "", {}, {"key": "k"}])

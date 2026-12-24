@@ -12,7 +12,7 @@ ledger has nothing to credit. The shape:
                                      labelled with the run (`X-Loom-Run-Id`),
                                      not filtered by it; `ask` credits the
                                      keys its answer cited automatically.
-  3. `run.used(key, ...)`          — name what the task actually relied on
+  3. `run.used(*hits)`            — name what the task actually relied on
                                      (search hits the agent read and acted on).
   4. writes inside the block       — `memory.set` stamps the run_id, so the
                                      server derives `memories_written`.

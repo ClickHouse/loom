@@ -634,10 +634,12 @@ What an agent framework holds between turns:
   (`memory_key_versions`), or the `version` of a hit passed to `used()`, which takes a
   key or a hit (a mapping with `memory_key` and `version`, or the hit `memory.search`
   returns); a hit on a passage names the memory the passage is of, with no version, and
-  nothing when it is of none. `None`, an empty key and a mapping with no `memory_key`
-  name nothing, and any other item raises `TypeError` at the call. The
-  first version recorded
-  for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
+  nothing when it is of none, and a hit of another namespace (its `namespace`) names
+  nothing, since a run reports keys of its own namespace. A hit of any other kind is
+  named by its `memory_key`, and the server keeps the keys that are live memories.
+  `None`, an empty key and a mapping with no `memory_key` name nothing; any other item,
+  and a `memory_key` that is no text, raise `TypeError` at the call. The first version
+  recorded for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
   sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
   no version, and leaves the field out when no key has one. `misled()` takes the same items
   for the memories that sent the run the wrong way, sent as `memories_misled` in the same
