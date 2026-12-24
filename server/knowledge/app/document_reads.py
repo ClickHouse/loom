@@ -1158,8 +1158,9 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             draft_id=input.draft_id,
         )
     )
-    # Beside the plan, awaited first: it marks the call mirrored whichever document answers.
-    # Under the Postgres authority both reads take a pooled connection, so they run in turn.
+    # Read beside the plan, which is awaited first since it marks the call mirrored
+    # whichever document answers. Under the Postgres authority both reads take a pooled
+    # connection, so they run in turn.
     own_task = None if pg.enabled() else asyncio.create_task(_ordinary_get_row(input))
     held_task: asyncio.Task[dict[str, HeldSet]] | None = None
     try:

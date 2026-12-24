@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import weakref
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -110,14 +111,16 @@ async def test_under_the_postgres_authority_the_own_document_is_read_after_the_p
 async def test_a_get_cancelled_after_its_own_read_failed_retrieves_that_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A get cancelled during the plan, a deadline or a caller that went away, takes the
-    own read's earlier error."""
+    """A get cancelled during the plan (a deadline, a caller that went away) retrieves the
+    own read's earlier error, so asyncio never reports it as unretrieved."""
     own_failed = asyncio.Event()
+    own: list[weakref.ref[asyncio.Task[Any]]] = []
 
     async def prepare(*_: Any, **__: Any) -> Any:
         await asyncio.Event().wait()
 
     async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
+        own.append(weakref.ref(cast(asyncio.Task[Any], asyncio.current_task())))
         own_failed.set()
         raise RuntimeError("the own read failed")
 
@@ -131,16 +134,16 @@ async def test_a_get_cancelled_after_its_own_read_failed_retrieves_that_error(
     try:
         get = asyncio.create_task(document_reads.handle_knowledge_get(_get()))
         await asyncio.wait_for(own_failed.wait(), 10)
-        await asyncio.sleep(0)  # the own read's task has ended with its error
         get.cancel()
         with pytest.raises(asyncio.CancelledError):
             await get
-        # This step holds the cut until it ends, and the cut's traceback the get's frame,
-        # whose locals hold the own read.
+        # The CancelledError this step caught keeps the get's frame, and with it the own
+        # read's task, alive until the step ends.
         await asyncio.sleep(0)
         gc.collect()  # a task whose error nobody retrieved reports it when collected
     finally:
         loop.set_exception_handler(previous)
+    assert own[0]() is None  # collected, so an error nobody retrieved was reported
     assert not [c for c in unretrieved if "the own read failed" in str(c.get("exception"))]
 
 
