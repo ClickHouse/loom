@@ -971,11 +971,11 @@ other's head. Rows that tie on the newest version all pass until a merge folds t
 ranked hit. Two metadata copies of one read row written at once tie, and so can a status
 mirror that serves a row again, written at read + 1 too; a retire, or a mirror that hides a
 row, is written above any such copy and never ties. On 113,447 keys of 3,072-dim vectors
-with a quarter of the rows superseded, in 520 parts, the read took a median of 245 ms where
-`FINAL` took 548 ms, in 42 MiB of memory against 922 MiB, and returned the same rows; on
-80,000 keys in 14 parts with none superseded it took 84 to 88 ms against 125 to 142 ms.
-`tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
-parts of their own.
+with 29% of the rows superseded, in 150 parts, the read took a median of 224 ms where
+`FINAL` took 534 ms, in 80 MiB of memory against 568 MiB, and returned the same rows; on
+80,000 keys in 14 parts with none superseded it took 118 ms against 132 ms, in 36 MiB
+against 197 MiB. `tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local
+over versions in parts of their own.
 
 ### Vector classes
 
