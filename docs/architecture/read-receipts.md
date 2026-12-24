@@ -1607,8 +1607,10 @@ The handler is `server/insights/app/session_receipt.py`.
 - **A label finds rows and opens none.** A client sends its session's id, so anyone can send
   another's. The namespaces that hold rows of the session are found first, org-wide, by its
   receipts, its ledger rows and its runs. Of those the caller keeps the ones it reads that
-  are not another person's own place (`session_reach`: `readable_among`, then
-  `others_places`). Every later statement binds these names and the condition
+  are not another person's own place (`session_reach`: a viewer check of each, then
+  `others_places`, then an admin check of each left). A check that could not be verified
+  counts as a refusal and is named in `degraded` (`identity: session_reach_unverified`).
+  Every later statement binds these names and the condition
   `namespace IN {admin} OR lowerUTF8(actor) IN {own_subjects}` (`seen` in
   `server/core/session_sql.py`): all rows where the caller is admin, its own elsewhere.
 - **Turns, runs and background rows name no person.** They count only in a namespace the
@@ -1616,7 +1618,10 @@ The handler is `server/insights/app/session_receipt.py`.
   another's session on a call of its own so reads, in that namespace, what the session's
   turns and background work add up to and how its client's recalls went: sums that
   `cost.agent_summary`, `cost.summary` and `run.get` give a viewer of the namespace. When
-  no namespace is left, the answer is that of a session that does not exist.
+  no namespace is left, the answer is that of a session that does not exist; when a check
+  that could not be verified may have left none, the request also counts as the server's
+  (`fail_closed.note_answered_unverified`), as a refusal of `row_in_scope` does, and so does
+  a `session.list` that lists nothing for that reason.
 - **Two branches find the rows**: `session_id = {sid}`, and `run_id IN {runs}` for the rows
   that name one of the session's runs and not this session, whether they name none or
   another one. They are joined with `UNION ALL`, since an `OR` over two columns uses neither

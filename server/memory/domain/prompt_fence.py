@@ -123,8 +123,10 @@ UNTRUSTED_NOTE: Final = (
 # change note, the repository path its text owner names (from its metadata, else its
 # address) and the checkout path a file hook reads it at, a listed document's preview
 # and uploaded file name, an outline's section text, a matching line's neighbours, a
-# locator's author names and the speakers of a chat or meeting. Not its headings
-# (`section`, `section_path`): a citation names the section exactly as the read holds it.
+# locator's author names, the speakers of a chat or meeting, and the facet values a source
+# profile read of a document (its metadata, title or text; keyed by the profile's fields).
+# Not its headings (`section`, `section_path`): a citation names the section exactly as
+# the read holds it.
 UNTRUSTED_TEXT_FIELDS: Final = (
     "content",
     "value",
@@ -154,6 +156,7 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "context_after",
     "speaker",
     "speakers",
+    "facets",
 )
 # The cells of a list of items written as a table (a search reply's hits under `format:
 # "table"`): one array per item under `rows`, in the order `columns` names the items'
@@ -197,11 +200,17 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters; and the revision stamp and permalink a fresh read serves
 # of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
-# 4096 characters. Not every `name` or `revision`: a source's, a coverage note's or a code
-# place's name is Loom's, and so is a document's revision number.
+# 4096 characters; the passage of a copied document's text or title a facet explanation
+# quotes (`KnowledgeFacetExplain.excerpt`); and the names a mark of a replaced decision
+# quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), which
+# their writers chose, kept to a name's characters but up to 60 of them. Not every `name`
+# or `revision`: a source's, a coverage note's or a code place's name is Loom's, and so is
+# a document's revision number.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
+    "facet_explain": frozenset({"excerpt"}),
+    "names_replaced": frozenset({"name", "about"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

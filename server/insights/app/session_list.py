@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import timedelta
 
+from server.auth.fail_closed import note_answered_unverified
 from server.code.domain.agent_use_cursor import Keyset, decode_keyset, encode_keyset
 from server.core.datetimes import utc_now
 from server.insights.api.models_session import SessionListInput, SessionListOutput, SessionListRow
@@ -39,6 +40,8 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
     )
     reach = await session_reach(org, names)
     if not reach.readable:
+        if reach.unverified:
+            note_answered_unverified()  # an outage of the grants is no empty list
         return SessionListOutput(sessions=[])
     found = await coding_sessions.recent_sessions(
         org,

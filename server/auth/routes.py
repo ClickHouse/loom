@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,6 +28,17 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 auth_router = APIRouter()
+
+type PrivateNotesAvailability = Callable[[AuthInfo, str], Awaitable[dict[str, object]]]
+# Whether a caller can keep a note private, as whoami answers it: the memory plane's
+# judgment (`server.memory.app.private_notes.availability`), handed in by the composition
+# root (`server.wiring`), since `server.auth` imports no plane. Unset, whoami answers null.
+_private_notes_availability: PrivateNotesAvailability | None = None
+
+
+def use_private_notes(availability: PrivateNotesAvailability) -> None:
+    global _private_notes_availability
+    _private_notes_availability = availability
 
 
 @auth_router.get("/v1/.well-known/openid-configuration")
@@ -267,12 +279,13 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
 
 
 async def _private_notes(acting: AuthInfo) -> dict[str, object] | None:
-    """Whether the caller can keep a note private; None when a read it needs fails."""
-    # Imported here: its import chain comes back to the auth package.
-    from server.memory.app import private_notes
-
+    """Whether the caller can keep a note private; None when a read it needs fails, and
+    before the wiring hands the judgment in."""
+    availability = _private_notes_availability
+    if availability is None:
+        return None
     try:
-        return await private_notes.availability(acting, acting.org)
+        return await availability(acting, acting.org)
     except Exception as e:  # noqa: BLE001 — unknown is answered as unknown, never as available
         log.warning("whoami: private notes were not judged (%s)", type(e).__name__)
         return None

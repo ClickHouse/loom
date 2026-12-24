@@ -22,7 +22,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth.authz import readable_among, row_in_scope, row_reach
+from server.auth.authz import row_in_scope, row_reach
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.agent_use import names_digest
 from server.code.app.call_identity import OwnPrincipals, own_principals
 from server.code.domain.agent_use_cursor import Offset, decode_offset, encode_offset
@@ -59,8 +60,8 @@ from server.tasks.domain.session_runs import SessionRun
 OP = "session.receipt"
 # not a setting: the least a half is given when the budget is nearly spent
 _MIN_HALF_S = 0.5
-# Admin checks in flight at once: a session can touch hundreds of namespaces.
-_ADMIN_CHECKS = 32
+# Grant checks in flight at once: a session can touch hundreds of namespaces.
+_CHECKS = 32
 # The furthest back a session is read, as `since_hours` bounds it.
 _LONGEST = timedelta(hours=4320)
 _HOUR = timedelta(hours=1)
@@ -72,26 +73,31 @@ _RECEIPTS: TtlCache[tuple[Any, ...], str] = TtlCache(
 
 @dataclass(frozen=True, slots=True)
 class SessionReach:
-    """The namespaces a caller sees sessions in, and those where it sees everyone's."""
+    """The namespaces a caller sees sessions in, and those where it sees everyone's;
+    `unverified` when a check of either could not be verified, and counted as a refusal."""
 
     readable: tuple[str, ...]
     admin: tuple[str, ...]
+    unverified: bool = False
 
 
 async def session_reach(org: str, names: Iterable[str]) -> SessionReach:
     """What the caller may see of sessions in `names`: a namespace it reads that is not
-    another person's own place, which an admin's role does not open either. A check that
-    could not be verified counts as a refusal and is noted."""
-    readable = await readable_among(org, names, unverified="session_reach_unverified")
+    another person's own place, which an admin's role does not open either. The namespaces
+    are those Loom found the session's rows in: a check that could not be verified counts
+    as a refusal, is noted, and sets `unverified`, so an answer it leaves empty can say the
+    request is the server's."""
+    asked = sorted(set(names))
+    seen = await bounded_gather(_CHECKS, [row_reach(org, ns, Role.VIEWER) for ns in asked])
+    readable = [ns for ns, ok in zip(asked, seen, strict=True) if ok]
     theirs = await others_places(org, readable)
     readable = [ns for ns in readable if ns not in theirs]
-    verdicts = await bounded_gather(
-        _ADMIN_CHECKS, [row_reach(org, ns, Role.ADMIN) for ns in readable]
-    )
-    if None in verdicts:
+    verdicts = await bounded_gather(_CHECKS, [row_reach(org, ns, Role.ADMIN) for ns in readable])
+    unverified = None in seen or None in verdicts
+    if unverified:
         degradations.partial("identity", "session_reach_unverified")
     admin = tuple(ns for ns, ok in zip(readable, verdicts, strict=True) if ok)
-    return SessionReach(readable=tuple(readable), admin=admin)
+    return SessionReach(readable=tuple(readable), admin=admin, unverified=unverified)
 
 
 async def session_principals(org: str) -> OwnPrincipals:
@@ -182,7 +188,7 @@ async def _whole(
     names = {*(c.namespace for c in calls), *served, *(run.namespace for run in runs)}
     reach = await session_reach(org, names)
     if not reach.readable:
-        return _nothing(input)
+        return _nothing(input, unverified=reach.unverified)
     key = (
         org,
         label_actor(),
@@ -225,6 +231,7 @@ async def _whole(
         own_actors=own.actors,
         widened=since < asked,
         cut=runs_cut or served_cut or len(called) > store.NAMESPACES_MAX,
+        unverified=reach.unverified,
     )
     if degradations.keepable():
         _RECEIPTS.put(key, whole.model_dump_json(), started=started)
@@ -261,6 +268,7 @@ async def _receipt(
     own_actors: Sequence[str],
     widened: bool,
     cut: bool,
+    unverified: bool,
 ) -> SessionReceiptOutput:
     halves = await _halves(rows, runs, connections, steps="reads" in input.include)
     cost, reads = halves.cost, halves.reads
@@ -272,7 +280,7 @@ async def _receipt(
         # The half that failed may hold rows of the caller's own.
         if halves.failed is not None:
             raise halves.failed
-        return _nothing(input)
+        return _nothing(input, unverified=unverified)
     ledger = [s for s in ledger if s.namespace in shown]
     turns = [t for t in turns if t.namespace in shown]
     runs = [run for run in runs if run.namespace in shown]
@@ -379,8 +387,13 @@ async def _reads(rows: SessionRows, *, steps: bool) -> _Reads:
     return _Reads(served, cut, receipt.reads_of(now, facts))
 
 
-def _nothing(input: SessionReceiptInput) -> SessionReceiptOutput:
-    """The answer for a session the caller sees nothing of, the same as for none."""
+def _nothing(input: SessionReceiptInput, *, unverified: bool = False) -> SessionReceiptOutput:
+    """The answer for a session the caller sees nothing of, the same as for none. When a
+    check that could not be verified may have hidden it (`SessionReach.unverified`), the
+    request is the server's (`note_answered_unverified`): an outage of the grants is no
+    missing session."""
+    if unverified:
+        note_answered_unverified()
     return SessionReceiptOutput(
         session_id=input.session_id,
         client="",
@@ -394,6 +407,7 @@ def _nothing(input: SessionReceiptInput) -> SessionReceiptOutput:
         cost=None,
         reads=None,
         totals=None,
+        # not a setting: `total` counts the recalls a client considered and made none of
         silent=Silent(total=0, by_reason={}),
         silent_known=False,
         coverage=None,

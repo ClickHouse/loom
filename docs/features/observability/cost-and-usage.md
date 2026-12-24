@@ -666,7 +666,10 @@ and background work name no person, so they count only where the caller sees a c
 read of the session. Another person's own namespace adds nothing for an administrator
 either, and when its owner shares it, only the owner sees sessions there. A session the
 caller sees nothing of answers `empty_reason: no_such_session`, the same as one that does
-not exist.
+not exist. A namespace whose grant could not be read counts as one the caller does not
+read, and the answer names it in `degraded` (`identity: session_reach_unverified`); when
+that leaves nothing to show, the request's row counts as the server's failure
+(`status_class: server`), not as a missing session.
 
 What a receipt leaves out:
 

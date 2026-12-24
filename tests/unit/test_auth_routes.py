@@ -160,6 +160,40 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert body["audience"] is None
 
 
+def test_whoami_judges_private_notes_through_the_seam_the_wiring_fills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`server.auth` imports no plane: the memory plane's judgment of private notes is handed
+    in by the composition root. whoami answers it, and null when it is not handed in or
+    fails, never `available`."""
+    from server.memory.app import private_notes
+    from server.wiring import wire
+
+    wire()
+    assert routes._private_notes_availability is private_notes.availability
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(subject="alice", org="o", namespaces=["n"], roles=["writer"])
+    asked: list[tuple[str, str]] = []
+
+    async def judged(acting: object, org: str) -> dict[str, object]:
+        asked.append((getattr(acting, "subject", ""), org))
+        return {"available": False, "why": "no_person", "fix": ""}
+
+    async def unread(acting: object, org: str) -> dict[str, object]:
+        raise RuntimeError("unread")
+
+    def whoami() -> object:
+        headers = {"Authorization": f"Bearer {token}"}
+        return _client().get("/v1/whoami", headers=headers).json()["private_notes"]
+
+    monkeypatch.setattr(routes, "_private_notes_availability", judged)
+    assert whoami() == {"available": False, "why": "no_person", "fix": ""}
+    assert asked == [("alice", "o")]
+    for seam in (unread, None):
+        monkeypatch.setattr(routes, "_private_notes_availability", seam)
+        assert whoami() is None
+
+
 def test_whoami_echoes_the_audience_a_content_read_would_answer_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -199,6 +233,7 @@ _WHOAMI_KEYS = {
     "sender_constrained",
     "audience",
     "write_labels",
+    "private_notes",
 }
 
 

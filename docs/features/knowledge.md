@@ -2855,7 +2855,8 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
+served text for a value read from the revision served. Over MCP a copied document's facet
+values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
 answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
 pass ([facets](../guides/source-profiles.md#facets)).
 

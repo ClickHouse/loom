@@ -15,8 +15,9 @@ person's own call that exempts it from a namespace's memory protection, what add
 protection's refusal the request a person may be sent, the reader of the
 required regression suites a memory commit asks, the content tables and writer the
 governance journal's guard and governed writes read, the reader of the orgs past their
-deletion's Postgres batches the release leg levels the legal hold record with, and the
-live sources' cards the knowledge catalogue lists.
+deletion's Postgres batches the release leg levels the legal hold record with, the
+live sources' cards the knowledge catalogue lists, and whoami's judgment of whether a
+caller can keep a note private.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 
 def wire() -> None:
+    from server.auth import routes as auth_routes
     from server.auth.directory import use_directory
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
@@ -47,6 +49,7 @@ def wire() -> None:
         code_link_lag,
         graph_settle,
         graph_write_marks,
+        private_notes,
         provenance,
         suite_holds,
     )
@@ -76,6 +79,7 @@ def wire() -> None:
     set_row_stamper(retention_stamp.stamp_rows)
     catalog.register_provider(LiveCards())
     use_directory(IdentityDirectory())
+    auth_routes.use_private_notes(private_notes.availability)
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(
