@@ -21,6 +21,7 @@ from server.memory.app import query as _memory_query
 from server.operations import read_projection
 from server.tasks.api.models_run import RunListInput
 from server.transport import mcp_schemas
+from tests.unit._page_lists import page_list
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -119,26 +120,48 @@ def test_the_memories_page_asks_for_the_fields_it_renders() -> None:
     # The list asks for as many characters as a card shows (two lines at a 1400 px window);
     # the server ends a value it cut in "…".
     assert "export const CARD_VALUE_CHARS = 320;" in card
-    fields_src = reads[
-        reads.index("MEMORIES_LIST_FIELDS = [") : reads.index(
-            "];", reads.index("MEMORIES_LIST_FIELDS = [")
+    # Recently deleted and a search add `expires_at`, from which an expired row's restore
+    # countdown counts.
+    live_fields = {
+        "memory_key",
+        "memory_type",
+        "value",
+        "tags",
+        "created_at",
+        "pinned",
+        "agent",
+        "user_id",
+        "session_id",
+        "tombstoned_at",
+        "verified_by",
+        "verification",
+        "status",
+        "version_text",
+    }
+    pages = {
+        "LIVE_LIST_FIELDS": live_fields,
+        "MEMORIES_LIST_FIELDS": live_fields | {"expires_at"},
+    }
+    known = set(memory_crud._MemoryListEntry.model_fields)
+    for name, expected in pages.items():
+        named = page_list("frontend/src/views/memoryListReads.ts", name)
+        assert len(named) == len(set(named)), (name, named)
+        fields = set(named)
+        assert fields == expected, (
+            f"{name}: added {sorted(fields - expected)}, dropped {sorted(expected - fields)}"
         )
-    ]
-    body = re.sub(r"//[^\n]*", "", fields_src.split("[", 1)[1])
-    fields = set(json.loads("[" + body.rstrip().rstrip(",") + "]"))
-    assert "entities" not in fields and {"memory_key", "value", "tags", "verification"} <= fields
-    # The fifteen fields the page names. `sensitivity`, which marks a high row sent without
-    # its value, comes with every entry: named, it would 422 on an older replica.
-    assert len(fields) == 15 and "sensitivity" not in fields
+        assert fields <= known, (name, sorted(fields - known))
+    # `sensitivity`, which marks a high row sent without its value, comes with every entry:
+    # named, it would 422 on an older replica.
     assert "sensitivity" in read_projection.LIST_ENTRY_ALWAYS
     # Nor `instruction_refs`, the badges' refs: they come with every entry too.
-    assert "instruction_refs" not in fields
     assert "instruction_refs" in read_projection.LIST_ENTRY_ALWAYS
     # Nor `protected`, the badge of a memory only a person may change.
-    assert "protected" not in fields
     assert "protected" in read_projection.LIST_ENTRY_ALWAYS
-    known = set(memory_crud._MemoryListEntry.model_fields)
-    assert fields <= known, sorted(fields - known)
-    assert re.search(r"fields: MEMORIES_LIST_FIELDS,\s*previewChars: CARD_VALUE_CHARS", reads)
+    assert re.search(
+        r"fields: showDeleted \? MEMORIES_LIST_FIELDS : LIVE_LIST_FIELDS,\s*"
+        r"previewChars: CARD_VALUE_CHARS",
+        reads,
+    )
     api = (_ROOT / "frontend/src/api/memory.ts").read_text()
     assert "preview_chars: opts.previewChars" in api and "fields: opts.fields" in api
