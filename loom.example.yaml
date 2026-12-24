@@ -1470,9 +1470,9 @@ settings:
   # [live]
   # assistant_turn_key_window_s: 3600
 
-  # Characters of the source catalogue in a corpus answer's system block; past it, item
-  # descriptions, then item names, then counts and dates are left out, and a line says
-  # so. [live]
+  # Characters of the source catalogue in a corpus answer's system block. A facet-fields
+  # line takes up to a quarter of it first; past the rest, item descriptions, then item
+  # names, then counts and dates are left out, and a line says so. [live]
   # assistant_catalog_chars: 12000
 
   # Characters of the namespace guide in a corpus answer's system block, its heading and

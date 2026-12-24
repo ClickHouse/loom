@@ -47,9 +47,11 @@ type AssistantAnswer struct {
 // the op it called ("" for a step the server took itself, such as starting the
 // text), whether it succeeded, who started it (host_context, model_tool or
 // host), how long it took, its phase (such as searching, reading or answering)
-// and its label, one line of at most 80 characters. A SQL query's step also
-// carries the statement it ran, one comment line per document set leading it;
-// "" on any other step and from an older server.
+// and its label, one line of at most 80 characters. An insights.query or
+// knowledge.query step also carries the statement it ran: for insights.query
+// the SQL with one comment line per document set leading it, for
+// knowledge.query the statement its plan compiled to; "" on any other step and
+// from an older server.
 type AssistantStep struct {
 	Op         string `json:"op"`
 	OK         bool   `json:"ok"`
