@@ -159,8 +159,8 @@ def _version(
     tombstoned: bool = False,
     created_at: str = "toDateTime(0)",
 ) -> str:
-    """One version of `key`, in an insert, so a part, of its own; its vector is the query's.
-    `created_at` decides its month's partition."""
+    """One version of `key`, inserted alone so it lands in its own part; its vector is the
+    query's. `created_at` picks its month's partition."""
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
         " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
@@ -168,8 +168,8 @@ def _version(
         " tombstoned_at)"
         f" SELECT 'o', 'n', 'a', '-', '-', '{key}', 'semantic', 'private', '{text}',"
         " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
-        " 'fake', 3072, "
-        f"{version}, toDateTime(0), {created_at}, toDateTime(0),"
+        " 'fake', 3072,"
+        f" {version}, toDateTime(0), {created_at}, toDateTime(0),"
         f" {'toDateTime(1)' if tombstoned else 'NULL'}"
     )
 

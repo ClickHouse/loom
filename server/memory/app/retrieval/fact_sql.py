@@ -103,8 +103,6 @@ def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
     The inner read sorts every row of the scope by the bare distance and nothing else,
     which is the read the codes serve, and the outer read tests no distance. The inner
     read names the outer statement's `query_vector`, so the vector is bound once."""
-    prewhere_sql = "PREWHERE " + " AND ".join(prewhere) if prewhere else ""
-    where_sql = "WHERE " + " AND ".join(where) if where else ""
     return f"""(e.agent, e.user_id, e.session_id, e.memory_key) IN (
             SELECT agent, user_id, session_id, memory_key
             FROM (
@@ -115,8 +113,8 @@ def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
                     e.memory_key AS memory_key,
                     cosineDistance(e.embedding, query_vector) AS value_distance
                 FROM loom.memory_embeddings AS e
-                {prewhere_sql}
-                {where_sql}
+                PREWHERE {" AND ".join(prewhere)}
+                WHERE {" AND ".join(where)}
                 ORDER BY value_distance ASC
                 LIMIT {{internal_limit:UInt32}}
             )
@@ -203,15 +201,13 @@ async def _fact_leg_sql(
 
     order_clause = fact_order(q)
 
-    # The PREWHERE also filters the head test's set, with the read's other tests of identity
-    # columns, the same for every version of a row: a read narrowed to an agent, a user or a
-    # session groups only its own rows. A test of the row's state (tombstoned_at, status,
-    # the label scope's removals) there would leave a head out of the set and let an older
-    # version of the row pass.
+    # The head set filters by this PREWHERE and the read's identity tests, so both stay on
+    # identity columns (`head_test_sql`); row-state tests stay in the WHERE.
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
-    identity = [w for w in where if w in identity_tests(q)]
+    identity_terms = identity_tests(q)
+    identity = [w for w in where if w in identity_terms]
     rest_clauses = [head_test_sql(prewhere_clauses + identity)]
     rest_clauses += [w for w in where if w not in prewhere_keys]
 
