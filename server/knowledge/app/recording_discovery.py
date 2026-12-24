@@ -96,7 +96,7 @@ from server.knowledge.app.source_sync_recording import (
     record_store_deleted,
     summary_step,
 )
-from server.knowledge.domain import recording_scope
+from server.knowledge.domain import media, recording_scope
 from server.knowledge.domain.recording_copies import (
     MEETING_REVISION,
     summary_address,
@@ -487,6 +487,16 @@ async def _write(
         if summary_only and prior is not None and prior["source_uri"] == f["uri"]:
             # A summaries listing says nothing of the meeting's recordings: the stored
             # copy, a cloud transcript among them, stands.
+            f["modifiedTime"] = prior["source_revision"]
+        elif (
+            not walk.full
+            and prior is not None
+            and not _with_transcript_file(f)
+            and prior["source_revision"] == media.machine_revision(f["start"])
+        ):
+            # A transcriber's copy of a meeting still listed with no transcript file is
+            # read again on a full walk alone, which finds a meeting transcript the store
+            # made since: an incremental walk neither describes it nor charges the pass bound.
             f["modifiedTime"] = prior["source_revision"]
         write = functools.partial(fetch_and_write, src, source, f, meta, run, result, prior=prior)
         source.listed[f["id"]] = f  # what `describe` reads, held only while it is handled

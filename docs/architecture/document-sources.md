@@ -672,18 +672,19 @@ reads the item's head in `home(src)` and leaves a store transcript in place
 (`superseded`); for a new copy it asks the org's room; only then does it read the stored
 transcript and the item's title, time and access from the store, and write the
 transcript through `discussion_writes.write_item` at the item's address. A recording's
-machine copy has the revision `stt:<start>`, so the store transcript listed later
-replaces it; a Drive copy keeps the file's revision. A store that answers 429 or a turn
-that holds the lease puts the job back to wait (`rate_limited`, `source_busy`) without
-spending an attempt, and so does a governance gate that cannot decide yet (a control,
-rule, exclusion, suppression, hold or opt-out read that failed, or the org at its
-documents limit) or a credential checkout that does not answer in time. A `source_busy`
-wait starts at a minute and doubles while the source stays busy, to an hour. A write the
-gate refuses fails the job `write_refused`. A required regression suite that holds the
-copy's text is no wait, since it holds until an administrator records results: it fails
-the job `checks_required`, which the next listing that names the item records held
-(above). An item gone or changed at the store cancels it (`source_changed`); a refused
-credential fails it (`credential_invalid`).
+machine copy has the revision `stt:<start>`: an incremental listing counts it unchanged
+unless the listing shows a transcript file, and a full listing describes it again, so a
+store transcript made since replaces it there. A Drive copy keeps the file's revision. A
+store that answers 429 or a turn that holds the lease puts the job back to wait
+(`rate_limited`, `source_busy`) without spending an attempt, and so does a governance
+gate that cannot decide yet (a control, rule, exclusion, suppression, hold or opt-out
+read that failed, or the org at its documents limit) or a credential checkout that does
+not answer in time. A `source_busy` wait starts at a minute and doubles while the source
+stays busy, to an hour. A write the gate refuses fails the job `write_refused`. A
+required regression suite that holds the copy's text is no wait, since it holds until an
+administrator records results: it fails the job `checks_required`, which the next listing
+that names the item records held (above). An item gone or changed at the store cancels it
+(`source_changed`); a refused credential fails it (`credential_invalid`).
 
 **Mirrored sources.** A mirrored source's job is a mirror row, run inside the private
 scope: its quota and ledger rows are the mirror's, it takes no share of the namespace's
@@ -693,7 +694,8 @@ cost cap, and no log, metric, span or pass figure carries it. Its namespace row 
 **What a pass costs.** A turn adds one count of the source's open media items, and one
 read of its jobs when it lists a media item. Each job adds the item's detail read, the
 download and, at write time, one more detail read, all charged to the source's upstream
-budget.
+budget. A recording's machine copy costs its detail reads (at most two store requests)
+and one of the pass bound once a full listing, and nothing on an incremental one.
 
 ## A source a worker syncs for an agent
 

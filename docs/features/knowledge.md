@@ -5073,7 +5073,8 @@ written as the source's copy at the item's address, a machine-authored document 
 metadata names the transcriber (`transcribed_by`) and what the transcript lost
 (`extraction_coverage`). A recording's machine copy has the revision
 `stt:<meeting start>`, so a store transcript that arrives later replaces it at the next
-listing; a Drive file's keeps the file's revision, so a changed file is transcribed again.
+full listing; a Drive file's keeps the file's revision, so a changed file is transcribed
+again.
 
 - **Without a transcriber** for the format, the item is counted `no_extractor` and nothing
   is fetched. A recording or Drive file whose listed size is over

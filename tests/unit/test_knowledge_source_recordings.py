@@ -28,7 +28,7 @@ from server.knowledge.app import (
     source_sync,
     source_sync_recording,
 )
-from server.knowledge.domain import recording_scope, source_fields
+from server.knowledge.domain import media, recording_scope, source_fields
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import CitedSpan, ItemMeta, Participant, offset_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -1868,6 +1868,61 @@ def test_a_copy_of_the_stores_transcript_is_never_replaced_by_a_machine_one(
     assert jobs == []
     assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == f"{started}#meeting"
     assert _detail(world, "calls")["unconverted_reasons"] == {"no_transcript": 1}
+
+
+def _counted_fetches(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The address of each item a turn fetches, which costs one of the pass bound."""
+    fetched: list[str] = []
+    real = source_sync._fetched
+
+    async def counted(src: KnowledgeSource, uri: str, *rest: Any) -> str:
+        fetched.append(uri)
+        return await real(src, uri, *rest)
+
+    monkeypatch.setattr(source_sync, "_fetched", counted)
+    return fetched
+
+
+def test_a_machine_copy_is_described_again_by_a_full_listing_alone(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transcriber's copy of a meeting that had no transcript is unchanged to an
+    incremental turn, which reads nothing of it and charges none of the pass bound. A full
+    listing describes it again: with no store transcript yet the copy stands and no job is
+    queued; once the store's transcript has come, it replaces the machine copy."""
+    jobs = _transcribing(monkeypatch)
+    fetched = _counted_fetches(monkeypatch)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    started = _ago(49)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(48))}
+    asyncio.run(source_sync.run_sync())
+    # The copy a transcription job wrote for a meeting whose recording has audio alone.
+    machine = media.machine_revision(started)
+    world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] = machine
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": NOT_READY}
+
+    def turn(*, full: bool) -> list[str]:
+        """The paths a turn reads of the instance, after its listing."""
+        stores.requests.clear()
+        fetched.clear()
+        world.upserts.clear()
+        asyncio.run(source_sync.run_sync(full=full))
+        assert _detail(world, "calls")["status"] == "ok"
+        return [r.url.path for r in stores.requests if r.url.path.startswith("/v2/meetings/")]
+
+    assert turn(full=False) == [] and fetched == []
+    assert turn(full=True) == ["/v2/meetings/rec1/recordings", "/v2/meetings/rec1/transcript"]
+    assert fetched == [TRANSCRIPT_URI] and world.upserts == [] and jobs == []
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == machine
+    stores.meeting_transcripts = {"rec1": _ready(_ago(1))}
+    assert turn(full=False) == [] and fetched == [] and world.upserts == []
+    turn(full=True)
+    assert fetched == [TRANSCRIPT_URI] and jobs == []
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == f"{started}#meeting"
 
 
 def test_a_rule_keeps_a_meeting_with_no_transcript_from_transcription(

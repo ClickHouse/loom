@@ -921,10 +921,12 @@ async def _listed_turn(
         if (
             not result.full
             and prior is not None
-            and prior["source_revision"] == f["modifiedTime"] + MEETING_REVISION
+            and prior["source_revision"]
+            in (f["modifiedTime"] + MEETING_REVISION, media.machine_revision(f["modifiedTime"]))
         ):
-            # A stored meeting transcript is read again on a full turn alone, which finds
-            # a cloud transcript listed since.
+            # A stored meeting transcript, or a transcriber's copy of an instance that had
+            # none, is read again on a full turn alone, which finds a store transcript
+            # made since: an incremental turn neither describes it nor charges the pass bound.
             f["modifiedTime"] = prior["source_revision"]
         write = functools.partial(fetch_and_write, src, source, f, meta, run, result, prior=prior)
         if not await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta):
