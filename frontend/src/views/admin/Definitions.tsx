@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -38,7 +38,7 @@ import { kindLabel, stateLabel, stateTone } from "../../lib/reportWords";
 import { useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import { Alert, fieldError, LoadingSkeleton, Panel, SectionHeading, Unavailable } from "../../components/ui";
-import { ListState } from "../../components/ui/ListState";
+import { focusInMain, ListState } from "../../components/ui/ListState";
 import { queueReadSignal } from "./queueReadSignal";
 import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
@@ -634,11 +634,28 @@ const StateBadge = memo(function StateBadge({ standing }: { standing: Standing }
   return BADGES[standing];
 });
 
+/** What withdrawing the record of a decision asks first, and how its button is named. */
+const WITHDRAWALS: Record<Decision, { title: string; removed: string; label: (a: string, b: string) => string }> = {
+  allow: {
+    title: "Withdraw this decision?",
+    removed: "The record that both definitions apply is removed",
+    label: (a, b) => `Withdraw the decision that ${a} and ${b} both apply`,
+  },
+  confirm: {
+    title: "Withdraw this confirmation?",
+    removed: "The record that the two definitions disagree is removed",
+    label: (a, b) => `Withdraw the confirmation of ${a} and ${b}`,
+  },
+};
+
+/** The pair a recorded decision is about, and whether the decision still holds. */
+type Recorded = { memory_key_a: string; memory_key_b: string; current: boolean };
+
 /** The decisions recorded for a dispute's definitions, one line each: who allowed the pair
  *  or confirmed that it disagrees, and why, or that a definition changed since. A pair is
- *  named where the dispute holds more than one. A confirmation carries Withdraw, which
- *  removes its record (`withdrawReason` is why the caller cannot); `onWithdrawn` hears of
- *  a removed one. */
+ *  named where the dispute holds more than one. Each line carries Withdraw, which asks
+ *  first and then removes its record (`withdrawReason` is why the caller cannot);
+ *  `onWithdrawn` hears of a removed one. */
 function Decisions({
   dispute,
   withdrawReason,
@@ -653,22 +670,39 @@ function Decisions({
   const confirmations = dispute.confirmations ?? [];
   if (exceptions.length + confirmations.length === 0) return null;
   const named = dispute.claims.length > 2;
-  const withdraw = async (a: string, b: string) => {
+  const withdraw = async (decision: Decision, { memory_key_a, memory_key_b, current }: Recorded) => {
+    const { title, removed } = WITHDRAWALS[decision];
+    // Removing a record sends its name to review only when the record still holds and
+    // the name does not need review already.
+    const toReview = current && standingOf(dispute) !== "review";
     const sure = await confirmAction({
-      title: "Withdraw this confirmation?",
-      message: "The record that the two definitions disagree is removed, and the name needs review again.",
+      title,
+      message: toReview ? `${removed}, and the name needs review again.` : `${removed}.`,
       confirmLabel: "Withdraw",
       danger: true,
     });
     if (!sure) return;
     try {
-      await removeAllowlist({ org: identity.org, namespace: identity.namespace }, a, b);
+      // The pair alone names the record, whichever decision it holds.
+      await removeAllowlist({ org: identity.org, namespace: identity.namespace }, memory_key_a, memory_key_b);
       toast("Withdrawn", "ok");
       onWithdrawn();
     } catch (e) {
       toastError("Couldn't withdraw it", e);
     }
   };
+  const withdrawButton = (decision: Decision, record: Recorded) => (
+    <Unavailable reason={withdrawReason}>
+      <Button
+        type="empty"
+        htmlType="button"
+        aria-label={WITHDRAWALS[decision].label(record.memory_key_a, record.memory_key_b)}
+        onClick={() => void withdraw(decision, record)}
+      >
+        Withdraw
+      </Button>
+    </Unavailable>
+  );
   return (
     <div className="mb-3 space-y-1 text-xs text-text-muted wrap-anywhere">
       {confirmations.map((c) => (
@@ -680,17 +714,7 @@ function Decisions({
               ({c.memory_key_a}, {c.memory_key_b})
             </span>
           )}
-          . Confirmed by {c.confirmed_by} <ListTime time={c.confirmed_at} />: {c.reason}{" "}
-          <Unavailable reason={withdrawReason}>
-            <Button
-              type="empty"
-              htmlType="button"
-              aria-label={`Withdraw the confirmation of ${c.memory_key_a} and ${c.memory_key_b}`}
-              onClick={() => void withdraw(c.memory_key_a, c.memory_key_b)}
-            >
-              Withdraw
-            </Button>
-          </Unavailable>
+          . Confirmed by {c.confirmed_by} <ListTime time={c.confirmed_at} />: {c.reason} {withdrawButton("confirm", c)}
         </p>
       ))}
       {exceptions.map((e) => (
@@ -702,7 +726,7 @@ function Decisions({
               ({e.memory_key_a}, {e.memory_key_b})
             </span>
           )}
-          . Allowed by {e.allowed_by} <ListTime time={e.allowed_at} />: {e.reason}
+          . Allowed by {e.allowed_by} <ListTime time={e.allowed_at} />: {e.reason} {withdrawButton("allow", e)}
         </p>
       ))}
     </div>
@@ -725,7 +749,9 @@ const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1
  * (`allowReason` is why the caller cannot record either); the list is read again after
  * each, and `onDecided` hears of each recorded decision. A name whose disagreement is
  * confirmed still offers Allow both. With more definitions the name says what settles it
- * instead. `withdrawReason` is why the caller cannot withdraw a confirmation.
+ * instead. `withdrawReason` is why the caller cannot withdraw a recorded decision; after a
+ * withdrawal the list is read again and `onDecided` hears of it too, and the focus the
+ * removed line held goes to the first button of its name.
  *
  * Each definition shows the open problem reports the server served this caller and takes a
  * new one; the list is read again when the report dialog closes. A read whose reports
@@ -783,8 +809,29 @@ function DisputesSection({
     [read],
   );
   const readAgain = () => setReload((n) => n + 1);
+  // A decision recorded or withdrawn: the names are read again, and the host counts again.
+  const decided = () => {
+    readAgain();
+    onDecided?.();
+  };
   // The name the list on screen was read for.
   const readFor = useRef(term);
+  // The label of the name a decision was withdrawn from. The read that follows removes the
+  // decision's line, and with it the Withdraw button the closed confirm gave the focus back
+  // to: focus that fell to the page goes to the first button left in that name's panel, or
+  // to the page's heading when the name is not drawn.
+  const section = useRef<HTMLElement>(null);
+  const withdrawnFrom = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const name = withdrawnFrom.current;
+    if (name === null) return;
+    withdrawnFrom.current = null;
+    if (document.activeElement !== document.body) return;
+    const panels = [...(section.current?.querySelectorAll<HTMLElement>("section[aria-label]") ?? [])];
+    focusInMain(
+      panels.find((p) => p.getAttribute("aria-label") === name)?.querySelector<HTMLElement>("button") ?? null,
+    );
+  }, [read, error]);
 
   useAbortableEffect(
     (signal, live) => {
@@ -816,7 +863,7 @@ function DisputesSection({
   const unfiltered = !!term && !!read?.ignored_args?.includes("term");
   const noneOfTerm = !!term && !unfiltered && !error && read !== null && found === 0;
   return (
-    <section aria-labelledby={heading} className="mb-6">
+    <section ref={section} aria-labelledby={heading} className="mb-6">
       <SectionHeading
         id={heading}
         label="Names with definitions that differ"
@@ -877,7 +924,14 @@ function DisputesSection({
                     </div>
                   }
                 >
-                  <Decisions dispute={d} withdrawReason={withdrawReason} onWithdrawn={readAgain} />
+                  <Decisions
+                    dispute={d}
+                    withdrawReason={withdrawReason}
+                    onWithdrawn={() => {
+                      withdrawnFrom.current = d.names.join(", ");
+                      decided();
+                    }}
+                  />
                   <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 md:grid-cols-2">
                     {d.claims.map((c) => (
                       <Claim
@@ -950,7 +1004,8 @@ function DisputesSection({
                   applies to.
                 </p>
                 <p className="m-0">
-                  An admin can allow two definitions that both apply. The decision holds until either one is edited.
+                  An admin can allow two definitions that both apply. The decision holds until either one is edited or
+                  it is withdrawn.
                 </p>
               </>
             )}
@@ -982,10 +1037,7 @@ function DisputesSection({
         <DecisionDialog
           decision={deciding.decision}
           claims={deciding.claims}
-          onRecorded={() => {
-            readAgain();
-            onDecided?.();
-          }}
+          onRecorded={decided}
           onRefused={readAgain}
           onClose={() => setDeciding(null)}
         />
@@ -1006,7 +1058,8 @@ function DisputesSection({
  * `listReason` is why the caller cannot read the list (the role it needs, or that the role is
  * not known yet); with one the list shows it and reads nothing. The differing names are a
  * viewer's read with their own reason; when the two reasons are one, one line says it.
- * `onDecided` hears of each decision an admin records, which the Review queue counts again.
+ * `onDecided` hears of each decision an admin records or withdraws, which the Review queue
+ * counts again.
  * `term` is the name the differing names are filtered to, and `onClearTerm` drops it; the
  * list of shared definitions is not filtered.
  *

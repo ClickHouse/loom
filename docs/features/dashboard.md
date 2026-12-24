@@ -314,9 +314,11 @@ A name of exactly two definitions that needs review offers an admin two decision
 disagree as they read now and settles nothing. A confirmed name reads **Disagreement
 confirmed**, is listed after the names that need review and before the alternatives and
 the allowed ones, and still offers **Allow both…**. Its line says who confirmed it, when
-and why, and **Withdraw** asks first and then removes the record. Once either definition
-is edited the line reads **Changed since it was confirmed** and the name needs review
-again, with both decisions. Below admin the three controls stay in view, unavailable
+and why; an allowed name's line says who allowed it, when and why. **Withdraw** on either
+line asks first and then removes the record, and the name needs review again. Once
+either definition is edited the line reads **Changed since it was confirmed** or
+**Changed since it was allowed** and the name needs review again, with both decisions,
+and the line keeps **Withdraw**. Below admin the three controls stay in view, unavailable
 with the role they need.
 
 The Definitions tab has **As recorded at**: with a time and **Show**, the tab lists the
@@ -3669,7 +3671,8 @@ The To decide tabs, in order:
   differ to that name, with **Clear the name filter** above that list. For an admin,
   **Allow both** on a name whose two definitions disagree records with a reason that
   both apply; this holds until either is edited, after which the name reads **Changed
-  since it was allowed**. An admin also sees the shared definitions: whether each is
+  since it was allowed**, or until **Withdraw** on its line removes the record. An admin
+  also sees the shared definitions: whether each is
   governed, why a lapsed one lapsed and what brings it back, and the names another
   definition serves.
 - **Reports** groups problem reports with **Corrections**. The count includes both

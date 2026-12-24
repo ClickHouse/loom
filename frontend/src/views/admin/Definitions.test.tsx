@@ -18,6 +18,7 @@ import {
 } from "../../api/definitions";
 import { removeAllowlist } from "../../api/review";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { ToastViewport } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import {
@@ -1062,6 +1063,8 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     reason: "Sales counts renewals",
     current,
   });
+  const ALLOWED: DefinitionDispute = { ...OPEN, state: "allowed", exceptions: [decision(true)] };
+  const WITHDRAW = "Withdraw the decision that definition/churn and definition/churn-sales both apply";
   const MORE = "More than two definitions hold this name: declare what each applies to, or correct them.";
   const NOT_RECORDED =
     "Not recorded: this server does not record it for definitions, a definition is gone, or the two were once marked as a conflict. After a conflict, declare what each applies to, or edit or delete one.";
@@ -1106,9 +1109,7 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     const dialog = await openDialog();
     expect(dialog).toHaveTextContent("definition/churn");
     expect(dialog).toHaveTextContent("definition/churn-sales");
-    vi.mocked(listDefinitionDisputes).mockResolvedValue(
-      differing({ disputes: [{ ...OPEN, state: "allowed", exceptions: [decision(true)] }] }),
-    );
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [ALLOWED] }));
     await allow(dialog, "  Sales counts renewals ");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(vi.mocked(allowBoth).mock.calls).toEqual([
@@ -1189,6 +1190,16 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     expect(panel).toHaveTextContent(/Changed since it was allowed\. Allowed by human:ana .*: Sales counts renewals/);
     expect(panel).not.toHaveTextContent("Both apply");
     expect(within(panel).getByRole("button", { name: "Allow both… churn" })).toBeEnabled();
+    // The record a later edit ended is still stored: it can be withdrawn. The name needs
+    // review already, so the confirm does not say it will again.
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await userEvent.click(within(panel).getByRole("button", { name: WITHDRAW }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Withdraw this decision?",
+      message: "The record that both definitions apply is removed.",
+    });
+    expect(removeAllowlist).not.toHaveBeenCalled();
   });
 
   it("names the pair of a decision on a name more than two definitions hold", async () => {
@@ -1198,6 +1209,65 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     const panel = within(section()).getByRole("region", { name: "active user" });
     expect(panel).toHaveTextContent("Both apply (definition/active-user, definition/active-user-finance). Allowed by");
     expect(within(panel).getByText("Disputed")).toBeInTheDocument();
+    // Another pair keeps the name in review: the confirm does not say it needs review again.
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Withdraw the decision that definition/active-user and definition/active-user-finance both apply",
+      }),
+    );
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      message: "The record that both definitions apply is removed.",
+    });
+  });
+
+  it("withdraws an allowed name's decision once confirmed, and reads the names again", async () => {
+    vi.mocked(removeAllowlist).mockResolvedValue({ removed: true });
+    const onDecided = vi.fn();
+    await showDiffering([ALLOWED], onDecided);
+    const panel = within(section()).getByRole("region", { name: "churn" });
+    expect(within(panel).getByText("Allowed")).toBeInTheDocument();
+
+    // Declined: nothing is removed, counted or read again.
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await userEvent.click(within(panel).getByRole("button", { name: WITHDRAW }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Withdraw this decision?",
+      message: "The record that both definitions apply is removed, and the name needs review again.",
+      confirmLabel: "Withdraw",
+    });
+    expect(removeAllowlist).not.toHaveBeenCalled();
+    expect(onDecided).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    await userEvent.click(within(panel).getByRole("button", { name: WITHDRAW }));
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(removeAllowlist).mock.calls).toEqual([
+      [{ org: "acme", namespace: "team" }, "definition/churn", "definition/churn-sales"],
+    ]);
+    // The name waits for review again: the host counts again.
+    expect(onDecided).toHaveBeenCalledTimes(1);
+    expect(await within(section()).findByText("Disputed")).toBeInTheDocument();
+    expect(within(section()).queryByText("Allowed")).toBeNull();
+    expect(within(section()).queryByRole("button", { name: WITHDRAW })).toBeNull();
+    // The line left with the button that held the focus: the name's first button takes it.
+    expect(within(section()).getByRole("button", { name: "Open definition/churn" })).toHaveFocus();
+  });
+
+  it("says a removal failed, keeps the decision and reads nothing again", async () => {
+    vi.mocked(removeAllowlist).mockRejectedValueOnce(new ApiError({ status: 503 }));
+    const onDecided = vi.fn();
+    render(<ToastViewport />);
+    await showDiffering([ALLOWED], onDecided);
+    await userEvent.click(within(section()).getByRole("button", { name: WITHDRAW }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Couldn't withdraw it: /);
+    expect(removeAllowlist).toHaveBeenCalledTimes(1);
+    expect(onDecided).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(within(section()).getByText("Allowed")).toBeInTheDocument();
   });
 
   it("keeps the control in view for a writer, unavailable with the reason", async () => {
@@ -1209,6 +1279,18 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
     await userEvent.click(control);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps Withdraw in view on an allowed name below admin, unavailable with the reason", async () => {
+    signIn("writer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [ALLOWED] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const control = await screen.findByRole("button", { name: WITHDRAW });
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
+    await userEvent.click(control);
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(removeAllowlist).not.toHaveBeenCalled();
   });
 
   it("has no axe violation with the dialog open and a decision shown", async () => {
@@ -1500,7 +1582,8 @@ describe("DefinitionsPanel: a disagreement an admin confirms", () => {
 
   it("shows Disagreement confirmed and withdraws it", async () => {
     vi.mocked(removeAllowlist).mockResolvedValue({ removed: true });
-    await showDiffering([CONFIRMED]);
+    const onDecided = vi.fn();
+    await showDiffering([CONFIRMED], onDecided);
     const panel = within(section()).getByRole("region", { name: "churn" });
     expect(within(panel).queryByText("Disputed")).toBeNull();
     expect(panel).toHaveTextContent(
@@ -1510,11 +1593,17 @@ describe("DefinitionsPanel: a disagreement an admin confirms", () => {
     expect(within(panel).getByRole("button", { name: "Allow both… churn" })).toBeEnabled();
     expect(within(panel).queryByRole("button", { name: /^Confirm disagreement…/ })).toBeNull();
 
-    // Declined: nothing is removed.
+    // Declined: nothing is removed or counted again.
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     await userEvent.click(within(panel).getByRole("button", { name: WITHDRAW }));
     await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Withdraw this confirmation?",
+      message: "The record that the two definitions disagree is removed, and the name needs review again.",
+      confirmLabel: "Withdraw",
+    });
     expect(removeAllowlist).not.toHaveBeenCalled();
+    expect(onDecided).not.toHaveBeenCalled();
 
     vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
     await userEvent.click(within(panel).getByRole("button", { name: WITHDRAW }));
@@ -1522,7 +1611,11 @@ describe("DefinitionsPanel: a disagreement an admin confirms", () => {
     expect(vi.mocked(removeAllowlist).mock.calls).toEqual([
       [{ org: "acme", namespace: "team" }, "definition/churn", "definition/churn-sales"],
     ]);
+    // A withdrawal is a decision: the host counts again.
+    expect(onDecided).toHaveBeenCalledTimes(1);
     expect(await within(section()).findByText("Disputed")).toBeInTheDocument();
+    // The line left with the button that held the focus: the name's first button takes it.
+    expect(within(section()).getByRole("button", { name: "Open definition/churn" })).toHaveFocus();
   });
 
   it("draws confirmed names after those that need review, and before the settled ones", async () => {
@@ -1542,7 +1635,15 @@ describe("DefinitionsPanel: a disagreement an admin confirms", () => {
     expect(panel).not.toHaveTextContent("Disagreement confirmed");
     expect(within(panel).getByRole("button", { name: "Allow both… churn" })).toBeEnabled();
     expect(within(panel).getByRole("button", { name: "Confirm disagreement… churn" })).toBeEnabled();
-    expect(within(panel).getByRole("button", { name: WITHDRAW })).toBeEnabled();
+    // The name needs review already, so the confirm does not say it will again.
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await userEvent.click(within(panel).getByRole("button", { name: WITHDRAW }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Withdraw this confirmation?",
+      message: "The record that the two definitions disagree is removed.",
+    });
+    expect(removeAllowlist).not.toHaveBeenCalled();
   });
 
   it("names the pair of a confirmation on a name more than two definitions hold", async () => {
@@ -1622,6 +1723,22 @@ describe("DefinitionsPanel at a record time", () => {
         confirmed_by: "human:ana",
         reason: "Two teams count different windows",
         current: false,
+      },
+    ],
+  };
+  // A name an admin allowed: its line draws the other Withdraw.
+  const ALLOWED: DefinitionDispute = {
+    names: ["arr"],
+    claims: [claim("definition/arr", "ARR", "Booked."), claim("definition/arr-sales", "arr", "Billed.")],
+    state: "allowed",
+    exceptions: [
+      {
+        memory_key_a: "definition/arr",
+        memory_key_b: "definition/arr-sales",
+        allowed_at: "2026-09-20 00:00:00",
+        allowed_by: "human:ana",
+        reason: "Sales counts renewals",
+        current: true,
       },
     ],
   };
@@ -1719,7 +1836,7 @@ describe("DefinitionsPanel at a record time", () => {
   // instead of saying why they are off.
   it("edit controls stay in view and say to return to today", async () => {
     atTime();
-    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN, ALLOWED] }));
     await show(then([CHURN]));
     const controls = [
       "Applies to… definition/churn",
@@ -1727,6 +1844,7 @@ describe("DefinitionsPanel at a record time", () => {
       "Allow both… churn",
       "Confirm disagreement… churn",
       "Withdraw the confirmation of definition/churn and definition/churn-sales",
+      "Withdraw the decision that definition/arr and definition/arr-sales both apply",
     ];
     for (const name of controls) {
       const control = await within(section()).findByRole("button", { name });
