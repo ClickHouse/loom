@@ -71,6 +71,11 @@ For a `_CENSUS` table:
 - `not_residue` is the predicate of the rows in scope that no count takes as residue.
 - `pg_only` marks a table only the Postgres authority fills, such as the projection of a
   Postgres table; the census counts it only under that authority.
+- `user_branches` splits a `user_pred` that ORs columns no one skip index serves together:
+  a user census counts each branch in a statement of its own, through its column's index,
+  without the rows of the branches before it. The branches OR to `user_pred`: build it
+  from them, as `predicates.ENTITY_PERSON` is built from `ENTITY_PERSON_BRANCHES`. Empty
+  counts `user_pred` whole.
 - The step is a function in `server/erasure/store/steps_*.py`, listed with its step name
   in each saga table that applies (`NAMESPACE_STEPS`, `USER_STEPS` in
   `server/erasure/app/saga_steps.py`). A step over a plain `MergeTree` passes `final=False`

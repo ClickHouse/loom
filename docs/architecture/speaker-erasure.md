@@ -128,12 +128,15 @@ Before any block, the preview resolves the person's ids (`speaker_match.resolve`
 with its `step`:
 
 1. `email`: a chat member id a chat map stores beside one of the person's emails on one
-   participant (S8, over the namespaces searched).
+   participant (S8, over the namespaces searched), or a chat member id or user id a
+   participant holds whose stored person identity holds one of the emails' person keys
+   (S10, below).
 2. `slack_id`: every member id the chat workspaces' lookup by email found, in each
    workspace; an id also stored keeps `email`. An email's stored id never hides another
    the lookup found, such as an account made again or one of another workspace.
 3. `supplied`: each id given, which keeps `supplied` where an email also resolved it. A
-   code-host login and a user id are always given: no map stores one beside an email.
+   code-host login is always given: no map stores one beside an email, and S10 reads
+   none.
 
 `identifiers.left_out_slack_user_ids` names member ids the first two steps found that are
 not the person's, such as another member's account under a reused email: they are none
@@ -147,37 +150,65 @@ namespace with many ids never takes another's share. A namespace holding the row
 bound was not read in full: none of its ids is answered, and it is left unsearched, in
 `unchecked_namespaces`, rather than searched for part of the person's ids.
 
-An erasure request takes at most 20 Slack member ids (`scopes.MAX_IDENTIFIERS`), and the
-request built from the answer carries every chat member id the answer matched. So the
-preview takes the namespaces in name order, each while the ids given, those its maps store
-beside an email and those its workspaces' lookups found, with the earlier namespaces' ids,
-number at most 20; a namespace that would take them past is left unsearched, in
-`unchecked_namespaces`, and none of its ids keys another. An id left out does not count.
-The answer names no id of a namespace it left unsearched, so leaving ids out helps only
-with ids it shows from the namespaces it searched; previewing the namespaces left
-unsearched again checks each one whose own ids fit. A namespace that stays unchecked on
-its own, such as one where an address several members share sits beside more than 20
-ids, is previewed with the person's member ids or names instead of the email, which
-leaves out the documents that match only by the email.
+A participant's stored person identity (`Participant.person_keys`, and the map row's
+`person_keys` column: [person identities](entity-identity.md#person-identities)) can name
+the person where its own fields hold no email the request gives. So the preview keys the
+person's emails (`person_identity.email_keys`, under the entity hash key, which it loads
+first: a key that cannot be loaded answers 503 before any stored-id read) and S10 reads
+the upstream id of every participant whose own keys meet them, each map at its latest
+revision holding one: the member id of a Slack thread's or channel-day's participant, and
+the store id of a participant whose `store_kind` is a code-host, tracker or wiki kind
+(`discussion.UID_KINDS`). Any other participant, such as a meeting store's attendee,
+answers nothing: it holds keys only from its own email, which matches it by itself. Each
+id is the person's, found by the email whose key it holds: step `email`, unless the
+request gives it. A chat member id is listed in `resolved` with no workspace, counted
+with S8's member ids, and left out as any other found id; a user id keys every block as
+one given does. Every block that answers an id S10 found records it as its person hash
+(`preview_identified`: `slack_id` for a member id, `uid` for a user id), and the
+confirmation adds the recorded hashes to the stored scope's member ids and upstream ids,
+so the saga, the keep-out entries, a hold's release and the residue match that
+participant by its own id whatever the request names.
 
-The chat member ids key every block, wherever S8 or a lookup found them: an erasure built
-from the answer (`speaker_request_from_preview`, `speakerRequestFromPreview`) sends them
-as `slack_user_ids`, and the erasure keys every namespace it names by each one, so a block
-keyed by fewer would list less than the erasure removes. S1m, which picks the namespaces a
-block reads in full, takes them all too. A block answers them in `matched_ids` where its
-namespace holds a chat source or a chat document (S3m), or a map storing one beside an
-email: every block whose documents they may key. Each such block also lists every chat
-member id found from an email in `resolved`, by email: with the workspace whose lookup
-found it, or with no workspace for an id only S8 found. A request builder of an earlier
-release reads only `resolved`, so it still keys the request by every id a listed document
-was matched by. A code-host login given is the person's in every repository namespace
-searched, answered as the change histories searched write it: a login is compared
+S10 reads one id past its bound of 100 a namespace, as S8 does. More than 100 accounts
+of one namespace holding the person's keys means one of the emails is a shared address,
+such as a team mailbox, and matching every account would erase other people's words: the
+namespace is left unsearched, in `unchecked_namespaces`. Preview it again by the person's
+own member ids, user ids or names without that email.
+
+An erasure request takes at most 20 Slack member ids and 20 upstream ids
+(`scopes.MAX_IDENTIFIERS`), and the request built from the answer carries every chat
+member id and every other upstream id the answer matched. So the preview takes the
+namespaces in name order, each while the member ids given, those its maps store beside an
+email or hold on an identified participant and those its workspaces' lookups found, with
+the earlier namespaces' ids, number at most 20, and so do the upstream ids given with the
+user ids S10 found there and in the earlier namespaces; a namespace that would take either
+past is left unsearched, in `unchecked_namespaces`, and none of its ids keys another. An
+id left out does not count. The answer names no id of a namespace it left unsearched, so
+leaving ids out helps only with ids it shows from the namespaces it searched; previewing
+the namespaces left unsearched again checks each one whose own ids fit. A namespace that
+stays unchecked on its own, such as one where an address several members share sits beside
+more than 20 ids, is previewed with the person's member ids or names instead of the email,
+which leaves out the documents that match only by the email.
+
+The chat member ids key every block, wherever S8, S10 or a lookup found them: an erasure
+built from the answer (`speaker_request_from_preview`, `speakerRequestFromPreview`) sends
+them as `slack_user_ids`, and the erasure keys every namespace it names by each one, so a
+block keyed by fewer would list less than the erasure removes. S1m, which picks the
+namespaces a block reads in full, takes them all too. A block answers them in
+`matched_ids` where its namespace holds a chat source or a chat document (S3m), or a map
+storing one beside an email or holding one on an identified participant: every block
+whose documents they may key. Each such block also lists every chat member id found from
+an email in `resolved`, by email: with the workspace whose lookup found it, or with no
+workspace for an id only S8 or S10 found. A request builder of an earlier release reads
+only `resolved`, so it still keys the request by every id a listed document was matched
+by. A code-host login given is the person's in every repository namespace searched,
+answered as the change histories searched write it: a login is compared
 case-insensitively, so `octo` given is answered as `Octo` where the rows write `Octo` (in
 each spelling they hold), and as given where none holds it, since a keep-out entry and a
-text name the login as stored. A user id given keys every block, S1m included, as an
-upstream id (`uid:<kind>:<id>`), and a block answers it in `matched_ids` where its
-namespace holds a source of its kind or is read in full: every block whose documents it
-may key. Each entry of `matched_ids` holds the id in clear beside
+text name the login as stored. A user id, given or found by S10, keys every block, S1m
+included, as an upstream id (`uid:<kind>:<id>`), and a block answers it in
+`matched_ids` where its namespace holds a source of its kind or is read in full: every
+block whose documents it may key. Each entry of `matched_ids` holds the id in clear beside
 `id_sha256` (`person_hash(org, 'uid', '<kind>:<id>')`), and for a chat member id its
 `display_names` (the labels of its turns this preview lists), its `current_name` and
 `no_display_name` when it has neither. The current names come from one names pass a chat
@@ -297,9 +328,10 @@ id ([the mirror](document-sources.md#the-mirror)).
 
 ## Statements
 
-Every statement is in `server/knowledge/store/speaker_matches.py` and binds speaker keys,
-never text but S5's pattern. Four run once for all namespaces (S0 only for `["*"]`, S8
-only with emails); the others run per namespace that may hold the person:
+Every statement is in `server/knowledge/store/speaker_matches.py` and binds speaker keys
+(S10 person keys), never text but S5's pattern. Six run once for all namespaces (S0 only
+for `["*"]`, S8 and S10 only with emails); the others run per namespace that may hold the
+person:
 
 | Statement | Reads                                                                                                                                                                                                                                      |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -318,6 +350,7 @@ only with emails); the others run per namespace that may hold the person:
 | S7        | Under the Postgres memory authority, the map keys of heads ClickHouse is still owed.                                                                                                                                                       |
 | S8        | The member ids the chat maps store beside one of the person's emails on one participant, each map at its latest revision naming one, 100 rows a namespace and one more.                                                                    |
 | S9        | The saga's: the rows and chunks below each head of a page of addresses, sized from `content.size` first, the text read only for the rows within the page's bound.                                                                          |
+| S10       | The member ids and user ids of the participants whose stored person identity holds one of the person's keys, each map at its latest revision holding one, 100 ids a namespace and one more.                                                |
 
 The change-history reads are in `server/code/store/index/pr_history.py`: `rows_by_author`
 and `authors_by_namespace` bind the logins and the namespaces and read each table's live
@@ -355,11 +388,14 @@ sources at namespace access left in at most 200 mirrors, in namespace order
 (`MAX_MIRRORS_COUNTED`), 4 at once, each in one ClickHouse statement for every 500 such
 sources it holds and, under the Postgres memory authority, one Postgres statement before
 them; a namespace whose mirror is past them is answered in `unchecked_namespaces`, and one
-previewed alone is always counted. A namespace lists at most 1,000 live and 1,000
-deleted documents, and counts the rest in `documents_more`: every head past the list whose
-map names one of the person's keys (S1c), not only the one S1 read past it. At most 200
-titles and 500 decisions of each kind, and 1,000 change-history rows (the rest counted in
-`code_rows_more`). `["*"]` runs S0 over the caller's org-wide view
+previewed alone is always counted. S8 answers at most 100 (id, email) rows and S10 100
+ids a namespace: past S10's, one of the person's emails is a shared address, whose
+accounts are other people's, and the namespace is answered in `unchecked_namespaces`
+([upstream ids](#upstream-ids-and-how-they-were-found)). A namespace lists at most 1,000
+live and 1,000 deleted documents, and counts the rest in `documents_more`: every head past
+the list whose map names one of the person's keys (S1c), not only the one S1 read past it.
+At most 200 titles and 500 decisions of each kind, and 1,000 change-history rows (the rest
+counted in `code_rows_more`). `["*"]` runs S0 over the caller's org-wide view
 (`every_namespace_scope`: no restricted namespace it may not read, no collection it may
 not read, no mirror) with a limit one past `erasure_preview_org_max_namespaces` (100,000
 by default, 10,000 to 1,000,000), a live setting of the platform admin. More rows refuse
@@ -413,23 +449,33 @@ inserts them before the answer, in `loom.speaker_erasure_items` under the answer
 the table references. The writer inserts once 1,000 rows or 8 MiB of values wait, and
 no insert carries more than either, so an org-wide preview of many small namespaces makes
 a few inserts. A block holds one page of document rows and one entry per decision found,
-which it hands the writer at its end. Every row carries one `requested_at`, so the
+which it hands the writer at its end, and one entry per derived row found, with the start
+of its text and its sources, until every block has ended: only then is a row's state
+known. Every row carries one `requested_at`, so the
 table's 90-day TTL ends the record whole. One `preview_namespace` row marks each
 namespace answered, so a namespace answered with nothing listed is told from one the
 record does not hold, and its value holds that stamp. One `preview_doc` row per listed document holds its revision,
 whether it is deleted or held, the name hashes of every label matched, and per selected
-turn its hash and its identity (`passage_identity`: the first 16 hex characters of the
+turn its hash, its identity (`passage_identity`: the first 16 hex characters of the
 SHA-256 of the turn's link, else a meeting turn's recording file and start offset, else
-its time, else `body` for a written item's body; '' for none). One `preview_runs` row per
+its time, else `body` for a written item's body; '' for none) and its label's name hash
+(`selection_hash`). One `preview_runs` row per
 listed document with the person's words holds `runs`: keyed hashes (`quote_run_hashes`,
 salted by the org) of each run of the person's words a decision is matched on, never
 text, and `by_turn`, each selected turn's runs as indexes into `runs`. They are rows of
 their own because they outweigh the rest and a confirmation reads them only for a passage
-gone from its document. One `preview_derived` row per decision found holds its key,
-whether it `quotes` or only `names` the person, its state (`listed`, `past_cap` or
-`outside` the caller's reach) and the documents it was found from. One `preview_ids` row
-per namespace that matched an upstream id holds each id's kind, `id_sha256` and step,
-which the erasure's receipt lists.
+gone from its document; `speaker.derived` reads them, those of the turns under the labels
+the request erases, to judge a derived row whose source lost a passage since. One `preview_derived` row per decision found holds its key, whether it
+`quotes` or only `names` the person, its state (`listed`, `past_cap` or `outside` the
+caller's reach) and the documents it was found from; one per derived document, memory or
+shadow row found, in each block that found it, holds the same with its kind, the
+namespace that stores it, the (namespace, address) pairs of the items it records as its
+sources, and the state `hidden` for a row in the erasure's reach the caller may not read
+or `kept` for a row that neither quotes nor names them ([derived rows](#derived-rows)).
+One `preview_ids` row per namespace that matched an upstream id holds each id's kind,
+`id_sha256` and step, which the erasure's receipt lists. One `preview_identified` row per
+upstream id S10 found, in each block that answers it, holds the id's person hash and its
+kind (`slack_id` for a chat member id, `uid` for a user id), never the id.
 
 The op also writes its audit row. The row keeps the namespaces, the count of each identifier
 kind (`upstream_ids` among them), the documents listed, the preview's hash and
@@ -470,8 +516,13 @@ selection edits: one an earlier release took, or one more than 89 days old, whos
 stamp leaves the saga less than a day to copy it before the TTL. A record that holds only
 some, an edit of a document the record does not list, or a `preview_sha256` that is not
 the hash of the record with this selection answers `VALIDATION_FAILED` `preview_mismatch`,
-as does a `mirrors` code that is not the live mirror of one of the namespaces. Each
-previewed passage of the person in a selected document is then judged against the
+as does a `mirrors` code that is not the live mirror of one of the namespaces. The ids
+the record holds from S10 (`preview_identified`, in any of the namespaces, none once the
+record is too old to confirm, at most 21 of each kind read in one decision read) join the
+request's of their kind, and each kind is at most 20 (`VALIDATION_FAILED` past it,
+checked before any namespace's record is read, which only a request that adds ids of its
+own reaches). Each previewed passage of the person in a selected document, matched with
+those ids too, is then judged against the
 document's head (live, else deleted) alone (`speaker_match.on_head`, by the passage's
 identity and its recorded runs, never by a revision number or by who made the change). A
 passage the head no longer holds refuses nothing, so the confirmation reads no copy; the
@@ -494,15 +545,20 @@ condition cache off, as do the saga's reads of the passages the preview recorded
 addresses, and the saga hashes the text it read away from the event loop, a window at a
 time, until every run of the address's passages is found. A
 change to other people's turns, a reply or another author's edit, never refuses: the
-document is erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`:
-each identifier as `person_hash`, the narrowed labels as name hashes), and a requester who
-is the person as `person:<hash>`. Every request then waits until every live replica runs
-migration 380 (`scopes.SCOPE_VERSIONS_MIGRATION`), which implies 371
+document is erased as it reads at the confirmation. The ledger stores the scope hashed
+(`speaker:v1`: each identifier as `person_hash`, the recorded id hashes added to the
+request's of their kind, the narrowed labels as name hashes), and a requester who is the
+person, by an id the request names or a member id the record adds, as `person:<hash>`.
+Every request then waits until every live replica runs migration 380
+(`scopes.SCOPE_VERSIONS_MIGRATION`), which implies 371
 (`scopes.MIRROR_VERSIONS_MIGRATION`) and 327 (`scopes.PERSON_SOURCES_MIGRATION`), and
 answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then, having written nothing
-([rolling upgrade](#rolling-upgrade)). One that selects `(unnamed)` in a document waits the
-same way for migration 392 (`scopes.UNNAMED_LABEL_MIGRATION`), which implies 380. The request answers
-`in_progress` at once: the saga runs detached, and `erasure.status` follows it.
+([rolling upgrade](#rolling-upgrade)). One that selects `(unnamed)` in a document waits
+the same way for migration 392 (`scopes.UNNAMED_LABEL_MIGRATION`), which implies 380. The
+request's audit row names the person as the ledger stores them: its counts and
+`person_sha256` hold the recorded ids beside the request's, and its requester is the
+stored one. The request answers `in_progress` at once: the saga runs detached, and
+`erasure.status` follows it.
 
 Who may erase is who may preview: admin on the one namespace named, or an org admin for
 several. Status and list show a speaker saga by one rule (`speaker_authz.saga_visible`):
@@ -553,6 +609,7 @@ every restricted namespace's grant is.
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `speaker.suppress`       | Writes one suppression entry per namespace (`entry_id` from the erasure id and the namespace, so a resume writes the same one), its decision reach the namespaces named and the mirrors included, or every namespace for an org admin's erasure, then waits for every sync turn that read the entries before they existed: it reads each source's turn lease holder and waits until that holder's turn ends, for at most the longest sync pass plus the lease's TTL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `speaker.decisions`      | Records, then purges with every version and copy, each decision in reach that quotes the person (and names them, when asked): the namespaces named, or every namespace for an org admin's erasure, the decisions mined from the included mirrors' copies, and the decisions read back from the descriptions of the changes the person's logins authored, which `speaker.code_rows` strips. It reads the documents `speaker.rewrite` reads, past the listed ones every document any stored version of which names the person (S6a), and judges a decision mined from a version below a document's head, or from any version of one with no head, by the person's turns in the stored map of the revision its edge cites, whether or not the head still holds them, since `speaker.purge_versions` purges that version: a turn there is the person's under a label the selection keeps, or tied to their email, upstream id or Slack id under any label but one the preview showed there and the narrowing dropped, in a narrowed document too, never by a name alone the preview did not show. A decision found, mined late or read back outside the reach stays, and the receipt counts it once (`decisions_outside_scope`, from its `decision_outside` item), at least what an earlier run reported, a run the census reopens included. The cached answers of those namespaces go with them. A key the purge does not confirm within its wait leaves the step to run again over the recorded keys.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `speaker.derived`        | Judges each derived document, memory and shadow row the preview recorded against the person's words in its erased sources, records the decision, then erases the rows that quote the person with every version and scrubs the kept rows' earlier versions that do ([derived rows](#derived-rows)). The cached answers of each namespace where it erased or scrubbed a row go with them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `speaker.entities`       | Deletes the person's entity records in reach, found by the person keys of the scope's emails, the records one hop joins to them, their alias rows, the pair rows naming them and the mention links naming one of their addresses with their target checks, the records last ([entity identity](entity-identity.md#erasure)): every namespace for an org admin's erasure, the namespaces named otherwise. A scope with no email reads nothing. It records nothing: each run plans again from the records. A legal hold does not keep a held document's mention links of the person ([legal holds](legal-holds.md#erasures-and-legal-holds)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `speaker.rewrite`        | Rewrites each found document's head without the person's turns, participants and the titles that name them, through the knowledge write funnel (`handle_knowledge_upsert` with no expected revision, refused when the document was written since the version read, then planned once more over the new head; when the new head has nothing to change, the head read is recorded again with no turn removed, so a decision mined late from the new head, which stays, is not purged, the versions below the new head go, and the receipt counts the document under `documents_rewritten` with no turn removed, in a mirror on its line too; after the live pages of each scope namespace, before the notes are retitled, and after the pages of each included mirror, a pass over the recorded documents records the same way each whose live head is the revision just above its record, has nothing to change and holds a turn whose label and words the record names as removed, which covers a step that stopped before the second record, a second rewrite that met another source write and a source write after a rewrite refused for a leak, whether or not a page still finds the document; the rewrite of the revision recorded holds such a turn only when a turn it keeps, such as a namesake's, shares both with one it removed, and then the receipt counts no turn removed or title rewritten for that document and the census no longer counts a removed turn a source writes back into it); removes deleted documents for good; retitles the `document` exclusion rule notes that name them. Before a page's writes it records and purges the decisions mined since `speaker.decisions` ran from the current text of each document it rewrites, and before it records a document `erased` those mined from the versions the document leaves. Past the listed documents, each scope namespace, and each mirror the request includes, of which a preview lists nothing, is read by strong matches alone: every document any stored version of which names the person (S6a), each recorded `erased` whose head no longer holds them, names them by a name alone or that has no head ([versions below the head](#versions-below-the-head)). Each listed document whose head no longer holds a selected turn of the person, or that has no head, is recorded `already_removed` when no copy holds a passage of the person the preview showed, else `erased`. Under the Postgres authority the step fails with `SpeakerHeadsUnpublished`, before it records a listed document as gone or for removal, while that document's head is at a version ClickHouse does not hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes the head or, for a document whose privacy removal is purged, `loom reconcile --restored postgres --point <time> --apply` deletes it, and the erasure completes when the recovery worker runs it again. |
 | `speaker.code_rows`      | Writes each of the code plane's rows by the person's code-host logins in the scope's namespaces whose history is read from the code host (`person_rows.login_repositories`, the ones a preview lists) again without its text, under a newer version with every other column kept, then deletes every version that still holds text (`speaker_code_rows.strip_text_rows`): a change's title, description excerpt and lexemes, a review comment's body, an issue's title, and a read-back row's title, body and claimed blocks. A read-back row names no author, so its rows are those of the changes the logins authored, read 1,000 numbers at a time. The logins are found again from the rows whose author hashes to a stored upstream id. Run again, it finds nothing left.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -662,6 +719,8 @@ out:
 | `decisions:pg:<table>`                                                                                                                                               | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                                                                                                                                                                                                                                                       | `speaker.decisions`      |
 | `notes:loom.knowledge_source_rules`                                                                                                                                  | `document` exclusion rule notes the retitle would still change.                                                                                                                                                                                                                                                                                                                                        | `speaker.rewrite`        |
 | `loom.read_receipts`, `loom.read_receipts_private`                                                                                                                   | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.                                                                                                                                                                                                                                      | `speaker.receipts`       |
+| `derived:<table>`                                                                                                                                                    | Rows of the recorded derived rows: an erased memory's versions up to the one that ended its judged head that hold text, and that head while it is still live (a later write is not counted), a scrubbed memory's named versions, the rows of the head an erased document's removal named, and a scrubbed document's named revisions. Held documents are left out.                                      | `speaker.derived`        |
+| `derived:pg:<table>`                                                                                                                                                 | Under the Postgres authority, the same of the memories in `memory_current` and `memory_journal`.                                                                                                                                                                                                                                                                                                       | `speaker.derived`        |
 | `events:<table>`                                                                                                                                                     | The same of the ledger rows (`loom.agent_events`, `loom.agent_events_private`) and the person's rows of `loom.agent_spend_hourly`, tables no census row of their own counts.                                                                                                                                                                                                                           | `speaker.receipts`       |
 | `loom.code_pr_history`, `loom.code_pr_reviews`, `loom.code_gh_items`, `loom.code_pr_decision_reads`                                                                  | Rows by the person's code-host logins in the namespaces `speaker.code_rows` strips, every version, that still hold text.                                                                                                                                                                                                                                                                               | `speaker.code_rows`      |
 | `loom.entity_records`, `loom.entity_pairs`, `loom.item_links`, `loom.item_link_ends`, `loom.link_target_checks`, `loom.address_aliases`, `loom.address_alias_owners` | The person's entity rows the entities step deletes, planned again in the same reach.                                                                                                                                                                                                                                                                                                                   | `speaker.entities`       |
@@ -690,12 +749,125 @@ counts it: the row names no namespace, so an erasure scoped to namespaces cannot
 whether the calls it records were made in them. It holds the address and the time of the
 newest call, no content ([read receipts](read-receipts.md#a-person-erasure)).
 
-`speaker.decisions`, `speaker.rewrite` and `speaker.purge_versions` mark `pg_steps` once
-their last Postgres write has committed. A replay after a ClickHouse restore runs every
-step again; after a Postgres restore, those three less the ones the restored copy
-marks. A replay purges exactly the recorded decision keys (a recompute cannot see purged
-rows), re-reads each recorded head and rewrites it if it holds the person again, strips
-the person's code rows again, and purges below each recorded head.
+`speaker.decisions`, `speaker.derived`, `speaker.rewrite` and `speaker.purge_versions`
+mark `pg_steps` once their last Postgres write has committed. A replay after a
+ClickHouse restore runs every step again; after a Postgres restore, those four less the
+ones the restored copy marks. A replay purges exactly the recorded decision keys (a
+recompute cannot see purged rows), applies the recorded derived decisions, judging again
+only a row whose stored head is no longer the one judged (a write since, or a restore
+that brought back another head), re-reads each recorded head and rewrites it if it holds
+the person again, strips the person's code rows again, and purges below each recorded
+head.
+
+## Derived rows
+
+A document, memory or shadow row built from the person's items keeps their words after
+the rewrite: a summary that quotes a meeting, a memory an agent wrote from a chat. The
+preview finds them through the provenance they record, never by reading text across the
+org (`server/erasure/store/derived_rows.py`), from each page of the person's listed items:
+
+- a document whose `derived_from` link names one of the items
+  (`loom.document_link_targets`), in any namespace of the org; one of the person's own
+  listed items is rewritten, never erased as derived;
+- a memory whose `derived_from` edge in `loom.operator_edges` (`memory.link`) points at an
+  item's address, stored in the edge's namespace or in its derived shadow (a shadow row).
+  The extractor's decisions are left to `speaker.decisions`.
+
+These rows are erased whoever stored them, another writer's documents, memories and
+shadow rows included: the request is to remove the person's words, so a row that quotes
+them is in its scope whoever wrote it. What bounds the step is the judging rule below: a
+row is judged only against the person's words in the items it records as its sources,
+under the labels the request erases there, so a row built from other items, or from an
+item or a label the request leaves out, is kept.
+
+Every edge naming a page's items is read, a page at a time in the sort key's order, so no
+row is left past a cap. Under the Postgres authority a memory's head is the one Postgres
+holds.
+
+A row that records only the run that wrote it is not found. Each row found is judged
+against the person's words in the items it records as its sources
+(`speaker_match.basis_of`), never against their other items: it `quotes` the person
+when one of its texts (a document's title and text, a memory's value with the JSON
+`memory.set` stored decoded, a string as written and a structure's string leaves) holds
+a run of `QUOTE_RUN` words of theirs from those sources, keyed by the org as the preview
+record keeps them; it `names` them when a text names them and quotes none; else it is
+kept. A row its writer deleted is judged on every version it still stores, since the
+delete left them restorable.
+
+Once every block has ended, the preview drops the person's own listed documents and the
+decisions any block found, wherever a block found them, and merges a row several blocks
+found: it is judged on all their sources, answered in the first of those blocks by
+namespace and recorded in each, so a confirmation that leaves one of their namespaces out
+still judges it. A block answers the rows that quote or name the person within the
+erasure's reach, the widest the request may carry, as the confirmation reaches a row (the
+org for an org admin, else the namespaces answered and the mirrors their lines offer; a
+row in a mirror the request leaves is counted outside the reach at the confirmation), in
+namespaces the caller administers and, for a shadow row, where the caller reads every
+namespace of its label (`derived_rows`, at most 500 of each kind).
+The rest within the reach are counted in `derived_more`, which sets `truncated`; those
+outside it are counted in `derived_outside_scope`. Each row carries its kind, basis, path
+(`derived_from` and the first item it names) and the start of its text, left empty for a
+memory labelled `high`, a text holding a high shape (`sensitivity.reads_high`, the rule
+for copied text), or a row its writer deleted: its stored versions are judged, never
+shown.
+Every preview answer, and every receipt of a saga that ran `speaker.derived`, carries
+`derived_line`, the same words for every person (`scope_sentences.DERIVED_LINE`).
+
+`speaker.derived` runs after `speaker.decisions`. It judges each recorded row again as
+the store holds it now, a page of the record at a time, against the runs of the person's
+turns in each of its sources the request erases, under the labels it erases there: those
+the preview recorded and those the source holds now, so a passage removed since the
+preview still counts, and an item or a label the request leaves out (a namesake's, say)
+adds none. It reads those sources once for the record's page. One of
+the person's own listed documents is kept: the rewrite takes their words from it. Every
+earlier version or revision of a kept row is read, a page at a time, the page's rows in
+one statement, and a deleted row's no further than its first that meets the test. Every
+read of the step, and the confirmation gate's read of whether a preview record holds a
+derived row, is a decision statement
+([decision statements](clickhouse.md#decision-statements)): a short answer would keep a
+row that quotes the person, or confirm a preview while a replica without the step runs.
+It records its decision on each row before any write, then applies the record:
+
+| Decision           | Does                                                                                                                                                                                                                                                                                                                                                |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `erase`            | A row in reach whose current text quotes the person, or names them with `include_naming_decisions`, or one its writer deleted with a stored version that does. A document is removed with a privacy removal record (`purge_cause` `erasure`) and purged with every version; a memory or shadow row is tombstoned and every version's text redacted. |
+| `scrub`            | A row in reach that is kept, whose earlier versions quote the person (or name them, with the option): those revisions of a document are purged in every table that holds a revision's rows (`document_purge.purge_revisions`), its head kept, and those versions of a memory redacted.                                                              |
+| `keep`             | A row whose sources the request all leaves out, one of the person's own listed documents, or a row that quotes and names the person in no version judged.                                                                                                                                                                                           |
+| `outside`          | A row that would be erased outside the erasure's reach, the decisions' reach: counted in `derived_outside_scope` and left.                                                                                                                                                                                                                          |
+| `decision`, `gone` | A decision `speaker.decisions` purges, or a row of which nothing is stored.                                                                                                                                                                                                                                                                         |
+
+An `erase` names the head it was judged on, a memory's version or a document's revision,
+and the write acts on that head and what lies below it, never on a later write. A memory
+is tombstoned exactly over that version while it is the live head; a deleted one, or one
+with a tombstone right above it (an earlier run's, or its writer's delete, which carries
+the judged text), is not tombstoned again. The version that ended the head is recorded,
+and every version up to it is redacted. A document is removed only while its head is
+still that revision. A row a write superseded since is judged again as stored now,
+against the same sources, and the new decision is recorded before any write; one whose
+third judgement in a run still asks for a write waits for the next run, as does a
+document its purge left (the purge's back-pressure). The run asks for the next one only
+after it has applied the rest of the record and dropped the cached answers of each
+namespace where the step erased or scrubbed a row, as `speaker.decisions` drops those of
+the decisions it purges.
+
+A memory's `derived_from` edges stay: they hold the two addresses, not the person's words.
+An erased memory costs one history lookup per version and one redaction per distinct text
+of its key (`server/memory/app/derived_erasure.py`): a redaction also scrubs the later
+versions that copy its text, whose lookup then finds them redacted and skips them. Each
+redaction is a head read, two mutations that wait for every replica and the key's
+derivative scrubs, run one after another, so an erasure of many derived memories can
+outlast one run of the saga. A run stopped at its budget is resumed from the record,
+which it applies again: a key already erased costs a head read and a read of its
+versions. The census counts what a page of the record left in a few statements, however
+many keys it holds: an erased memory's versions up to the one that ended its judged head
+that hold text, and that head while it is still live, so a write after the erasure is
+not counted; and an erased document's rows by the privacy record this erasure wrote,
+else by another removal's that took the document first, an address with neither counted
+while a head is stored there.
+A held document is recorded `held` and left with a wait row of its own scope type
+([legal holds and release](#legal-holds-and-release)). `erasure.status` answers the rows
+erased and scrubbed by kind (`derived_erased`, `derived_scrubbed`) and
+`derived_outside_scope`, and `erasure.list` the same three counts.
 
 ## Suppression
 
@@ -704,17 +876,18 @@ a discussion write with the saga's renderer and match, so a re-sync stores the s
 text. The direct write ops (`knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
 `knowledge.update_metadata`) apply none.
 
-| Write path                                            | Applies                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A sync turn (`discussion_writes.write_item`)          | The suppressor its gate read (`source_gate.open_gate`), or one read once for a turn the gate does not serve (`discussion_writes.turn_reads`). An unreadable entry list blocks a gated turn (`suppression_unreadable`); in an ungated turn the failed read is kept for the turn and each write fails, its item waiting. Either way it writes nothing that could bring words back. |
-| A transcript upload (`ingest_run`)                    | At conversion, then compares the entry ids again under the source claim before the row: an erasure registered meanwhile retries the job.                                                                                                                                                                                                                                         |
-| A retried upload's turn map (`_map_published`)        | The map of whichever conversion reproduces the stored text.                                                                                                                                                                                                                                                                                                                      |
-| The turn backfill (`turn_backfill`)                   | Under the turn lease: a map an entry changes is kept only when the stored text is the same without the person; else it reads `section`. The entry ids are compared again before the maps are written.                                                                                                                                                                            |
-| `knowledge.move` into a namespace (`move._claimed`)   | The target's entries: a document whose text or title they change is refused (`suppressed`, with `suppression_entry`); an unchanged one moves with the suppressed map. The content test runs on a document of any kind, refused the same way.                                                                                                                                     |
-| A sync write (`source_sync.write_document`)           | The content test ([upstream ids, forms and change history](#upstream-ids-forms-and-change-history)) with the turn's suppressor: a version an entry holds is not written and the stored copy is retired.                                                                                                                                                                          |
-| A source worker's put (`knowledge.source.worker.put`) | The content test: a version an entry holds is answered `unchanged` and not written, and the source's copy is retired.                                                                                                                                                                                                                                                            |
-| Any upload (`ingest_run._refuse_kept_out`)            | The content test, before the text is chunked: a version an entry holds fails the job `suppressed`.                                                                                                                                                                                                                                                                               |
-| Change history (`pr_history`, backfills)              | The code namespace's entries, by author login: a held author's change, review comment or issue is written with its text empty, and its description is not queued for read-back.                                                                                                                                                                                                  |
+| Write path                                                | Applies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A sync turn (`discussion_writes.write_item`)              | The suppressor its gate read (`source_gate.open_gate`), or one read once for a turn the gate does not serve (`discussion_writes.turn_reads`). An unreadable entry list blocks a gated turn (`suppression_unreadable`); in an ungated turn the failed read is kept for the turn and each write fails, its item waiting. Either way it writes nothing that could bring words back.                                                                                                                                                                                                                                                                                     |
+| A recording summary (`recording_summaries.write_summary`) | The turn's suppressor, on the meeting's map before the suppression, or on a stored meeting's map with the participants the store gives now and, while an entry is active, the turns it reads as the placeholder: a meeting whose speakers, participants or topic an entry names has no summary written, since a summary retells their turns, and its stored summary is retired as the erasure decided. The end of a turn that reads every copy, and of another turn at most once an hour, also retires a stored summary built from an earlier revision of a transcript whose rewritten map an entry names or holds the placeholder of (`recording_summaries.sweep`). |
+| A transcript upload (`ingest_run`)                        | At conversion, then compares the entry ids again under the source claim before the row: an erasure registered meanwhile retries the job.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A retried upload's turn map (`_map_published`)            | The map of whichever conversion reproduces the stored text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| The turn backfill (`turn_backfill`)                       | Under the turn lease: a map an entry changes is kept only when the stored text is the same without the person; else it reads `section`. The entry ids are compared again before the maps are written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `knowledge.move` into a namespace (`move._claimed`)       | The target's entries: a document whose text or title they change is refused (`suppressed`, with `suppression_entry`); an unchanged one moves with the suppressed map. The content test runs on a document of any kind, refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| A sync write (`source_sync.write_document`)               | The content test ([upstream ids, forms and change history](#upstream-ids-forms-and-change-history)) with the turn's suppressor: a version an entry holds is not written and the stored copy is retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| A source worker's put (`knowledge.source.worker.put`)     | The content test: a version an entry holds is answered `unchanged` and not written, and the source's copy is retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Any upload (`ingest_run._refuse_kept_out`)                | The content test, before the text is chunked: a version an entry holds fails the job `suppressed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Change history (`pr_history`, backfills)                  | The code namespace's entries, by author login: a held author's change, review comment or issue is written with its text empty, and its description is not queued for read-back.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 A write that carries the head's map for the head's own text
 (`discussion_writes.carried_maps`) applies none: the text is already stored. An entry
@@ -971,6 +1144,25 @@ runner's purge of a released document deletes the originals its versions name, u
 something still needs them (a live document, an open upload or an open job) or a document
 another active hold keeps names them.
 
+A derived document under a hold waits on a row of its own scope type, its revisions in
+`decision_keys` (`revision:<n>`): `speaker_derived` with the revision judged when the
+erasure erases it, `speaker_derived_scrub` with the revisions to delete when it keeps
+it. At the release the runners (`speaker_derived.release_erase`, `.release_scrub`) erase
+the document whole while its head is still the judged revision, or purge those
+revisions, and drop the namespace's cached answers. Their purges ask for the vector
+purge themselves, so a release asks for no index rebuild of its own, which would count
+the vectors of a document it keeps and leave its row waiting. One a writer revised during
+the hold loses only the revisions up to the judged one, since the release cannot judge
+the newer text, and its row is marked `kept`.
+These rows count in no `held_skipped` or `waiting_on_holds` figure of the receipt; the
+hold's own view lists them among the erasures waiting on it, and its release's dry run
+counts them, since the release runs them. The receipt counts a released document in
+`derived_erased` and lists one still waiting in `held_derived`, both only in namespaces
+the caller administers, and never names or counts a kept one or one marked `kept`. Every
+receipt of a saga that ran `speaker.derived` carries `held_sentence`, the same words for
+every person; one that has not run it (a saga an earlier build ran, or one that has not
+reached the step) answers no derived field.
+
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:
 `speaker_decisions.purge` waits for the decision tables' mutations and calls again with
@@ -992,6 +1184,7 @@ changes, and a real participant named `Participant` is never tied to a ref.
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A sync turn (`discussion_writes.write_item`)          | After the suppression, to a meeting map: the list the gate read for a recording or Drive source (`source_gate.open_gate`), else one read once a turn (`discussion_writes.turn_optout`). An unreadable list blocks a gated turn (`optout_unreadable`) and fails an ungated write, its item waiting.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | A transcript upload (`ingest_run`)                    | After the suppression, at conversion. An unreadable list fails the try, which is retried.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| The turn backfill (`turn_backfill`)                   | After the suppression, to each map it builds, the stored text staying as it is: a listed attendee who never spoke loses only their participant entry, and a map whose text the list would change is kept as it stands, its listed participants given no person keys, for the stored-map rewrite to relabel the text and the map (a held one at its release). An unreadable list fails the source's pass, its maps pending.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | A meeting moved in (`knowledge.move`)                 | A copy keeps its chunks, so the move stores the map as it was and starts the namespace's rewrite of stored maps once it answers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A stored map (`attribution_optout.rewrite_namespace`) | Right after the change is confirmed or a meeting is moved in, for 60 seconds, then by the source governance worker's opt-out leg: each free map of the namespace and its mirrors that names a listed person is stored again through `speaker_documents.store_rewrite` as `process:attribution-opt-out` unless a source owns it (audit cause `attribution_opt_out`, review route `internal:attribution-opt-out`, which no review policy refuses). Then the versions below every free head that no longer names a listed person while a version below does are purged, the run's rewrites and the heads a later write relabelled alike, a removal the governance journal records first (`namespace.attribution_opt_out`), each with a `knowledge.document.purged` row of `purge_cause` `attribution_opt_out` and `older_versions: true`. A rewrite whose purge waits on its publication to ClickHouse, or on a write since, is purged by the leg's next pass. A held map waits for its hold's release. |
 
@@ -1026,6 +1219,18 @@ answers 503 `OVERLOADED` with its own message and a retry in 30 seconds. After a
 rollback, a build N-1 reads an unfinished speaker saga as an unknown scope: memory intake
 in the org waits until it abandons the saga, and N-1 applies no suppression entry
 ([rolling upgrades](rolling-upgrades.md), rule 386).
+
+A confirmation whose preview record holds a derived document, memory or shadow row, in
+any state (the step scrubs a kept row's earlier versions too), is accepted only once every
+live replica runs migration 399 (`scopes.PERSON_DERIVED_MIGRATION`),
+whose saga runs `speaker.derived`: a replica below it would resume the saga without the
+step and pass its census with the rows left. Until then it answers the same 503
+`rollout_incomplete`, erasing nothing; the preview is served meanwhile
+([rolling upgrades](rolling-upgrades.md), rule 787). A replica below it has no gate: a
+confirmation of such a preview that one accepts runs without the step, its receipt answers
+no derived field, and the derived rows stay. A replica at 399 that resumes the saga before
+it ends runs the step from the copied record; else a new erasure of the person erases
+them.
 
 The preview record needs no migration: it is rows of a table both builds hold, under a
 preview id no N-1 reader asks for. A confirmation on build N of a preview build N-1 took
@@ -1195,3 +1400,10 @@ namespace is brought to 10,000 active entries or fewer (`erasure.suppressions_re
 N-1 reads a longer list as unreadable, which stops that namespace's discussion writes and
 every gated sync turn there until entries are removed
 ([rolling upgrades](rolling-upgrades.md), rule 531).
+
+Migration 395 adds the turn maps' `person_keys` column, which S10 reads, with an empty
+default. No participant's keys are written until every live replica runs it, so while
+build N-1 serves, S10 finds nothing and the record holds no `preview_identified` row: a
+confirmation N-1 answers, which reads no such row, loses no id. N-1 ignores a
+participant's `person_keys` key and reads a scope N stored with recorded ids added as any
+other ([rolling upgrades](rolling-upgrades.md), rule 779).

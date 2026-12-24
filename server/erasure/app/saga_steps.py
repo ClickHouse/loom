@@ -17,6 +17,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -785,6 +786,15 @@ async def verified_person_hashes(org: str, user_id: str) -> list[str]:
     return sorted(
         {person_hash(org, "email", s) for s in spellings if keyed_hash.contains_contact(s)}
     )
+
+
+async def scope_entity_keys(email_hashes: Iterable[str]) -> list[str]:
+    """The entity person keys of a stored speaker scope's emails, which it holds as
+    `person_hash(org, "email", e)` values: the keys `person_identity.email_keys` draws
+    from each clear email, sorted and distinct. EntityKeyUnavailable while the entity hash
+    key cannot be loaded: the caller fails closed."""
+    await entity_key.ensure()
+    return keyed_hash.contact_keys(email_hashes)
 
 
 async def census_contact_keys(org: str, scope_type: str, scope_value: object) -> list[str]:

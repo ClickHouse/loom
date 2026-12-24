@@ -79,6 +79,29 @@ Its own token then calls `identity.members_in` for those groups alone
 ([choosing an audience](audience-scoped-retrieval.md#choosing-an-audience)). Changing the
 groups is a replace (`--replace`), which ends the bot's earlier tokens.
 
+### Which writer rule a credential follows
+
+A write's label is computed under one of two writer rules, and the credential decides
+which:
+
+| Credential                         | Made by                                                               | Writer rule |
+| ---------------------------------- | --------------------------------------------------------------------- | ----------- |
+| `loom init --agent`                | the bot itself, on a server with self-signup                          | `bot`       |
+| plugin self-signup                 | a coding-agent plugin's first run, on a server with self-signup       | `bot`       |
+| `loom mint-token`                  | an operator                                                           | `bot`       |
+| `loom mint-token --user-token`     | an operator, as a person's own token not pinned with `--read-user-id` | `person`    |
+| Settings → Tokens, Standard token  | a person, for a script, a CI job or a shared bot                      | `bot`       |
+| Settings → Tokens, My coding agent | a person, for a coding agent that acts as them                        | `person`    |
+| `loom token create`                | a person, from a terminal                                             | `bot`       |
+| `loom token create --personal`     | a person, for a coding agent that acts as them                        | `person`    |
+| `loom bot create`                  | an operator, registering the bot                                      | `bot`       |
+| sign-in and OAuth                  | a person signing in to the dashboard, the CLI or an MCP client        | `person`    |
+
+Under the bot rules a write made from what the bot read carries the label of what it read,
+so the bot declares `labels: []` only for content from outside Loom. Under the person rules
+a write carries only what it declares, since the person's own reach stands in for their
+runs ([labels](../architecture/labels.md#computing-a-writes-label)).
+
 ## 2. Check the connection before the first run
 
 ```bash
@@ -581,14 +604,19 @@ For a bot that is code rather than a coding agent, skip MCP and call the operati
 from loom import Agent
 
 async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-triage") as a:
-    hits = await a.memory.search("flaky tests in the ingest suite", top_k=5)
+    # From a CI webhook payload, never read through Loom: its label is empty.
     await a.memory.set(
         "flaky/ingest_retry_test",
-        "Times out against the S3 mock.",
+        "Times out against the storage mock.",
         tags=["failure", "ingest"],
+        labels=[],
     )
+    hits = await a.memory.search("flaky tests in the ingest suite", top_k=5)
     ans = await a.memory.ask("which suites flaked this week?")
 ```
+
+The store comes before the search, so the run has read nothing when it declares the empty
+label.
 
 `Agent` reads the server from `base_url=` or `LOOM_BASE_URL`, and the token from
 `api_key=`, `LOOM_API_KEY`, then `~/.loom/token`. `audience=` or `LOOM_AUDIENCE` names who
@@ -736,7 +764,9 @@ writes can be labelled with what it read. Three things follow for a bot:
 
 - A read-only bot records nothing. A read-only bot whose reads another bot writes up is
   registered with `loom bot create --read-only --companion-writer <writer>`: its reads are
-  then recorded, and the writer may continue its runs (`run.begin` with `parent_run`).
+  then recorded, and the writer may continue its runs (`run.begin` with `parent_run`) or
+  cite them with `derived_from_run`
+  ([the migration guide's labels step](migrate-agent-framework.md#12-write-under-labels)).
 - `--declares-derivation` registers a bot that declares what each of its writes derives
   from.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
@@ -762,10 +792,24 @@ from elsewhere, the write says so:
 The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
 `labels` and `derived_from_run`; every field is on `agent.client`.
 
-A write whose label names a namespace that not every reader of the target reads is
-refused 422 `label_too_wide` with `cause: unstored` and the namespaces it names: write
-from content every reader of the target may read.
-[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules.
+A write whose label names a namespace is stored apart from the target's other rows and
+served only to a reader of every namespace it names; its answer lists them in
+`input_namespaces`. While a replica of a build without migration 373 serves, such a write
+answers 503 `OVERLOADED` with reason `rollout_incomplete` and stores nothing: retry after
+`retry_after_s`. A replica of a build that runs migration 373 but computes no label, as
+the previous release does during an upgrade, stores the write unlabelled in the target and
+names the label fields in `ignored_args`. A bot whose derived writes must never be stored
+unlabelled builds its client with `require_write_labels` (`requireWriteLabels` in
+TypeScript, `RequireWriteLabels` in Go): until `ops.capabilities` reads `write_labels:
+enforced`, which it does once every live replica runs migration 394 and so stores labelled
+writes, the client refuses `memory.set`, `memory.pin` and `knowledge.upsert` with its
+not-applied error, naming `write_labels` with nothing stored, and sends nothing. It keeps
+`enforced` for its life and reads `pending` again after 30 s. The option guards only those
+three ops, the writes that compute a label: every other write of content, such as
+`knowledge.add`, `memory.bulk_set`, `memory.update` and `memory.update_by_id`, is stored
+unlabelled whatever the option, so a bot writes derived content through the three.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
+[labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
 ## 5. Read mirrored documents
 
@@ -870,6 +914,7 @@ own line:
 
 ## Related
 
+- [Migrate an agent framework to Loom](migrate-agent-framework.md)
 - [Tokens and grants](tokens-and-grants.md)
 - [Agent integration](agent-integration.md)
 - [MCP clients](../features/integrations/mcp-clients.md)

@@ -887,6 +887,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
     Substrate("loom.skills", None, "skills.delete", None),
+    Substrate("loom.skill_reviews", None, "skills.delete", None),
     # A namespace's regression suites: cases its administrators wrote, which quote the
     # expected answers. No user axis: a user's erasure does not reach a case.
     Substrate("loom.knowledge_suites", None, "knowledge_suites.delete", None),
@@ -1777,6 +1778,11 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
+    "loom.memory_change_requests": (
+        "none: who asked for a change, a Loom principal and its session, run or request, "
+        "hashed; a user erasure deletes the requests the user made "
+        "(`change_requests.delete`), and a person erasure never names a Loom user"
+    ),
     "loom.memory_user_corrections": _PRINCIPALS,
     "loom.namespace_invites": _PRINCIPALS,
     "loom.namespaces": _PRINCIPALS,
@@ -2024,12 +2030,22 @@ _BESIDE_OTHER_ROWS = frozenset(
 )
 
 
+# Census tables a namespace lookup leaves out because no read serves their rows to an
+# owner of the name. A run's record of the namespaces it read is read back only by run
+# key (`run_reads.reads_of`); it holds names, no content, and is kept
+# `run_reads_retention_days`. A read of a name that holds nothing leaves one, so counting
+# it would take the name from the writer who searched it first.
+_NOT_INHERITED = frozenset({"loom.run_reads"})
+
+
 def namespace_tables() -> list[str]:
     """The census tables that hold a namespace's rows under its `namespace` column:
     the namespace scope's substrates less those with a predicate of their own (counted
-    org-wide, or by the namespace asked in and the memory namespace quoted) and those
-    whose rows sit beside rows of the others (`_BESIDE_OTHER_ROWS`)."""
-    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in _BESIDE_OTHER_ROWS]
+    org-wide, or by the namespace asked in and the memory namespace quoted), those
+    whose rows sit beside rows of the others (`_BESIDE_OTHER_ROWS`) and those no read
+    serves to an owner of the name (`_NOT_INHERITED`)."""
+    left_out = _BESIDE_OTHER_ROWS | _NOT_INHERITED
+    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in left_out]
 
 
 def step_owners(scope_type: str, *, clickhouse: bool = False) -> dict[str, tuple[str, ...]]:
@@ -2096,11 +2112,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # rewritten head, and an `erased` document's removal record not yet written
 # (`versions:<table>`), a purged decision's Postgres rows
 # (`decisions:pg:<table>`), an exclusion rule's note still naming the person
-# (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
-# them (`events:<table>`, tables the census does not count in any scope of its own).
+# (`notes:loom.knowledge_source_rules`), ledger and spend rollup rows still naming
+# them (`events:<table>`, tables the census does not count in any scope of its own), and
+# the rows of the derived documents, memories and shadow rows it erased or scrubbed
+# (`derived:<table>`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
+    "derived:": "speaker.derived",
     "notes:": "speaker.rewrite",
     "events:": "speaker.receipts",
 }

@@ -2666,6 +2666,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker.put", body, **options),
         )
 
+    async def source_worker_put_identities(
+        self, body: _ops.KnowledgeSourceWorkerPutIdentitiesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutIdentitiesOutput:
+        """`knowledge.source.worker.put_identities`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutIdentitiesOutput",
+            await self._agent.call("knowledge.source.worker.put_identities", body, **options),
+        )
+
     async def source_worker_renew(
         self, body: _ops.KnowledgeSourceWorkerRenewBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerRenewOutput:
@@ -4164,6 +4173,15 @@ class NamespaceOps:
             await self._agent.call("namespace.mark_seen", body, **options),
         )
 
+    async def ontology_verbs(
+        self, body: _ops.NamespaceOntologyVerbsBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceOntologyVerbsOutput:
+        """`namespace.ontology_verbs`."""
+        return cast(
+            "_ops.NamespaceOntologyVerbsOutput",
+            await self._agent.call("namespace.ontology_verbs", body, **options),
+        )
+
     async def register(
         self, body: _ops.NamespaceRegisterBody | None = None, /, **options: Any
     ) -> _ops.NamespaceRegisterOutput:
@@ -4216,6 +4234,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceSearchCategoriesOutput",
             await self._agent.call("namespace.search_categories", body, **options),
+        )
+
+    async def set_inherited_ontology(
+        self, body: _ops.NamespaceSetInheritedOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceSetInheritedOntologyOutput:
+        """`namespace.set_inherited_ontology`."""
+        return cast(
+            "_ops.NamespaceSetInheritedOntologyOutput",
+            await self._agent.call("namespace.set_inherited_ontology", body, **options),
         )
 
     async def snapshot(
@@ -5094,6 +5121,14 @@ class SkillOps:
     ) -> _ops.SkillListOutput:
         """`skill.list`."""
         return cast("_ops.SkillListOutput", await self._agent.call("skill.list", body, **options))
+
+    async def review(
+        self, body: _ops.SkillReviewBody | None = None, /, **options: Any
+    ) -> _ops.SkillReviewOutput:
+        """`skill.review`."""
+        return cast(
+            "_ops.SkillReviewOutput", await self._agent.call("skill.review", body, **options)
+        )
 
     async def save(
         self, body: _ops.SkillSaveBody | None = None, /, **options: Any

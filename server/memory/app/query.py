@@ -512,6 +512,7 @@ async def _handle_memory_list(
                 user_id=r.user_id or "",
                 session_id=r.session_id or "",
                 source_trace=trace_body(r.source_trace),
+                source_class=r.source_class,
                 value=pv,
                 value_truncated=pcut,
                 # A short secret's hash can be guessed; a high row's comes with the value.
@@ -785,7 +786,7 @@ async def _list_by_score(
             status, evidence_count, recall_count, last_recalled_at,
             tags, entities, files, source_trace, sensitivity,
             verified_by, verified_sha256, verified_at, verified_via, confirmed_at,
-            content_sha256, agent, user_id, session_id, actor, redacted_at,
+            content_sha256, agent, user_id, session_id, actor, source_class, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
@@ -899,6 +900,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
         user_id=r.get("user_id") or "",
         session_id=r.get("session_id") or "",
         source_trace=trace_body(r.get("source_trace")),
+        source_class=str(r["source_class"]),
         value=None if high else _decode_value(r.get("value")),
         value_truncated=high or bool(r.get("value_truncated")),
         verified_by=r.get("verified_by") or "",

@@ -775,14 +775,17 @@ async def served(
     items: Sequence[Mapping[str, Any]],
     now: Mapping[str, int | None],
     checks: Sequence[Sequence[citation_passage.Passage]] | None = None,
+    *,
+    written: bool,
 ) -> list[dict[str, Any]]:
     """The stored `items` of the correction `row` as the current principal is served
     them. One quote check answers every stored token of the plan, with its passage;
     each target is read as `memory.get_by_id` reads it; `now` holds, for each
     supporting and conflicting reference as it is read, its revision for this reader or
     None. `checks` is that check's answers per item when this request already made it
-    for these items, which is the close that stored them: no second check is made.
-    Nothing here is stored."""
+    for these items, which is the close that stored them: no second check is made. Each
+    passage is masked for this reader (`citation_passage.masked`), whole where the
+    masking cannot be read when the call wrote (`written`). Nothing here is stored."""
     org, namespace = row["org"], row["namespace"]
     held = [rules.references(item, namespace) for item in items]
     if checks is None:
@@ -790,6 +793,7 @@ async def served(
             await citation_passage.passages(org, namespace, [r for refs in held for r in refs])
         )
         checks = [[next(made) for r in refs for _ in r["recheck"]] for refs in held]
+    checks = await citation_passage.masked(org, checks, written=written)
     existing = await each([partial(_existing, row, item) for item in items])
     note_budget_shape(PLAN_SHAPE)
     out = []

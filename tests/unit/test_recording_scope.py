@@ -61,6 +61,14 @@ def _scope(**config: Any) -> rs.RecordingScope:
             "config.users[1]: not a",
         ),
         (
+            {"provider": "zoom", "ids": ["123456789"], "transcripts": "meeting"},
+            "config.transcripts: one of all, cloud",
+        ),
+        (
+            {"provider": "zoom", "ids": ["123456789"], "summaries": "yes"},
+            "config.summaries: true or false",
+        ),
+        (
             {"provider": "zoom", "scope": "users", "users": USERS, "exclude_users": USERS},
             "config.exclude_users: it leaves out every user in config.users",
         ),
@@ -145,6 +153,39 @@ def test_the_gate_is_the_highest_marker_of_the_keys_sent() -> None:
         == rs.RECORDING_SCOPE_MIGRATION
     )
     assert rs.gate_of({"provider": "zoom", "ids": ["1"], "participants_notified": False}) == 0
+    # The content options wait for their own marker, and only at a value other than the
+    # default.
+    plain = {"provider": "zoom", "ids": ["123456789"]}
+    assert rs.gate_of(plain | {"transcripts": "all", "summaries": False}) == 0
+    assert rs.gate_of(plain | {"transcripts": "cloud"}) == rs.RECORDING_CONTENT_MIGRATION
+    assert rs.gate_of(plain | {"summaries": True}) == rs.RECORDING_CONTENT_MIGRATION
+    users = {"provider": "zoom", "scope": "users", "users": USERS, "summaries": True}
+    assert rs.gate_of(users) == max(rs.RECORDING_CONTENT_MIGRATION, rs.RECORDING_SCOPE_MIGRATION)
+
+
+def test_the_content_options_are_kept_off_their_defaults_on_every_scope() -> None:
+    ids = rs.parse({"provider": "zoom", "ids": ["123456789"], "transcripts": "all"})[0]
+    assert rs.stored(ids) == {"provider": "zoom", "ids": ["123456789"]}
+    both = rs.parse(
+        {"provider": "zoom", "ids": ["123456789"], "transcripts": "cloud", "summaries": True}
+    )[0]
+    assert (both.transcripts, both.summaries) == ("cloud", True)
+    kept = rs.stored(both)
+    assert kept == {
+        "provider": "zoom",
+        "ids": ["123456789"],
+        "transcripts": "cloud",
+        "summaries": True,
+    }
+    # A build before the scope must not read it as an id list.
+    assert not rs.is_id_list(kept)
+    assert rs.stored_or_none(kept) == both
+    assert rs.stored(_scope(summaries=True)) == {
+        "provider": "zoom",
+        "scope": "users",
+        "users": USERS,
+        "summaries": True,
+    }
 
 
 def test_what_widens_the_notice() -> None:
@@ -157,6 +198,10 @@ def test_what_widens_the_notice() -> None:
     assert not rs.widens(narrow, _scope(users=USERS[:1]))
     assert not rs.widens(narrow, _scope(exclude_users=["u-grace"]))
     assert not rs.widens(_scope(backfill_days=60), narrow)
+    # Copying the summaries copies more of each meeting than the notice said.
+    assert rs.widens(narrow, _scope(summaries=True))
+    assert not rs.widens(_scope(summaries=True), narrow)
+    assert not rs.widens(narrow, _scope(transcripts="cloud"))
 
 
 def test_the_windows_of_a_listing_cover_its_days_newest_first_a_month_at_most() -> None:
@@ -265,6 +310,9 @@ def test_the_audit_and_the_notice_name_no_person() -> None:
     # It counts the people read: an excluded user is not one of them.
     notice = rs.notice_text(_scope(exclude_users=["u-grace"]), namespace_title="Engineering")
     assert "by the 1 person this source names" in notice
+    assert "summary" not in notice
+    summaries = rs.notice_text(_scope(summaries=True), namespace_title="Engineering")
+    assert "The meeting store's AI-written summary of each meeting is copied too." in summaries
 
 
 def test_the_config_digest_follows_the_kept_config_alone() -> None:

@@ -154,6 +154,15 @@ export interface KnowledgeSourceSync {
   /** A page store source that holds its own token: its id pass against its unshare bound;
    *  null or absent for any other source, before its first turn and from an older server. */
   unshare?: KnowledgeSourceUnshare | null;
+  /** A recording source that follows Zoom: meetings found deleted or in the trash at Zoom
+   *  since its last full listing began, whose copies Loom recorded for removal; those
+   *  `store_deleted_held` counts are not removed yet. Null or absent for every other source
+   *  and from an older server. */
+  store_deleted?: number | null;
+  /** A recording source that follows Zoom: copies Zoom deleted that Loom holds because
+   *  they are more than it removes at once; none was removed. Null or absent when none is
+   *  held, and from an older server. */
+  store_deleted_held?: number | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -719,6 +728,9 @@ export interface KnowledgeSource {
    *  "unavailable", the scope it lacks; "" for any other source. */
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source: each option its credential cannot serve, with the scope it
+   *  lacks, as its last sync pass found; absent from an older server. */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** Active exclusion rules by kind, and the items they kept out of the store's current
    *  listing window by rule kind: served to every reader, absent from an older server. */
   rule_counts?: Record<string, number>;
@@ -1384,8 +1396,9 @@ export interface KnowledgeSourceList {
   /** The reference extractors Loom ships, sorted by id; absent from an older server. */
   extractor_defaults?: ExtractorDefault[] | null;
   /** The facet fields the namespace's active sources declare, by name, each with its
-   *  declared value types; null when they could not be read, absent from an older server. */
-  facet_fields?: { field: string; types: string[] }[] | null;
+   *  declared value types and `masked` when its class is one the caller's access does not
+   *  include; null when they could not be read, absent from an older server. */
+  facet_fields?: { field: string; types: string[]; masked?: boolean }[] | null;
   /** The most fields one search counts; absent from a server that counts none. */
   facet_count_fields_max?: number | null;
 }
@@ -1493,6 +1506,9 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source: each option the token cannot serve, with the scope it lacks;
+   *  the participant scope stays in `missing_scope`. Absent from an older server. */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** A recording source read by scope: the people whose meetings it reads; `documents`
    *  then counts the newest month of the first of them. Null otherwise. */
   users?: number | null;
@@ -1601,6 +1617,13 @@ export function unattestedRepositories(e: unknown): string[] | null {
   if (!(e instanceof ApiError) || e.detail.reason !== "private_not_attested") return null;
   const named = e.detail.repositories;
   return Array.isArray(named) ? named.map(String) : [];
+}
+
+/** A recording source's option its credential cannot serve, and the first scope it
+ *  lacks for it. */
+export interface KnowledgeSourceMissingScope {
+  feature: "meeting_transcripts" | "summaries";
+  scope: string;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -2259,14 +2282,20 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
-  scoped: "A source that reads people's meetings does not follow Zoom's deletions.",
+  heldSteps:
+    "To remove them, turn off Delete transcripts Zoom has deleted, check Zoom, then turn it on again and confirm what the check found.",
+  heldAction: `Open ${PRIVACY_AND_RETENTION}`,
 } as const;
 
-/** Whether a recording source's config reads people's meetings rather than the meeting
- *  ids it lists: the Zoom check asks about meetings by id, so the server refuses such a
- *  source the check and following Zoom's deletions. */
-export function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
-  return (config?.scope ?? "ids") !== "ids";
+/** Copies Zoom deleted that Loom holds, more than it removes at once, as two lines: the
+ *  count, then the three steps out of the hold. [] when none is held. */
+export function storeHeldLines(held: number | null | undefined): string[] {
+  if (!held) return [];
+  const copies = held === 1 ? "1 copy" : `${count(held)} copies`;
+  return [
+    `Zoom deleted ${copies} at once, more than Loom removes on its own: none was removed.`,
+    STORE_WORDS.heldSteps,
+  ];
 }
 
 /** The words of the follow-the-store fields, for a write an older server did not apply. */
@@ -4610,6 +4639,16 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
   if (probe.missing_scope?.startsWith("meeting:"))
     return `Without ${probe.missing_scope}, meetings are stored with no participants.`;
   return "";
+}
+
+/** What a recording source's credential cannot do for the options it was given, a line
+ *  for each `missing_scopes` entry; [] when it serves them all. */
+export function missingScopesLines(source: { missing_scopes?: KnowledgeSourceMissingScope[] }): string[] {
+  return (source.missing_scopes ?? []).map((m) =>
+    m.feature === "meeting_transcripts"
+      ? `Without ${m.scope}, meetings with no cloud recording are not copied (counted as no transcript yet).`
+      : `Without ${m.scope}, meeting summaries are not read.`,
+  );
 }
 
 /** A slack source's channel items as the list answered them; from its items, with no

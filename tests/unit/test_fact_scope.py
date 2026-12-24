@@ -115,6 +115,9 @@ def test_scope_of_by_precedence() -> None:
     # The branch rides only on a branch row.
     assert fact_scope.wire_of(["scope:session", "branch:feat/x"]) == ("session", "")
     assert fact_scope.wire_of(["branch:feat/x"]) == ("everywhere", "")
+    # A tag no line names (a line names its branch normalized) is served as no branch.
+    for tag in ("branch:Feat/X", "branch: feat/x", "branch:fix/#12"):
+        assert fact_scope.wire_of(["scope:branch", tag]) == ("branch", "")
 
 
 def test_kept_tags() -> None:

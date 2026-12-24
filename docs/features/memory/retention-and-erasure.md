@@ -619,9 +619,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 392 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 399 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `393_erasure_receipts.sql`
+holds erasures from the last time any build before migration `400_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1177,7 +1177,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`393_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`400_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1569,21 +1569,23 @@ case and, for Notion, with or without dashes) or the name transcripts show, and 
 answers, per namespace:
 
 - each account it matched, with the step that found it: a Slack member id stored beside
-  the person's email (`email`) or found by the Slack lookup by email in each workspace
-  (`slack_id`), or an account given (`supplied`; a code-host login and a user id are
-  always given), and for a Slack member id the display names its turns show and its
-  current name. A Slack member id found in one namespace is searched in every namespace
-  of the preview, as the erasure built from it removes the person's turns by it in each;
-  one that is another person's (a reused email) is left out with
-  `left_out_slack_user_ids`: it matches no document, though a document that stores the
-  email beside it still matches by the email. An erasure takes at most 20 Slack member
-  ids, so a namespace whose ids would take the person past 20 is not searched and is
-  answered in `unchecked_namespaces`. Preview those namespaces again: each one whose own
-  ids fit is checked. The answer names no id of a namespace it did not search, so
-  leaving out ids helps only with ids it shows from the others. A namespace still not
-  checked on its own is previewed with the person's member ids or names instead of the
-  email, which leaves out the documents that match only by the email. A code-host login
-  is answered as the change history writes it (`Octo` for `octo` given);
+  the person's email, or a Slack member id or user id held by a participant whose stored
+  identity holds one of the emails' person keys (`email`), or found by the Slack lookup
+  by email in each workspace (`slack_id`), or an account given (`supplied`; a code-host
+  login is always given), and for a Slack member id the display names its turns show and
+  its current name. A Slack member id found in one namespace is searched in every namespace of
+  the preview, as the erasure built from it removes the person's turns by it in each; one
+  that is another person's (a reused email) is left out with `left_out_slack_user_ids`: it
+  matches no document, though a document that stores the email beside it still matches by
+  the email. An erasure takes at most 20 Slack member ids and 20 other accounts, so a
+  namespace whose ids would take the person past 20 of either is not searched and is
+  answered in `unchecked_namespaces`.
+  Preview those namespaces again: each one whose own ids fit is checked. The answer names
+  no id of a namespace it did not search, so leaving out ids helps only with ids it shows
+  from the others. A namespace still not checked on its own is previewed with the person's
+  member ids or names instead of the email, which leaves out the documents that match only
+  by the email. A code-host login is answered as the change history writes it (`Octo` for
+  `octo` given);
 - the documents with the person's turns, the GitHub issues and comments, Linear issues
   and comments and Notion blocks their user id keys among them, each with its match
   basis (`email`, `uid`, `slack_id`, or `name_only`, which can be another person of the
@@ -1615,22 +1617,33 @@ answers, per namespace:
 - names the person may appear under, with a count and a sample turn, never a bot's;
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are;
+- the documents, memories and shadow rows built from the listed items (their recorded
+  `derived_from` link or edge) that quote the person's words from those items, or only
+  name them, each with its basis and path, 500 of each kind listed. Those the erasure
+  reaches that are past the list, in namespaces the caller does not administer or
+  behind a label the caller cannot read are counted in `derived_more`, and those outside
+  its reach in `derived_outside_scope`;
 - the forms a text may name the person by: emails, ids, `@` handles and names.
 
 The preview changes nothing in the sources. It writes its record, which the erasure reads
 by the answer's `preview_id`: the addresses, revisions and name, turn and quote-run hashes
-of what it listed and the keys of the decisions it found, no text, kept 90 days. It also
-writes an audit row that keeps the identifiers hashed. An admin of one namespace previews
-it; several namespaces, or every namespace with meetings, chats or the person's change
-history (`namespaces: ["*"]`, the first 500 by name, the rest in `unchecked_namespaces`),
-need an org admin. Over more such namespaces in the admin's view than
-`erasure_preview_org_max_namespaces` (100,000 by default), `["*"]` is refused 422
-`preview_org_too_large`, naming and counting none: preview named namespaces, 500 at a
-time, or ask a platform admin to raise the setting.
+of what it listed, the keys of the decisions it found and the hashes of the accounts it
+found by a participant's stored identity, no text, kept 90 days. It also writes an audit
+row that keeps the identifiers hashed. A preview by email answers 503 while the entity
+hash key, which keys the emails for that identity lookup, cannot be loaded: preview again
+once it loads. An admin of one namespace previews it; several namespaces, or every
+namespace with meetings, chats or the person's change history (`namespaces: ["*"]`, the
+first 500 by name, the rest in `unchecked_namespaces`), need an org admin. Over more such
+namespaces in the admin's view than `erasure_preview_org_max_namespaces` (100,000 by
+default), `["*"]` is refused 422 `preview_org_too_large`, naming and counting none:
+preview named namespaces, 500 at a time, or ask a platform admin to raise the setting.
 A namespace is answered in `unchecked_namespaces`, unsearched, when the call's 20-second
 deadline passed before it, when it is past the first 500 of `["*"]`, when its chats store
-more than 100 Slack member ids beside the person's emails, when its ids would take the
-person past the 20 Slack member ids an erasure takes, when more than 1,000 of its
+more than 100 Slack member ids beside the person's emails, when more than 100 of its
+accounts hold one of the person's emails (a shared address, such as a team mailbox:
+preview it by the person's member ids, user ids or names without that email), when its
+ids would take the person past the 20 Slack member ids or the 20 other accounts an
+erasure takes, when more than 1,000 of its
 documents wait for delivery to ClickHouse, or when its mirror is past the first 200 in
 which the preview counts the copies of worker sources at namespace access; one whose
 documents wait for delivery is checked when previewed again shortly.
@@ -1668,7 +1681,15 @@ once.
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
 documents, deleted ones for good (they can no longer be restored), and the decisions that
-quote them, in the current text or in an older version. It also purges the older versions
+quote them, in the current text or in an older version. It also erases, with every
+version, the documents, memories and shadow rows built from the person's items whose
+current text quotes the person's words from those items, or, for one its writer deleted,
+any version it still stores, and removes from the ones it keeps the earlier versions that
+quote them; `include_naming_decisions` extends both to
+the rows that only name the person. A derived row is judged against the person's words in
+the items it records as its sources only, so a row built from other items, or from an
+item the request leaves out, is kept, and a row written again after its judgement is
+judged again on its new text. It also purges the older versions
 of each other document in those namespaces that names the person by email, Slack member
 id or account in an older version though its current text no longer does, such as one
 edited at its source before the preview, which the preview does not list. Such a
@@ -1680,8 +1701,8 @@ change-history rows the person's code-host logins wrote (each keeps its number, 
 merge commit), with the decisions read back from those changes, and erases the person's
 words in the copies of each mirror line it includes. It keeps the person's turns out of
 every later sync, upload, turn backfill and move into those namespaces, and the person's
-change-history comments out of every later change-history pass. It does not remove their
-memories, documents or agent conversations: a user erasure does. Mentions of the person by
+change-history comments out of every later change-history pass. It does not remove the
+memories, documents or agent conversations the person wrote: a user erasure does. Mentions of the person by
 other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
@@ -1701,15 +1722,26 @@ and the erasure purges every version of its document when one still does. A pass
 person that changed or moved, or a preview Loom no longer confirms (more than 89 days old,
 or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`, naming
 each changed document: preview again, which keeps your choices. A reply, or a change to
-another author's message, comment or block, never refuses. A request answers 503
-`OVERLOADED`, reason `rollout_incomplete`, while a Loom server still runs the release
-before, and erases nothing: try again in a minute. A request with no `preview_id`, built
-by a dashboard tab loaded before an upgrade or an earlier CLI or SDK, answers
-`preview_stale` too: reload the dashboard, or upgrade the CLI or SDK, then preview again.
-A `preview_turns` key is ignored and named in `ignored_args`. The request answers
+another author's message, comment or block, never refuses. The erasure also takes the
+accounts its preview found by a participant's stored identity, whatever the request
+names: to spare a Slack member id that is not the person's, preview again with it in
+`left_out_slack_user_ids`. With the ids the request sends it takes at most 20 of each
+kind, and more answer `VALIDATION_FAILED`
+([speaker erasure](../../architecture/speaker-erasure.md#the-erasure)).
+A request answers 503 `OVERLOADED`, reason `rollout_incomplete`, while a Loom server still
+runs the release before, and erases nothing: try again in a minute. A request with no
+`preview_id`, built by a dashboard tab loaded before an upgrade or an earlier CLI or SDK,
+answers `preview_stale` too: reload the dashboard, or upgrade the CLI or SDK, then preview
+again. A `preview_turns` key is ignored and named in `ignored_args`. The request answers
 `in_progress`; follow it with `erasure.status`, which counts the documents rewritten,
 turns removed, titles rewritten and kept, decisions deleted, documents found after the
-preview, name-only documents not erased and deleted documents purged. Its receipt adds the
+preview, name-only documents not erased and deleted documents purged, and, once the
+erasure has judged its derived rows, those erased and scrubbed by kind (`derived_erased`,
+`derived_scrubbed`) and those left outside its reach (`derived_outside_scope`);
+`erasure.list` answers the same three counts. A held derived document is erased at its
+hold's release and counted then, in namespaces you administer, where `held_derived` lists
+those still waiting; one its writer revised during the hold loses only the revisions up
+to the one judged, and is not counted. Its receipt adds the
 documents whose current text no longer held the person while an older version did
 (`copies_purged`, every version purged), listed or found by an older version, the listed
 ones no stored version held any more (`already_removed`) and those the
@@ -1726,7 +1758,9 @@ or block the source credits to another author, the code-host and tracker kinds n
 "edits by others not checked" (`unattributed`), the same on every receipt, and what it
 covered, worded for the kind of view its requester confirmed it from, a namespace admin's,
 an org admin's or a platform admin's, the same on every receipt of that kind whoever reads
-it (`scope_sentence`).
+it (`scope_sentence`). Every preview carries `derived_line`, and so does every receipt
+with the derived counts, with `held_sentence`: the same words for every person
+([derived rows](../../architecture/speaker-erasure.md#derived-rows)).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them, a copy in an included mirror too;

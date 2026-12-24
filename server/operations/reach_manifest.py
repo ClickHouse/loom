@@ -526,6 +526,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.export": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.list": (
@@ -612,6 +613,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.list_invites": (
@@ -625,6 +627,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "grants.resolve": ("sdk_method",),
     "grants.revoke": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.share_agent": ("sdk_method",),
@@ -1032,6 +1035,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "knowledge.source.worker.put_identities": ("sdk_method",),
     "knowledge.source.worker.renew": ("sdk_method",),
     "knowledge.source.worker.stored": (
         "sdk_method",
@@ -1643,6 +1647,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.ontology_verbs": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.register": (
         "sdk_method",
         "sdk_example",
@@ -1666,8 +1674,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "namespace.search_categories": ("sdk_method",),
+    "namespace.set_inherited_ontology": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "namespace.snapshot": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.summary": ("sdk_method",),
@@ -1954,6 +1968,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "skill.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "skill.review": (
         "sdk_method",
         "dashboard",
     ),

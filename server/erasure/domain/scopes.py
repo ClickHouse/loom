@@ -115,6 +115,12 @@ SCOPE_VERSIONS_MIGRATION = 380
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 UNNAMED_LABEL_MIGRATION = 392
 
+# The comment-only migration of the first build whose speaker saga runs `speaker.derived`:
+# a confirmation whose preview record holds a derived document, memory or shadow row is
+# accepted only once every live replica runs it, so no older build resumes the saga without
+# the step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
+PERSON_DERIVED_MIGRATION = 399
+
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
@@ -803,6 +809,21 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class IdentifiedHashes:
+    """The hashes of the upstream ids a speaker preview found by the person's stored
+    identity, as its record holds them: each chat member id's `slack_id` hash and each
+    other upstream id's `uid` hash (`<kind>:<id>`). A confirmation adds them to the
+    request's, so its stored scope matches those participants whatever the request
+    names."""
+
+    slack_ids: frozenset[str] = frozenset()
+    uids: frozenset[str] = frozenset()
+
+
+_NONE_IDENTIFIED = IdentifiedHashes()
+
+
 def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
     """A request's identifiers as its stored form holds them: each kind's `person_hash`
     values, sorted and distinct."""
@@ -822,13 +843,18 @@ def hash_speaker_scope(
     narrowed: Mapping[str, Mapping[str, Sequence[str]]],
     decisions_reach: DecisionReach,
     report: tuple[str, str] = ("", ""),
+    identified: IdentifiedHashes = _NONE_IDENTIFIED,
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
-    `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
-    Sorted keys, compact: the text the ledger and every fence reader hold. The upstream
-    ids and the mirror choices are stored only when there are any, `mirror_versions` only
-    when a mirror is included, and `scope_versions` always."""
+    `person_hash`, the title token hashes added; `narrowed` holds name hashes already, and
+    `identified` the hashes of the upstream ids the preview found by the person's stored
+    identity, each added to the request's of its kind. Sorted keys, compact: the text the
+    ledger and every fence reader hold. The upstream ids and the mirror choices are stored
+    only when there are any, `mirror_versions` only when a mirror is included, and
+    `scope_versions` always."""
     identifiers = hashed_identifiers(org, scope)
+    for kind, found in (("slack_user_ids", identified.slack_ids), (_UPSTREAM_IDS, identified.uids)):
+        identifiers[kind] = sorted({*identifiers[kind], *found})
     if not identifiers[_UPSTREAM_IDS]:
         del identifiers[_UPSTREAM_IDS]
     stored: dict[str, Any] = {

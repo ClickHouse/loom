@@ -308,6 +308,23 @@ def _run_reads_gate_never_opened() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _person_identities_closed() -> Iterator[None]:
+    """The person identities' gate reads closed, with no fleet read: a turn-map write
+    stamps no participant's keys. A test of identification opens it with
+    `monkeypatch.setattr(person_identity, "identities_open", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.memory.app import person_identity
+
+    async def closed() -> bool:
+        return False
+
+    real = person_identity.identities_open
+    person_identity.identities_open = closed  # type: ignore[assignment]
+    yield
+    person_identity.identities_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with
@@ -377,6 +394,25 @@ def _no_lifecycle_read() -> Iterator[None]:
     lifecycle.read = unread  # type: ignore[assignment]
     yield
     lifecycle.read = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_field_classes() -> Iterator[Any]:
+    """No org declares a field class, so no read masks anything and none reads the
+    declarations; a test of masking replaces them with
+    `monkeypatch.setattr(field_masking, "org_classes", ...)`, and a test of the
+    declarations cache asks for this fixture, whose value is the real lookup. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.core.field_classes import OrgClasses
+    from server.knowledge.app import field_masking
+
+    async def none(org: str) -> OrgClasses:
+        return OrgClasses()
+
+    real = field_masking.org_classes
+    field_masking.org_classes = none  # type: ignore[assignment]
+    yield real
+    field_masking.org_classes = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1340,8 +1376,9 @@ def stub_model_command(monkeypatch):
 
 
 class FakeAuthAttempts:
-    """loom.auth_attempts in memory: `insert` appends a row stamped `now`,
-    `query_one` counts a kind's rows for a key within the window."""
+    """loom.auth_attempts in memory on a server whose clock reads `now`: `insert` appends a
+    row stamped `now` unless it names its `at`, and `query_all` answers the count's one row,
+    the server's time and the counted pairs within the window."""
 
     def __init__(self) -> None:
         self.now = time.time()
@@ -1359,13 +1396,16 @@ class FakeAuthAttempts:
         return {"n": self._count(p["kind"], p["key"], p["window"])}
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        from datetime import UTC, datetime
+
         assert "FROM loom.auth_attempts" in sql and "GROUP BY kind, key_sha256" in sql
         p = params or {}
-        return [
-            # bytes, as the driver returns the FixedString column
-            {"kind": kind, "key_sha256": key.encode(), "n": self._count(kind, key, p["window"])}
-            for kind, key in set(p["pairs"])
+        counted = [
+            (kind, key, self._count(kind, key, p["window"])) for kind, key in set(p["pairs"])
         ]
+        now = datetime.fromtimestamp(self.now, UTC).replace(tzinfo=None)
+        # bytes, as the driver returns the FixedString column
+        return [{"now": now, "tallies": [(k, key.encode(), n) for k, key, n in counted if n]}]
 
     def _count(self, kind: str, key: str, window: int) -> int:
         return sum(

@@ -309,6 +309,7 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A session that read a draft must not publish it: a decision on a skill is an
         # administrator's, made outside the chat.
         "skill.decide",
+        "skill.review",
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",

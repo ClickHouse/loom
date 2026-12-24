@@ -5,7 +5,7 @@ Without `--apply` either command only reads. With it, the `expected_revision` a 
 sends is the one given on the command line, 0 when none is. These tests fail when a run
 without `--apply` saves or deletes, when `--apply` fills `expected_revision` from a read,
 when a conflict or a refusal exits 0, when the text of a draft is printed without the
-line that says it was not reviewed, when a delete says the text is gone while its
+line that says it is unpublished, when a delete says the text is gone while its
 removal is running, when `--revision 0` is sent as a delete of the whole skill, when
 `--evidence` flags are not sent as given, or when a save whose evidence the server
 ignored exits 0. They also fail when `--source-class` is not sent and stored as given,
@@ -437,7 +437,7 @@ def test_list_sends_the_state_and_the_draft_filter_and_marks_a_team_row(
     assert not {"state", "open_draft_only"} & set(server.calls[0][1])
 
 
-def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
+def test_show_of_a_draft_says_the_text_is_unpublished_before_it_prints_it(
     server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert _save(folder, "--apply", "--note", "first cut") == 0
@@ -445,7 +445,7 @@ def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
     capsys.readouterr()
     assert cli.main(["skill", "show", "team/deploy-notes", "--revision", "1", "--history"]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("Revision 1 is a draft: not reviewed.")
+    assert out.startswith("Revision 1 is a draft.")
     assert out.index(cli_skill._UNSERVED) < out.index("Roll back with the last tag.")
     assert "\nfiles:\n  reference.md  12 bytes" in out
     saved_at = server.store.rows[0]["at"].isoformat()
@@ -466,11 +466,11 @@ def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
     assert second["revision"] == 1 and "history" not in second
 
 
-def test_show_path_of_a_draft_says_the_text_was_not_reviewed(
+def test_show_path_of_a_draft_says_the_text_is_unpublished(
     server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails if one file of a draft is printed without the notice or without the line
-    that says it was not reviewed, `SKILL.md` is printed with it, the revision or the
+    that says it is unpublished, `SKILL.md` is printed with it, the revision or the
     path is not sent, or a skill with nothing published and no revision named is told
     it holds no such file."""
     assert _save(folder, "--apply") == 0
@@ -481,7 +481,7 @@ def test_show_path_of_a_draft_says_the_text_was_not_reviewed(
     out = capsys.readouterr().out
     ((_, sent),) = server.calls
     assert (sent["revision"], sent["path"]) == (1, "reference.md")
-    assert out.startswith("Revision 1 is a draft: not reviewed.")
+    assert out.startswith("Revision 1 is a draft.")
     assert out.endswith(f"\n\n{cli_skill._UNSERVED}\n\n# Reference\n")
     assert "Roll back with the last tag." not in out
     assert cli.main(argv) == 1

@@ -1,5 +1,5 @@
 ---
-description: Read earlier versions of a memory, see who wrote each version, and trace extracted facts to the turns that support them.
+description: Read earlier versions of a memory, see who wrote the value each version holds, and trace extracted facts to the turns that support them.
 seo:
   title: Agent memory history and provenance
 ---
@@ -8,8 +8,8 @@ seo:
 
 Every write to memory makes a new version; nothing is edited in place. Versions are kept
 in an append-only mirror, so a fact's history survives background merges. Each row
-records who wrote it and how it entered memory, derived rows record their sources, and a
-person can attest that a row is true. How the version mirror works is in
+records who wrote its value and how it entered memory, derived rows record their sources,
+and a person can attest that a row is true. How the version mirror works is in
 [memory architecture](../../architecture/memory-architecture.md).
 
 ![A memory's provenance and version history in the dashboard](../../images/dashboard-memory-detail.png)
@@ -78,10 +78,10 @@ hold: the documents at the addresses of the passages that may be a copy in one r
 then the sync state of those copies' sources, and nothing when no passage is a copy. The
 value is derived on each read and stored nowhere.
 
-A `memory.search` hit that is a definition says whether another live definition of its
-namespace holds one of its names with different text. The hit must be a whole
-`definition` row under a `definition/` key in the namespace the search addresses, and
-governed, shared or saved for the whole namespace. Its `dispute` reads:
+A definition a read serves says whether another live definition of its namespace holds
+one of its names with different text. The definition must be a whole `definition` row
+under a `definition/` key in the namespace the read addresses, saved for the whole
+namespace; a search hit may also be its governed or shared copy. Its `dispute` reads:
 
 - `unresolved`: another definition of the name says something else and nothing
   separates the two. `next_step` is `clarify_dispute`.
@@ -89,50 +89,97 @@ governed, shared or saved for the whole namespace. Its `dispute` reads:
   does applies to another team, product or period or was recorded as applying too.
 - `unknown`: the comparison was not made or could not prove the answer.
 
-When another definition holds one of its names with different text, the hit also
+When another definition holds one of its names with different text, the guidance also
 carries `use_guidance.definition_dispute`:
 
-| Field        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                           |
-| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                                |
-| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                            |
-| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text or when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text. |
-| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty, and a search that keeps reviewed rows only carries none that only its writer attested), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                                                 |
+| Field        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                         |
+| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                          |
+| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text, when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text. |
+| `incomplete` | True when more than three other definitions hold the names, a definition or a body was cut or left out (one comparison carries at most twenty bodies, a search that keeps reviewed rows only carries none that only its writer attested, and a stack that leaves `medium` rows out of its recent entries lists no definition labelled `medium`), the namespace holds more definitions than were compared, or a definition changed while it was read. |
 
 The object prefers no definition: a later date does not make one replace another. Each
-definition listed in `others` is recorded as a row the read served. A hit reads
-`unknown`, with no object, when it is not such a definition (a definition saved for
-one agent, user or session, a hit of another namespace, a chunk), on a search with
-`as_of` or a replayed page, for a token bounded to one user or session, when the
-revision served is no longer the one that was compared, when the namespace holds more
-definitions than one read compares and the hit is in no dispute found, and when the
-comparison failed or took longer than 0.2 seconds. The response's `degraded` then names
-`dispute_mark_unread`. A hit served with another body than its guidance was built on
-carries no `use_guidance`.
+definition listed in `others` is recorded as a row the read served. A `memory.stack`
+answer, and the `memory_stack` section of a `context.pack`, lists rows labelled `medium`
+among its recent entries only when the question that seeds it (`seed_query`, or the
+pack's `situation` or `query`) asks for a contact detail or a bank account; on any other
+stack `others` lists no definition labelled `medium`, and the object reads `incomplete`.
 
-The comparison locates the definitions saved for the whole namespace, up to
-`memory_shared_definitions_max` of them, by key, id and version, with whether each is
-redacted, at every search: about 38 KiB at 500 definitions of 4 KB. A server process
+One revision of a definition reads the same `dispute`, step, reason and object on each
+of these reads:
+
+| Read                                                                                               | Definitions it compares                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.search`, `memory.ask`, the memory section of `search.query`, a `context.pack` with a query | Its hits. `memory.ask` returns them in `results`, `search.query` in its memory section, and the pack lists the guidance of each hit it printed in `use_guidance`.                                                                                  |
+| `memory.for_file`                                                                                  | The rows of the namespace the call names in `namespace`.                                                                                                                                                                                           |
+| The lessons a code answer lists for its files                                                      | The rows of the namespace each file's read addresses: the first of the one or two caller namespaces it reads beside the repository's trunk namespace. A lesson served for a branch its links were not checked on keeps its dispute and its object. |
+| `memory.stack`, and the `memory_stack` section of a `context.pack`                                 | Its pinned and recent entries. The stack lists the rows saved under the `agent`, `user_id` and `session_id` it is asked for, so it serves a definition saved for the whole namespace only when all three are `-`.                                  |
+| A `context.pack` with no query                                                                     | The rows its `memories` section lists.                                                                                                                                                                                                             |
+
+A definition reads `unknown`, with no object, on every read:
+
+- when it is saved for one agent, user or session, or is a chunk of a row;
+- when its row is in another namespace than the one the read addresses: a hit of
+  another namespace, a row `memory.for_file` or a file's lessons read from a second
+  namespace (`extra_namespaces`, the caller's other namespaces, a taken-up namespace,
+  the caller's private notes, a repository's trunk namespace read beside the caller's),
+  a pin a pack lists from another namespace, and a private note a pack lists;
+- among the lessons a code answer lists for a symbol, which are read across namespaces;
+- for a token bounded to one user or session, which is shown no other claim and for
+  which no comparison is made;
+- on a search with `as_of` or a replayed page;
+- when the revision served is not the one that was compared;
+- when the namespace holds more definitions than one read compares and the definition
+  is in no dispute found;
+- when the comparison failed or took longer than its bound: 0.2 seconds, or half of the
+  time left to a read that runs under its caller's deadline when that is less (a file's
+  lessons in a code answer, the `memory_stack` section and the no-query listing of a
+  `context.pack` with `deadline_ms`). The response's `degraded` then names
+  `use_guidance: dispute_mark_unread`.
+
+`procedure.match` and `knowledge.search` serve no such definition and compare nothing.
+A hit served with another body than its guidance was built on carries no `use_guidance`.
+
+A read that serves no definition saved for the whole of its namespace sends no
+statement for the comparison. One that does locates the definitions saved for the whole
+namespace, up to `memory_shared_definitions_max` of them, by key, id and version, with
+whether each is redacted: about 38 KiB at 500 definitions of 4 KB. A server process
 keeps the names it read for them, and reads them again only for a namespace one of whose
 definitions was written or redacted since: about 2.1 MiB at that size. Where ClickHouse
 is the memory authority it keeps the definitions it compared the same way; under the
 [Postgres authority](../../architecture/storage-authority.md) it reads them from Postgres
-at every search. A process keeps these for 256 namespaces, in memory only, so a restart
-or another process reads them once. The pairs recorded as applying together are read at
-every search. Searches of one namespace that run at once in one server process share
-the first read. On a server too busy to finish the comparison in its 0.2 seconds the hit
-reads `unknown`, never `none`.
+at every comparison. A process keeps these for 256 namespaces, in memory only, so a
+restart or another process reads them once. The decisions recorded for pairs of
+definitions are read at every comparison that finds a dispute: two definitions of one
+name with different text. Reads of one namespace that run at once in one server process
+under one read scope and one label scope share the first locate. On a server too busy to
+finish the comparison in its 0.2 seconds the definition reads `unknown`, never `none`.
 `pytest tests/integration/test_dispute_mark_search.py -m slow -s` prints, at that size
 and at one, two, five and fifty searches at once, how many hits read `unknown` and the
 time of each statement.
 
-The object travels with the search's hit. `memory.ask` returns the hits in `results`,
-`search.query` returns them in its memory section, and `context.pack` lists the guidance
-of each hit it printed in `use_guidance`, so all three carry the object. A read that
-builds its guidance from the rows it read and not from a search (`memory.stack`,
-`memory.for_file`, `procedure.match`, `knowledge.search`) carries none, and a definition
-reads `unknown` there.
+A search, a `memory.for_file` answer and a `memory.stack` answer each make one
+comparison, for all the definitions they serve, beside their other guidance reads or,
+in the stack, after its rows are read: it adds at most 0.2 seconds. A `context.pack`
+makes one for its memory search or its listing and one for its stack section, and a
+code answer one for each read of a file's lessons. Each comparison carries at most
+twenty bodies, so an answer made of several carries as many for each. A file's lessons
+read, and the `memory_stack` section and the no-query listing of a `context.pack` with
+`deadline_ms`, give their comparison at most half of the time they have left, which
+leaves the rest of the read the other half: a comparison that ends later reads
+`unknown`. The rows a code answer lists
+as the decisions about its paths (`code.why`, `code.catch_up`, `code.review_brief`)
+carry no guidance and are not compared. With `code_result_lessons_tokens` set, a
+lesson's tokens count its `use_guidance`: the lesson of a disputed definition costs up
+to about 850 tokens more, with three other definitions of 600 characters each, and the
+cap can leave it out.
+
+Under the Postgres authority the comparison locates the definitions in ClickHouse and
+waits for no publication, on every read alike: a definition committed and not yet
+published is not compared until it is, and a located definition is compared at the
+text its Postgres head holds.
 
 Hosts can validate leads against other sources and follow applicable instructions
 under their own policy. They choose the answer's audience before retrieval and enforce
@@ -170,8 +217,11 @@ materialized view on every insert; it is the history that `memory.history`,
 A history row carries `version` (the write's nanosecond epoch), `written_at`, `value`,
 `confidence`, `pinned`, `expires_at`, `tombstoned_at`, `redacted_at`,
 `redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. `created_at`
-is the row's first write and repeats on every version. `agent="*"` spans every writer of
-the key. `content_sha256` is the hash of the value the version serves: the hash
+is the row's first write and repeats on every version. `actor` is who wrote the value
+the version holds, which for a version that changes only the row's state is the writer
+of the version before it ([who wrote it](#who-wrote-it-actor-and-source-class)).
+`agent="*"` spans every writer of the key. `content_sha256` is the hash of the value
+the version serves: the hash
 `memory.get` answers for it as the head, which `if_match_sha256` and a required suite's
 results take. Under the ClickHouse authority an object's stored text can hold a null
 member, an empty object, a whole float or a dotted key that the served value drops or
@@ -226,15 +276,19 @@ the newest revisions; the Python client raises on that answer.
 ```
 
 `loom history versions <key> --namespace <ns>` prints one line a revision with the
-period it stood for and, for a rejected revision, `rejection reason:` and the reason on
-the same line; `--json` prints the answer with `rejection_reason`. `--diff A B` reads
-the two versions and prints who wrote each and a unified diff of their texts, or says
-which side is redacted or withheld. In the dashboard, a memory's **History** shows the
-reason under a rejected version. Tick **Compare** on two versions there: each is read
-by its version, and the drawer shows who wrote each, when, its source and the period it
-stood for, then the difference of the two texts, or why a side has none.
+writer it stores after `written by`, the period it stood for and, for a rejected
+revision, `rejection reason:` and the reason on the same line; `--json` prints the
+answer with `rejection_reason`. `--diff A B` reads the two versions and prints when
+each was recorded, the writer it stores after `written by` and a unified diff of their
+texts, or says which side is redacted or withheld. In the dashboard, a memory's
+**History** shows the reason under a rejected version. Tick **Compare** on two versions
+there: each is read by its version, and the drawer shows the writer it stores, when it
+was recorded, its source and the period it stood for, then the difference of the two
+texts, or why a side has none. A delete's side names no writer.
 
-A tombstone is a version too, so a delete shows in history. `memory.restore` can
+A tombstone is a version too, so a delete shows in history. Its `actor` is the writer of
+the version it removed: [the audit log names who removed it](#who-removed-a-memory).
+`memory.restore` can
 reverse an automatic tombstone, or the tombstone of a version withdrawn by
 `memory.delete_version` with `withdraw_version`, within 14 days when no permanent refusal
 exists. The row
@@ -327,8 +381,11 @@ version there and is not listed.
 Each entry names the key and its identity, the `kind` of the change, the versions
 before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
-`versions_in_window`. No entry carries a text: read the two versions with `memory.get`
-and `version`, which applies that read's guards. The kind is the first of these that
+`versions_in_window`. The `actor` is who wrote the value the after version holds: for a
+`deleted` change it is the writer of the version that was removed, and
+[the audit log names who removed it](#who-removed-a-memory). No entry carries a text:
+read the two versions with `memory.get` and `version`, which applies that read's guards.
+The kind is the first of these that
 holds, where in force means the status is `active` or `conflicted`:
 
 | Kind       | When                                                                           |
@@ -370,13 +427,14 @@ exits 3 when the last page is not complete or a page names a gap other than `cut
 the Memories page, **Changed since** under a record time lists the same changes, and
 the address keeps the time as `?changed_since=`. The counts are chips: pressing one
 keeps the rows to that kind and leaves the counts as they are. A row opens its memory
-with the change's two versions ticked for a comparison.
+with the change's two versions ticked for a comparison. A line and a row both show the
+entry's `actor` after `written by`.
 
 For one instant, `memory.changes` with that `since` and a `namespace.rollback` dry run
 to it name the same keys, with one difference: a judged retirement that took effect
 after the instant is listed here as `retired`, and the dry run, which compares version
 stamps, does not name it. `memory.changes` also reads any closed window, writes nothing
-and adds the kind, the two versions and the writer of each change.
+and adds the kind, the two versions and the writer each after version stores.
 
 The op is experimental and is not in an MCP tool listing; an agent calls it through
 `loom_op`. It adds no work to a write or to another read. A page reads the versions of
@@ -398,10 +456,24 @@ LOOM_PAST_TIME_KEYS=100000 pytest tests/integration/test_memory_changes.py -k ma
 
 ## Who wrote it: actor and source class
 
-The server stamps `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
+The server sets `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
 on every row from the token and the operation. The `source_class` values are in
 [memory concepts](../../concepts/memory.md). A request may only downgrade its class to
 `external`, `imported` or `derived`.
+
+`actor` names who wrote the value a version holds. A write of a value stores its caller:
+`memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
+`memory.update` or `memory.update_by_id`, whether or not the text changes. A fact that
+extraction writes under a key that holds a row is such a write: it stores the caller of
+the window, or for a queued window the writer it was queued under. An extraction that
+adopts an undecided memory a user decided revises that row and keeps the row's writer. A
+version that changes only the row's state stores the `actor` of the version it was
+written over: a lock or an unlock, an unpin, an attestation, a restore and a delete. A
+version that `namespace.rollback` reinstates stores the `actor` of the version it
+reinstates, and the tombstone of a key the rollback removes stores that of the version
+it was written over. `locked_by` and `verified_by` name who locked and who attested. A
+row therefore stays its writer's through a delete and a restore, and a delete's `actor`
+is the writer of the version it removed, not who removed it.
 
 `memory.provenance` returns both, plus:
 
@@ -457,6 +529,72 @@ caller's write that carries one is refused with 422.
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
 citation alongside the old wording.
+
+### Who removed a memory
+
+No memory row stores who removed it. The audit log does: the call that removed a memory
+leaves a row whose `actor` is the caller, the token's subject. Read it with
+[`audit.list`](../observability/audit.md#reading-the-trail), filtered on the event type
+and, to find one caller's removals, on `actor`.
+
+| Removal                                                                              | `event_type`            | The row names                                                                                        |
+| ------------------------------------------------------------------------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------- |
+| `memory.delete`                                                                      | `memory.delete`         | the key and the identity it was deleted under                                                        |
+| A request to forget in `memory.set_from_messages`                                    | `memory.delete`         | the same for each key, with `via: memory.set_from_messages` and the marks described below            |
+| `memory.delete_version`                                                              | `memory.delete_version` | the key and the version                                                                              |
+| `memory.apply` with `action: delete`                                                 | `memory.apply`          | each key of `target.keys`, or each key and version of `target.rows`; no key for a filter or a search |
+| `memory.clear`                                                                       | `memory.clear`          | the agent and the user it cleared, and no key                                                        |
+| `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, the counts of keys reinstated and removed, and `memory_keys` when the call named them       |
+| `blacklist.sweep`                                                                    | `blacklist.sweep`       | the pattern's id, and no key                                                                         |
+| `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern's length, and no key                                                                     |
+| Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
+
+A request to forget writes one row for each key it removed. `memory.set_from_messages`
+has no audit row of its own and the row of its bulk write names the keys it wrote, so
+only these rows say who removed a key. The row's `actor` is the subject that the row of
+a `memory.delete` call names for the same principal, so one `actor` filter finds a
+principal's `memory.delete` calls and the requests to forget in the windows they sent,
+queued ones included. A queued window is extracted later, with no token: its row names
+the principal the window was queued under, has the time of the extraction and no request
+id, and says so with `queued: true`. A window with no principal behind it that is
+extracted inside its request names the one user of a single-user server that only its
+own machine reaches, and `anonymous` anywhere else. Extracted from the queue it names
+`process:extraction-worker` on every server. A session that one of Loom's workers
+replays on its own names `process:loom` on every server: no request stands behind it.
+
+In two cases the `actor` is not the one a `memory.delete` call of the same caller
+names:
+
+- On a single-user server the row of a queued window names `process:extraction-worker`,
+  where the user's own `memory.delete` call names the server's one user: the queue
+  keeps no principal for a window sent without a token, and the address its request
+  arrived on is not known when it is extracted.
+- A service account whose subject is the name of one of Loom's own pipeline actors
+  (subject `consolidation`, which reads as `process:consolidation`) is named on a
+  queued window's row as that process, `process:<name>`, so an exact `actor` filter on
+  its subject misses those rows.
+
+A delete that Loom refuses leaves no row: a locked memory, a memory only a person may
+delete and, in a window that declares a `source_class`, a row revised since the window
+read it are refused before a tombstone is written, so the key was not removed. A row
+with `outcome: unconfirmed` is a delete that failed or was cancelled. Its tombstone may
+have landed, and the next attempt of the window then finds no row to remove and writes
+no audit row: `memory.history` of the key shows whether it was removed. A queued window
+that fails is retried, and a delete that fails again leaves another such row, so a key
+can have one row with `outcome: unconfirmed` for each attempt.
+
+A row that names no key is matched to its deletes by time: `memory.changes` with
+`kinds: ["deleted"]` over a window that ends at the row's time lists them. Under the
+Postgres memory authority every committed revision also leaves a `memory.revision` row:
+a delete's holds the key, the version and `tombstoned: true`, and its `actor` is the
+caller as `human:<subject>` or `process:<subject>`.
+
+An audit row is written after the call succeeds, and its insert can fail without failing
+the call ([limits](../observability/audit.md#limits-and-failure-modes)), so a removal can
+lack its row. The rows of a window's requests to forget go in one insert after the
+window's deletes: a process that stops after a delete and before that insert loses the
+row, as it loses the row of a `memory.delete` call that finished and is not yet audited.
+A delete that one of Loom's own workers writes has no caller to name.
 
 ## Evidence: which turns a fact came from
 
@@ -671,9 +809,10 @@ every record of the decision in order: `action`, `via` (`memory.verify`,
 `stewardship.review`, `decision.review` or `upgrade`), `actor`, `at`, `participant`,
 `fields` (the names a correction changed) and, for a correction, `before` and `after`,
 the decision's text at those versions as `memory.history` serves them, `null` when that
-version is gone or the decision reads `high`. A reject's `reason` and a reviewer's
-`note` are served only to writers of the namespace. `loom review show <memory_id>
---history` prints the same list. The field is not listed on MCP tools.
+version is gone or the decision reads `high`, and `source_class`, `imported` or
+`external` when one of those versions was copied from outside Loom. A reject's `reason`
+and a reviewer's `note` are served only to writers of the namespace. `loom review show
+<memory_id> --history` prints the same list. The field is not listed on MCP tools.
 
 ### Reviewing a decision: `decision.review`
 
@@ -986,7 +1125,10 @@ To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#e
 
 `namespace.rollback(as_of)` re-inserts, for each key, the highest version at or before
 `as_of` as the new head, and tombstones keys created after it. The rollback is itself new
-versions, so it can be undone the same way.
+versions, so it can be undone the same way. A version it reinstates carries the `actor`
+of the version it reinstates, the tombstone of a key it removes carries that of the
+version it was written over, and the rollback's audit row names who rolled back
+([who removed a memory](#who-removed-a-memory)).
 
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`
   applies it.
@@ -1278,7 +1420,7 @@ document takes no review until it is written again.
 
 When a document's text is stored again after its review and still has the reviewed
 hash, the review stays as it is and the item carries `rewritten_since_review: true`;
-the Stewardship tab marks it **Text stored again since the review**, with a link to the
+the **Owners & review dates** tab marks it **Text stored again since the review**, with a link to the
 document. The next review clears the mark
 ([what sets it](../../architecture/stewardship.md#text-stored-again-since-the-review)).
 
@@ -1346,7 +1488,8 @@ The four operations are not MCP tools of the default listings; call them by name
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (key, id, content hash, actor, source class, verdict; never the value, and no content
-hash of a `high` row). Hourly checkpoints chain the log. See
+hash of a `high` row). A removal's row names its caller, which no memory row stores
+([who removed a memory](#who-removed-a-memory)). Hourly checkpoints chain the log. See
 [audit](../observability/audit.md).
 
 ## Limits

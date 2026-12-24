@@ -162,7 +162,9 @@ def test_every_write_feeding_head_read_is_strong() -> None:
     def calls(fn: Any) -> list[str]:
         src = inspect.getsource(fn)
         return re.findall(
-            r"get_by_(?:key|id)(?:_for_write)?\((?:[^()]|\([^()]*\))*\)", src, flags=re.S
+            r"get_(?:many_)?by_(?:keys?|id)(?:_for_write)?\((?:[^()]|\([^()]*\))*\)",
+            src,
+            flags=re.S,
         )
 
     guarded = [
@@ -171,7 +173,7 @@ def test_every_write_feeding_head_read_is_strong() -> None:
         set_commit._set_merge,
         memory.handle_memory_delete,
         memory._delete_version_locked,
-        memory.handle_memory_touch,
+        memory._touch,
         update_mod.handle_memory_update,
         update_mod.handle_memory_update_by_id,
         restore_mod._read_restorable,

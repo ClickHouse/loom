@@ -49,7 +49,7 @@ from collections.abc import (
     Set,
 )
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
@@ -82,6 +82,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
@@ -108,11 +109,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDocument,
     KnowledgeSourceEntry,
     KnowledgeSourceExclusion,
+    KnowledgeSourceIdentities,
     KnowledgeSourceInspectInput,
     KnowledgeSourceInspectOutput,
     KnowledgeSourceKindOptions,
     KnowledgeSourceListInput,
     KnowledgeSourceListOutput,
+    KnowledgeSourceMissingScope,
     KnowledgeSourceParsedLink,
     KnowledgeSourceParseLinksInput,
     KnowledgeSourceParseLinksOutput,
@@ -133,6 +136,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
     ListingDecision,
+    MissingScopeFeature,
     ProfilePreview,
     ReadsAsLabel,
     RetirementCount,
@@ -150,6 +154,7 @@ from server.knowledge.app import (
     document_rules,
     document_state,
     facet_reads,
+    field_masking,
     item_links_write,
     legal_holds,
     link_checks,
@@ -664,6 +669,9 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         ],
         participants=found.participants,
         missing_scope=found.missing_scope,
+        missing_scopes=[
+            KnowledgeSourceMissingScope.model_validate(m) for m in found.missing_scopes
+        ],
         users=found.users,
         repositories=[KnowledgeSourceRepository(**r) for r in found.repositories],
         checks=[
@@ -1064,14 +1072,21 @@ async def sync_detail(src: KnowledgeSource) -> dict[str, Any]:
 
 
 def _participants(detail: dict[str, Any]) -> dict[str, Any]:
-    """`participants` and `missing_scope` as the source's last sync pass found its
-    credential, from its sync-state `detail`; none before the first."""
+    """`participants`, `missing_scope` and `missing_scopes` as the source's last sync pass
+    found its credential, from its sync-state `detail`; none before the first. A stored
+    `missing_scopes` entry this build does not read is left out."""
     found = detail.get("participants")
     if not isinstance(found, dict) or found.get("state") not in ("available", "unavailable"):
         return {}
+    stored = detail.get("missing_scopes")
     return {
         "participants": str(found["state"]),
         "missing_scope": str(found.get("missing_scope") or ""),
+        "missing_scopes": [
+            KnowledgeSourceMissingScope(feature=m["feature"], scope=str(m.get("scope") or ""))
+            for m in (stored if isinstance(stored, list) else ())
+            if isinstance(m, dict) and m.get("feature") in get_args(MissingScopeFeature)
+        ],
     }
 
 
@@ -1262,7 +1277,25 @@ def _assigned_sync(
     shown["outside_bound"] = copy_bounds.outside_bound(shown["verified_gap_seconds"])
     if counted:
         shown.update(domain.checks_held_shown(detail))
+    if src.identity_stream:
+        shown["identities"] = _identities_shown(detail, bound_s=assigned_bound_s(config), now=now)
     return KnowledgeSourceSync(**_held_as_read(shown))
+
+
+def _identities_shown(
+    detail: dict[str, Any], *, bound_s: int, now: datetime
+) -> KnowledgeSourceIdentities:
+    """The identity clock of a source whose worker reads its users and groups."""
+    state = schedule.identity_state(detail)
+    due = schedule.identities_due_at(state, bound_s=bound_s, now=now)
+    return KnowledgeSourceIdentities(
+        read_at=state.read_at,
+        status=state.status,
+        users=state.users,
+        groups=state.groups,
+        users_status=state.users_status,
+        due_at=due.replace(microsecond=0).isoformat(),
+    )
 
 
 def _exclusions(
@@ -1949,14 +1982,20 @@ async def _private_offered(input: KnowledgeSourceListInput, adds: bool) -> _Priv
 
 
 async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
-    """The facets the namespace's active sources declare, by field; None, and noted, when
-    they could not be read, which an empty list would read as none declared."""
+    """The facets the namespace's active sources declare, by field, each `masked` whose
+    class is hidden from the caller there; None, and noted, when they or the masking could
+    not be read, which an empty list would read as none declared."""
     try:
         found = await facet_reads.declared(org, [namespace])
+        masking = await field_masking.masking_for(org, [namespace]) if found else NO_MASKING
     except Exception as e:  # noqa: BLE001 — the declared facets must not fail the source list
         degradations.partial("knowledge.source.list", "facets_unread", e)
         return None
-    return [FacetFieldDeclared(field=f, types=sorted(found[f].types)) for f in sorted(found)]
+    hidden = masking.names(namespace)
+    return [
+        FacetFieldDeclared(field=f, types=sorted(found[f].types), masked=f in hidden)
+        for f in sorted(found)
+    ]
 
 
 async def _fill_profiles(
@@ -2061,14 +2100,17 @@ async def _governance(
 def _fill_governance(
     found: list[KnowledgeSource], entries: list[Any], views: Mapping[str, GovernanceView]
 ) -> None:
-    """Each served source's retention, reaction and exclusion rule fields from its view;
-    a source whose retention or rules cannot be read shows blocked."""
+    """Each served source's retention, reaction and exclusion rule fields from its view,
+    and a recording source's held store deletions in its sync block; a source whose
+    retention or rules cannot be read shows blocked."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
             continue
         for field, value in view.fields().items():
             setattr(entry, field, value)
+        if entry.sync is not None and view.store_deleted_held:
+            entry.sync.store_deleted_held = view.store_deleted_held
         if view.unreadable and entry.sync is not None:
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RETENTION_UNREADABLE
@@ -2182,7 +2224,7 @@ async def handle_knowledge_source_inspect(
 ) -> KnowledgeSourceInspectOutput:
     from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
-    plan = await source_access.prepare(input.org, [input.namespace])
+    plan = await _inspect_plan(input)
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
         caller = _Caller()
@@ -2259,6 +2301,8 @@ async def handle_knowledge_source_inspect(
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
             reads_as_unchecked=mapped.unchecked,
+            identity_stream=src.identity_stream,
+            identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
             **options_shown(src, shown=details),
             worker=registration.worker,
@@ -2354,6 +2398,14 @@ async def handle_knowledge_source_inspect(
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
+
+
+async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.ReadPlan:
+    """The read plan of `knowledge.source.inspect`, refused where a field class is hidden
+    from the caller: the source's profile's facet rules spell the values they derive, and
+    its documents' titles are served as stored."""
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.source.inspect")
+    return await source_access.prepare(input.org, [input.namespace])
 
 
 async def _fill_profile(
@@ -2538,7 +2590,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     if input.profile is None:
         return await _add(input)
     # Checked before the source is stored: a refused profile stores no source, so its
-    # retry is no duplicate name. The apply after the store checks again under the lease.
+    # retry is no duplicate name. The apply after the store checks again under the lease,
+    # writes the rules, and then moves the field class watermark if they change a class.
     # A dry run writes no profile row, so it does not wait for the gate.
     await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
     merged = profiles.merge(profiles.SourceProfile(), input.profile)
@@ -2546,6 +2599,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         await source_profile.require_open()
     await source_profile.validate_all(input.org, input.namespace, merged, kind=_kind_of(input))
     if not input.dry_run:
+        name = domain.normalize_name(input.name)
+        await source_profile.check_classes(input.org, input.namespace, name, merged)
         await source_profile.require_backports_open(merged)
         await source_profile.require_schemes_open(merged)
     out = await _add(input)
@@ -2999,10 +3054,10 @@ def _add_controls(
     input: KnowledgeSourceAddInput, name: str, kind: str
 ) -> tuple[controls_domain.Controls, str] | None:
     """The controls an add sets, its `retention` (follow-the-store included: a new source
-    stores nothing to check, so it is on at once, unless it reads people's meetings) and
-    `recording_links`, validated before any probe (a dry run validates and writes
-    nothing), with the scope it sent; None when it sets nothing. A crawl or connected
-    source keeps its copies elsewhere and takes none."""
+    stores nothing to check, so it is on at once) and `recording_links`, validated before
+    any probe (a dry run validates and writes nothing), with the scope it sent; None when
+    it sets nothing. A crawl or connected source keeps its copies elsewhere and takes
+    none."""
     if input.recording_links and kind != "recording":
         raise BadConfigError("recording_links applies to a recording source")
     asked = input.retention
@@ -3021,10 +3076,6 @@ def _add_controls(
         )
         controls = controls_domain.merge(kind, blank, request)
         raw_scope = asked.retention_scope or ""
-        if controls.follow_store and (
-            refused := controls_domain.store_scope_refused(input.config or {}, "follow_store")
-        ):
-            raise refused
     if controls.retention_days and kind not in controls_domain.RETENTION_KINDS:
         raise controls_domain.kind_not_ready(kind)
     return dataclasses.replace(controls, recording_links=input.recording_links), raw_scope
@@ -3296,6 +3347,7 @@ async def _check_by_mode(
         channels=answer.channels,
         participants=answer.participants,
         missing_scope=answer.missing_scope,
+        missing_scopes=answer.missing_scopes,
         users=answer.users,
         repositories=answer.repositories,
         checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
@@ -3518,13 +3570,17 @@ async def _set_profile(
     """Preview (`dry_run`) or apply a profile change of a source this server syncs. A
     worker source's items are its worker's: it takes no profile. A preview answers the
     text of the items it lists, so it leaves a read receipt of each, at the revision it
-    read, as a read of the items would (`records_receipts`). An apply that changed the
+    read, as a read of the items would (`records_receipts`), and it masks none of it, so
+    it is refused where a field class is hidden from the caller. An apply that changed the
     profile of a source this build re-derives answers the backfill it starts, which runs
     only where its copies live: none for a mirrored source in a namespace with no live
     mirror."""
     _require_native(src)
     registration = await card_update_registration(src)
     if input.dry_run:
+        await field_masking.refuse_hidden(
+            src.org, [src.namespace], "knowledge.source.update's profile preview"
+        )
 
         async def dry_run(_: KnowledgeSourceUpdateInput) -> ProfilePreview:
             return await source_profile.preview(src, sent)
@@ -3725,9 +3781,6 @@ async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigC
     if config == src.config:
         return None
     after, notified = recording_scope.parse(sent)
-    from server.knowledge.app import source_controls  # it imports this module
-
-    await source_controls.require_unfollowed(src, config)
     await source_gates.require_fleet(source_gates.gate_of(src.kind, [], {}, config))
     notice = ""
     if after.scope != "ids" and recording_scope.widens(
@@ -4235,11 +4288,6 @@ async def _commit_update(
         # among those it covers.
         if (plan is not None or config is not None or completed) and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
-        if config is not None:
-            from server.knowledge.app import source_controls  # it imports this module
-
-            # Following turned on during the probe, under this lease (`require_unfollowed`).
-            await source_controls.require_unfollowed(fresh, config)
         change = (
             _updated(fresh, plan.added, plan.removed, plan.include)
             if plan is not None

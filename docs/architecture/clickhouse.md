@@ -1874,7 +1874,10 @@ the migrator stores under the `Quantized` codec at the declared width
 ([vector storage](#vector-storage)). It is a second column of the `documents` class,
 rebuildable from `chunks`, and a namespace whose method is `ivf` is read through it
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
-of another width (code 190), so a chunk stored without a vector has no copy row.
+of another width (code 190), so a chunk stored without a vector has no copy row. A
+derived shadow's chunks have none either: a search scans a shadow beside whatever reads
+its target ([labels](labels.md#storing-a-labelled-write)), and the back-fill walks no
+shadow.
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
@@ -3804,10 +3807,12 @@ decisions mined from a document's versions (`_judged_decisions` in
 showed, read once a namespace and kept for the steps and the census that read it next
 (`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
 (`_record_decisions`: the documents it loads, the decisions mined late from a recorded
-document and those read back from the person's changes), the org deletion's residue count,
-the residue count of a released hold's documents and the whole speaker release runner, the
-reads of the legal holds an erasure works beside, which say what its steps keep, its
-record of held documents writes and a release erases
+document and those read back from the person's changes), every read of `speaker.derived`
+(`speaker_derived.step`), the read of whether a confirmed preview record holds a derived
+row (`speaker_derived.holds_derived`), and the release runners of held derived documents,
+the org deletion's residue count, the residue count of a released hold's documents and the
+whole speaker release runner, the reads of the legal holds an erasure works beside, which
+say what its steps keep, its record of held documents writes and a release erases
 (`server/erasure/store/steps_held.py`, where one function sends every ClickHouse statement
 of the module, which `tests/unit/test_ch_decision_settings.py` checks by the module's
 source), a document purge's read of the originals the stored versions of held documents

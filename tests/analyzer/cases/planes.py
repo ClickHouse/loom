@@ -2201,6 +2201,7 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
     )
     await skills_repo.skill_acts(ORG, NS, "deploy-notes", ch=ch)
+    await skills_repo.approvals(ORG, NS, "deploy-notes", 1, "0" * 64, ch=ch)
     # the acts and the texts of the skills a run was served, one statement each
     await skills_repo.acts_of(ORG, NS, ["deploy-notes", "runbook"], ch=ch)
     await skills_repo.contents(
@@ -2422,6 +2423,20 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.written_by_extraction(ORG, NS, [("a", "-", "-", "k1")], scope=scope, ch=ch)
     await store.tagged_rows(ORG, NS, "billing", scope=scope, limit=5, ch=ch)
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
+    # The verbs facts store outside the vocabulary, the vocabulary's forms left out, and
+    # the counts of the forms a seed relation's memory-facts use reads.
+    await store.relation_verbs(
+        ORG,
+        NS,
+        scope=scope,
+        min_rows=2,
+        name_pattern="^[a-z_]+$",
+        per=1,
+        limit=6,
+        exclude=["depend_on"],
+        ch=ch,
+    )
+    await store.relation_form_counts(ORG, NS, scope=scope, forms=["caus"], ch=ch)
 
 
 async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:

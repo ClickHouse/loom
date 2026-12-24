@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -31,6 +32,7 @@ from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.receipts import store_label
 from server.erasure.domain.scopes import (
+    IdentifiedHashes,
     parse_namespace_list,
     parse_session_scope,
     parse_speaker_scope,
@@ -115,6 +117,10 @@ class ErasureRequestInput(BaseModel):
         "reads taken until the erasure finishes. Refused for every other scope.",
         json_schema_extra=MCP_HIDDEN,
     )
+    # The hashes of the upstream ids a speaker request's preview found by the person's
+    # stored identity, set by `speaker_saga.prepare` once it has read them: the ledger's
+    # stored scope holds them beside the request's, and so does the audit row.
+    _identified: IdentifiedHashes = PrivateAttr(default_factory=IdentifiedHashes)
 
     @model_validator(mode="after")
     def _speaker_scope_is_valid(self) -> ErasureRequestInput:
@@ -208,6 +214,13 @@ class WaitingOnHold(BaseModel):
     documents: int
     # Turns of a speaker erasure the hold keeps.
     turns: int = 0
+
+
+class HeldDerived(BaseModel):
+    # A document built from the person's items that the erasure erases whole once the
+    # legal hold that keeps it is released.
+    namespace: str
+    source_uri: str
 
 
 class MemoriesWrittenLeft(BaseModel):
@@ -483,6 +496,26 @@ class ErasureStatusOutput(BaseModel):
     # What the erasure covered, worded for the kind of view its requester confirmed it
     # from; the same words on every receipt of that kind.
     scope_sentence: str | None = None
+    # A `speaker` erasure's documents, memories and shadow rows built from the person's
+    # items that it erased with every version, by kind; a held document counts once its
+    # hold is released, in a namespace you administer. None for other scopes, and until
+    # the erasure has judged its derived rows (these six fields alike).
+    derived_erased: dict[str, int] | None = None
+    # A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the
+    # person's words, by kind. None for other scopes.
+    derived_scrubbed: dict[str, int] | None = None
+    # A `speaker` erasure's derived rows that quote or name the person outside its reach,
+    # left in place. None for other scopes.
+    derived_outside_scope: int | None = None
+    # The derived documents a legal hold keeps from this erasure, in namespaces you
+    # administer, until the hold is released.
+    held_derived: list[HeldDerived] | None = None
+    # What a legal hold keeps of the derived documents and when the census covers them:
+    # the same words on every person receipt.
+    held_sentence: str | None = None
+    # How the erasure judges derived rows: the same words on every person preview and
+    # receipt.
+    derived_line: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -620,6 +653,15 @@ class ErasureListRow(BaseModel):
     documents_rewritten: int | None = None
     turns_removed: int | None = None
     decisions_purged: int | None = None
+    # Its documents, memories and shadow rows built from the person's items erased with
+    # every version, by kind; a held document counts once its hold is released, in a
+    # namespace you administer.
+    derived_erased: dict[str, int] | None = None
+    # Its derived rows kept whose earlier versions it scrubbed of the person's words, by
+    # kind.
+    derived_scrubbed: dict[str, int] | None = None
+    # Its derived rows that quote or name the person outside its reach, left in place.
+    derived_outside_scope: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

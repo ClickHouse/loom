@@ -144,7 +144,8 @@ TOP_LEVEL_FILES = {
 def test_a_top_level_lane_file_s_definition_is_no_other_language_s():
     """Fails when a top-level Ruby file's scope reads as a file of a `root/` directory:
     `root.app::run` of `app.rb` was then Python's while `root/app.py` existed, and a Python
-    call to `run` bound the Ruby definition. `/.app` is no path of any language."""
+    call to `run` bound the Ruby definition. `/.app` names no file of these languages, and
+    reads as Go's only where a `.go` file sits at the top, which none does here."""
     name_table: dict[str, list[tuple[str, str, str]]] = {}
     for rel, src in TOP_LEVEL_FILES.items():
         for s in parse_file(rel, src).symbols:

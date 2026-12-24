@@ -1091,13 +1091,13 @@ def validation_error_text(errors: list[dict[str, Any]]) -> str:
     """`field: message` per pydantic error, '; '-joined, the failing field
     first so it survives `bounded_error`'s first-line, 200-character bound
     (a VALIDATION_FAILED row says which field). A field names each segment whole or not
-    at all: a segment the bound would cut or change (`_row_keeps`) ends the field at its
-    parent, and a note after the field says so, as does the note a listed message ends
-    with (`line_place`); the bound then cuts only the message. The errors after the first
-    follow in order while each fits the bound whole: the text ends at the first that does
-    not, and `; …` ends a text that leaves errors out. Takes the JSON-safe list
-    `validation_errors()` builds for the 422 body, so the response and the two ledgers
-    describe the failure in the same words."""
+    at all: a key, field name or label the bound would cut or change (`_row_keeps`) ends
+    the field at its parent, and an index never ends it. A note after the field says so,
+    as does the note a listed message ends with (`line_place`); the bound then cuts only
+    the message. The errors after the first follow in order while each fits the bound
+    whole: the text ends at the first that does not, and `; …` ends a text that leaves
+    errors out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so
+    the response and the two ledgers describe the failure in the same words."""
     parts: list[str] = []
     for err in errors or []:
         if not isinstance(err, dict):
@@ -1719,6 +1719,10 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "columns": "the columns of `rows`",
         "row_ids": "the dataset row ids of each of `rows`",
         "incomplete": "why the result may not cover the source, one reason per dataset",
+    },
+    "grants.list": {
+        "defined_field_classes": "the field classes the deployment defines, built in and "
+        "named in `field_classes_custom`, which a grant may list; not the grants of `rows`",
     },
     "namespace.audit": {"skipped": _SKIPPED},
     "namespace.validate": {"skipped": _SKIPPED},

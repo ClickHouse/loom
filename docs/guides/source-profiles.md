@@ -312,6 +312,19 @@ first value and counts each other one it reads as `multi`.
   (`dictionary_input_unknown`), whose dataset has no served snapshot in the source's
   namespace (`dictionary_dataset_missing`), or whose key or value column is not a text
   or number column of it (`dictionary_column_unknown`).
+- **Field class.** `field_class` (`contact`, `customer_id`, `security_posture` or a class
+  `LOOM_FIELD_CLASSES_CUSTOM` defines) makes the field's values read as `masked`, in its
+  cells and wherever the item's text spells them, to a reader of the namespace whose
+  grant does not list the class; a namespace admin reads every class. The class applies
+  to the field across every source of the namespace, which may give it one class
+  (`field_class_conflict`), and an undefined class is refused (`field_class_undefined`).
+  A removed source's rules keep their classes while its documents can stay; a source added
+  again under its name replaces them with the first profile it applies.
+  A change of class is served at once and derives no item again
+  ([field classes](../architecture/sharing.md#field-classes)). A class the deployment
+  stops defining keeps masking the rules that name it, and refuses only a rule that
+  newly names it. Before a rollback to a build without classes, remove every rule's
+  `field_class` ([upgrades](../operations/upgrades.md#field-classes)).
 - **Kind defaults.** A `github` source's pull requests get the facets `github-state`,
   `github-merged_at`, `github-base_ref`, `github-head_ref` and `github-merge_commit`
   from their metadata without a profile, and a search filters and counts those fields as
@@ -620,11 +633,11 @@ a read of the item would. Each listed item names its `source_class`, and over MC
 the preview quotes of a copied item (its title, matches and the text around them, keys,
 facet values, stripped passages and block authors) is fenced as the item's own text is
 ([provenance](../features/provenance.md#copied-text-reaching-a-model)). A writer of the
-namespace may preview a change, and a namespace administrator applies it. A refused rule names its place, such as
-`profile.links[1].relation`. A change that sends neither `extractors` nor `container`
-does not check the stored extractors again, which passed when they were stored: it is
-refused only for a field rule that takes an extractor's id, or for turning
-`person_edges` off while an extractor names people.
+namespace may preview a change, and a namespace administrator applies it. A refused rule
+names its place, such as `profile.links[1].relation`. A change that sends neither
+`extractors` nor `container` does not check the stored extractors again, which passed
+when they were stored: it is refused only for a field rule that takes an extractor's id,
+or for turning `person_edges` off while an extractor names people.
 
 The dry run also counts the stored items the apply's backfill would examine and names
 the profile classes whose digests change (`backfill`). A preview that changes no link,

@@ -73,8 +73,10 @@ from server.knowledge.app import (
     drafts,
     facet_reads,
     fetch_items,
+    field_masking,
     fresh_reads,
     hidden_reads,
+    item_labels,
     item_links_read,
     legal_holds,
     lifecycle,
@@ -120,7 +122,7 @@ from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
-from server.memory.app.read_receipts import note_document
+from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
@@ -459,6 +461,12 @@ class CheckedList:
 
 
 async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
+    output = await _knowledge_list(input)
+    await field_masking.mask_list(input.org, output)
+    return output
+
+
+async def _knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
     fault = list_filters.combination_fault(_set_fields(input))
     if fault is not None:
         raise ValidationError(
@@ -982,7 +990,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
         output = _outline_output(input, doc.title or "", doc.source_class, chunks, labels)
         output.hidden_omitted = len(rows) - len(shown)
-        return await anchor_views.outline(output, doc, chunks, anchors, marks)
+        output = await anchor_views.outline(output, doc, chunks, anchors, marks)
+        await field_masking.mask_outline(input.org, output, (doc.namespace, doc.source_uri))
+        return output
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
@@ -1011,6 +1021,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         input, checked.row.title or "", checked.row.source_class, chunks, labels
     )
     output.hidden_omitted = len(admitted) - len(kept)
+    await field_masking.mask_outline(
+        input.org, output, (checked.row.namespace, checked.row.source_uri)
+    )
     source_publication.retain_document(plan, checked)
     source_publication.retain(
         SearchProofs(
@@ -1134,6 +1147,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     # card the reader is shown is a document's, which takes them.
     card = await catalog_fetch.get(input, address) if address is not None else None
     if card is not None:
+        await item_labels.label_answer(input.org, card, input.namespace)
         return _card_answer(card, input, keep)
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
@@ -1199,8 +1213,13 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
+        if row is not None:  # from where the row is stored: a copy's mirror, a shadow
+            await item_labels.label_answer(input.org, output, row.namespace)
         output._projection = keep  # before the graph and the page are measured
-        return await _fit_answer(input, row, output)
+        output = await _fit_answer(input, row, output)
+        # After the page, which it reads: `true` is shorter than `false`, so it still fits.
+        output.machine_authored = item_labels.served_by_machine(output)
+        return output
     finally:
         _drop(marks_task)
         _drop(rules_task)
@@ -1215,6 +1234,9 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    await item_labels.label_answer(input.org, output, input.namespace)
+    # Only the namespace's own document is read at a past time; masked before it is paged.
+    await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     now_only = (("links", input.links), ("explain", input.explain))
     if ignored := [name for name, sent in now_only if sent is not None]:
         output.ignored_args = ignored
@@ -1229,6 +1251,7 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
         _fit_page(output, input)
     elif unit == "passages":
         _fit_passages(output, input)
+    output.machine_authored = item_labels.served_by_machine(output)  # as a live read's
     return output
 
 
@@ -1236,10 +1259,13 @@ async def _fit_answer(
     input: KnowledgeGetInput, row: DocumentRow | None, output: KnowledgeGetOutput
 ) -> KnowledgeGetOutput:
     """`output` with the live `row`'s links when `input.links` asks for them (`_links`),
-    then paged (`_fit_page`): last, so the page is measured with every other field the
-    answer carries."""
+    masked (`field_masking.mask_document`), then paged (`_fit_page`): last, so the page is
+    measured with every other field the answer carries and cut from the masked text."""
     if input.links is not None and row is not None and row.superseded_at is None:
         await _links(input, row, output)
+    # A deleted address's drafts are the address's own.
+    held = row if row is not None else input
+    await field_masking.mask_document(input.org, output, (held.namespace, held.source_uri))
     _fit_page(output, input)
     return output
 
@@ -1290,10 +1316,12 @@ async def _graph_alone(
         namespace=input.namespace,
         source_class=walk.seeds[0].source_class,
     )
+    await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
     room = _graph_room(output, input)
     output.graph = item_links_read.answer_graph(walk, room, graph_only=True)
+    await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     return output
 
 
@@ -1342,7 +1370,11 @@ async def _fetched(
     if row is not None or not plan.marked:
         if row is not None:
             note_document(
-                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+                row.namespace,
+                input.source_uri,
+                revision=row.revision,
+                doc_version=row.version,
+                **row_label(row),
             )
         output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
         return row, output, False
