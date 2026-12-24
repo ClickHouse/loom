@@ -589,6 +589,9 @@ describe("a tracker on Loom's store", () => {
     };
     const granted = [row("team", { token_role: "writer" }), row("docs", { token_role: "admin" })];
     expect(readNamespaceChoices(scoped, granted, [])).toEqual(["docs"]);
+    // each row is offered by its own role, not by another row of the same namespace
+    const person: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] };
+    expect(readNamespaceChoices(person, [row("team", { role: "viewer" }), row("team")], [])).toEqual(["team"]);
     // an admin claim administers every namespace the list shows, a claim-only row too
     const orgAdmin: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["org_admin"] };
     const claimed = [row("team", { role: "jwt" }), row("ops", { role: "viewer" }), row("t", { kind: "qa" })];

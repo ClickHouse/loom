@@ -43,6 +43,7 @@ from server.core.versions import next_version
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources
+from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.scope import Audience
 from server.tracker.domain.sources import DbSource
 from server.tracker.store.source import qa_intel
@@ -305,6 +306,12 @@ def find(org: str, name: str) -> DbSource | None:
     return next((s for s in sources.registered() if s.org == org and s.name == name), None)
 
 
+def by_name() -> dict[tuple[str, str], DbSource]:
+    """The snapshot's rows by (org, name), for a caller that looks up many: the row `find`
+    finds for each, the first of its key."""
+    return {(s.org, s.name): s for s in reversed(sources.registered())}
+
+
 # --- the store a binding reads now ------------------------------------------------
 
 
@@ -375,6 +382,42 @@ def forget_active(org: str, name: str) -> None:
     """Drop the kept store of the binding `org` knows as `name`, after a write of its row:
     the next request reads the row again."""
     _ACTIVE.pop((org, name))
+
+
+_UNREAD = "the tracker binding could not be read"
+
+
+def _store_differs(row: ActiveStore | None, store: str) -> bool:
+    """Whether the binding's live `row` names another store than `store`."""
+    return row is not None and row.active and row.store != store
+
+
+async def reconciled_store(org: str, name: str, store: str) -> tuple[ActiveStore | None, bool]:
+    """The live row of the binding `org` knows as `name` (`active_store`), reconciled with
+    this process's snapshot, which names `store` for it, and whether the snapshot was read
+    again. When the two disagree one of them is stale: the row is read again past the cache,
+    and when it still disagrees the registry is read again (the forced read a registry write
+    makes), since the snapshot's endpoint of the store the binding left has none of the
+    other store's fields. Raises `TrackerUnavailable` when the row cannot be read or the
+    fresh snapshot still disagrees: a caller never falls back to the store the snapshot
+    names, which the binding may have just left."""
+    try:
+        row = await active_store(org, name)
+        if _store_differs(row, store):  # the kept row may be the stale one
+            forget_active(org, name)
+            row = await active_store(org, name)
+        if not _store_differs(row, store):
+            return row, False
+        await refresh_db_sources(force=True)
+    except Exception as e:
+        # re-raised as the refusal every reader of the binding answers
+        logger.warning("tracker: the binding's store read failed: %s", type(e).__name__)
+        raise TrackerUnavailable(_UNREAD) from e
+    # a refresh that failed keeps the last snapshot, and a second switch may have landed
+    held = find(org, name)
+    if held is not None and _store_differs(row, held.store):
+        raise TrackerUnavailable(_UNREAD)
+    return row, True
 
 
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
@@ -477,6 +520,7 @@ __all__ = [
     "ActiveStore",
     "active_count",
     "active_store",
+    "by_name",
     "deactivate_source",
     "decrypt_password",
     "encrypt_password",
@@ -484,6 +528,7 @@ __all__ = [
     "forget_active",
     "insert_source",
     "read_registry",
+    "reconciled_store",
     "refresh_db_sources",
     "reset_for_tests",
     "row_to_source",

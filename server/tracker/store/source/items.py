@@ -153,8 +153,7 @@ class ItemReads(SourceBase):
         repositories. A number is repository-global for one repository; with
         several repositories the first match wins (`items_by_ref` reads each)."""
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:64]
-        repos = await self.repos()
-        if not nums or not repos:
+        if not nums or not (repos := await self.repos()):
             return {}
         out: dict[int, dict[str, Any]] = {}
         for row in await self._items_at([f"{repo}#{n}" for repo in repos for n in nums]):
@@ -201,8 +200,7 @@ class ItemReads(SourceBase):
     async def issue_text(self, org: str, ns: str, number: int, *, chars: int = 6000) -> str:
         """Title and the head of the body of one issue — the text the bisect
         derives its greppable patterns from. One keyed read."""
-        repos = await self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0 or not (repos := await self.repos()):
             return ""
         refs = [f"{repo}#{int(number)}" for repo in repos]
         sql = f"""
@@ -333,8 +331,7 @@ class ItemReads(SourceBase):
         referenced by or from the issue or PR `number` (either direction), with
         their state — the "already reported" answer a triager wants first.
         `rel_type` is the relation name (`duplicate_of` or `references`)."""
-        repos = await self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0 or not (repos := await self.repos()):
             return []
         if self.on_loom:
             refs = [f"{repo}#{int(number)}" for repo in repos]
@@ -813,9 +810,8 @@ class ItemReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Flaky-test issues whose title carries every token of `test_name`
         (the upstream title text index), newest first."""
-        repos = await self.repos()
         toks = text_tokens(test_name)
-        if not repos or not toks:
+        if not toks or not (repos := await self.repos()):
             return []
         lim = max(1, min(int(limit), 50))
         params: dict[str, Any] = {"limit": lim}
@@ -839,9 +835,8 @@ class ItemReads(SourceBase):
         upstream body index tokenises), most severe first, then newest — "a
         bug is already reported in the function you are changing". [] over Loom's
         store, where it would scan every issue's body."""
-        repos = await self.repos()
         toks = sorted({t for t in tokens if t})
-        if not repos or not toks or self.on_loom:
+        if not toks or not (repos := await self.repos()) or self.on_loom:
             return []
         lim = max(1, min(int(limit), 20))
         params: dict[str, Any] = {"limit": lim}

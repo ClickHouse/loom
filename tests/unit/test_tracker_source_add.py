@@ -37,6 +37,7 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     GrantBusyError,
+    OverloadedError,
     ValidationError,
     classified,
     handler_failure_detail,
@@ -3540,6 +3541,53 @@ async def test_a_check_after_a_switch_another_replica_served_checks_the_store_it
 
 
 @pytest.mark.asyncio
+async def test_a_check_reads_a_row_kept_from_before_a_switch_again_before_the_registry(
+    _cfg, monkeypatch
+) -> None:
+    """A row this process kept from before a switch its snapshot already holds is read again
+    past the cache, and the check reads the registry no second time."""
+    await _external_binding(monkeypatch)
+    kept = await rs.active_store(ORG, "clickstack")
+    assert kept is not None and kept.store == "external"
+    forget = rs.forget_active
+    monkeypatch.setattr(rs, "forget_active", lambda org, name: None)  # served elsewhere
+    await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    )
+    monkeypatch.setattr(rs, "forget_active", forget)
+    refreshes: list[bool] = []
+    refresh = rs.refresh_db_sources
+
+    async def counted(*, force: bool = False, ch: Any | None = None) -> Any:
+        refreshes.append(force)
+        return await refresh(force=force, ch=ch)
+
+    monkeypatch.setattr(rs, "refresh_db_sources", counted)
+    checked = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="clickstack"))
+    assert checked.store == "loom" and refreshes == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_cannot_read_the_binding_s_row_checks_nothing(_cfg, monkeypatch) -> None:
+    """The check refuses rather than check the store this process's snapshot names, which a
+    switch served elsewhere may have left."""
+    await _external_binding(monkeypatch)
+
+    async def unread(org: str, name: str) -> Any:
+        raise ConnectionError("unreachable")
+
+    async def no_check(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("the store was checked")
+
+    monkeypatch.setattr(rs, "active_store", unread)
+    monkeypatch.setattr(sources_app.contract, "check_shared", no_check)
+    with pytest.raises(BackendUnavailableError) as refused:
+        await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="clickstack"))
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail["retryable"]) == ("sources_registry_unread", True)
+
+
+@pytest.mark.asyncio
 async def test_a_binding_on_loom_rotates_the_credential_it_keeps_for_switching_back(
     _cfg, monkeypatch
 ) -> None:
@@ -3638,11 +3686,13 @@ async def test_a_switch_to_loom_waits_for_every_replica(_cfg, monkeypatch) -> No
     ch = _cfg
     await _external_binding(monkeypatch)
     _loom_gates(monkeypatch, fleet=False)
-    with pytest.raises(Exception, match="not every Loom server runs this version") as refused:
+    with pytest.raises(OverloadedError, match="not every Loom server runs this version") as refused:
         await handle_tracker_source_set_mapping(
             _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
         )
-    assert getattr(refused.value, "status_code", 0) == 503
+    assert refused.value.status_code == 503
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
     assert len(ch.inserted["loom.qa_sources"]) == 1 and _switches(ch) == []
 
 

@@ -13,10 +13,9 @@ namespace's relation registry. It is installed when this package is imported.
 from __future__ import annotations
 
 import dataclasses
-import logging
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from server.tracker.app import loom_gate
 from server.tracker.domain import store_loom
@@ -26,18 +25,6 @@ from server.tracker.domain.scope import ReadScope
 from server.tracker.store import source as store_source
 from server.tracker.store.embed import EmbedHit, TrackerEmbedRepo
 from server.tracker.store.source.base import install_gate
-
-if TYPE_CHECKING:
-    from server.tracker.app.registry_sources import ActiveStore
-
-logger = logging.getLogger(__name__)
-
-_UNREAD = "the tracker binding could not be read"
-
-
-def _moved(row: ActiveStore | None, cfg: Any) -> bool:
-    """Whether the binding's live row names another store than the namespace `cfg`."""
-    return row is not None and row.active and cfg is not None and row.store != cfg.store
 
 
 class _AppGate:
@@ -50,37 +37,22 @@ class _AppGate:
         await registry_sources.refresh_db_sources()
 
     async def active_binding(self, cfg: Any) -> Any | None:
-        """`cfg` bound to the store its registry row names now (`active_store`, at most a
-        second old), None for a row that is gone or retired. The operator's JSON declares
-        external sources only, so its bindings read no row. When the row names another store
-        than this process's snapshot, one of the two is stale: the row is read again past the
-        cache, and when it still disagrees the snapshot is read again (the forced read a
-        registry write makes), since the store left behind has no endpoint for the other
-        store's reads. Raises `TrackerUnavailable` when the row cannot be read or the fresh
-        snapshot still disagrees: a read never falls back to the store the snapshot names,
-        which the binding may have just left."""
+        """`cfg` bound to the store its registry row names now (`reconciled_store`: at most
+        a second old, and read again with the registry when it names another store than
+        this process's snapshot), None for a row that is gone or retired. The operator's
+        JSON declares external sources only, so its bindings read no row. Raises
+        `TrackerUnavailable` when the row cannot be read."""
         from server.tracker.app import registry_sources
         from server.tracker.domain import sources
         from server.tracker.domain.namespaces import tracker_namespace
 
         if sources.source_origin(cfg.source) != "registry":
             return cfg
-        org, name = cfg.org, sources.key_name(cfg.source)
-        try:
-            row = await registry_sources.active_store(org, name)
-            if _moved(row, cfg):  # one of the two is stale: the cached row is read again
-                registry_sources.forget_active(org, name)
-                row = await registry_sources.active_store(org, name)
-            if _moved(row, cfg):  # and then the snapshot
-                await registry_sources.refresh_db_sources(force=True)
-                cfg = tracker_namespace(org, cfg.namespace)
-                if _moved(row, cfg):
-                    raise TrackerUnavailable(_UNREAD)
-        except TrackerUnavailable:
-            raise
-        except Exception as e:
-            logger.warning("tracker: the binding's store read failed: %s", type(e).__name__)
-            raise TrackerUnavailable(_UNREAD) from e
+        row, refreshed = await registry_sources.reconciled_store(
+            cfg.org, sources.key_name(cfg.source), cfg.store
+        )
+        if refreshed:
+            cfg = tracker_namespace(cfg.org, cfg.namespace)
         if row is None or not row.active or cfg is None:
             return None
         spec = store_loom.parse_spec(row.store_spec_json) if row.store == "loom" else None

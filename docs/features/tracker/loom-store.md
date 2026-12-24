@@ -272,8 +272,10 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   request, with no restart. A replica whose registry snapshot still names the other store
   reads the registry again once. A request that can read neither answers
   `tracker_unavailable` rather than read the store the binding left.
-  `tracker.source.check` reads the binding's store the same way, and the dashboard reads
-  the Trackers list again past each replica's snapshot after each change it makes.
+  `tracker.source.check` reads the binding's store the same way, and answers 503
+  `BACKEND_UNAVAILABLE` with `reason: "sources_registry_unread"` when it can read neither.
+  The dashboard reads the Trackers list again past each replica's snapshot after each
+  change it makes.
 - **Item ids.** Ids do not change across a switch when the external database's
   `upstream_id` is the item's host document id, as the [tracker feed](github-feed.md)
   writes it: both stores then derive the same [item id](#item-ids).

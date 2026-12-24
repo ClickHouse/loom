@@ -38,8 +38,7 @@ class SimilarReads(SourceBase):
         upstream embedding is non-zero. The issue row first; a PR when no
         issue carries the number. The first hop of the op, so it carries the
         text budget: a cold connection alone is ~300 ms."""
-        repos = await self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0 or not (repos := await self.repos()):
             return None
         refs = [f"{repo}#{int(number)}" for repo in repos]
         priv = self._item_scope()
@@ -160,9 +159,13 @@ class SimilarReads(SourceBase):
         first 6,000 characters (a tokenised body costs 6× more per
         candidate, verified live). `idf` is per term from the
         corpus vocabulary; the statement only applies it. [] over Loom's store."""
-        repos = await self.repos()
         toks = [t for t in terms if t]
-        if not repos or not toks or kind not in ("issue", "pr") or self.on_loom:
+        if (
+            not toks
+            or kind not in ("issue", "pr")
+            or not (repos := await self.repos())
+            or self.on_loom
+        ):
             return []
         from server.tracker.domain.similar import case_variants
 
@@ -252,9 +255,13 @@ class SimilarReads(SourceBase):
         pass per row. Incidents (restricted namespaces only): `stack_functions`
         holds repository-relative paths, matched by suffix, plus the frame
         tokens in the body. [] over Loom's store."""
-        repos = await self.repos()
         toks = [t for t in frame_tokens if t]
-        if not repos or not toks or kind not in ("issue", "incident") or self.on_loom:
+        if (
+            not toks
+            or kind not in ("issue", "incident")
+            or not (repos := await self.repos())
+            or self.on_loom
+        ):
             return []
         from server.tracker.domain.similar import case_variants
 
@@ -341,10 +348,9 @@ class SimilarReads(SourceBase):
         of `numbers`. Each number is read in every repository of the namespace;
         with `refs` (`container#number`, ≤ `max_numbers`), only the items they
         name, so a caller that knows each item's repository reads no other's."""
-        repos = await self.repos()
         cap = max(1, min(int(max_numbers), 200))
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:cap]
-        if not repos or not nums:
+        if not nums or not (repos := await self.repos()):
             return []
         wanted = sorted(set(refs))[:cap] if refs else [f"{r}#{n}" for r in repos for n in nums]
         wall = "AND created_at < {before:DateTime64(3)}" if before else ""
@@ -399,8 +405,7 @@ class SimilarReads(SourceBase):
         item's own vector — QA's space, never loom's model. Rows with a zero
         vector are skipped; a full scan of 2,560-dim vectors measured 1.5 s
         live (off by default, `LOOM_TRACKER_SIMILAR_VECTOR_LEG`)."""
-        repos = await self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0 or not (repos := await self.repos()):
             return []
         refs = [f"{repo}#{int(number)}" for repo in repos]
         wall = "AND created_at < {before:DateTime64(3)}" if before else ""

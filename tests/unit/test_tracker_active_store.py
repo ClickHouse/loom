@@ -196,6 +196,17 @@ async def test_requests_that_miss_together_share_one_read(registry, monkeypatch)
     assert len(registry.point_reads) == 2
 
 
+def test_the_snapshot_by_name_holds_the_row_find_finds(registry, monkeypatch) -> None:
+    first = _external()
+    other_org = dataclasses.replace(first, org="org-b")
+    registry_sources.reset_for_tests([other_org, first, _switched()])
+    held = registry_sources.by_name()
+    assert held == {(tl.ORG, tl.NAME): first, ("org-b", tl.NAME): other_org}
+    assert held[(tl.ORG, tl.NAME)] is registry_sources.find(tl.ORG, tl.NAME)
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", False)
+    assert registry_sources.by_name() == {}
+
+
 async def test_a_binding_is_read_by_the_name_its_org_knows_it_by(registry) -> None:
     assert sources.key_name(sources.registry_key("org-a", "tracker-x")) == "tracker-x"
     await _source().item_counts(tl.ORG, tl.NAMESPACE)
@@ -309,6 +320,35 @@ async def test_a_reader_that_skips_loom_s_store_decides_by_the_binding(
     assert not await _SKIPPED_ON_LOOM[reader](_source())
     assert registry.refreshes == [True]
     assert registry.external == [] and registry.loom == []
+
+
+_NOTHING_ASKED = {
+    "items_by_number": lambda s: s.items_by_number(tl.ORG, tl.NAMESPACE, []),
+    "issue_text": lambda s: s.issue_text(tl.ORG, tl.NAMESPACE, 0),
+    "pr_files": lambda s: s.pr_files(tl.ORG, tl.NAMESPACE, [0]),
+    "prs_touching_paths": lambda s: s.prs_touching_paths(tl.ORG, tl.NAMESPACE, [" "]),
+    "embed_window_keys": lambda s: s.embed_window_keys(
+        tl.ORG, tl.NAMESPACE, kind="commit", closed_days=30
+    ),
+    "similar_lexical": lambda s: s.similar_lexical(
+        tl.ORG,
+        tl.NAMESPACE,
+        kind="issue",
+        terms=[],
+        idf=[],
+        avg_title_len=8.0,
+        avg_body_len=80.0,
+        before=None,
+    ),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_NOTHING_ASKED))
+async def test_a_reader_asked_for_nothing_reads_no_binding(registry, reader: str) -> None:
+    """A reader whose input names nothing to read answers empty before it binds the store."""
+    registry.row = _switched()
+    assert not await _NOTHING_ASKED[reader](_source())
+    assert registry.point_reads == [] and registry.refreshes == []
 
 
 async def test_a_reader_names_refs_by_the_repositories_of_the_binding_it_bound(

@@ -147,10 +147,9 @@ class LinkReads(SourceBase):
         overlap is `prs_facts(names=…)` on the top rows only."""
         from server.tracker.domain.similar import case_variants
 
-        repos = await self.repos()
         toks = [t for t in terms if t]
         n = int(issue_number)
-        if not repos or not toks or n <= 0:
+        if not toks or n <= 0 or not (repos := await self.repos()):
             return []
         variants = sorted({v for t in toks for v in case_variants(t)})
         tfn_t = "({wt:Float64} * ft / (1 - {b:Float64} + {b:Float64} * lt / {avg_lt:Float64}))"

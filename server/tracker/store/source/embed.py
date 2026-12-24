@@ -47,8 +47,7 @@ class EmbedReads(SourceBase):
         entry so two passes never share one. At most WINDOW_KEYS_LIMIT rows,
         in key order: a read that returns that many may have stopped short,
         and the caller must not tombstone against it."""
-        repos = await self.repos()
-        if not repos or kind not in ("issue", "pr"):
+        if kind not in ("issue", "pr") or not await self.repos():
             return []
         table = "github_issues" if kind == "issue" else "github_prs"
         priv = self._item_scope()
@@ -87,9 +86,8 @@ class EmbedReads(SourceBase):
         same columns as `embed_items`, keyed on `source_id IN`, no cursor
         and no window predicate — the caller already knows the numbers are
         in the window. At most 500 numbers per statement."""
-        repos = await self.repos()
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:500]
-        if not repos or kind not in ("issue", "pr") or not nums:
+        if kind not in ("issue", "pr") or not nums or not (repos := await self.repos()):
             return []
         table = "github_issues" if kind == "issue" else "github_prs"
         priv = self._item_scope()
@@ -130,8 +128,7 @@ class EmbedReads(SourceBase):
         page order — so a page boundary inside one `updated_at` second
         resumes after the last row read instead of skipping the rest of
         that second; without it, `updated_at > since` (the catch-up's read)."""
-        repos = await self.repos()
-        if not repos or kind not in ("issue", "pr"):
+        if kind not in ("issue", "pr") or not await self.repos():
             return []
         table = "github_issues" if kind == "issue" else "github_prs"
         priv = self._item_scope()
@@ -295,8 +292,7 @@ class EmbedReads(SourceBase):
         its STID, or its server error code when fewer than `limit` issues
         carry that code (a code on hundreds of issues, `LOGICAL_ERROR`, says
         nothing) — newest first, filed before `before`."""
-        repos = await self.repos()
-        if not repos or (error_code <= 0 and not stid):
+        if (error_code <= 0 and not stid) or not (repos := await self.repos()):
             return []
         priv = self._item_scope()
         wall = "AND created_at < {before:DateTime64(3)}" if before is not None else ""

@@ -75,6 +75,7 @@ from server.tracker.app import contract
 from server.tracker.domain import catalogue, feature_sample, store_loom
 from server.tracker.domain import contract as record_contract
 from server.tracker.domain.current import CURRENT, VERSION_RULE, rule_text
+from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.scope import (
     RESTRICTED_ONLY,
     Audience,
@@ -398,24 +399,6 @@ async def _read_again_past_an_unopened(keys: Iterable[str]) -> bool:
     return True
 
 
-async def _read_again_past_a_switch(org: str, name: str, key: str) -> bool:
-    """One forced read of the registry when the row of the registry binding `key` names
-    another store than this process's snapshot (`active_store`, as each tracker read binds
-    it), and whether it was made: a switch another process served is checked on the store
-    the binding reads now. A row that cannot be read raises."""
-    from server.tracker.app import registry_sources
-    from server.tracker.domain import sources
-
-    ep = sources.endpoint(key)
-    if ep is None or sources.source_origin(key) != "registry":
-        return False
-    row = await registry_sources.active_store(org, name)
-    if row is None or not row.active or row.store == ep.store:
-        return False
-    await registry_sources.refresh_db_sources(force=True)
-    return True
-
-
 def _verdict_view(rep: record_contract.ContractReport) -> dict[str, Any]:
     """A contract report as a source card shows it, with its templates' readiness."""
     d = rep.to_dict()
@@ -653,6 +636,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
             sources=[], self_service=bool(settings.tracker_self_service_enabled)
         )
     keys = sorted(shown, key=lambda k: (shown[k], k))
+    held = registry_sources.by_name()
     rows, grants, creator_grants, feeds = await asyncio.gather(
         _directory_rows(input.org, names),
         _caller_grants(input.org, subject, names),
@@ -667,11 +651,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
             for ns, e in sorted(entries.items())
             if e.source == key
         ]
-        row = (
-            registry_sources.find(input.org, name)
-            if sources.source_origin(key) == "registry"
-            else None
-        )
+        row = held.get((input.org, name)) if sources.source_origin(key) == "registry" else None
         if ep is not None and ep.store == "loom":
             out.append(_loom_row(name, key, ep, ns_views, row))
             continue
@@ -792,10 +772,11 @@ async def credential_facts(
     def holds_credential(ep: Any) -> bool:
         if ep.store != "loom":
             return True
-        row = registry_sources.find(ep.org, ep.name)
+        row = held.get((ep.org, ep.name))
         return row is not None and bool(row.host)
 
     await registry_sources.refresh_db_sources()
+    held = registry_sources.by_name()
     every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
     by_org: dict[str, list[Any]] = {}
     for ep in every:
@@ -2388,12 +2369,24 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     await registry_sources.refresh_db_sources()
     name = str(input.name).strip().lower()
     key = sources.key_for(input.org, name)
-    if key is not None and (
-        await _read_again_past_an_unopened([key])
-        or await _read_again_past_a_switch(input.org, name, key)
-    ):
+    if key is not None and await _read_again_past_an_unopened([key]):
         key = sources.key_for(input.org, name)
     ep = sources.endpoint(key) if key is not None else None
+    # A switch another process served is checked on the store the binding reads now
+    if key is not None and ep is not None and sources.source_origin(key) == "registry":
+        try:
+            _, refreshed = await registry_sources.reconciled_store(input.org, name, ep.store)
+        except TrackerUnavailable as e:
+            raise BackendUnavailableError(
+                "the tracker source registry could not be read, so nothing was checked; "
+                "send the call again",
+                operation="qa_sources",
+                reason="sources_registry_unread",
+                retryable=True,
+            ) from e
+        if refreshed:
+            key = sources.key_for(input.org, name)
+            ep = sources.endpoint(key) if key is not None else None
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
     if ep is not None and ep.store == "loom":
         return await _check_on_loom(
