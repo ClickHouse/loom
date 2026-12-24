@@ -203,7 +203,8 @@ the user's `user_id` to `<erased>`, as it does in `loom.agent_events`.
 An `insights.query` statement can read named document sets. `doc_sets` names each set
 with the filters of a `knowledge.search` ordered by date (`query`, `match`, `contains`,
 `contains_whole`, `tags`, `tags_every`, `uri_prefix`, `sources`, `kinds`, `since`,
-`until` and `date`), and the statement reads the set as the table `docs_<name>`:
+`until`, `date` and [`facets`](../features/knowledge.md#facets)), and the statement reads
+the set as the table `docs_<name>`:
 
 ```json
 {
@@ -242,7 +243,10 @@ them, with the set's `name`, and a `query` with no letter or digit answers `reas
 `doc_set_no_word`: a search ordered by date reads it as no query and would list every
 document. A [key kind](../features/knowledge.md#searching-by-key-kind) in a set's
 `kinds` keeps the documents with a chunk that holds a term of its `query` as that kind's
-key, so a set that sends one needs a `query` (`key_kind_needs_query`). A set matches a query's words as that search does, so `query: "UI"` matches
+key, so a set that sends one needs a `query` (`key_kind_needs_query`). A set's `facets`
+are checked against the fields the namespace's sources declare, those its `sources` and
+`kinds` select when it sends them, and refused as the search refuses them
+(`unknown_facet` and the other facet reasons), before any document is read. A set matches a query's words as that search does, so `query: "UI"` matches
 the word `ui`.
 
 The answer's `doc_sets` reports each set: `documents`, its rows; `from_mirrors`, the

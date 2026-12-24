@@ -17521,7 +17521,67 @@ in ClickHouse as before.
      and `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version
      gate does not check this rule.
 
-748. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+748. **A page store's page is written with its properties and a map of its blocks'
+     authors** (no migration). N writes each `notion` page through the native write: its
+     rich-text properties as leading lines, its `state:` and `prop-` tags, a meeting
+     block's three sections, `source_item_type` (`other_document` or
+     `meeting_transcript`), `source_status` and a turn map in `loom.discussion_turns`
+     whose participants carry `store_kind` `notion`. N-1 writes a page as before: its
+     blocks alone, with no property tags, item type or map. A page written on both builds
+     during the roll alternates between the two texts at most once per edit, and the
+     text hash keeps the mining step from running twice on one text. N reads a stored
+     copy whose revision has no turn map again at its unchanged revision
+     (`source_sync_notion.refetch_unchanged`), so a copy written before the roll, or by N-1
+     during it, gets its map at its next listing, by the first full listing after the
+     roll at the latest: one page read per stored page. N keys each page participant
+     `uid:notion:<id>` and its speaker reads admit every turn-mapped page
+     (`discussion.TURN_MAPPED_DOC_SQL`); N-1's admit none, and N-1 reads a meeting page as
+     a plain document, so its preview lists none of a page's passages and its hits name
+     no speaker in a page until every replica runs N. Preview and run a person erasure
+     after the roll, or run it again then: one run during the roll leaves the pages it
+     did not find, and deletes nothing on that account. N-1's write of a page applies the
+     keep-out's version hold alone, as before; N reads that copy again at its next listing
+     and writes it without a kept-out person's blocks. Rolled back to N-1: pages are
+     written as before, and N's maps stay at the revisions they map. N answers a page
+     store's `sync.skipped_blocks`, the left-out blocks of the pages its last turn wrote;
+     N-1 neither writes nor answers it, so after a turn N-1 ran, N answers the sum of the
+     last turn N ran until its next turn replaces it. The re-read is
+     checked by `tests/unit/test_notion_source_sync.py` and
+     `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
+     this rule.
+749. **Source profiles read machine blocks and strip boilerplate** (no migration; rows
+     of kinds `machine_block` and `boilerplate` in `loom.knowledge_source_rules`, the
+     facet rule kinds `block`, `stack_signature` and `dictionary`, and a stored copy's
+     metadata keys `stripped_by`, `strip_profile` and `strip_capped`; wire change): N-1
+     reserves both row kinds (`PROFILE_RULE_KINDS`), so its exclusion readers skip them,
+     and it keeps them and a facet rule of a new kind as stored across its applies, runs
+     none of them and counts such a facet rule `rule_unknown` on each item it derives.
+     Its derive owns no `block:` link, so it keeps N's and retracts them only with their
+     item's deletion or their source's removal. N-1 strips nothing: a copy it writes
+     holds its whole text and no `strip_profile`, and its derivation record no `blocks`
+     digest, so N marks it behind and strips it again from the stored text at its next
+     catch-up, its stored vectors reused. N-1 compares the upstream text whole with a
+     stripped copy's hash, so its fresh read of a copy with no revision to compare
+     answers `changed`. N-1 refuses a profile that sends `blocks`, `boilerplate` or a
+     facet rule of a new kind with 422 `VALIDATION_FAILED`; its dry run answers no
+     `stripped`, `blocks` or `refetch`, and its `knowledge.source.list` and `inspect` no
+     `block_issues`, which its sync turns keep as stored. No gate holds the rollout: N
+     digests the facet rules of the new kinds under the `blocks` class, which N-1 does
+     not know, so both builds digest `facets` alike and N-1 reads N's derivation records
+     and laps as current. N-1's derive keeps the values of the new kinds, which rules it
+     does not read wrote, and gives the item a record with no `blocks` digest, so N
+     derives it once: the cost is one derive by N of each item N-1 derived. A rollback
+     leaves the rows, which the earlier build skips. The stored copies keep their
+     stripped text and metadata until a fetch writes a copy again, the `block:` links
+     stay as they were until their item is deleted or their source removed, and the
+     values of the new facet kinds stay while their rules are stored
+     ([links](links.md#machine-blocks-and-boilerplate)).
+     `tests/unit/test_source_profile_blocks.py` checks that a derive without the blocks
+     contributor leaves what N wrote and that a build that runs none of the new facet
+     kinds digests `facets` as N does. The mixed-version gate does not check this rule:
+     it syncs no source that takes a profile.
+
+750. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
      `381_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `157_absorb_copies.sql`; the transfer kind `absorb`; the op

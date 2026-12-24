@@ -1422,9 +1422,9 @@ lap starts (`domain.item_derive.due`):
 - as a backfill, when the profile's version passes the version the last lap targeted:
   an apply that changed the profile;
 - as a catch-up, while no lap runs, when the class digests this build applies
-  (`applied_classes`: `links`, `extractors`, `facets` and `keys`) differ from those the last lap
-  targeted: the first lap once the link writers run, a build that applies a new class,
-  or a new version of a shipped extractor.
+  (`applied_classes`: `links`, `extractors`, `facets`, `blocks` and `keys`) differ from
+  those the last lap targeted: the first lap once the link writers run, a build that
+  applies a new class, or a new version of a shipped extractor.
 
 A lap counts the source's live copies (`total`) and walks them in address order. The
 pass takes one page a source a round, round-robin from the source the last pass stopped
@@ -1535,7 +1535,8 @@ answers `backfill`: the classes whose digests change and the live copies a lap w
 examine, counted only where the source's sync counts are shown to every reader (0 for a
 mirrored source). A pass counts `sources`, `examined`, `derived`, `rewritten`,
 `key_texts_read` (the stored rows read to compare their key outputs),
-`unprocessed`, `busy` and `aliases_written`. A mirrored source's page runs inside its
+`strip_texts_read` (the stored rows read to strip them again), `unprocessed`, `busy` and
+`aliases_written`. A mirrored source's page runs inside its
 private diagnostic scope, as its sync turns do: a failure leaves only `SYNC_FAILED`, and
 its counts are not the pass's.
 
@@ -1639,18 +1640,19 @@ moves only when a rule before it takes its position. A later build so reads ever
 in its order. The patterns compile once per facet digest, and a path map's lookup is
 built with them.
 
-**Writes.** The `facets` class digest covers `facets` and `trust`, and is empty with no
-rule, so a source without facets starts no lap. A derive reads each owner's live facet
-values in one keyed read of `loom.document_facet_items` and replaces them by the wanted
-ones (`facet_diff`, keyed `(field, value)`): a new value is inserted, one whose type,
-rule, explain, source or writer changed is written again past its version, and a live
-value no longer wanted is tombstoned with its owner's identity kept. The revision is
-not compared, so an unchanged item writes nothing at any revision. A value written by
-a stored rule of a kind this build does not read is a later build's, and a derive keeps
-it; a build whose derive runs no facets contributor reads and writes no facet row. The
-rows go to `loom.document_facets` only; the view fills the item-keyed table. An item's
-deletion, a source's removal and a profile with no facet rule tombstone the values it
-holds, and a pushed item and a declaration item write none.
+**Writes.** The `facets` class digest covers `trust` and the `facets` rules of every
+kind but `block`, `stack_signature` and `dictionary`, which the `blocks` class covers,
+and is empty with no such rule, so a source without facets starts no lap. A derive reads
+each owner's live facet values in one keyed read of `loom.document_facet_items` and
+replaces them by the wanted ones (`facet_diff`, keyed `(field, value)`): a new value is
+inserted, one whose type, rule, explain, source or writer changed is written again past
+its version, and a live value no longer wanted is tombstoned with its owner's identity
+kept. The revision is not compared, so an unchanged item writes nothing at any revision.
+A value written by a stored rule of a kind this build does not read is a later build's,
+and a derive keeps it; a build whose derive runs no facets contributor reads and writes
+no facet row. The rows go to `loom.document_facets` only; the view fills the item-keyed
+table. An item's deletion, a source's removal and a profile with no facet rule tombstone
+the values it holds, and a pushed item and a declaration item write none.
 
 **Reads.** `knowledge.get` answers `facets` for a live item a source's sync wrote, as
 the derive tells (its writer and its source tags), by field, each field's values sorted,
@@ -1692,6 +1694,63 @@ read, `exclude` of a document a person wrote among them, is one plain read of th
 values. A failed read leaves `facets` and `facet_explain` out and names `facets_unread`
 in `degraded`. The dashboard shows them beside an item's properties.
 
+**Filters and counts.** A search's `facets`
+([the feature](../features/knowledge.md#facets)) are resolved before it reads: each field
+against the fields the active sources of its namespaces declare, those its `sources` and
+`kinds` select when it sends them (`source_rules.declared_facets`, one read of the
+profile rows), each value parsed into the stored texts it matches under every declared
+type, and each range bound into the typed column it compares
+(`facet_counts.range_column`). The resolved predicates join the request's document set
+(`DocSetFilter.facets`), so `docset_sql` adds one term to every leg's statement:
+`(namespace, source_uri) IN` the live rows of `loom.document_facets` that match. No leg
+reads facets any other way. `search.query` resolves them while it plans, before any
+section runs, so a refusal answers the call. An `insights.query` document set resolves
+its own `facets` the same way while its fields are checked, and its reads take the
+predicates as a search ordered by date does. A hit's own values, when `fields` names
+`facets`, come from one read of `loom.document_facet_items` keyed by the page's stored
+addresses, beside the page's other reads.
+
+`facet_counts` runs one statement beside the ranked search
+(`document_facets.counts`), started before the embedding and joined after the hits
+render. Its count set is the knowledge leg's own chunk WHERE (`search._where`) under the
+filters-only query, so the copy-freshness hold, the label scope, the tags, the dates, the
+literals and the facet terms all apply, and no ranking input moves it. The statement
+scans `loom.document_facets` once for the asked fields, keeps the rows whose item is in
+the count set, counts each value's distinct items (`uniqExactState` over the item key),
+sums each field's totals in window functions, keeps the first `values` per field
+(`LIMIT BY`), and adds one row of the count set's distinct items. An item's key is its
+namespace and address; a mirrored copy's is its home namespace and address without the
+`#<source id>` suffix, so a copy held in two mirrors counts once.
+
+A mirrored copy joins the count set only when its access list is admitted. The mirrors'
+copies are grouped by mirror, source and access-list hash, the largest groups first, at
+most `knowledge_facet_count_access_lists_max` plus one
+(`document_facets.mirror_groups`), and a group counts when it holds one list, the
+reader's plan admits that list (`ReadPlan.admits`), and, under the Postgres authority,
+the source's committed head still carries it. The admitted hashes become a term of the
+count set. The hash covers the whole stored list, the time a worker read it upstream
+(`checked_at`) included, so copies that name the same readers but were read at different
+times are separate groups. That time is part of the admission: a worker's list admits
+only while it was read within its source's bound, so two such copies can be judged
+differently, and one group for both would either admit a stale copy or leave out a fresh
+one. The cost is more groups when lists are read again often. A group past the bound, or
+one with two lists under a hash, is left out with the leg `facet_counts` `partial`
+(`access_lists`); a plan that failed or could not read
+its sources admits none (`sources_unread`). The lists are judged 256 at a time, and those
+not yet judged when the search comes within the reserve of its cut are left out with the
+leg `partial` (`deadline`). A failed counts read answers the leg
+`unavailable` and leaves the hits as they are; a failed ranked search cancels the counts
+and waits for them to end. Under a caller that cuts the search at a deadline
+(`search.query`'s sections, `cut_deadline`), counts still running a reserve before the
+cut are cancelled and answer the leg `cut_off` (`deadline`), so the hits are served
+before the section is cut.
+
+The counts add no time to the answer when they end before the hits render. With
+mirrored copies in scope, both share the request's one access plan (`ReadPlan`), which
+runs one check at a time, in the order they wait. A copy check of the ranked legs then
+waits for one batch of lists at most, and each batch makes one directory read per
+distinct list owner.
+
 **Dry run.** A profile dry run lists each sampled item's facet values under the change,
 added and removed first, at most 50 an item, with the totals `facets_added`,
 `facets_removed`, `facets_unchanged` and `facets_dropped`, and drops by
@@ -1700,6 +1759,101 @@ does: a template that matched no generation is listed among an item's drops
 (`template_unmatched`) and drops no value. It writes nothing, and reads each item as a
 read serves its text (`source_profile._as_served`), so a passage a read leaves out gives
 no value.
+
+## Machine blocks and boilerplate
+
+A profile's `blocks` (`server/knowledge/domain/machine_blocks.py`) read machine blocks
+from an item's stored text: a fenced block whose info string's first word is a rule's
+marker, or an HTML comment whose first word is it, in one pass over the lines that
+skips every other fence. A body parses as `kv`, YAML (depth 3, no anchors) or a JSON
+object, at most 8 KiB, to the rule's declared keys; a repeated declared key or a nested
+value of one is `block_malformed`, and undeclared keys are not read. A `kv` line of an
+undeclared key is skipped, while a YAML or JSON body parses whole: a repeated key
+anywhere in it is `block_malformed`, as are a YAML anchor and YAML nested past depth 3.
+A fenced block in a passage the text hides is not read; a block written as an HTML
+comment, which the text hides by its form, is. A block's author is the turn that holds
+it, by its participant's name, email, store id and upstream id, or the item's author by
+name without a turn map; in a discussion with no map (its write deferred) no block has a
+known author, so none is trusted. The derive reads the maps in one statement a wave for
+the discussions whose profile has a block rule, with sequential consistency, since a
+write's derive runs right after the write stored its map. Each `authors` entry matches
+only the author's key of its own kind: one holding `@` the email, `name:<display name>`
+the name, any other the ids. A display name is free text its holder sets, so it never
+passes for a listed email or id; a trust entry's `author` is tried against the keys the
+entries matched. The explained and previewed author is the name or else an id, never one
+that holds a contact. Per rule, the last
+valid block by a listed author sets facets (a `block` facet rule), and links come from
+it or else from the last valid block by anyone.
+
+The `blocks` contributor states each identifier a field's extractor accepts in its
+values as a `declared` link, asserted as `block:<source>/<id>@<version>` and owned by the
+`blocks` class, whose digest covers `blocks`, `boilerplate`, the `block`,
+`stack_signature` and `dictionary` facet rules and `trust`. A link is strong
+only when the block's author is listed and a trust entry matches `block:<id>`; every
+other block link carries the `lead` ceiling, so settling the relation's authority class
+does not lift it. The item's record counts `block_malformed`, `block_invalid` (a
+missing required key or a value outside its `enums`), `block_untrusted` and
+`block_scan_capped`; the sync state keeps the last 20 blocks a turn ignored as
+`block_issues`, each with its specific reason (`block_malformed`,
+`block_missing_required`, `block_invalid_enum` or `block_untrusted`). A dictionary
+lookup that fails raises before anything is written, so the wave is tried again.
+
+A `stack_signature` facet rule hashes the first frames of a section or a fenced block,
+each normalised by one linear scan. A `dictionary` facet rule names the codes another
+field holds through a dataset stored in the source's registration namespace: after the
+contributors return, the derive asks `facet_dictionaries.lookup_many` once a namespace
+for every code of the wave, one catalog read and one keyed read of the served
+snapshot's rows per dataset (`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two
+rows hold takes the first name, a row whose name cell is empty passed over, its slot
+columns sent as `Identifier` parameters), both cached a minute. A dataset with no served
+snapshot is not cached, so the next apply or wave after its ingest reads it.
+
+A profile's `boilerplate` rules run in the sync's `write_document`, before the upsert
+input is built: the stored text holds none of it, hidden passages and the turn map are
+carried onto what is left, and a description the caller gives is stripped by the same
+rules. A heading rule removes the heading's section with the deeper sections under it. A
+fresh read with no revision to compare strips the upstream text the same way before it
+compares hashes (`source_profile.strip_text`). The write records `stripped_by`, each
+rule that removed text as `<id>@<8 hex of the rule>`, and `strip_profile`, the digest of
+the strip rules run. After a change, the catch-up strips a copy the sync wrote again
+from its stored text when the current rules hold every entry of its `stripped_by`, and
+writes it through the write path over the version it read, so its write derives it; its
+description is taken again from the stripped text when the stored one was the text's,
+else stripped by the rules. A copy whose head or row another writer wrote is left as it
+is (`item_links_write.written_by_source`). A thread's turn map is read with sequential
+consistency, so a copy a sync wrote a moment ago is written again with its map. A copy
+behind on its key outputs too is stripped again before its keys are read, a text batch
+at a time, and that write keys its chunks. The re-strips of one backfill page share one
+record of the copies they wrote, kept, left for a later turn or left as they are, so no
+copy's text is read for a re-strip twice in a page. A copy whose stripped text a
+required regression suite holds, or the write path refuses, keeps its stored text and is
+derived from it; the backfill counts it `checks_required` or under the refusal's reason
+once the copy is derived. A program's own error keeps the copy the same way and is
+recorded as a failure of the pass. A write that a later try may pass
+(`copy_rewrite.passes_later`: a statement past its deadline, or a dependency that did
+not answer, such as the embedder or the legal holds) neither keeps nor derives the copy:
+the re-strip counts its links deferred and marks its record `pending`
+(`item_links_write.defer_links`), so the sync's catch-up of every source kind strips it
+at a later turn, whatever its listing marks, and the backfill counts a failed pass of
+it, as of a failed key rewrite. A store that does not answer (`ch_errors.store_wide`) is
+not such a failure: the re-strip raises it, which stops the turn's catch-up waves or the
+backfill's page, and a later turn or pass tries those copies again with no failed pass
+counted. A copy one of whose rules is gone or changed lacks text the rules now keep: the
+listing of every source kind, mirrored or not, marks it as it reads the stored copies
+(`source_sync.mark_refetch`, `boilerplate_refetch`), the sync fetches it again at its
+revision when a listing names it, and the backfill counts it `refetch_pending` once a
+page settles it: from the heads its wave reads, once the wave is derived, or from the
+row the key step read, once its key rewrite lands. A copy of a wave that fails is
+counted at the pass that derives it, or under the wave's error once the lap gives it up.
+
+A profile dry run lists the blocks and strips of each sampled item as a read serves its
+text (`source_profile._as_served`): a passage a read leaves out, such as a block written
+as an HTML comment no person showed to agents, gives no block or strip, and a strip's
+characters count in that text.
+
+A build that predates block and strip rules skips their rows, reads no block and strips
+nothing; its derivation records hold no `blocks` digest, so a later build derives those
+items again and strips the copies it wrote, which name no `strip_profile`.
 
 ## Erasure
 
@@ -1783,6 +1937,13 @@ version and a new shipped rule each ship with a fleet gate, as a migration marke
 the link writers, under which a build runs the change only once every live replica
 ships it. Every shipped rule is at version 1, and no such gate exists yet.
 
+A build that reads facet rules but not the `block`, `stack_signature` and `dictionary`
+kinds keeps a rule of those kinds as stored, with the live values it wrote, and runs the
+others. The `blocks` class, which that build does not know, digests those kinds, so both
+builds digest `facets` alike: it reads a later build's derivation records as current,
+and its own derive of an item writes a record with no `blocks` digest, which the later
+build derives once.
+
 A build that predates facets writes no facet row and retracts none. Its derivation
 records hold no `facets` digest, so once every replica runs a build with facets, each
 item such a build derived is behind and derived again. An item's deletion it runs
@@ -1796,7 +1957,11 @@ gone, so no removal by this build selects those items again. A later write of th
 address or a purge replaces or removes these residues, and so does this build's
 deletion of a kept document. Such a build names `explain` in `ignored_args` and answers
 neither `facets` nor `facet_explain`: the dashboard then lists no facets, or says that
-the server does not explain them.
+the server does not explain them. A build that predates facet filters and counts names
+`facets`, `facet_counts` and `facet_values` in `ignored_args` and answers the search
+unfiltered, without counts; the SDKs raise their not-applied error and the dashboard
+says that not every filter was applied. The filters and counts read only tables every
+build of this schema holds.
 
 A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a

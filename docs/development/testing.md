@@ -623,7 +623,8 @@ repository access (`permissions: contents: read`).
 | `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 After its fence is read, `no-network` starts a second server outside it on the same model
-and database and runs the small set of `bench/memory_degradation.py`: recall under noise
+and database and runs the small set of `bench/memory_degradation.py`: recall under noise, and the
+marks on notes that a replaced decision made outdated
 ([noise tiers](../benchmarks/methodology.md#noise-tiers)).
 
 `.github/workflows/plugin-platforms.yml` runs when a change touches `integrations/`, a
@@ -643,8 +644,10 @@ on Windows.
 [team memory evaluation](../guides/evaluate-team-memory.md) on a sample repository, and
 `session-steps` runs a real Claude Code session of five turns in each arm of the
 [five-turn benchmark](../benchmarks/running.md#sessions-of-five-turns) against a scripted model
-and a server from source. It fails when a session was not set up as its arm says, when the
-scripted fixes are not graded as resolved, or when an arm with its recalls on recalls nothing.
+and a server from source, then a right and a wrong answer to each of its questions about a replaced
+decision. It fails when a session was not set up as its arm says, when the scripted fixes are not
+graded as resolved, when an arm with its recalls on recalls nothing, or when an answer is graded as
+the other one or its session was not told of the replacement.
 
 `.github/workflows/codeql.yml` runs CodeQL on pull requests into `main` or a `release/X.Y`
 line, on pushes to them, weekly and on demand: one `codeql (<language>)` check each for

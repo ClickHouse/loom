@@ -2103,17 +2103,19 @@ were last written at, `''` on a link they are not computed for.
 
 - **What counts.** One hop, over the calls and `reads` edges the index resolved
   (confidence 0.8 and over), from and to product code: test paths are left out on both
-  sides. A class calls what its methods in its own file call, less its own members; a method
-  defined in another file (a C++ `.cpp`, another file of a Go package) is not read. A link
-  to a file calls nothing. A class or another type is not a callee, because its text holds
-  its methods. An edit of comments, whitespace or a docstring's text is no change, and every
-  overload of a name counts as one function. A callee that was deleted or renamed is not
-  recorded: its caller had to change too, and the caller's own state says so. A C, C++ or Go
-  function or constant moved to another file under its name is not followed there, although
-  no caller changes: a link written before the move records no later change of it. A
-  function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
-  use, under all the signatures it had, is not recorded on the memories of its callers; a
-  definition that uses several overloads of it counts once for each.
+  sides. [Language support](../features/code-index/overview.md#language-support) says
+  which reads of a constant have an edge, by language. A class calls what its methods in
+  its own file call, less its own members; a method defined in another file (a C++ `.cpp`,
+  another file of a Go package) is not read. A link to a file calls nothing. A class or
+  another type is not a callee, because its text holds its methods. An edit of comments,
+  whitespace or a docstring's text is no change, and every overload of a name counts as
+  one function. A callee that was deleted or renamed is not recorded: its caller had to
+  change too, and the caller's own state says so. A C, C++ or Go function or constant
+  moved to another file under its name is not followed there, although no caller changes:
+  a link written before the move records no later change of it. A function or constant
+  that `code_symbol_uses_hub_fan_in` or more definitions outside tests use, under all the
+  signatures it had, is not recorded on the memories of its callers; a definition that
+  uses several overloads of it counts once for each.
 - **Which definition.** An edge names its callee by symbol id, which holds the name and
   the signature. Two C or C++ files may each define a function of one name and signature
   (a static function, one in an anonymous namespace, `main`) under one id, whose row in
@@ -2132,8 +2134,10 @@ were last written at, `''` on a link they are not computed for.
   caller's file only where the callee has the same name inside its module there as in its
   own file. A link outside C, C++ and Go takes the ids of its definition from its own file
   when the index holds no id at its place. A link on a class that holds its own id does
-  not, so the calls of a method whose id's row names another file are marked only once a
-  range finds them.
+  not, so the calls of a method whose id's row names another file are not followed when
+  the link is computed whole: a change to what the method calls made between the link's
+  anchor and that computation is never marked, and a later range marks only the changes
+  of its own commits.
   The pass computes links in batches of up to 100 and the rest of the links on its last
   path. For each id the index has at the places of a batch's links, it reads up to 200
   call sites, those in the batch's linked files first, so the linked files that share the

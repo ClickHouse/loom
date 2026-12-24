@@ -114,8 +114,8 @@ from server.knowledge.domain.discussion import (
     DiscussionItem,
     ItemMeta,
     Turn,
-    discussion_kind,
     normalize_name,
+    turn_mapped_doc,
 )
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
@@ -1389,10 +1389,10 @@ async def _hold_waits(
 ) -> None:
     """The held documents of a page listed, and a wait row each that names the entry the
     release erases them by: in an included mirror, which holds no entry, that of the
-    namespace it mirrors."""
+    namespace it mirrors. The wait rows are written before the `held` items, so a caller
+    stopped between the two writes has recorded no address `held` without its wait row."""
     if not held:
         return
-    await run.record([("held", ns, u, "") for u in sorted(held)])
     home = await mirrors.home_of(run.org, ns) if run.mirror(ns) else ns
     await hold_waits.record_waits(
         run.org,
@@ -1406,6 +1406,7 @@ async def _hold_waits(
         source_names=dict(source_names or {}),
         reopen_done=True,
     )
+    await run.record([("held", ns, u, "") for u in sorted(held)])
 
 
 async def step_rewrite(run: SpeakerRun) -> int:
@@ -1633,6 +1634,11 @@ async def _rewrite_retrying(
     run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], d: LoadedDoc, p: Plan
 ) -> Rewritten:
     """The rewrite, and once more over a fresh head when the head moved since the load.
+    When the fresh head still has something to change, the second try reads the holds and
+    that head's source tags again before any record or write, and lists and leaves a head a
+    hold covers as `_rewrite_page` does. No hold is read for a fresh head with nothing to
+    change: nothing is written for it, and `speaker.purge_versions` reads the holds before
+    it purges below it.
     When the fresh head has nothing to change, the planned head is recorded again with no
     turn removed: a turn of it the fresh head still holds is kept by its own match (a name
     alone, say), not one the saga removed that came back. The record keeps the planned
@@ -1654,6 +1660,13 @@ async def _rewrite_retrying(
     again = plan_document(run, ns, fresh, sel)
     if again is None or not again.writes():
         await run.record([("document", ns, d.source_uri, _kept_value(d.row.revision, p.new))])
+        return Rewritten(False, False, fresh.row.revision, 0, 0, False)
+    uri = d.source_uri
+    # Read after the load: a head committed since then fails the write's version check.
+    if hold_ids := (await legal_holds.held_documents(run.org, ns, [uri])).get(uri):
+        await _hold_waits(
+            run, ns, {uri: hold_ids}, {uri: len(again.m.turn_ids)}, {uri: fresh.source_name}
+        )
         return Rewritten(False, False, fresh.row.revision, 0, 0, False)
     await run.record([("document", ns, fresh.source_uri, again.value(fresh))])
     r = await speaker_documents.rewrite_document(
@@ -2505,21 +2518,22 @@ def _item(d: LoadedDoc) -> DiscussionItem:
 
 
 async def _discussion_head(org: str, namespace: str, source_uri: str) -> bool:
-    """Whether the document's head is a live meeting or chat."""
+    """Whether the document's head is live and turn-mapped: a meeting, a chat, or a page
+    whose map names its blocks' authors."""
     facts = (await document_state.head_facts(org, namespace, [source_uri])).get(source_uri)
-    return facts is not None and not facts.deleted and bool(discussion_kind(facts.metadata))
+    return facts is not None and not facts.deleted and turn_mapped_doc(facts.metadata)
 
 
 async def after_mined(org: str, namespace: str, source_uri: str) -> int:
-    """The decisions just mined from a held discussion document that quote a person an
-    entry of the namespace keeps out: memory is not held, so they go now. Their keys are
-    written on the document's wait row first, and the keys that row names already, which
-    an earlier purge left unconfirmed and no read finds again, are purged with them.
+    """The decisions just mined from a held turn-mapped document (a meeting, a chat or a
+    page whose map names its blocks' authors) that quote a person an entry of the
+    namespace keeps out: memory is not held, so they go now. Their keys are written on the
+    document's wait row first, and the keys that row names already, which an earlier purge
+    left unconfirmed and no read finds again, are purged with them.
     SpeakerPurgeIncomplete when a key is still unconfirmed: the mining try fails, and the
     next one, or the release, purges the row's keys again. 0, with one keyed read, in a
-    namespace with no entry; 0 for a head that is absent, deleted or no meeting or chat,
-    also when the entries cannot be read (SuppressionUnreadable only for a meeting or
-    chat)."""
+    namespace with no entry; 0 for a head that is absent, deleted or not turn-mapped, also
+    when the entries cannot be read (SuppressionUnreadable only for a turn-mapped head)."""
     try:
         sup = await suppression.suppressor(org, namespace)
     except suppression.SuppressionUnreadable:
@@ -2950,7 +2964,8 @@ async def _release_rewrite(
     """The release's rewrite of the live head `d` as `_release_plan` judged it (`m`,
     `retitle_at`), and once more over the head written since its load on a conflict
     (`_release_again`): the keys of the turns the written head left out, or None when it
-    conflicted twice or leaked."""
+    conflicted twice, leaked, found no live head left or found a hold covering the head
+    written since."""
     keys = frozenset(sm.removed_turn_keys(d.turn_map, d.text, m.turn_ids))
     r = await speaker_documents.rewrite_document(
         org,
@@ -2984,11 +2999,15 @@ async def _release_again(
     (`_release_plan`): what it wrote, and the keys of the turns it removed (none when the
     fresh head holds nothing of the person, so a passage the first head held by a stronger
     key is not residue in a head that names them by a name alone). A conflict when no live
-    head is left: a deleted one, or none, is the next try's to judge."""
+    head is left (a deleted one, or none, is the next try's to judge), and when a hold
+    covers the fresh head, read again after the load and before the head is judged."""
     fresh = (await speaker_documents.load_current(org, namespace, [uri])).get(uri)
     if fresh is None:
         # Deleted since the load, or purged whole: the next try judges what is there.
         return Rewritten(False, True, 0, 0, 0, False), frozenset()
+    if (await legal_holds.held_documents(org, namespace, [uri])).get(uri):
+        # A hold covers the head written since: the row waits, as a held one of the page.
+        return Rewritten(False, True, fresh.row.revision, 0, 0, False), frozenset()
     m, retitle_at = _release_plan(se, fresh, mirror=mirror, erased=erased)
     if not (m.turn_ids or m.participants or retitle_at is not None):
         return Rewritten(False, False, fresh.row.revision, 0, 0, False), frozenset()

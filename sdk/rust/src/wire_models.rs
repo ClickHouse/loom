@@ -3274,6 +3274,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("exclude", ""),
             ("exclude_tags", ""),
             ("expand", ""),
+            ("facet_counts", ""),
+            ("facet_values", ""),
+            ("facets", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
             ("kinds", ""),
@@ -3470,6 +3473,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("exclude", ""),
             ("exclude_tags", ""),
             ("expand", ""),
+            ("facet_counts", ""),
+            ("facet_values", ""),
+            ("facets", ""),
             ("formats", ""),
             ("include_turns", ""),
             ("kinds", ""),
@@ -7814,6 +7820,14 @@ pub struct KnowledgeFacetExplain {
     pub generation: Option<String>,
     #[serde(default = "default_knowledge_facet_explain_inputs")]
     pub inputs: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_facet_explain_block")]
+    pub block: Option<String>,
+    #[serde(default = "default_knowledge_facet_explain_author")]
+    pub author: Option<String>,
+    #[serde(default = "default_knowledge_facet_explain_dataset")]
+    pub dataset: Option<String>,
+    #[serde(default = "default_knowledge_facet_explain_snapshot")]
+    pub snapshot: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -9347,6 +9361,8 @@ pub struct KnowledgeSearchHit {
     pub linked: Option<Vec<LinkedItem>>,
     #[serde(default = "default_knowledge_search_hit_linked_cut")]
     pub linked_cut: Option<NodeCut>,
+    #[serde(default = "default_knowledge_search_hit_facets")]
+    pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9510,6 +9526,22 @@ pub struct GlossaryResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct FacetValueCount {
+    pub value: String,
+    pub count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FacetFieldCounts {
+    pub values: Vec<FacetValueCount>,
+    pub other_count: Integer,
+    pub distinct_values: Integer,
+    pub missing: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSearchOutput {
     #[serde(default = "default_knowledge_search_output_audience")]
     pub audience: Option<String>,
@@ -9551,6 +9583,8 @@ pub struct KnowledgeSearchOutput {
     pub rows: Option<Vec<Vec<Value>>>,
     #[serde(default = "default_knowledge_search_output_constants")]
     pub constants: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_knowledge_search_output_facet_counts")]
+    pub facet_counts: Option<std::collections::HashMap<String, FacetFieldCounts>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -10253,6 +10287,24 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub facets: Option<Option<std::collections::HashMap<String, Value>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_counts: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_values: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSearchInput {
@@ -10314,6 +10366,9 @@ impl KnowledgeSearchInput {
             machine_authored: None,
             include_hidden: None,
             expand: None,
+            facets: None,
+            facet_counts: None,
+            facet_values: None,
             include_per_item: None,
         }
     }
@@ -10603,6 +10658,33 @@ impl KnowledgeSearchInput {
     }
     pub fn expand_null(mut self) -> Self {
         self.expand = Some(None);
+        self
+    }
+    pub fn facets(mut self, facets: std::collections::HashMap<String, Value>) -> Self {
+        self.facets = Some(Some(facets));
+        self
+    }
+    pub fn facets_null(mut self) -> Self {
+        self.facets = Some(None);
+        self
+    }
+    pub fn facet_counts(
+        mut self,
+        facet_counts: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.facet_counts = Some(Some(facet_counts.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn facet_counts_null(mut self) -> Self {
+        self.facet_counts = Some(None);
+        self
+    }
+    pub fn facet_values(mut self, facet_values: impl Into<Integer>) -> Self {
+        self.facet_values = Some(Some(facet_values.into()));
+        self
+    }
+    pub fn facet_values_null(mut self) -> Self {
+        self.facet_values = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -54000,6 +54082,12 @@ pub struct DocSetSpec {
         deserialize_with = "present_nullable"
     )]
     pub date: Option<Option<DocSetSpecDate>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facets: Option<Option<std::collections::HashMap<String, Value>>>,
 }
 impl Default for DocSetSpec {
     fn default() -> Self {
@@ -54021,6 +54109,7 @@ impl DocSetSpec {
             since: None,
             until: None,
             date: None,
+            facets: None,
         }
     }
     pub fn query(mut self, query: impl Into<String>) -> Self {
@@ -54089,6 +54178,14 @@ impl DocSetSpec {
     }
     pub fn date_null(mut self) -> Self {
         self.date = Some(None);
+        self
+    }
+    pub fn facets(mut self, facets: std::collections::HashMap<String, Value>) -> Self {
+        self.facets = Some(Some(facets));
+        self
+    }
+    pub fn facets_null(mut self) -> Self {
+        self.facets = Some(None);
         self
     }
 }
@@ -63887,6 +63984,15 @@ pub struct KnowledgeQueryOutput {
     pub receipt: QueryReceipt,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QueryDatasetKind {
+    #[serde(rename = "dataset")]
+    Dataset,
+    #[serde(rename = "facets")]
+    Facets,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QueryDataset {
@@ -63896,19 +64002,106 @@ pub struct QueryDataset {
         deserialize_with = "present_value"
     )]
     pub alias: Option<String>,
-    pub source_uri: String,
-    pub dataset_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kind: Option<QueryDatasetKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_uri: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub dataset_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub sources: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kinds: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+}
+impl Default for QueryDataset {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl QueryDataset {
-    pub fn new(source_uri: impl Into<String>, dataset_id: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             alias: None,
-            source_uri: source_uri.into(),
-            dataset_id: dataset_id.into(),
+            kind: None,
+            source_uri: None,
+            dataset_id: None,
+            sources: None,
+            kinds: None,
+            fields: None,
         }
     }
     pub fn alias(mut self, alias: impl Into<String>) -> Self {
         self.alias = Some(alias.into());
+        self
+    }
+    pub fn kind(mut self, kind: QueryDatasetKind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+    pub fn source_uri(mut self, source_uri: impl Into<String>) -> Self {
+        self.source_uri = Some(Some(source_uri.into()));
+        self
+    }
+    pub fn source_uri_null(mut self) -> Self {
+        self.source_uri = Some(None);
+        self
+    }
+    pub fn dataset_id(mut self, dataset_id: impl Into<String>) -> Self {
+        self.dataset_id = Some(Some(dataset_id.into()));
+        self
+    }
+    pub fn dataset_id_null(mut self) -> Self {
+        self.dataset_id = Some(None);
+        self
+    }
+    pub fn sources(mut self, sources: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sources = Some(Some(sources.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn sources_null(mut self) -> Self {
+        self.sources = Some(None);
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(Some(kinds.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn kinds_null(mut self) -> Self {
+        self.kinds = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
         self
     }
 }
@@ -67508,6 +67701,26 @@ pub struct KnowledgeSourceRepository {
     pub installed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceCheckOutcome {
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "attention")]
+    Attention,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceCheck {
+    pub name: String,
+    pub outcome: KnowledgeSourceCheckOutcome,
+    #[serde(default = "default_knowledge_source_check_detail")]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceProbe {
@@ -67531,6 +67744,8 @@ pub struct KnowledgeSourceProbe {
     pub users: Option<Integer>,
     #[serde(default = "default_knowledge_source_probe_repositories")]
     pub repositories: Vec<KnowledgeSourceRepository>,
+    #[serde(default = "default_knowledge_source_probe_checks")]
+    pub checks: Vec<KnowledgeSourceCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69298,6 +69513,143 @@ impl CaptureRule {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BlockFacetKind {
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BlockFacet {
+    pub kind: BlockFacetKind,
+    pub block: String,
+    pub key: String,
+}
+impl BlockFacet {
+    pub fn new(kind: BlockFacetKind, block: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            kind,
+            block: block.into(),
+            key: key.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StackSignatureFacetKind {
+    #[serde(rename = "stack_signature")]
+    StackSignature,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StackSignatureFacet {
+    pub kind: StackSignatureFacetKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub heading: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fence: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub frames: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub frame_pattern: Option<Option<String>>,
+}
+impl StackSignatureFacet {
+    pub fn new(kind: StackSignatureFacetKind) -> Self {
+        Self {
+            kind,
+            heading: None,
+            fence: None,
+            frames: None,
+            frame_pattern: None,
+        }
+    }
+    pub fn heading(mut self, heading: impl Into<String>) -> Self {
+        self.heading = Some(Some(heading.into()));
+        self
+    }
+    pub fn heading_null(mut self) -> Self {
+        self.heading = Some(None);
+        self
+    }
+    pub fn fence(mut self, fence: impl Into<String>) -> Self {
+        self.fence = Some(Some(fence.into()));
+        self
+    }
+    pub fn fence_null(mut self) -> Self {
+        self.fence = Some(None);
+        self
+    }
+    pub fn frames(mut self, frames: impl Into<Integer>) -> Self {
+        self.frames = Some(frames.into());
+        self
+    }
+    pub fn frame_pattern(mut self, frame_pattern: impl Into<String>) -> Self {
+        self.frame_pattern = Some(Some(frame_pattern.into()));
+        self
+    }
+    pub fn frame_pattern_null(mut self) -> Self {
+        self.frame_pattern = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DictionaryFacetKind {
+    #[serde(rename = "dictionary")]
+    Dictionary,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DictionaryFacet {
+    pub kind: DictionaryFacetKind,
+    pub input: String,
+    pub source_uri: String,
+    pub dataset_id: String,
+    pub key_column: String,
+    pub value_column: String,
+}
+impl DictionaryFacet {
+    pub fn new(
+        kind: DictionaryFacetKind,
+        input: impl Into<String>,
+        source_uri: impl Into<String>,
+        dataset_id: impl Into<String>,
+        key_column: impl Into<String>,
+        value_column: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            input: input.into(),
+            source_uri: source_uri.into(),
+            dataset_id: dataset_id.into(),
+            key_column: key_column.into(),
+            value_column: value_column.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum FacetRuleRule {
@@ -69309,6 +69661,9 @@ pub enum FacetRuleRule {
     Variant5(SectionRule),
     Variant6(DerivedRule),
     Variant7(CaptureRule),
+    Variant8(BlockFacet),
+    Variant9(StackSignatureFacet),
+    Variant10(DictionaryFacet),
 }
 impl<'de> Deserialize<'de> for FacetRuleRule {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -69336,6 +69691,15 @@ impl<'de> Deserialize<'de> for FacetRuleRule {
         }
         if let Ok(value) = serde_json::from_value::<CaptureRule>(value.clone()) {
             return Ok(Self::Variant7(value));
+        }
+        if let Ok(value) = serde_json::from_value::<BlockFacet>(value.clone()) {
+            return Ok(Self::Variant8(value));
+        }
+        if let Ok(value) = serde_json::from_value::<StackSignatureFacet>(value.clone()) {
+            return Ok(Self::Variant9(value));
+        }
+        if let Ok(value) = serde_json::from_value::<DictionaryFacet>(value.clone()) {
+            return Ok(Self::Variant10(value));
         }
         Err(serde::de::Error::custom(
             "no matching variant for FacetRuleRule",
@@ -69394,6 +69758,198 @@ impl FacetRule {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BlockRuleFormat {
+    #[serde(rename = "kv")]
+    Kv,
+    #[serde(rename = "yaml")]
+    Yaml,
+    #[serde(rename = "json")]
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BlockFieldDefType {
+    #[serde(rename = "keyword")]
+    Keyword,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "version")]
+    Version,
+    #[serde(rename = "datetime")]
+    Datetime,
+    #[serde(rename = "duration")]
+    Duration,
+    #[serde(rename = "boolean")]
+    Boolean,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "address")]
+    Address,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BlockLink {
+    pub relation: String,
+    pub extractor: String,
+}
+impl BlockLink {
+    pub fn new(relation: impl Into<String>, extractor: impl Into<String>) -> Self {
+        Self {
+            relation: relation.into(),
+            extractor: extractor.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BlockFieldDef {
+    #[serde(rename = "type")]
+    pub r#type: BlockFieldDefType,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub multi: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub link: Option<Option<BlockLink>>,
+}
+impl BlockFieldDef {
+    pub fn new(r#type: BlockFieldDefType) -> Self {
+        Self {
+            r#type,
+            multi: None,
+            link: None,
+        }
+    }
+    pub fn multi(mut self, multi: bool) -> Self {
+        self.multi = Some(multi);
+        self
+    }
+    pub fn link(mut self, link: BlockLink) -> Self {
+        self.link = Some(Some(link));
+        self
+    }
+    pub fn link_null(mut self) -> Self {
+        self.link = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BlockRule {
+    pub id: String,
+    pub version: Integer,
+    pub marker: String,
+    pub format: BlockRuleFormat,
+    pub fields: std::collections::HashMap<String, BlockFieldDef>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub enums: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub required: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authors: Option<Vec<String>>,
+}
+impl BlockRule {
+    pub fn new(
+        id: impl Into<String>,
+        version: impl Into<Integer>,
+        marker: impl Into<String>,
+        format: BlockRuleFormat,
+        fields: std::collections::HashMap<String, BlockFieldDef>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            version: version.into(),
+            marker: marker.into(),
+            format,
+            fields,
+            enums: None,
+            required: None,
+            authors: None,
+        }
+    }
+    pub fn enums(mut self, enums: std::collections::HashMap<String, Vec<String>>) -> Self {
+        self.enums = Some(enums);
+        self
+    }
+    pub fn required(mut self, required: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.required = Some(required.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn authors(mut self, authors: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.authors = Some(authors.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BoilerplateRule {
+    pub id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub heading: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pattern: Option<Option<String>>,
+}
+impl BoilerplateRule {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            heading: None,
+            pattern: None,
+        }
+    }
+    pub fn heading(mut self, heading: impl Into<String>) -> Self {
+        self.heading = Some(Some(heading.into()));
+        self
+    }
+    pub fn heading_null(mut self) -> Self {
+        self.heading = Some(None);
+        self
+    }
+    pub fn pattern(mut self, pattern: impl Into<String>) -> Self {
+        self.pattern = Some(Some(pattern.into()));
+        self
+    }
+    pub fn pattern_null(mut self) -> Self {
+        self.pattern = Some(None);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SourceProfile {
@@ -69439,6 +69995,18 @@ pub struct SourceProfile {
         deserialize_with = "present_value"
     )]
     pub facets: Option<Vec<FacetRule>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub blocks: Option<Vec<BlockRule>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub boilerplate: Option<Vec<BoilerplateRule>>,
 }
 impl Default for SourceProfile {
     fn default() -> Self {
@@ -69455,6 +70023,8 @@ impl SourceProfile {
             extractors: None,
             container: None,
             facets: None,
+            blocks: None,
+            boilerplate: None,
         }
     }
     pub fn link_edges(mut self, link_edges: bool) -> Self {
@@ -69487,6 +70057,14 @@ impl SourceProfile {
     }
     pub fn facets(mut self, facets: Vec<FacetRule>) -> Self {
         self.facets = Some(facets);
+        self
+    }
+    pub fn blocks(mut self, blocks: Vec<BlockRule>) -> Self {
+        self.blocks = Some(blocks);
+        self
+    }
+    pub fn boilerplate(mut self, boilerplate: Vec<BoilerplateRule>) -> Self {
+        self.boilerplate = Some(boilerplate);
         self
     }
 }
@@ -69984,6 +70562,8 @@ pub struct KnowledgeSourceCheckOutput {
     pub users: Option<Integer>,
     #[serde(default = "default_knowledge_source_check_output_repositories")]
     pub repositories: Vec<KnowledgeSourceRepository>,
+    #[serde(default = "default_knowledge_source_check_output_checks")]
+    pub checks: Vec<KnowledgeSourceCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70629,6 +71209,14 @@ pub struct KnowledgeSourceRevocation {
     pub hold_ids: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceBlockIssue {
+    pub address: String,
+    pub block: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceRepositoryStateStatus {
@@ -70878,6 +71466,8 @@ pub struct KnowledgeSourceSync {
     pub comments_cut: Integer,
     #[serde(default = "default_knowledge_source_sync_comments_unread")]
     pub comments_unread: Integer,
+    #[serde(default = "default_knowledge_source_sync_skipped_blocks")]
+    pub skipped_blocks: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_knowledge_source_sync_secrets_masked")]
     pub secrets_masked: Integer,
     #[serde(default = "default_knowledge_source_sync_secrets_held")]
@@ -70900,6 +71490,8 @@ pub struct KnowledgeSourceSync {
     pub facets_dropped: Integer,
     #[serde(default = "default_knowledge_source_sync_facet_rules")]
     pub facet_rules: std::collections::HashMap<String, std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_sync_block_issues")]
+    pub block_issues: Vec<KnowledgeSourceBlockIssue>,
     #[serde(default = "default_knowledge_source_sync_skipped")]
     pub skipped: Integer,
     #[serde(default = "default_knowledge_source_sync_error")]
@@ -71835,6 +72427,62 @@ pub struct KnowledgeSourceInspectOutputCaptureRule {
     pub first: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputBlockFacetKind {
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputBlockFacet {
+    pub kind: KnowledgeSourceInspectOutputBlockFacetKind,
+    pub block: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputStackSignatureFacetKind {
+    #[serde(rename = "stack_signature")]
+    StackSignature,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputStackSignatureFacet {
+    pub kind: KnowledgeSourceInspectOutputStackSignatureFacetKind,
+    #[serde(default = "default_knowledge_source_inspect_output_stack_signature_facet_heading")]
+    pub heading: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_stack_signature_facet_fence")]
+    pub fence: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_stack_signature_facet_frames")]
+    pub frames: Integer,
+    #[serde(
+        default = "default_knowledge_source_inspect_output_stack_signature_facet_frame_pattern"
+    )]
+    pub frame_pattern: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputDictionaryFacetKind {
+    #[serde(rename = "dictionary")]
+    Dictionary,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputDictionaryFacet {
+    pub kind: KnowledgeSourceInspectOutputDictionaryFacetKind,
+    pub input: String,
+    pub source_uri: String,
+    pub dataset_id: String,
+    pub key_column: String,
+    pub value_column: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum KnowledgeSourceInspectOutputFacetRuleRule {
@@ -71846,6 +72494,9 @@ pub enum KnowledgeSourceInspectOutputFacetRuleRule {
     Variant5(KnowledgeSourceInspectOutputSectionRule),
     Variant6(KnowledgeSourceInspectOutputDerivedRule),
     Variant7(KnowledgeSourceInspectOutputCaptureRule),
+    Variant8(KnowledgeSourceInspectOutputBlockFacet),
+    Variant9(KnowledgeSourceInspectOutputStackSignatureFacet),
+    Variant10(KnowledgeSourceInspectOutputDictionaryFacet),
 }
 impl<'de> Deserialize<'de> for KnowledgeSourceInspectOutputFacetRuleRule {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -71890,6 +72541,21 @@ impl<'de> Deserialize<'de> for KnowledgeSourceInspectOutputFacetRuleRule {
         {
             return Ok(Self::Variant7(value));
         }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputBlockFacet>(value.clone())
+        {
+            return Ok(Self::Variant8(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputStackSignatureFacet>(value.clone())
+        {
+            return Ok(Self::Variant9(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputDictionaryFacet>(value.clone())
+        {
+            return Ok(Self::Variant10(value));
+        }
         Err(serde::de::Error::custom(
             "no matching variant for KnowledgeSourceInspectOutputFacetRuleRule",
         ))
@@ -71910,6 +72576,84 @@ pub struct KnowledgeSourceInspectOutputFacetRule {
     pub rule: KnowledgeSourceInspectOutputFacetRuleRule,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputBlockRuleFormat {
+    #[serde(rename = "kv")]
+    Kv,
+    #[serde(rename = "yaml")]
+    Yaml,
+    #[serde(rename = "json")]
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputBlockFieldDefType {
+    #[serde(rename = "keyword")]
+    Keyword,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "version")]
+    Version,
+    #[serde(rename = "datetime")]
+    Datetime,
+    #[serde(rename = "duration")]
+    Duration,
+    #[serde(rename = "boolean")]
+    Boolean,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "address")]
+    Address,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputBlockLink {
+    pub relation: String,
+    pub extractor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputBlockFieldDef {
+    #[serde(rename = "type")]
+    pub r#type: KnowledgeSourceInspectOutputBlockFieldDefType,
+    #[serde(default = "default_knowledge_source_inspect_output_block_field_def_multi")]
+    pub multi: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_block_field_def_link")]
+    pub link: Option<KnowledgeSourceInspectOutputBlockLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputBlockRule {
+    pub id: String,
+    pub version: Integer,
+    pub marker: String,
+    pub format: KnowledgeSourceInspectOutputBlockRuleFormat,
+    pub fields: std::collections::HashMap<String, KnowledgeSourceInspectOutputBlockFieldDef>,
+    #[serde(default = "default_knowledge_source_inspect_output_block_rule_enums")]
+    pub enums: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_block_rule_required")]
+    pub required: Vec<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_block_rule_authors")]
+    pub authors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputBoilerplateRule {
+    pub id: String,
+    #[serde(default = "default_knowledge_source_inspect_output_boilerplate_rule_heading")]
+    pub heading: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_boilerplate_rule_pattern")]
+    pub pattern: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceInspectOutputSourceProfile {
@@ -71927,6 +72671,10 @@ pub struct KnowledgeSourceInspectOutputSourceProfile {
     pub container: Option<KnowledgeSourceInspectOutputContainerRule>,
     #[serde(default = "default_knowledge_source_inspect_output_source_profile_facets")]
     pub facets: Vec<KnowledgeSourceInspectOutputFacetRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_blocks")]
+    pub blocks: Vec<KnowledgeSourceInspectOutputBlockRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_boilerplate")]
+    pub boilerplate: Vec<KnowledgeSourceInspectOutputBoilerplateRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72462,6 +73210,13 @@ pub struct ExtractorDefault {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct FacetFieldDeclared {
+    pub field: String,
+    pub types: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceListOutput {
     #[serde(default = "default_knowledge_source_list_output_audience")]
     pub audience: Option<String>,
@@ -72481,6 +73236,10 @@ pub struct KnowledgeSourceListOutput {
     pub revoked_sources: Vec<KnowledgeSourceRevoked>,
     #[serde(default = "default_knowledge_source_list_output_extractor_defaults")]
     pub extractor_defaults: Option<Vec<ExtractorDefault>>,
+    #[serde(default = "default_knowledge_source_list_output_facet_fields")]
+    pub facet_fields: Option<Vec<FacetFieldDeclared>>,
+    #[serde(default = "default_knowledge_source_list_output_facet_count_fields_max")]
+    pub facet_count_fields_max: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74334,6 +75093,41 @@ pub struct PreviewFacet {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct PreviewStrip {
+    pub rule: String,
+    pub start: Integer,
+    pub end: Integer,
+    pub chars: Integer,
+    #[serde(default = "default_preview_strip_excerpt")]
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PreviewBlockState {
+    #[serde(rename = "valid")]
+    Valid,
+    #[serde(rename = "invalid")]
+    Invalid,
+    #[serde(rename = "malformed")]
+    Malformed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PreviewBlock {
+    pub block: String,
+    #[serde(default = "default_preview_block_author")]
+    pub author: String,
+    pub state: PreviewBlockState,
+    #[serde(default = "default_preview_block_trusted")]
+    pub trusted: bool,
+    #[serde(default = "default_preview_block_reason")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PreviewItem {
     pub source_uri: String,
     #[serde(default = "default_preview_item_title")]
@@ -74362,6 +75156,12 @@ pub struct PreviewItem {
     pub keys_total: Option<Integer>,
     #[serde(default = "default_preview_item_facets")]
     pub facets: Option<Vec<PreviewFacet>>,
+    #[serde(default = "default_preview_item_stripped")]
+    pub stripped: Option<Vec<PreviewStrip>>,
+    #[serde(default = "default_preview_item_blocks")]
+    pub blocks: Option<Vec<PreviewBlock>>,
+    #[serde(default = "default_preview_item_refetch")]
+    pub refetch: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133232,6 +134032,8 @@ pub struct SearchOutput {
     pub live: Option<LiveSearchResults>,
     #[serde(default = "default_search_output_searched")]
     pub searched: String,
+    #[serde(default = "default_search_output_facet_counts")]
+    pub facet_counts: Option<std::collections::HashMap<String, FacetFieldCounts>>,
     #[serde(default = "default_search_output_applied")]
     pub applied: Vec<Applied>,
     #[serde(default = "default_search_output_abstain_code")]
@@ -133782,6 +134584,24 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub facets: Option<Option<std::collections::HashMap<String, Value>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_counts: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_values: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SearchInput {
@@ -133849,6 +134669,9 @@ impl SearchInput {
             brute_force: None,
             rerank: None,
             expand: None,
+            facets: None,
+            facet_counts: None,
+            facet_values: None,
             include_per_item: None,
         }
     }
@@ -134180,6 +135003,33 @@ impl SearchInput {
     }
     pub fn expand_null(mut self) -> Self {
         self.expand = Some(None);
+        self
+    }
+    pub fn facets(mut self, facets: std::collections::HashMap<String, Value>) -> Self {
+        self.facets = Some(Some(facets));
+        self
+    }
+    pub fn facets_null(mut self) -> Self {
+        self.facets = Some(None);
+        self
+    }
+    pub fn facet_counts(
+        mut self,
+        facet_counts: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.facet_counts = Some(Some(facet_counts.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn facet_counts_null(mut self) -> Self {
+        self.facet_counts = Some(None);
+        self
+    }
+    pub fn facet_values(mut self, facet_values: impl Into<Integer>) -> Self {
+        self.facet_values = Some(Some(facet_values.into()));
+        self
+    }
+    pub fn facet_values_null(mut self) -> Self {
+        self.facet_values = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -135909,14 +136759,54 @@ impl SessionBriefSaveInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SessionListRow {
-    pub session_id: String,
-    pub client: String,
-    pub own: bool,
-    pub first_ts: String,
-    pub last_ts: String,
-    pub repo: String,
-    pub branch: String,
-    pub memories_served: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub client: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub own: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub first_ts: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub last_ts: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memories_served: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135987,6 +136877,12 @@ pub struct SessionListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub cursor: Option<String>,
@@ -136008,6 +136904,7 @@ impl SessionListInput {
             repo: None,
             branch: None,
             limit: None,
+            fields: None,
             cursor: None,
         }
     }
@@ -136061,6 +136958,14 @@ impl SessionListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
         self
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
@@ -148207,6 +149112,18 @@ fn default_knowledge_facet_explain_generation() -> Option<String> {
 fn default_knowledge_facet_explain_inputs() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_facet_explain_block() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_facet_explain_author() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_facet_explain_dataset() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_facet_explain_snapshot() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -148717,6 +149634,9 @@ fn default_knowledge_search_hit_linked() -> Option<Vec<LinkedItem>> {
 fn default_knowledge_search_hit_linked_cut() -> Option<NodeCut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_search_hit_facets() -> Option<std::collections::HashMap<String, Vec<String>>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_search_output_reranked_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -148803,6 +149723,10 @@ fn default_knowledge_search_output_rows() -> Option<Vec<Vec<Value>>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_output_constants() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_output_facet_counts(
+) -> Option<std::collections::HashMap<String, FacetFieldCounts>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_delete_output_found() -> bool {
@@ -157909,8 +158833,14 @@ fn default_knowledge_source_repository_installed() -> bool {
 fn default_knowledge_source_probe_repositories() -> Vec<KnowledgeSourceRepository> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_check_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_probe_checks() -> Vec<KnowledgeSourceCheck> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_add_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_add_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -158028,6 +158958,9 @@ fn default_knowledge_source_check_output_users() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_check_output_repositories() -> Vec<KnowledgeSourceRepository> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_check_output_checks() -> Vec<KnowledgeSourceCheck> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_exclude_output_excluded() -> Integer {
@@ -158369,6 +159302,9 @@ fn default_knowledge_source_sync_comments_cut() -> Integer {
 fn default_knowledge_source_sync_comments_unread() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_sync_skipped_blocks() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_knowledge_source_sync_secrets_masked() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -158402,6 +159338,9 @@ fn default_knowledge_source_sync_facets_dropped() -> Integer {
 fn default_knowledge_source_sync_facet_rules(
 ) -> std::collections::HashMap<String, std::collections::HashMap<String, Integer>> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_sync_block_issues() -> Vec<KnowledgeSourceBlockIssue> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_sync_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -158551,7 +159490,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -159135,8 +160074,51 @@ fn default_knowledge_source_inspect_output_capture_rule_input(
 fn default_knowledge_source_inspect_output_capture_rule_first() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_stack_signature_facet_heading() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_stack_signature_facet_fence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_stack_signature_facet_frames() -> Integer {
+    serde_json::from_str("5").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_stack_signature_facet_frame_pattern() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_source_profile_facets(
 ) -> Vec<KnowledgeSourceInspectOutputFacetRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_block_field_def_multi() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_block_field_def_link(
+) -> Option<KnowledgeSourceInspectOutputBlockLink> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_block_rule_enums(
+) -> std::collections::HashMap<String, Vec<String>> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_block_rule_required() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_block_rule_authors() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_blocks(
+) -> Vec<KnowledgeSourceInspectOutputBlockRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_boilerplate_rule_heading() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_boilerplate_rule_pattern() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_boilerplate(
+) -> Vec<KnowledgeSourceInspectOutputBoilerplateRule> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_profile(
@@ -159207,7 +160189,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -159419,6 +160401,12 @@ fn default_knowledge_source_list_output_revoked_sources() -> Vec<KnowledgeSource
 fn default_knowledge_source_list_output_extractor_defaults() -> Option<Vec<ExtractorDefault>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_list_output_facet_fields() -> Option<Vec<FacetFieldDeclared>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_list_output_facet_count_fields_max() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_source_list_org_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -159579,7 +160567,7 @@ fn default_knowledge_source_rotate_output_crawl_proof() -> Option<KnowledgeSourc
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_rotated_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -159744,7 +160732,7 @@ fn default_knowledge_source_update_output_author_tag_types() -> Option<Vec<Strin
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_update_output_copies() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -159853,6 +160841,27 @@ fn default_preview_item_keys_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_preview_item_facets() -> Option<Vec<PreviewFacet>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_strip_excerpt() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_item_stripped() -> Option<Vec<PreviewStrip>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_block_author() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_block_trusted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_preview_block_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_blocks() -> Option<Vec<PreviewBlock>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_refetch() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_profile_preview_items() -> Vec<PreviewItem> {
@@ -167315,6 +168324,10 @@ fn default_search_output_live() -> Option<LiveSearchResults> {
 }
 fn default_search_output_searched() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_search_output_facet_counts(
+) -> Option<std::collections::HashMap<String, FacetFieldCounts>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")

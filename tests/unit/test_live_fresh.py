@@ -31,6 +31,7 @@ from server.knowledge.app import (
     read_item,
     source_access,
     source_draw,
+    source_profile,
     source_push,
     source_sync,
     sources,
@@ -38,6 +39,7 @@ from server.knowledge.app import (
 from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, ReadUnavailable
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.source_profile import BoilerplateRule, SourceProfile, StoredProfile
 from server.knowledge.domain.source_rules import parse_rule
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import discussion_turns
@@ -343,6 +345,34 @@ async def test_a_copy_written_without_a_revision_is_compared_by_its_texts_hash(
     fresh._SYNC_ASKED.clear()
     got = await _verify(_item(stored_revision=""))
     assert isinstance(got, Fresh) and got.changed is False
+
+
+async def test_a_copy_stored_stripped_is_compared_as_stored(
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sync stores the text without the boilerplate its profile strips, so a reader
+    with no revision is compared on the upstream text stripped the same way: a footer
+    upstream is no change. The source's profile is read once for both reads."""
+    footer = BoilerplateRule(id="footer", pattern=r"\n-- sent by the tracker")
+    reads: list[str] = []
+
+    async def read(src: KnowledgeSource) -> StoredProfile:
+        reads.append(src.name)
+        return StoredProfile(SourceProfile(boilerplate=[footer]), 1)
+
+    monkeypatch.setattr(source_profile, "read", read)
+    registry["issues"] = _source()
+    upstream.script(ItemRead("present", text="old text\n-- sent by the tracker"))
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is False
+    assert asked == []
+    upstream.script(ItemRead("present", text="old\n-- sent by the tracker\ntext"))
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is True
+    assert reads == ["issues"]
 
 
 async def test_a_long_upstream_value_is_cut_to_its_bound(

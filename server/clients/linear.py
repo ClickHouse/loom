@@ -385,7 +385,7 @@ def client_credentials(credential: str) -> AppClient | None:
     else, which is then an API key."""
     try:
         raw = json.loads(credential)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(raw, dict) or raw.keys() != {"client_id", "client_secret"}:
         return None

@@ -790,8 +790,8 @@ CODING_CEILING_END = 10_682
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_680
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_607
-CORE_CODE_CEILING = 9_076
+CORE_CEILING = 5_700
+CORE_CODE_CEILING = 9_168
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -800,9 +800,10 @@ CORE_CODE_CEILING = 9_076
 # joins it to another roster, `loom_search` carries the union of both schemas, at most
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
-# context listing and 200 for the union. The texts measure `loom_search` at 1,308 tokens on
-# `context` and 1,700 on `core+context` (76 of them its `linked_to` and `not_linked`
-# options, each listed as an object alone with a sentence that names its options),
+# context listing and 200 for the union. The texts measure `loom_search` at 1,401 tokens on
+# `context` and 1,793 on `core+context` (76 of them its `linked_to` and `not_linked`
+# options, each listed as an object alone with a sentence that names its options, and 93
+# its `facets`, listed the same way, and `facet_counts`),
 # `loom_fetch` at 672 (33 of them its `links` option, listed the same way, and 4 the items
 # its LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 230 and 228.
 CONTEXT_CEILING_END = 3_550
@@ -817,14 +818,14 @@ CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 # What `loom_fetch` on `context` keeps free under CONTEXT_FETCH_END: room for the clause
 # the `links` description gains when `links.derived` is served.
 CONTEXT_FETCH_HEADROOM = 20
-CONTEXT_CEILING = 3_112
-CORE_CONTEXT_CEILING = 7_524
-CORE_CODE_CONTEXT_CEILING = 10_994
-CODING_CONTEXT_CEILING = 12_885
+CONTEXT_CEILING = 3_204
+CORE_CONTEXT_CEILING = 7_617
+CORE_CODE_CONTEXT_CEILING = 11_087
+CODING_CONTEXT_CEILING = 12_977
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 9,084 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 9_102
+# in the compact shapes, measured at 9,168 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 9_186
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -952,6 +953,12 @@ def test_listing_budget_chars_over_four():
     # `context` and the atomic one: a bot whose run recorded no read names where its content
     # came from, or `[]` for content from outside Loom. The coding listing, at its end-state
     # ceiling, leaves it out.
+    # `loom_search`'s `facets`, with the sentence that the other sections are then
+    # skipped, and `facet_counts`, with the sentence that the counts cover every readable
+    # item that passes the filters (105 tokens), on every listing here and the atomic one:
+    # an agent asked how many items each value holds gets the counts in the search it
+    # already makes. The coding and tasks listings leave them out, and the sentence with
+    # them; the context listings list both with the same sentences (93 tokens).
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -986,7 +993,7 @@ def test_listing_budget_chars_over_four():
     # run.complete's `memories_misled`, and its text on the calls that only report (64
     # tokens): an agent says which memory sent it the wrong way, and one whose run its
     # plugin or application ends must know it reports rather than closes.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_052
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_157
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

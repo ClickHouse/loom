@@ -32,6 +32,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hmac
+import itertools
 import json
 import logging
 import time
@@ -87,6 +88,7 @@ from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_held import HELD_LIST_MAX
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
@@ -96,6 +98,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddOutput,
     KnowledgeSourceAssignment,
     KnowledgeSourceChannel,
+    KnowledgeSourceCheck,
     KnowledgeSourceCheckInput,
     KnowledgeSourceCheckOutput,
     KnowledgeSourceCopyCounts,
@@ -143,6 +146,7 @@ from server.knowledge.app import (
     copy_freshness,
     document_rules,
     document_state,
+    facet_reads,
     item_links_write,
     legal_holds,
     mode_advice,
@@ -167,8 +171,10 @@ from server.knowledge.app.source_reads_as import (
     target_counts,
 )
 from server.knowledge.domain import (
+    catalog_card,
     failures,
     kinds,
+    modes,
     rate_budget,
     recording_scope,
     reference_rules,
@@ -190,6 +196,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_prefix,
     decode_assigned_source,
 )
+from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.item_links import ExtractorCount
 from server.knowledge.domain.kinds import github
@@ -651,7 +658,24 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         missing_scope=found.missing_scope,
         users=found.users,
         repositories=[KnowledgeSourceRepository(**r) for r in found.repositories],
+        checks=[
+            KnowledgeSourceCheck(name=c.name, outcome=c.outcome, detail=c.detail)
+            for c in found.checks
+        ],
     )
+
+
+def _mode_check(src: KnowledgeSource) -> KnowledgeSourceCheck:
+    """The last line of a github check: the mode the source reads at as its kind's proven
+    words and its terms allow (`modes.mode`), before any choice of an admin's."""
+    standing = contract_view.standing(src, {}, CardContract())
+    rung = min((m.computed for _, _, m in standing.data_sets), key=modes.rung_key)
+    if rung.name == "index":
+        detail = "Index: every issue is copied and kept current"
+        return KnowledgeSourceCheck(name="mode", outcome="passed", detail=detail)
+    shown = catalog_card.rung_text(rung).capitalize()
+    detail = f"{shown}: below index, so issues are not all copied and kept current"
+    return KnowledgeSourceCheck(name="mode", outcome="attention", detail=detail)
 
 
 def _probe_options(
@@ -668,28 +692,38 @@ def _private(probe: KnowledgeSourceProbe) -> list[KnowledgeSourceRepository]:
     return [r for r in probe.repositories if r.private]
 
 
-def _require_attested(attested: bool, private: Sequence[KnowledgeSourceRepository]) -> None:
+def _require_attested(
+    attested: bool,
+    private: Sequence[KnowledgeSourceRepository],
+    checks: Sequence[KnowledgeSourceCheck],
+) -> None:
     """BAD_CONFIG (reason private_not_attested) naming each of `private`, unless a person
-    `attested` in this call that the namespace's readers are their intended audience."""
+    `attested` in this call that the namespace's readers are their intended audience. Its
+    `checks` are the probe's lines up to the private repositories' one, which reads
+    refused."""
     if attested or not private:
         return
     names = [r.repository for r in private]
+    refused = KnowledgeSourceCheck(
+        name="private_repositories", outcome="refused", detail=source_probes.private_detail(names)
+    )
+    reached = list(itertools.takewhile(lambda c: c.name != refused.name, checks))
     raise BadConfigError(
         "private repositories need a person's attestation that this namespace's "
         "readers are their intended audience: " + ", ".join(names),
         reason="private_not_attested",
         repositories=names,
+        checks=[c.model_dump() for c in (*reached, refused)] if checks else [],
     )
 
 
-def _attestation(
-    options: dict[str, Any], private: Sequence[KnowledgeSourceRepository]
-) -> dict[str, Any]:
-    """A github source's kind `options` once its probe found `private`: the attestation
-    given in this call completed with what it covers (`github.attestation`). BAD_CONFIG
-    (reason private_not_attested) when none was given and `private` names one."""
+def _attestation(options: dict[str, Any], probe: KnowledgeSourceProbe) -> dict[str, Any]:
+    """A github source's kind `options` once its `probe` answered: the attestation given in
+    this call completed with the private repositories it covers (`github.attestation`).
+    BAD_CONFIG (reason private_not_attested) when none was given and the probe found one."""
+    private = _private(probe)
     given = github.attested(options)
-    _require_attested(given, private)
+    _require_attested(given, private, probe.checks)
     if not given:
         return options
     key = github.PRIVATE_REPOSITORIES_ATTESTED.key
@@ -708,7 +742,7 @@ def _options_probed(
     attestation can be asked."""
     if kind != "github" or input.dry_run:
         return options
-    return _attestation(options, _private(probe))
+    return _attestation(options, probe)
 
 
 async def _attested_update(
@@ -728,7 +762,8 @@ async def _attested_update(
     if key not in sent:
         covered = github.attested_ids(src.kind_options)
         found = _private(plan.probe) if plan is not None else []
-        _require_attested(False, [r for r in found if r.id not in covered])
+        checks = plan.probe.checks if plan is not None else []
+        _require_attested(False, [r for r in found if r.id not in covered], checks)
         return {}, None
     items = (
         _updated(src, plan.added, plan.removed, plan.include).source.items
@@ -737,7 +772,7 @@ async def _attested_update(
     )
     probed = _probe_options(src.kind, src.config, True)
     probe, _ = await _probe_items(src.kind, items, probed, _stored_credential(src))
-    return {key: _attestation(options, _private(probe))[key]}, probe
+    return {key: _attestation(options, probe)[key]}, probe
 
 
 def _attestation_audit(
@@ -1760,6 +1795,8 @@ async def handle_knowledge_source_list(
             ExtractorDefault(id=r.id, version=r.version)
             for r in sorted(reference_rules.default_rules(), key=lambda r: r.id)
         ],
+        facet_fields=await _facet_fields(input.org, input.namespace),
+        facet_count_fields_max=settings.knowledge_facet_count_max_fields,
     )
 
 
@@ -1772,6 +1809,17 @@ async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool)
     from server.knowledge.app import source_controls  # it imports this module
 
     return await source_controls.is_admin(input.org, input.namespace)
+
+
+async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
+    """The facets the namespace's active sources declare, by field; None, and noted, when
+    they could not be read, which an empty list would read as none declared."""
+    try:
+        found = await facet_reads.declared(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — the declared facets must not fail the source list
+        degradations.partial("knowledge.source.list", "facets_unread", e)
+        return None
+    return [FacetFieldDeclared(field=f, types=sorted(found[f].types)) for f in sorted(found)]
 
 
 async def _fill_profiles(
@@ -2550,6 +2598,8 @@ async def _add_shared(
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
+    if kind == "github":
+        probe = probe.model_copy(update={"checks": [*probe.checks, _mode_check(src)]})
     shown = {"notice": notice} | await slack_sources.add_answer(
         input, src, probe, initial, backfill, retention_days=_retention_days(controls)
     )
@@ -3037,10 +3087,15 @@ async def _check_by_mode(
             reachable=False,
             summary=f"credential refused: {e}",
             checked_at=checked_at,
+            checks=e.detail.get("checks", []),
         )
     except source_probes.SourceUnreachable as e:
         return KnowledgeSourceCheckOutput(
-            name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
+            name=src.name,
+            reachable=False,
+            summary=f"unreachable: {e}",
+            checked_at=checked_at,
+            checks=e.detail.get("checks", []),
         )
     if refused := source_probes.unknown_user_refusal(found):
         # A recording scope's person the store no longer knows answers, as an unreachable
@@ -3084,6 +3139,7 @@ async def _check_by_mode(
         missing_scope=answer.missing_scope,
         users=answer.users,
         repositories=answer.repositories,
+        checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
     )
 
 

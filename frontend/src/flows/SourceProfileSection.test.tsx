@@ -477,7 +477,7 @@ describe("SourceProfileSection", () => {
         .map((li) => li.textContent),
     ).toEqual(["error_code:62", "error_code:7"]);
     expect(screen.getByText("+5 more")).toBeInTheDocument();
-    expect(screen.getByText("More items, links, facets or keys than listed.")).toBeInTheDocument();
+    expect(screen.getByText("More items, links, facets, keys, strips or blocks than listed.")).toBeInTheDocument();
   });
 
   // Fails when the dry run does not say how many stored items the apply's backfill would
@@ -502,7 +502,19 @@ describe("SourceProfileSection", () => {
     const calls = server(FACETING, { name: "tickets", preview: PREVIEW });
     await open(FACETING);
     const list = screen.getByRole("region", { name: "Facets" });
-    const kinds = ["field", "label_map", "path_map", "template", "title_tag", "section", "derived", "capture"];
+    const kinds = [
+      "field",
+      "label_map",
+      "path_map",
+      "template",
+      "title_tag",
+      "section",
+      "derived",
+      "capture",
+      "block",
+      "stack_signature",
+      "dictionary",
+    ];
     for (const kind of kinds) {
       await userEvent.click(within(list).getByRole("button", { name: "Add rule to Facets" }));
       const menu = await screen.findByRole("menu", { name: "Add rule to Facets" });
@@ -568,6 +580,88 @@ describe("SourceProfileSection", () => {
       "dropped team: enum unknown 2",
     ]);
     expect(screen.getByText("dropped: contact 1")).toBeInTheDocument();
+  });
+
+  it("lists block and strip rules with their summaries and sends only the list edited", async () => {
+    const VERDICT = {
+      id: "verdict",
+      version: 1,
+      marker: "verdict",
+      format: "kv",
+      fields: { outcome: { type: "keyword" }, related: { type: "keyword" } },
+      authors: ["review-bot@example.com"],
+    };
+    const FOOTER = { id: "footer", heading: "Sent from the tracker" };
+    const BLOCKING: SourceProfile = { ...EXTRACTING, facets: [], blocks: [VERDICT], boilerplate: [FOOTER] };
+    const calls = server(BLOCKING, { name: "tickets", preview: PREVIEW }, { name: "tickets", preview: PREVIEW });
+    await open(BLOCKING);
+    const blocks = screen.getByRole("region", { name: "Blocks" });
+    expect(within(blocks).getByRole("listitem")).toHaveTextContent("verdict (kv): outcome, related; 1 author");
+    const strips = screen.getByRole("region", { name: "Boilerplate" });
+    expect(within(strips).getByRole("listitem")).toHaveTextContent("heading Sent from the tracker");
+    await userEvent.click(within(strips).getByRole("button", { name: "Add rule to Boilerplate" }));
+    const menu = await screen.findByRole("menu", { name: "Add rule to Boilerplate" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual(["Heading", "Pattern"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Pattern" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({
+      boilerplate: [FOOTER, { id: "unsubscribe", pattern: "(?m)^To unsubscribe, .*$" }],
+    });
+  });
+
+  it("sends only the blocks when a block rule is removed", async () => {
+    const VERDICT = { id: "verdict", version: 1, marker: "verdict", format: "kv", fields: { k: { type: "keyword" } } };
+    const BLOCKING: SourceProfile = { ...EXTRACTING, facets: [], blocks: [VERDICT], boilerplate: [] };
+    const calls = server(BLOCKING, { name: "tickets", preview: PREVIEW });
+    await open(BLOCKING);
+    const blocks = screen.getByRole("region", { name: "Blocks" });
+    await userEvent.click(within(blocks).getByRole("button", { name: /^Actions for verdict/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /^Remove/ }));
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({ blocks: [] });
+  });
+
+  it("lists what each item's strip rules remove, its blocks and the items only a fetch makes whole", async () => {
+    const stripping: ProfilePreview = {
+      ...PREVIEW,
+      totals: { ...PREVIEW.totals, stripped: 1, refetch: 2 },
+      items: [
+        {
+          ...PREVIEW.items[0],
+          stripped: [{ rule: "footer", start: 40, end: 62, chars: 22, excerpt: "Sent from the tracker" }],
+          blocks: [
+            { block: "verdict", author: "bo@example.com", state: "valid", trusted: false },
+            { block: "verdict", author: "", state: "invalid", trusted: false, reason: "block_invalid_enum" },
+            { block: "verdict", author: "review-bot@example.com", state: "valid", trusted: true },
+          ],
+          refetch: true,
+        },
+      ],
+    };
+    server(EXTRACTING, { name: "tickets", preview: stripping });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    const items = (name: string) =>
+      within(screen.getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent);
+    expect(items("Stripped from tracker://acme/ENG-1")).toEqual(["footer [40, 62) 22 chars: Sent from the tracker"]);
+    expect(items("Blocks in tracker://acme/ENG-1")).toEqual([
+      "verdict by bo@example.com: untrusted",
+      "verdict by unknown author: block invalid enum",
+      "verdict by review-bot@example.com: counts",
+    ]);
+    expect(screen.getByText("Only a fetch makes this item whole.")).toBeInTheDocument();
+    expect(screen.getByText(/^2 items need a fetch/)).toBeInTheDocument();
   });
 
   it("shows no key list for an item without keys", async () => {

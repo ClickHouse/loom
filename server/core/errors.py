@@ -185,6 +185,17 @@ class ValidationError(LoomServerError):
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
     `handle_expired`, `expired_at` and, for the caller that stored the handle while its
     rows are kept, `next`, the call that makes the result again.
+    `knowledge.search` and `search.query` answer it, before any search read, with `reason`
+    `unknown_facet`, `field`, `declared` (at most 50 names) and `declared_more` for a
+    `facets` or `facet_counts` field no source in scope declares, `facet_value_invalid`
+    with `field` and `types` for a value or bound the field's types do not take,
+    `facet_range_type` for a range over a field that is no number, duration, datetime or
+    version, `facet_type_conflict` for a range over a field the sources declare as two
+    types, `facet_past_time` for `facets` or `facet_counts` beside a time field, and
+    `limit_exceeded` with `setting` `knowledge_facet_count_max_fields`, `limit` and `count`
+    for more counted fields than that setting allows. `knowledge.query` and
+    `knowledge.synthesize` answer it with `reason` `facets_not_served` for a `facets`
+    dataset, which this server does not serve yet; nothing was read.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -439,7 +450,9 @@ class ScopeTooLargeError(ValidationError):
     `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
     group by other dimensions. A content read by a bot that can write whose answer holds
     more items than Loom reads to record which namespaces its run read (`reason`
-    `answer_too_large`), which was not sent: ask for fewer items."""
+    `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
+    `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
+    read takes: narrow the namespaces."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

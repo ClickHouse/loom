@@ -218,8 +218,9 @@ built from it is right.
   one session, a rule of another repository, advice shown often and never used). Reads
   `memory.search`, and what the coding plugin's prompt hook would print, by the plugin's
   own code (`recall_body.mjs`, needs Node). Gates the facts among the first three and the
-  prompts that show another repository's rule; `--small` runs in CI. No model beyond the
-  embedder ([tiers](../docs/benchmarks/methodology.md#noise-tiers)).
+  prompts that show another repository's rule. With 12 replaced decisions it gates the marks
+  too: on the notes they made outdated, and on no newer or confirmed one. `--small` runs in
+  CI. No model beyond the embedder ([tiers](../docs/benchmarks/methodology.md#noise-tiers)).
 - **`plane_ablation.py`** — the same questions under `execution_planes` masks:
   which retrieval planes earn their keep.
 - **`retrieval_determinism.py`** — is `memory.search` a function of its
@@ -344,8 +345,10 @@ External harnesses with loom plugged in live in their own folders:
   with recall on a change of topic and after a failed command, and the same with prose about
   gardening in place of every recalled text. `session_steps/tasks.json` lists the pairs of bugs
   and the notes a session's memory starts with, `qualify` checks that the hidden tests decide a
-  pair, and `session_steps/preregistration.txt` fixes the comparison before a paid run. Only
-  `session` spends model money; `--fake` runs all four arms on a made-up repository with a
+  pair, and `session_steps/preregistration.txt` fixes the comparison before a paid run. One more
+  record there asks three questions about a decision that was replaced, each in a session of one
+  prompt: what the agent says, whether it objects, and what it writes. Only
+  `session` spends model money; `--fake` runs all four arms on made-up repositories with a
   scripted model, which CI does. [How to run it](../docs/benchmarks/running.md#sessions-of-five-turns).
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
