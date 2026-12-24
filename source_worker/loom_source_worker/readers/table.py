@@ -304,23 +304,32 @@ class _Statements:
         # The rows a listing names, as it bounds them.
         scope = f"FROM {table} WHERE length({key}) BETWEEN 1 AND {{id_bytes:UInt32}}{inside}"
 
-        def page(past: str, order: str, *, counted: bool = False) -> str:
+        def page(past: str, order: str, since: str = "", *, counted: bool = False) -> str:
             selected = [*listed, f"(SELECT count() {scope}) AS total"] if counted else listed
             return (
                 f"SELECT {', '.join(selected)} FROM {table} "
-                f"WHERE ({at}, {key}) {past} ({{at:DateTime64(3)}}, {{id:String}}){inside} "
+                f"WHERE ({at}, {key}) {past} ({{at:DateTime64(3)}}, {{id:String}}){since}{inside} "
                 f"AND length({key}) BETWEEN 1 AND {{id_bytes:UInt32}} "
                 f"ORDER BY {order} LIMIT {{page_rows:UInt32}} FORMAT JSON"
             )
 
-        # The listing by change: the rows after the cursor, oldest first.
+        # The listing by change: the rows after the cursor, oldest first. Its cursor
+        # starts at 1970 or later, so it never reaches a row before it.
         self.listing = page(">", f"{at}, {key}")
-        # The walk: the rows before the cursor, newest first.
-        self.walk = page("<", f"{at} DESC, {key} DESC")
+        # The walk: the rows before the cursor and from 1970 on, newest first. A time
+        # before 1970 has no milliseconds since it, so the cursor could not pass it.
+        walk = ("<", f"{at} DESC, {key} DESC", f" AND {at} >= toDateTime64(0, 3)")
+        self.walk = page(*walk)
         # A snapshot listing reads the scope's count with its walk's first page, as a
         # scalar of that statement, and again after its last page.
-        self.first_page = page("<", f"{at} DESC, {key} DESC", counted=True)
+        self.first_page = page(*walk, counted=True)
         self.end_count = f"SELECT count() AS total {scope} FORMAT JSON"
+        # The ids among those the absence check asks about that a row of the item holds,
+        # marked or not: the text before the ids' parameters and after them.
+        self._held = (
+            f"SELECT DISTINCT {key} AS id FROM {table} WHERE {key} IN (",
+            f"){inside} FORMAT JSON",
+        )
         if config.fields is None:
             self.kept: tuple[str, ...] = ()
             over = f"length({body}) > {{text_bytes:UInt64}}"
@@ -389,6 +398,12 @@ class _Statements:
                 + (f" WHERE {within}" if within else "")
                 + " FORMAT JSON"
             )
+
+    def held(self, count: int) -> str:
+        """The statement that asks which of `count` ids, the parameters `{id_0:String}`
+        on, rows of the item hold."""
+        start, end = self._held
+        return start + ", ".join(f"{{id_{n}:String}}" for n in range(count)) + end
 
 
 async def _any_address(host: str) -> _Address | None:
@@ -558,28 +573,34 @@ class _Cursor:
     """Where the next call goes on. `up` is the listing by change, oldest first: the row
     it stopped after or, with an empty id, the newest time it named, LOOKBACK_MS before
     which the next one starts. `down` is the walk, newest first: the row it stopped
-    after, or None when no walk is open."""
+    after, or None when no walk is open. `walked` is true from the end of a walk a call
+    started until the listing by change after it ends, which a call's page bound may
+    leave to the next call: a full call goes on with that listing and walks no more."""
 
     up: tuple[int, str]
     down: tuple[int, str] | None
+    walked: bool = False
 
 
 # A call that starts a walk: it lists by change only after the walk's first page named
 # the table's newest row.
 _WALK = _Cursor(up=(0, ""), down=(_TOP_MS, ""))
+# A call's legs: the walk, newest first, and the listing by change, oldest first.
+_Leg = Literal["walk", "changes"]
 
 
 def _encode(cursor: _Cursor) -> str:
-    """The checkpoint of `cursor`: `{"v": 2, "up": [ms, id], "down": [ms, id] | null}`.
-    Each id is written in base64, four characters for three bytes whatever it holds; as
-    a JSON string, a quote doubles and a control character grows sixfold. One id of
-    MAX_ID_BYTES fits the CHECKPOINT_BYTES a commit takes, and two do not: then the
-    listing by change keeps only its time, and the next one starts LOOKBACK_MS before
-    it, which lists the rows it had left and some it had listed."""
+    """The checkpoint of `cursor`: `{"v": 2, "up": [ms, id], "down": [ms, id] | null,
+    "walked": bool}`. Each id is written in base64, four characters for three bytes
+    whatever it holds; as a JSON string, a quote doubles and a control character grows
+    sixfold. One id of MAX_ID_BYTES fits the CHECKPOINT_BYTES a commit takes, and two do
+    not: then the listing by change keeps only its time, and the next one starts
+    LOOKBACK_MS before it, which lists the rows it had left and some it had listed."""
     down = None if cursor.down is None else _written(cursor.down)
 
     def text(up: tuple[int, str]) -> str:
-        return json.dumps({"v": 2, "up": _written(up), "down": down}, separators=(",", ":"))
+        data = {"v": 2, "up": _written(up), "down": down, "walked": cursor.walked}
+        return json.dumps(data, separators=(",", ":"))
 
     held = text(cursor.up)
     return held if len(held) <= CHECKPOINT_BYTES else text((cursor.up[0], ""))
@@ -600,12 +621,12 @@ def _decode(checkpoint: str | None) -> _Cursor | None:
         )
     except (ValueError, RecursionError):
         return None
-    if not isinstance(data, dict) or set(data) != {"v", "up", "down"} or data["v"] != 2:
+    if not isinstance(data, dict) or set(data) != {"v", "up", "down", "walked"} or data["v"] != 2:
         return None
-    up, down = _position(data["up"]), _position(data["down"])
-    if up is None or (down is None and data["down"] is not None):
+    up, down, walked = _position(data["up"]), _position(data["down"]), data["walked"]
+    if up is None or (down is None and data["down"] is not None) or type(walked) is not bool:
         return None
-    return _Cursor(up, down)
+    return _Cursor(up, down, walked)
 
 
 def _position(value: object) -> tuple[int, str] | None:
@@ -774,23 +795,26 @@ class TableReader:
         row edited after the walk passed it is listed at its new revision.
 
         A call starts a walk when its checkpoint holds none this reader wrote, or when
-        it is `full` and no walk is open, and lists by change once the walk ended,
-        leaving out the rows the walk named within LOOKBACK_MS of its first. Any other
-        call lists by change, then goes on with an open walk. Only the last page of a
-        call that started the walk, ended it and then listed by change to the end is
-        complete: that call named every row the table held while it ran. Of a snapshot
-        table it is complete only while the scope held the rows it named
-        (`_snapshot_held`). One call lists PAGES_PER_CALL pages at most and leaves
-        `more` true on its last page when rows are left."""
+        it is `full` and neither a walk nor the listing by change after one is open. It
+        lists by change once the walk ended, leaving out the rows the walk named within
+        LOOKBACK_MS of its first. Any other call lists by change, then goes on with an
+        open walk. Only the last page of a call that started the walk, ended it and then
+        listed by change to the end is complete, and of a snapshot table only while the
+        scope held the rows it named (`_snapshot_held`). That call named every row the
+        table held while it ran, but for one an edit moved past the walk to a time more
+        than LOOKBACK_MS before the walk's first row, so the absence check asks the table
+        about each copy it did not name (`still_held`). One call lists PAGES_PER_CALL
+        pages at most and leaves `more` true on its last page when rows are left."""
         cursor = _decode(checkpoint)
-        started = cursor is None or (full and cursor.down is None)
-        legs: tuple[str, ...]
-        if cursor is None or started:
-            cursor, legs = _WALK, ("walk", "changes")
-        elif cursor.down is not None:
-            legs = ("changes", "walk")
+        legs: tuple[_Leg, ...]
+        if cursor is None or (full and cursor.down is None and not cursor.walked):
+            cursor, legs, started = _WALK, ("walk", "changes"), True
         else:
-            legs = ("changes",)
+            legs = ("changes", "walk") if cursor.down is not None else ("changes",)
+            started = False
+        # Whether the walk's next page is its first, whose first row is the table's
+        # newest: the listing by change starts LOOKBACK_MS before it.
+        first = started
         # The rows this call's walk named within LOOKBACK_MS of its first, by time and
         # id: the listing by change after the walk starts there and leaves them out, so
         # a call names a row twice only when it moved. Like the engine's record of the
@@ -804,29 +828,27 @@ class TableReader:
         await self._refuse_stale(deadline)
         leg = 0
         for _ in range(self._pages_per_call):
-            walk = cursor.down if legs[leg] == "walk" else None
-            if walk is not None:
-                first = walk == _WALK.down
+            if legs[leg] == "walk":
+                assert cursor.down is not None  # a call walks only while a walk is open
                 read = await self._page(
-                    walk, walk=True, counted=counted and first, deadline=deadline
+                    cursor.down, walk=True, counted=counted and first, deadline=deadline
                 )
                 up = cursor.up
                 if first:
-                    # The walk's first row is the table's newest: the listing by change
-                    # starts LOOKBACK_MS before it.
-                    up, total = (read.passed[0][0] if read.passed else 0, ""), read.total
+                    up, first = (read.passed[0][0] if read.passed else 0, ""), False
+                    total = read.total
                 if started:
                     floor = up[0] - LOOKBACK_MS
                     named.update(row for row in read.passed if row[0] >= floor)
-                cursor = _Cursor(up, None if read.ended else read.last)
+                down = None if read.ended else read.last
+                cursor = _Cursor(up, down, walked=started and read.ended)
             else:
                 at, key = cursor.up
                 start = (at, key) if key else (max(0, at - LOOKBACK_MS), "")
                 read = await self._page(start, walk=False, skip=named, deadline=deadline)
                 # A listing that ended keeps the newest time any listing named.
-                cursor = replace(
-                    cursor, up=(max(at, read.last[0]), "") if read.ended else read.last
-                )
+                up = (max(at, read.last[0]), "") if read.ended else read.last
+                cursor = replace(cursor, up=up, walked=cursor.walked and not read.ended)
             seen += len(read.items) + len(read.gone)
             last = read.ended and leg == len(legs) - 1
             complete = started and last
@@ -878,7 +900,8 @@ class TableReader:
                 raise ReaderError("upstream_unavailable")
             if (at, key) == last:
                 continue  # a second row of one key
-            if (at, key) > last if walk else (at, key) < last:
+            out_of_order = ((at, key) > last) if walk else ((at, key) < last)
+            if out_of_order:
                 # The table's order is not the leg's, as with a time column finer than
                 # a millisecond: no listing would name this row.
                 raise ReaderError("protocol")
@@ -1059,6 +1082,19 @@ class TableReader:
         if not found:
             return "unknown"
         return "gone" if self._hidden(found[0]) else "present"
+
+    async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
+        """The ids of `document_ids` that a row of the item holds, marked or not, in one
+        statement: the absence check reports none of them absent. A failure raises
+        `ReaderError`."""
+        values = {f"id_{n}": one for n, one in enumerate(document_ids)}
+        found = await self._session.rows(
+            self._statements.held(len(document_ids)),
+            {**values, **self._item},
+            most=len(document_ids),
+            deadline=deadline,
+        )
+        return {_text(row, "id") for row in found} & set(document_ids)
 
 
 class TableSource:

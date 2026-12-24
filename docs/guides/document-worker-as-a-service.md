@@ -128,10 +128,13 @@ and HTTPS destinations the values list: Loom and each profile's origin.
 A process runs `turn_concurrency` turns at once, 1 to 16, each claiming a source of its
 own: Loom holds a source to one turn whatever claims race. Raise it when many sources
 are due and each turn spends its time waiting on its upstream; the turns at once share
-the namespace's rate limits and each upstream's budget. A second process under the same
-subject only claims what the first left; for more throughput beyond that run more
-processes under more service accounts, each with its own assignments. A subject is
-offered 2,000 sources at most.
+the namespace's rate limits and each upstream's budget. Each turn holds its own uploads
+waiting for a batch, up to 16 MiB of JSON, and the answer its reader is reading, up to
+64 MiB from a table, so raise the Pod's memory limit with the turns: `sync.memoryLimit`
+in the chart, 512 MiB by default. A second process under the same subject only claims
+what the first left; for more throughput beyond that run more processes under more
+service accounts, each with its own assignments. A subject is offered 2,000 sources at
+most.
 
 ## How the worker runs
 
@@ -1057,9 +1060,10 @@ rows, and `snapshot` only for a table that holds every document.
   line `table source is stale` with the source and that newest value. An item with no
   row is not stale.
 - **It walks the table newest first.** A full listing walks the rows from the newest
-  `updated_at` down, `page_rows` a statement, so a first import makes the newest
-  documents searchable first. A walk that a turn's end or a failure cut goes on from its
-  checkpoint, which holds times and ids and no text.
+  `updated_at` down to 1970, `page_rows` a statement, so a first import makes the newest
+  documents searchable first; a row whose `updated_at` is before 1970 is never listed. A
+  walk that a turn's end or a failure cut goes on from its checkpoint, which holds times
+  and ids and no text.
 - **It lists what changed.** A turn also lists, oldest first, the rows written since the
   walk began: from 60 seconds before the walk's newest row, and later from 60 seconds
   before the newest row a listing named, so a row written slightly out of order is not
@@ -1078,11 +1082,12 @@ rows, and `snapshot` only for a table that holds every document.
 - **A snapshot table retires what it no longer holds.** With `deletion_mode: snapshot`,
   a row that is no longer in the table loses its copy when a walk that one turn read
   from the newest row to the oldest, and then the rows written while it ran, no longer
-  names it. A walk that took more than one turn retires nothing by absence, so a table
-  too large to walk in one turn must mark its deleted rows and use
-  `deletion_mode: column`. With `column`, no copy is retired by absence, and the next
-  turn clears a retirement the share guard held for the source, as one held while its
-  profile was `snapshot`.
+  names it, and the table, asked by id, holds no row of it. A walk that took more than
+  one turn retires nothing by absence, and neither does one whose listing of the rows
+  written while it ran took the next turn, so a table too large for both in one turn
+  must mark its deleted rows and use `deletion_mode: column`. With `column`, no copy is
+  retired by absence, and the next turn clears a retirement the share guard held for
+  the source, as one held while its profile was `snapshot`.
 
 A tag of a row is left out of the upload when it is over 64 characters, starts with
 `source:`, `source-id:` or `source-kind:` in any case, or comes after the row's 32nd

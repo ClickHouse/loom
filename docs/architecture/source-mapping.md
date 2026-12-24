@@ -676,20 +676,23 @@ oldest first, the rows written since the walk began:
 ```sql
 SELECT <id>, <updated_at> [, <revision>, <deleted>, <private>, <acl_checked_at>]
 FROM <database>.<table> [FINAL]
-WHERE (<updated_at>, <id>) < ({at:DateTime64(3)}, {id:String}) [AND <container> = {item:String}]
+WHERE (<updated_at>, <id>) < ({at:DateTime64(3)}, {id:String})
+  AND <updated_at> >= toDateTime64(0, 3) [AND <container> = {item:String}]
 ORDER BY <updated_at> DESC, <id> DESC LIMIT {page_rows:UInt32}
 ```
 
-The listing by change is the same statement with `>` and `ORDER BY <updated_at>, <id>`.
-Both keep only rows whose id is 1 to 2,048 bytes. A cursor is the pair, so rows that
-share one time are each listed once. Its time is sent as seconds since 1970 with a
-fraction, which reads the same in every time zone; a walk's first statement sends the
-last millisecond a `DateTime64(3)` holds. A row marked deleted, or marked private under
-a profile without `allow_private`, is in the page's `gone` list and not among its items,
-so the engine never fetches it and retires the copy it holds. A private mark that is
-`NULL` reads as private. An item's revision is the `revision` column, and the row's time
-when the profile maps none. A revision that is not UTF-8 is listed as none, so the
-engine fetches the row and the fetch refuses it.
+The listing by change is the same statement with `>`, `ORDER BY <updated_at>, <id>` and
+no lower bound, as its cursor never goes below 1970. A time before 1970 has no
+milliseconds since 1970 for a cursor to hold, so neither leg lists such a row. Both keep
+only rows whose id is 1 to 2,048 bytes. A cursor is the pair, so rows that share one
+time are each listed once. Its time is sent as seconds since 1970 with a fraction, which
+reads the same in every time zone; a walk's first statement sends the last millisecond a
+`DateTime64(3)` holds. A row marked deleted, or marked private under a profile without
+`allow_private`, is in the page's `gone` list and not among its items, so the engine
+never fetches it and retires the copy it holds. A private mark that is `NULL` reads as
+private. An item's revision is the `revision` column, and the row's time when the
+profile maps none. A revision that is not UTF-8 is listed as none, so the engine fetches
+the row and the fetch refuses it.
 
 A `per_document` profile's listing reads `acl_checked_at`, and an item's revision folds
 it in as `@acl:<milliseconds>` (`@acl:-` for `NULL`), so a row whose list alone was read
@@ -699,31 +702,38 @@ true, so the engine does not fetch a row whose copy holds its revision to read i
 again: that copy has the newest list the table holds.
 
 A call starts a walk when its checkpoint holds none the reader wrote, or when it is
-`full` and no walk is open. The walk's first row is the table's newest, and the listing
-by change starts 60 seconds before it: a row edited after the walk passed its old place
-has moved above the walk's start, where the listing by change names it at its new
-revision. Once that listing reaches its end, the next one starts 60 seconds before the
-newest row it named, so a row written slightly out of order is still named. Any other
-call lists by change first and then goes on with an open walk, so a backfill that takes
-many turns lists the newest rows first and keeps up with edits while it runs. A call
-that ended the walk it started lists by change to the end after it, leaving out the
-rows the walk named in those 60 seconds, and only that call's last page is `complete`:
-it named every row the table held while it ran, each once. A walk that took more than
-one call is never complete, so its turns retire nothing by absence. One call lists 1,000
-pages at most and leaves `more` true on its last page when rows are left.
+`full` and neither a walk nor the listing by change after one is open. The walk's first
+row is the table's newest, and the listing by change starts 60 seconds before it: a row
+edited after the walk passed its old place has moved above the walk's start, where the
+listing by change names it at its new revision. Once that listing reaches its end, the
+next one starts 60 seconds before the newest row it named, so a row written slightly out
+of order is still named. Any other call lists by change first and then goes on with an
+open walk, so a backfill that takes many turns lists the newest rows first and keeps up
+with edits while it runs. A call that ended the walk it started lists by change to the
+end after it, leaving out the rows the walk named in those 60 seconds, and only that
+call's last page is `complete`. That call named each row once, and every row the table
+held while it ran but one that an edit moved, while the walk ran, above the walk's
+cursor and to more than 60 seconds before its first row. So the engine asks the table
+about each copy a complete call did not name (`still_held`), and reports absent only
+those whose id no row of the item holds. A walk that took more than one call is never
+complete, so its turns retire nothing by absence. One call lists 1,000 pages at most and
+leaves `more` true on its last page when rows are left. When that bound cuts the listing
+by change after a walk, the next call, full or not, goes on with that listing instead of
+walking again, and ends the full listing without `complete`.
 
 The checkpoint is version 2: the listing by change's position and the walk's, each a
-time and an id held in base64, with no walk position when none is open. A position with
-an empty id is a finished listing by change, which the next call starts 60 seconds before.
-One id of 2,048 bytes fits a commit whatever characters it holds; when both positions
-hold ids too long for the commit together, the listing by change keeps only its time, so
-the next call lists some of its rows again and skips none. A checkpoint the reader did
-not write, one of an earlier worker release included, starts a walk, in which the rows
-whose copies have their revision upload nothing. A listed row without a time or an id
-raises `upstream_unavailable`, because no cursor can pass it. A row out of its leg's
-order, as a time column finer than a millisecond causes, raises `protocol`: the cursor
-holds milliseconds, so no later page would name that row. A full page that does not
-move its leg's cursor raises `protocol` too.
+time and an id held in base64, with no walk position when none is open, and whether the
+listing by change after a walk is open. A position with an empty id is a finished
+listing by change, which the next call starts 60 seconds before. One id of 2,048 bytes
+fits a commit whatever characters it holds; when both positions hold ids too long for
+the commit together, the listing by change keeps only its time, so the next call lists
+some of its rows again and skips none. A checkpoint the reader did not write, one of an
+earlier worker release included, starts a walk, in which the rows whose copies have
+their revision upload nothing. A listed row without a time or an id raises
+`upstream_unavailable`, because no cursor can pass it. A row out of its leg's order, as
+a time column finer than a millisecond causes, raises `protocol`: the cursor holds
+milliseconds, so no later page would name that row. A full page that does not move its
+leg's cursor raises `protocol` too.
 
 A `snapshot` profile's listing from the table's start reads the item's row count, as
 the listing bounds its rows, with its first page, as a scalar subquery of that page's
@@ -777,7 +787,15 @@ cannot be applied to raises `profile_refused`, which costs the one document.
 when this reader's listing read a page before it. A row that is absent by its id
 answers `unknown`: only a complete listing shows absence. Every failure but a rate
 limit answers `unknown`; a rate limit raises `rate_limited`, which ends the turn as at
-any step.
+any step. `still_held` answers which of up to 40 ids a row of the item holds, marked or
+not, in one statement, each id a parameter:
+
+```sql
+SELECT DISTINCT <id> FROM <database>.<table> [FINAL]
+WHERE <id> IN ({id_0:String}, ...) [AND <container> = {item:String}]
+```
+
+A failure raises its code, which ends the turn before any copy is reported absent.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. A connection
 that fails, any other status that is not 200, a redirect, a compressed answer, an
@@ -904,7 +922,7 @@ The engine reports a removal only for a copy the source holds, and only on evide
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
 | `denied`    | Its fetch failed with `denied`                                                                                                                                               |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, and the reader's `absence_retires` is true                                  |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, the reader's `absence_retires` is true, and a `ConfirmsAbsence` reader's `still_held` did not name it either |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only the upstream tells
@@ -915,6 +933,13 @@ leaves a copy unnamed, the engine asks the reader's `locate` about those documen
 at a time in listing order, and counts each id it names as listed, until no unnamed
 copy is left. A document that `over_cap` kept out and that lives at such an id also
 counts `over_cap_moved`: the copy there stays as it was made.
+
+A reader that is a `ConfirmsAbsence` may leave out of a complete listing a document
+that moved while the listing ran, as the table reader's walk does. The engine then asks
+its `still_held` about the copies still unnamed, 40 ids a call in id order, each call a
+step of the turn's share, and reports absent only those the upstream no longer holds. A
+failure ends the turn with its code, and the turn's time cuts these questions as it cuts
+the mover's.
 
 The absence check, the read of every copy and those questions, follows what the source
 holds and lists and not what the turn stores, so the turn's deadline bounds it. A turn

@@ -1319,11 +1319,13 @@ The worker logs one line a turn, with the source's namespace and name, the
 outcome and the counts, and never a claim, a title or a document's text. It
 exposes no health endpoint: a source's status is read in Loom.
 
-A process runs `turn_concurrency` turns at once, each claiming a source of its
-own: the turn lease a claim takes holds a source to one turn. Each turn waits
-with its own jitter, and the turns share the namespace's rate limits and each
-upstream's budget. For more throughput beyond that run more processes under more
-service accounts.
+A process runs `turn_concurrency` lanes, one turn at a time each, and each lane
+claims a source of its own: the turn lease a claim takes holds a source to one
+turn. Each lane waits with its own jitter, and the turns share the namespace's
+rate limits and each upstream's budget. Each turn holds its own uploads waiting
+for a batch, up to 16 MiB, and the answer its reader is reading, so the memory a
+process needs grows with its lanes. For more throughput beyond that run more
+processes under more service accounts.
 
 In `compose.yaml` the `source-sync` profile starts the sync worker alone. Place
 `config.json`, and the CA roots when `loom_ca_file` names them, under

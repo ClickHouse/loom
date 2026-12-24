@@ -607,7 +607,8 @@ over at each change of release: upgrade every worker that syncs a source togethe
 `turn_concurrency` (1 by default, 16 at most) runs that many turns of one worker process
 at once, each for a source of its own. It needs nothing of the server, whose turn lease
 already holds a source to one claim. As with `batch_entries`, upgrade the worker binary
-before a settings file names `turn_concurrency`.
+before a settings file names `turn_concurrency`. The memory a process needs grows with
+its turns; the chart's `sync.memoryLimit` sets the sync Pod's limit, 512 MiB by default.
 
 ## The permission bound's cap
 

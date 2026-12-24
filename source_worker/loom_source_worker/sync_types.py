@@ -317,3 +317,16 @@ class FollowsMoves(Protocol):
         moved to, also when that call failed there; None when it found no move, or
         found nothing at that id."""
         ...
+
+
+@runtime_checkable
+class ConfirmsAbsence(Protocol):
+    """A reader whose complete listing may leave out a document that moved while it ran,
+    as a walk newest first leaves out a row an edit moved above its cursor. Before the
+    engine reports absent the copies a full listing did not name, it asks `still_held`
+    about them, a batch a call, and reports only those the upstream no longer holds."""
+
+    async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
+        """The ids of `document_ids` the upstream still holds. A failure raises
+        `ReaderError`, which ends the turn as at any step."""
+        ...

@@ -137,8 +137,9 @@ class _MappedCase:
     """The mapped reader over the scripted server."""
 
     missing, present = "page-9", "page-1"
-    # The pages of a call that lists every document.
-    pages = 3
+    # The pages of a call that lists every document, and of the call that goes on after
+    # one that stopped at two pages.
+    pages, resumed = 3, 1
 
     def __init__(self) -> None:
         self.upstream = _Upstream()
@@ -181,7 +182,7 @@ class _SitemapCase:
     names in three files of two, two and one."""
 
     missing, present = "/guide/page-9", "/guide/page-1"
-    pages = 3
+    pages, resumed = 3, 1
 
     def __init__(self) -> None:
         self.texts = [f"The whole text of page {n}." for n in range(1, 6)] + ["Title of page-1"]
@@ -237,7 +238,8 @@ class _TableCase:
 
     missing, present = "page-9", "page-1"
     # The walk's three, and the listing by change after it, which reads the newest row.
-    pages = 4
+    # The call that goes on lists by change, then ends the walk.
+    pages, resumed = 4, 2
 
     def __init__(self, directory: Path) -> None:
         self.texts = [f"The whole text of page {n}." for n in range(1, 6)] + ["Title of page-1"]
@@ -321,8 +323,7 @@ async def test_a_call_that_stops_before_the_listings_end_says_more_is_left(case:
     first = await _pages(case.bounded_reader())
     assert [page.more for page in first] == [True, True]
     rest = await _pages(case.bounded_reader(), first[-1].checkpoint)
-    # The table reader lists what changed before it goes on with its walk.
-    assert [page.more for page in rest] == [True] * (len(rest) - 1) + [False]
+    assert [page.more for page in rest] == [True] * (case.resumed - 1) + [False]
 
 
 async def test_a_checkpoint_holds_no_document_text(case: Any) -> None:

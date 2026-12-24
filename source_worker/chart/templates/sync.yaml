@@ -82,7 +82,9 @@ spec:
             {{- include "loom-source-worker.containerSecurity" . | nindent 12 }}
           resources:
             requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 8Mi}
-            limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 16Mi}
+            {{- /* Each of the worker's `turn_concurrency` turns holds its own batch of
+            uploads and its reader's answers: `sync.memoryLimit` rises with them. */}}
+            limits: {cpu: "1", memory: {{ $sync.memoryLimit | default "512Mi" | quote }}, ephemeral-storage: 16Mi}
           volumeMounts:
             - name: settings
               mountPath: /etc/loom-source-sync/settings

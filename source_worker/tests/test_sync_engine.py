@@ -1091,6 +1091,49 @@ async def test_a_held_retirement_sends_no_further_absent_observation(answers_hel
         assert sorted(server.copies) == ["a", "b", "c", "d"] and report.retired == 90
 
 
+class _Confirming(_Upstream):
+    """`_Upstream` whose complete listing may leave out a document that moved while it
+    ran: `still_held` answers which asked ids are in `still`, or raises `held_fails`."""
+
+    def __init__(self, documents: dict[str, str]) -> None:
+        super().__init__(documents)
+        self.still: set[str] = set()
+        self.held_fails = ""
+        self.held_asked: list[list[str]] = []
+
+    async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
+        async with self.gate:
+            self.held_asked.append(document_ids)
+            if self.held_fails:
+                raise ReaderError(self.held_fails)
+            return self.still & set(document_ids)
+
+
+async def test_a_copy_the_upstream_still_holds_is_not_reported_absent() -> None:
+    """Fails when a reader whose complete listing may leave out a moved document is not
+    asked about each copy the listing did not name, 40 ids a call in id order, before
+    any is reported absent; when a copy its upstream still holds is reported absent, or
+    one it does not hold is not; or when a failed question reports anything absent."""
+    upstream, server = _Confirming(_four().documents), _Server()
+    _hold_unlisted(server, 90)
+    upstream.still = {"held-00007", "held-00085"}
+
+    report = await _turn(server, upstream)
+
+    unnamed = [f"held-{n:05d}" for n in range(90)]
+    assert upstream.held_asked == [unnamed[0:40], unnamed[40:80], unnamed[80:90]]
+    kept = sorted(upstream.still)
+    assert sorted(server.observed()) == [(one, "absent") for one in unnamed if one not in kept]
+    assert (report.listing, report.counts["absent"], report.retired) == ("complete", 88, 88)
+    assert sorted(server.copies) == ["a", "b", "c", "d", *kept]
+
+    upstream, server = _Confirming(_four().documents), _Server()
+    _hold_unlisted(server, 3)
+    upstream.held_fails = "upstream_unavailable"
+    report = await _turn(server, upstream)
+    assert (report.error, server.observed(), report.retired) == ("upstream_unavailable", [], 0)
+
+
 async def test_a_later_full_turn_reports_what_left_the_listing() -> None:
     upstream, server = _four(), _Server()
     first = await _turn(server, upstream)

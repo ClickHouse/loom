@@ -24,7 +24,7 @@ from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_types import Page, ReaderError, SourceReader
+from loom_source_worker.sync_types import ConfirmsAbsence, Page, ReaderError, SourceReader
 from table_fakes import BINDING, ORIGIN, PIN, START_MS, Row, Table, document, profile, secret
 from turn_fakes import Loom, over_http
 
@@ -75,7 +75,7 @@ def _stamp(at: int) -> str:
 # The cursor of a walk's first statement: the last millisecond a `DateTime64(3)` holds.
 _TOP = ("10413791999.999", "")
 # A checkpoint with no walk open whose listing by change starts at the table's start.
-_CHANGES_FROM_START = '{"v":2,"up":[0,""],"down":null}'
+_CHANGES_FROM_START = '{"v":2,"up":[0,""],"down":null,"walked":false}'
 
 
 async def _refused(call: Any) -> str:
@@ -288,6 +288,9 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
     assert _ids(await _pages(reader, _CHANGES_FROM_START, full=False)) == [hostile, "plain"]
     assert (await reader.fetch(hostile, deadline=_soon())).text == "The hostile row."
     assert await reader.removed(hostile, deadline=_soon()) == "present"
+    # The engine asks the table about the copies a complete listing did not name.
+    assert isinstance(reader, ConfirmsAbsence)
+    assert await reader.still_held([hostile, "other's"], deadline=_soon()) == {hostile}
 
     by_kind: dict[str, set[str]] = {}
     for kind, statement, values in table.sent:
@@ -296,9 +299,9 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         if kind != "readonly":
             assert values["item"] == item
     assert {kind: len(texts) for kind, texts in by_kind.items()} == dict.fromkeys(
-        ("readonly", "walk", "listing", "body", "marks"), 1
+        ("readonly", "walk", "listing", "body", "marks", "held"), 1
     )
-    (walk,), (listing,) = by_kind["walk"], by_kind["listing"]
+    (walk,), (listing,), (still,) = by_kind["walk"], by_kind["listing"], by_kind["held"]
     # Every column is written with its table, so a column the profile maps is never
     # read as one of the statement's own aliases.
     table_name = "`feed`.`documents`"
@@ -307,15 +310,25 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         "toString(toUnixTimestamp64Milli(toDateTime64(<t>.`changed_at`, 3))) AS at, "
         "<t>.`deleted` != 0 AS deleted, <t>.`is_private` != 0 AS private "
         "FROM <t> "
-        "WHERE (<t>.`changed_at`, <t>.`item_id`) <past> ({at:DateTime64(3)}, {id:String}) "
+        "WHERE (<t>.`changed_at`, <t>.`item_id`) <past> ({at:DateTime64(3)}, {id:String})<since> "
         "AND <t>.`repository` = {item:String} "
         "AND length(<t>.`item_id`) BETWEEN 1 AND {id_bytes:UInt32} "
         "ORDER BY <order> LIMIT {page_rows:UInt32} FORMAT JSON"
     ).replace("<t>", table_name)
     ascending = "<t>.`changed_at`, <t>.`item_id`".replace("<t>", table_name)
     descending = "<t>.`changed_at` DESC, <t>.`item_id` DESC".replace("<t>", table_name)
-    assert listing == statement.replace("<past>", ">").replace("<order>", ascending)
-    assert walk == statement.replace("<past>", "<").replace("<order>", descending)
+    since = " AND <t>.`changed_at` >= toDateTime64(0, 3)".replace("<t>", table_name)
+    assert listing == statement.replace("<past>", ">").replace("<order>", ascending).replace(
+        "<since>", ""
+    )
+    assert walk == statement.replace("<past>", "<").replace("<order>", descending).replace(
+        "<since>", since
+    )
+    assert still == (
+        "SELECT DISTINCT <t>.`item_id` AS id FROM <t> "
+        "WHERE <t>.`item_id` IN ({id_0:String}, {id_1:String}) "
+        "AND <t>.`repository` = {item:String} FORMAT JSON"
+    ).replace("<t>", table_name)
     # A cursor is two parameters: a time that reads the same in every time zone, and the
     # id as ClickHouse reads an escaped value.
     assert _cursors(table, "walk") == [
@@ -632,7 +645,7 @@ async def test_the_listing_starts_60_seconds_before_the_checkpoint_and_skips_unc
     assert (first.listing, first.counts["uploaded"]) == ("complete", 3)
     # A copy's revision is the row's time when the profile maps no revision column.
     assert loom.copies["newest"] == str(START_MS + 120_000)
-    closed = {"v": 2, "up": [START_MS + 120_000, ""], "down": None}
+    closed = {"v": 2, "up": [START_MS + 120_000, ""], "down": None, "walked": False}
     assert json.loads(loom.checkpoint) == closed
 
     # A row is written 30 seconds before the newest one, after the listing passed.
@@ -1158,7 +1171,7 @@ async def test_an_outage_mid_listing_resumes_from_the_checkpoint(password: Path)
     assert (first.counts["uploaded"], first.retired, loom.retired) == (4, 0, [])
     # The checkpoint holds the id in base64.
     newest, walked = START_MS + 900_000, START_MS + 600_000
-    resumed = {"v": 2, "up": [newest, ""], "down": [walked, "cm93LTY="]}
+    resumed = {"v": 2, "up": [newest, ""], "down": [walked, "cm93LTY="], "walked": False}
     assert json.loads(loom.checkpoint) == resumed
 
     del table.sent[:]
@@ -1184,6 +1197,8 @@ async def test_an_outage_mid_listing_resumes_from_the_checkpoint(password: Path)
         0,
     )
     assert table.of("walk")[0]["at"] == _TOP[0] and table.of("body") == []
+    # The table is asked about the one copy the walk did not name, and holds no row of it.
+    assert table.of("held") == [{"id_0": "row-0"}]
     assert loom.retired == ["row-0"]
 
 
@@ -1217,6 +1232,7 @@ async def test_walk_is_newest_first(password: Path) -> None:
         "v": 2,
         "up": [START_MS + 500_000, ""],
         "down": None,
+        "walked": False,
     }
 
 
@@ -1288,9 +1304,60 @@ async def test_walk_in_one_call_complete_after_final_leg(password: Path) -> None
     assert pages[2].items[0].revision == str(edited)
     assert [page.complete for page in pages] == [False, False, False, True]
 
-    # A call whose page bound cuts the listing by change after the walk is not complete.
-    cut = await _pages(Table(_rows(4, apart_ms=1000)).reader(held, pages_per_call=3))
-    assert [(page.complete, page.more) for page in cut][-1] == (False, True)
+
+async def test_a_full_call_goes_on_with_the_listing_by_change_a_walk_left(password: Path) -> None:
+    """Fails when the call whose page bound cut the listing by change after its walk is
+    complete, or when the full call after it walks again, which the same bound cuts at
+    the same place every turn so the full listing never ends; when that call does not
+    end the listing by change with `more` false, or when the full call after it does
+    not start the next walk."""
+    # One write gave every row one time: the listing by change reads them all again.
+    table = Table([Row(f"row-{n}", START_MS) for n in range(1, 5)])
+    held = profile(password, page_rows=2)
+    first = await _pages(table.reader(held, pages_per_call=4))
+    assert table.kinds()[1:] == ["walk", "walk", "walk", "listing"]
+    assert [(page.complete, page.more) for page in first][-1] == (False, True)
+    cut = json.loads(first[-1].checkpoint)
+    assert (cut["down"], cut["walked"]) == (None, True)
+
+    del table.sent[:]
+    rest = await _pages(table.reader(held, pages_per_call=4), first[-1].checkpoint)
+    assert "walk" not in table.kinds() and _ids(rest) == ["row-3", "row-4"]
+    assert [(page.complete, page.more) for page in rest] == [(False, True), (False, False)]
+    assert json.loads(rest[-1].checkpoint)["walked"] is False
+
+    del table.sent[:]
+    again = await _pages(table.reader(held, pages_per_call=4), rest[-1].checkpoint)
+    assert _cursors(table, "walk")[0] == _TOP and again[-1].more
+
+
+async def test_a_copy_an_edit_moved_past_the_walk_is_kept(password: Path) -> None:
+    """Fails when a full turn retires the copy of a row that an edit moved, while the
+    walk ran, above the walk's cursor and to more than a minute before its first row:
+    neither leg names the row, and only the table, asked by id, shows that it holds it."""
+    rows = _rows(4, apart_ms=100_000)
+    table, loom, held = Table(rows), _Held(), profile(password, page_rows=2)
+    first = await _turn(loom, table, held)
+    assert (first.listing, len(loom.copies)) == ("complete", 4)
+    assert table.of("held") == []
+
+    # Once the walk's first page named rows 4 and 3, row 1 is edited to a time between
+    # row 3's and a minute before row 4's.
+    del table.sent[:]
+    table.before[("walk", 2)] = lambda: setattr(rows[0], "at", START_MS + 320_000)
+    second = await _turn(loom, table, held)
+    assert (second.listing, second.counts["listed"]) == ("complete", 3)
+    assert table.of("held") == [{"id_0": "row-1"}]
+    assert (second.retired, loom.retired, sorted(loom.copies)) == (0, [], [r.id for r in rows])
+
+
+async def test_a_row_before_1970_is_not_walked(password: Path) -> None:
+    """Fails when the walk reaches a row whose time is before 1970, which has no
+    milliseconds since 1970 for a cursor to hold, so every walk ends
+    `upstream_unavailable` at the table's oldest rows."""
+    table = Table([Row("old", -86_400_000), *_rows(2)])
+    pages = await _pages(table.reader(profile(password)))
+    assert _ids(pages) == ["row-2", "row-1"] and pages[-1].complete
 
 
 @pytest.mark.parametrize(
@@ -1298,12 +1365,14 @@ async def test_walk_in_one_call_complete_after_final_leg(password: Path) -> None
     [
         '{"at":1767571204000,"id":"cm93LTQ=","more":true,"whole":true}',
         '{"at":1767571204000,"id":"","more":false,"whole":false}',
-        '{"v":3,"up":[0,""],"down":null}',
-        '{"v":2,"up":[0,""],"down":null,"more":true}',
-        '{"v":2,"up":[0,"not base64"],"down":null}',
-        '{"v":2,"up":[-1,""],"down":null}',
-        '{"v":2,"up":null,"down":null}',
-        '{"v":2,"up":[0,""],"down":[1]}',
+        '{"v":3,"up":[0,""],"down":null,"walked":false}',
+        '{"v":2,"up":[0,""],"down":null}',
+        '{"v":2,"up":[0,""],"down":null,"walked":false,"more":true}',
+        '{"v":2,"up":[0,""],"down":null,"walked":1}',
+        '{"v":2,"up":[0,"not base64"],"down":null,"walked":false}',
+        '{"v":2,"up":[-1,""],"down":null,"walked":false}',
+        '{"v":2,"up":null,"down":null,"walked":false}',
+        '{"v":2,"up":[0,""],"down":[1],"walked":false}',
         "[]",
         "not json",
         "",
