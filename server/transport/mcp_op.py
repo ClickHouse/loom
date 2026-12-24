@@ -482,6 +482,11 @@ _INSTEAD: dict[str, str] = {
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
     ),
+    # The org's identity source is trusted by every source declaring org group evidence.
+    "org.set_identity_source": person_decision(
+        "in the dashboard's Settings → Identity, Org identity source",
+        "the CLI's `loom call` with this operation",
+    ),
     # Only the person approves a bot reading as them, signed in on the page the link opens.
     "delegation.grant": person_decision(
         "on the authorization page the bot's consent link opens (/oauth/delegate), signed in "
@@ -813,6 +818,13 @@ _PERSON_FIELD_INSTEAD = {
         "--namespace <ns> --scope org` or `--scope global` (the SDK CLI). The same call "
         "without scope is served: "
         f"its pattern refuses the writes of this namespace that match it. {_NO_WORKAROUND}"
+    ),
+    "group_evidence": (
+        "A namespace admin decides where a source's group entries find their members, "
+        "previewed and confirmed, with `loom call knowledge.source.update org=<org> namespace=<ns> "
+        'name=<source> group_evidence:=\'{"mode": "org"}\' dry_run:=true`, then the same '
+        "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
+        f"user which evidence to set. {_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

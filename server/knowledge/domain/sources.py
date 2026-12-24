@@ -384,6 +384,32 @@ class WorkerSourceHistory:
     options_json: str
 
 
+# Where a group entry of a source's access lists finds its members: the source's own
+# identity stream or crawl (`source`), or the org identity source (`org`). With `org` a
+# group entry is matched by the directory's stable group id, and by one of the group's
+# addresses only where `authoritative_directory` says the directory's addresses are the
+# upstream's. A group the directory knows only by its display name admits nobody.
+EVIDENCE_SOURCE = "source"
+EVIDENCE_ORG = "org"
+EVIDENCE_MODES = (EVIDENCE_SOURCE, EVIDENCE_ORG)
+
+
+@dataclass(frozen=True)
+class GroupEvidence:
+    mode: str = EVIDENCE_SOURCE
+    authoritative_directory: bool = False
+
+    @property
+    def org(self) -> bool:
+        return self.mode == EVIDENCE_ORG
+
+    def stored(self) -> dict[str, Any] | None:
+        """The value stored under GROUP_EVIDENCE, None for the default (nothing stored)."""
+        if not self.org:
+            return None
+        return {"mode": self.mode, "authoritative_directory": self.authoritative_directory}
+
+
 @dataclass(frozen=True)
 class KnowledgeSource:
     """One registry row of `loom.knowledge_sources`; the credential stays sealed."""
@@ -472,6 +498,14 @@ class KnowledgeSource:
     # source assigned to a worker, stored in the row's options only when not the default.
     identity_stream: bool = False
     identity_kind: str = DEFAULT_IDENTITY_KIND
+    # Whether an org admin designated this assigned source as its org's identity source
+    # (`org_identity`), whose identity turns write the org's people, directory aliases and
+    # flattened memberships; stored in the row's options only when on. An inactive row
+    # keeps it until the retirement worker has retired the source's evidence.
+    org_identity: bool = False
+    # Where a group entry of the source's access lists finds its members
+    # (`GroupEvidence`); stored in the row's options only when not the default.
+    group_evidence: GroupEvidence = field(default_factory=lambda: GroupEvidence())
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1882,6 +1916,44 @@ def identity_options(options: Mapping[str, Any]) -> tuple[bool, str]:
     return options.get(IDENTITY_STREAM) is True, kind
 
 
+# The key of an assigned source's stored options that designates it its org's identity
+# source, written only as true, and the key of every source's group evidence
+# (`GroupEvidence.stored`).
+ORG_IDENTITY = "org_identity"
+GROUP_EVIDENCE = "group_evidence"
+
+
+def org_identity_option(options: Mapping[str, Any]) -> bool:
+    """Whether a row's stored options (`json_object` of the column) designate it its org's
+    identity source: true alone."""
+    return options.get(ORG_IDENTITY) is True
+
+
+def group_evidence_option(options: Mapping[str, Any]) -> GroupEvidence:
+    """A row's group evidence as its stored options (`json_object` of the column) set it.
+    Only `org` with a boolean or no `authoritative_directory` reads as the org's: anything
+    else, a later build's value included, reads as the source's own, which admits no member
+    the source did not send."""
+    return _evidence(options.get(GROUP_EVIDENCE))
+
+
+def group_evidence_value(raw: str) -> GroupEvidence:
+    """`group_evidence_option` of the stored value alone, as JSON text: '' for none."""
+    try:
+        return _evidence(json.loads(raw) if raw else None)
+    except ValueError:
+        return GroupEvidence()
+
+
+def _evidence(stored: object) -> GroupEvidence:
+    if not isinstance(stored, dict) or stored.get("mode") != EVIDENCE_ORG:
+        return GroupEvidence()
+    authoritative = stored.get("authoritative_directory", False)
+    if not isinstance(authoritative, bool):
+        return GroupEvidence()
+    return GroupEvidence(EVIDENCE_ORG, authoritative)
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
@@ -2375,6 +2447,9 @@ __all__ = [
     "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
+    "EVIDENCE_MODES",
+    "EVIDENCE_ORG",
+    "EVIDENCE_SOURCE",
     "DOCUMENT_MAPS",
     "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
@@ -2383,6 +2458,7 @@ __all__ = [
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
+    "GROUP_EVIDENCE",
     "IDENTITY_KIND",
     "IDENTITY_KIND_PATTERN",
     "IDENTITY_STREAM",
@@ -2421,6 +2497,7 @@ __all__ = [
     "NOTION_EXCLUSIONS",
     "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
+    "ORG_IDENTITY",
     "PASSED_STATUSES",
     "PAUSED",
     "POLICY_COLLECTION_WIDE",
@@ -2463,6 +2540,7 @@ __all__ = [
     "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
+    "GroupEvidence",
     "KnowledgeSource",
     "MappedSource",
     "WorkerSourceHistory",
@@ -2482,6 +2560,8 @@ __all__ = [
     "fits_id_list",
     "full_request_waits",
     "governed",
+    "group_evidence_option",
+    "group_evidence_value",
     "group_of",
     "has_home",
     "home",
@@ -2512,6 +2592,7 @@ __all__ = [
     "normalize_name",
     "notion_item_rules",
     "options_in",
+    "org_identity_option",
     "owner_only",
     "page_store_id",
     "parse_config",

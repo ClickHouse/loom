@@ -1,0 +1,858 @@
+"""The org identity source: the one assigned source an org admin designates, with its
+identity stream on, whose identity turns load the org's directory.
+
+A designated source's turn writes, under the org's key instead of its own, each group's
+own members and the groups it holds (`DIRECT_SOURCE_ID`, `loom.org_identity_groups`), a
+people row per address a directory record lists (`loom.org_identity_people`, the address
+kept only as its hash) and the record's other addresses as verified aliases of the person
+whose account holds its primary (`alias_rows.directory_rows`). At the turn's end it
+flattens each group through the groups it holds, within
+`knowledge_identity_nesting_max_depth`, into the memberships a group entry of a source
+declaring `group_evidence: org` reads (`ORG_SOURCE_ID`), and a complete turn retires what
+it did not list.
+
+Every write of a turn holds its source's sources lease from its proof of the turn (the row
+still designated and active) and its read of the two keep-out lists (an erasure's keep-out
+entries of the source's namespace, and the people rows an erasure wrote `erased`) to its
+insert, so a clear or a removal, which write the source row under the same lease, lands
+either before the write's proof or after its insert. A page that changes an alias first
+takes the org's alias lease and runs the claim check, never inside a sources lease.
+
+Nothing here names a person in a log line, a metric or an answer.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Protocol
+
+from server.auth import alias_rows, machines
+from server.auth.oauth_store import token_id
+from server.code.app.index.pass_budget import PassBudget
+from server.core import leases
+from server.core.ch import get_client, set_query_tag
+from server.core.datetimes import as_aware_utc, utc_now
+from server.core.errors import ClaimLostError, OverloadedError, ValidationError
+from server.identity.domain import widening
+from server.knowledge.app import identity_stream, mirrors, suppression
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import source_worker_schedule as schedule
+from server.knowledge.domain.assigned_source import (
+    AssignedSourceRefused,
+    assigned_bound_s,
+    decode_assigned_source,
+    with_options,
+)
+from server.knowledge.domain.group_cap import GROUP_MEMBERS_MAX, member
+from server.knowledge.domain.org_identity import (
+    ACTIVE,
+    DEACTIVATED,
+    DIRECT_SOURCE_ID,
+    ERASED,
+    ORG_IDENTITY_MIGRATION,
+    ORG_NAMESPACE,
+    ORG_SOURCE_ID,
+    ORG_SOURCE_NAME,
+    PAGE,
+    REMOVED,
+    TOP_VERSION,
+    address_hash,
+    flatten_all,
+    union_members,
+)
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    GroupEvidence,
+    KnowledgeSource,
+    json_object,
+)
+from server.knowledge.store import group_members as group_store
+from server.knowledge.store import org_identity as store
+from server.knowledge.store import sources as source_store
+from server.memory.domain.provenance import pipeline_actor
+from server.settings import settings
+from server.workers.status import set_worker_identity
+
+log = logging.getLogger(__name__)
+
+# The org's designation lease: a set, a clear and the retirement of a removed designated
+# source each hold it, so two of them never interleave.
+LEASE_TTL_S = 30.0  # not a setting: a set or a clear is a few statements
+LEASE_WAIT_S = 10.0  # not a setting: a change waits at most one other change's hold
+BUSY = "another change to the org's identity source is running; retry shortly"
+# not a setting: designated rows one read answers; more than one is a race the lease
+# prevents, and a set or a clear rewrites each
+DESIGNATED_MAX = 8
+# not a setting: inactive designated rows one retirement pass reads
+ORPHANS_MAX = 100
+
+
+def org_key(org: str) -> identity_stream.GroupKey:
+    """Where the org's flattened memberships live: what group entries read."""
+    return identity_stream.GroupKey(org, ORG_NAMESPACE, ORG_SOURCE_ID, ORG_SOURCE_NAME)
+
+
+def direct_key(org: str) -> identity_stream.GroupKey:
+    """Where each directory group's own members live: what only the flattening reads."""
+    return identity_stream.GroupKey(org, ORG_NAMESPACE, DIRECT_SOURCE_ID, ORG_SOURCE_NAME)
+
+
+def _never() -> bool:
+    return False
+
+
+def _millis(at: datetime) -> datetime:
+    return at.replace(microsecond=at.microsecond // 1000 * 1000)
+
+
+@asynccontextmanager
+async def designation_lease(org: str) -> AsyncIterator[None]:
+    """Hold the org's designation lease, named by a hash of the org. 503 when another
+    change holds it past `LEASE_WAIT_S`."""
+    async with AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(
+                leases.cluster_lease(
+                    "org-identity-source:" + token_id(org), ttl_s=LEASE_TTL_S, wait_s=LEASE_WAIT_S
+                )
+            )
+        except leases.LeaseBusy as e:
+            raise OverloadedError(BUSY, retry_after_s=5) from e
+        yield
+
+
+# -- the designation --------------------------------------------------------------------------
+
+
+async def _designated(org: str) -> list[KnowledgeSource]:
+    return await source_store.org_identity_sources(org, limit=DESIGNATED_MAX)
+
+
+async def source_of(org: str) -> KnowledgeSource | None:
+    """The org's designated source: its one active row that holds the option, None for none
+    or for two (a race the designation lease prevents). One decision statement."""
+    found = await _designated(org)
+    return found[0] if len(found) == 1 else None
+
+
+def _off(src: KnowledgeSource) -> KnowledgeSource:
+    return with_options(src, org_identity=False)
+
+
+async def _write_option(src: KnowledgeSource, on: bool) -> KnowledgeSource:
+    """Write the option on `src`, read again under its sources lease the caller holds:
+    a widening journal record when it turns on, a restrictive one when off."""
+    fresh = await source_ops.fresh_under_lease(src, "org.set_identity_source")
+    if fresh.org_identity != on:
+        await source_store.insert_assigned_source(with_options(fresh, org_identity=on))
+    return fresh
+
+
+async def _retire_now(org: str) -> None:
+    """Retire every org identity group, directory alias and people row, as of now: what a
+    clear does under the cleared source's sources lease."""
+    before = _millis(utc_now())
+    await identity_stream.retire_keyed(direct_key(org), before=before)
+    await identity_stream.retire_keyed(org_key(org), before=before)
+    await retire(org, before)
+
+
+async def designate(org: str, namespace: str, name: str) -> KnowledgeSource:
+    """Designate the source `name` of `namespace` as the org's identity source, clearing
+    any other first, so a crash between leaves none designated. A source with its identity
+    stream off is refused `identity_stream_off`; one that does not exist answers as
+    `knowledge.source.inspect` does. 503 until every live process reads the option."""
+    await machines.require_fleet(get_client(), ORG_IDENTITY_MIGRATION)
+    async with designation_lease(org):
+        src = await source_ops._source_or_404(org, namespace, name)
+        _require_stream(src)
+        for old in await _designated(org):
+            if old.source_id != src.source_id:
+                # A replace retires nothing: the new source's first complete turn retires
+                # what its directory lacks.
+                async with source_ops.sources_lease(old.org, old.namespace):
+                    await _write_option(old, False)
+        async with source_ops.sources_lease(org, namespace):
+            fresh = await source_ops.fresh_under_lease(src, "org.set_identity_source")
+            _require_stream(fresh)
+            await _write_option(fresh, True)
+    return src
+
+
+def _require_stream(src: KnowledgeSource) -> None:
+    if not src.identity_stream:
+        raise ValidationError(
+            f"source {src.name!r} does not stream its users and groups; turn on its identity "
+            "stream (identity_stream) first",
+            reason="identity_stream_off",
+        )
+
+
+async def clear(org: str) -> None:
+    """Clear the org's designation and retire every org identity group, directory alias and
+    people row before answering, in the cleared source's sources lease, so every write of
+    its turn that proved the designation has landed before the retirement and none lands
+    after it."""
+    async with designation_lease(org):
+        for src in await _designated(org):
+            async with source_ops.sources_lease(src.org, src.namespace):
+                await _write_option(src, False)
+                set_query_tag("knowledge.identity.retire")
+                await _retire_now(org)
+
+
+@dataclass(frozen=True)
+class Answer:
+    """`org.identity_source`'s answer: the designated source and its last turn's counts."""
+
+    namespace: str | None = None
+    name: str | None = None
+    last_complete_turn_at: datetime | None = None
+    kept_out: int | None = None
+    depth_cut: int | None = None
+    cycle_cut: int | None = None
+
+
+async def answer(org: str) -> Answer:
+    src = await source_of(org)
+    if src is None:
+        return Answer()
+    states = await source_store.read_states(src.org, src.namespace, {src.name: src.source_id})
+    state = schedule.identity_state(json_object(states.get(src.name, {}).get("detail", "")))
+    read_at = schedule.parsed_time(state.read_at)
+    return Answer(
+        namespace=src.namespace,
+        name=src.name,
+        last_complete_turn_at=read_at,
+        kept_out=state.kept_out,
+        depth_cut=state.depth_cut,
+        cycle_cut=state.cycle_cut,
+    )
+
+
+# -- the keep-out lists -----------------------------------------------------------------------
+
+
+class KeepOutUnreadable(Exception):
+    """A keep-out list could not be read: the write inserts nothing."""
+
+
+@dataclass(frozen=True)
+class KeepOut:
+    """Of a write's address hashes, those a keep-out list holds (`held`), and of those the
+    ones an `erased` people row holds (`erased`), which get no people row either."""
+
+    held: frozenset[str] = frozenset()
+    erased: frozenset[str] = frozenset()
+
+
+async def keep_out(org: str, namespace: str, hashes: Collection[str]) -> KeepOut:
+    """The keep-out lists a write of the org identity source's turn reads right before it
+    inserts, both read past every committed write: the erasure keep-out entries of
+    `namespace`, the designated source's, and the `erased` people rows. KeepOutUnreadable
+    when either cannot be read."""
+    wanted = set(hashes)
+    if not wanted:
+        return KeepOut()
+    try:
+        kept = await suppression.suppressor(org, namespace)
+        erased = await store.erased(org, wanted)
+    except Exception as e:  # noqa: BLE001 — an unread keep-out list writes nothing
+        log.warning("knowledge.identity: a keep-out list read failed: %s", type(e).__name__)
+        raise KeepOutUnreadable from None
+    entries = {h for e in kept.entries for h in e.person.emails}
+    return KeepOut(frozenset(wanted & entries) | frozenset(erased), frozenset(erased))
+
+
+def _hash(org: str, address: str) -> str:
+    return address_hash(org, address)
+
+
+# -- one page of a turn -----------------------------------------------------------------------
+
+
+class _User(Protocol):
+    id: str
+    email: str
+    email_verified: bool
+    emails: list[str]
+    active: bool
+
+
+class _Group(Protocol):
+    id: str
+    members: list[str]
+    complete: bool
+    display_name: str
+    emails: list[str]
+    member_groups: list[str]
+
+
+@dataclass
+class Page:
+    """What one page of the org identity source's turn did, beside `Written`."""
+
+    # Whether every group fitted the turn's bound.
+    fit: bool = True
+    # Whether a keep-out list could not be read, so the page wrote nothing.
+    unread: bool = False
+    # The addresses held out because a keep-out list holds them.
+    kept_out: int = 0
+    depth_cut: int = 0
+    cycle_cut: int = 0
+
+
+@dataclass
+class _Record:
+    """A directory user with a verified primary address: its person, when one account
+    holds the primary, and its other addresses."""
+
+    primary: str
+    others: tuple[str, ...]
+    active: bool
+    person: str = ""
+
+
+@dataclass
+class _DirGroup:
+    group_id: str
+    display_name: str
+    emails: list[str]
+    member_groups: list[str]
+    members: list[str] | None
+    complete: bool
+
+
+def _records(users: Sequence[_User]) -> list[_Record]:
+    out = []
+    for user in users:
+        primary = identity_stream.email(user.email) if user.email_verified else ""
+        if not primary:
+            continue
+        others = sorted({identity_stream.email(a) for a in user.emails} - {"", primary})
+        out.append(_Record(primary, tuple(others), user.active))
+    return out
+
+
+def _groups(groups: Sequence[_Group], room: int) -> tuple[list[_DirGroup], int, bool]:
+    """The page's groups as stored, at most `room`, the count not stored or stored with no
+    member, and whether every one fitted."""
+    found: dict[str, _DirGroup] = {}
+    for group in groups:
+        gid = member(group.id)
+        if not gid or gid in found:
+            continue
+        members = sorted({identity_stream.email(m) for m in group.members} - {""})
+        whole = group.complete and len(members) <= GROUP_MEMBERS_MAX
+        found[gid] = _DirGroup(
+            group_id=gid,
+            display_name=group.display_name.strip(),
+            emails=sorted({identity_stream.email(e) for e in group.emails} - {""}),
+            member_groups=sorted({member(g) for g in group.member_groups} - {"", gid}),
+            members=members if whole else None,
+            complete=whole,
+        )
+    kept = [found[gid] for gid in sorted(found)[: max(0, room)]]
+    incomplete = len(groups) - len(kept) + sum(not g.complete for g in kept)
+    return kept, incomplete, len(kept) == len(found)
+
+
+Prove = Callable[[], Awaitable[KnowledgeSource]]
+
+
+async def _proved(prove: Prove) -> KnowledgeSource:
+    """The turn proved again under the caller's sources lease, its row still designated
+    and active: a CLAIM_LOST otherwise, so the write inserts nothing."""
+    src = await prove()
+    if not (src.org_identity and src.active):
+        raise ClaimLostError("the claim is not current; claim the source's next turn")
+    return src
+
+
+async def write_page(
+    src: KnowledgeSource,
+    users: Sequence[_User],
+    groups: Sequence[_Group],
+    read_at: datetime,
+    out: identity_stream.Written,
+    *,
+    room: int,
+    prove: Prove,
+) -> Page:
+    """Write one page of the designated source's turn read at `read_at`: its people rows,
+    its groups' own members and edges, and its records' directory aliases. A page that
+    changes an alias takes the org's alias lease and checks every alias it claims first;
+    then, under the source's sources lease, it proves the turn again, reads the keep-out
+    lists and inserts, holding out every address they hold. A keep-out list that cannot be
+    read inserts nothing and leaves the turn incomplete."""
+    org = src.org
+    page = Page()
+    records = _records(users)
+    kept, incomplete, page.fit = _groups(groups, room)
+    out.groups_incomplete += incomplete
+    persons = await alias_rows.persons_of(org, {r.primary for r in records})
+    wanted: dict[str, set[str]] = {}
+    for r in records:
+        r.person = persons.get(r.primary, "")
+        if r.person:
+            wanted.setdefault(r.person, set()).update(r.others)
+    held = await alias_rows.own(org, wanted)
+    claims, removals = alias_rows.directory_changes(held, wanted)
+    async with AsyncExitStack() as stack:
+        aliases: list[alias_rows.AliasRow] = []
+        if claims or removals:
+            await stack.enter_async_context(alias_rows.claim_lease(org))
+            aliases, refused = await alias_rows.directory_rows(org, claims, removals)
+            out.users_refused += refused
+        async with source_ops.sources_lease(org, src.namespace):
+            await _proved(prove)
+            addresses = {a for r in records for a in (r.primary, *r.others)}
+            addresses |= {m for g in kept for m in g.members or ()}
+            hashes = {a: _hash(org, a) for a in addresses}
+            try:
+                keep = await keep_out(org, src.namespace, hashes.values())
+            except KeepOutUnreadable:
+                page.unread = True
+                out.users_status = "records_pending"
+                out.groups_incomplete += len(kept) - sum(not g.complete for g in kept)
+                return page
+            out_of = {a for a, h in hashes.items() if h in keep.held}
+            page.kept_out = len(out_of)
+            out.users_refused += len(out_of)
+            await _insert_page(src, records, kept, aliases, read_at, keep, hashes, out_of)
+            out.groups_written += len(kept)
+    return page
+
+
+async def _insert_page(
+    src: KnowledgeSource,
+    records: Sequence[_Record],
+    kept: Sequence[_DirGroup],
+    aliases: Sequence[alias_rows.AliasRow],
+    read_at: datetime,
+    keep: KeepOut,
+    hashes: Mapping[str, str],
+    out_of: Collection[str],
+) -> None:
+    org = src.org
+    people: dict[str, dict[str, Any]] = {}
+    for r in records:
+        for address in (r.primary, *r.others):
+            h = hashes[address]
+            if h in keep.erased:
+                continue
+            row = {
+                "org": org,
+                "address_sha256": h,
+                "state": ACTIVE if r.active else DEACTIVATED,
+                "has_account": int(bool(r.person)),
+                "synced_at": read_at,
+            }
+            # An address two records list is active when either lists it active.
+            if h not in people or row["state"] == ACTIVE:
+                people[h] = row
+    blocked = {r.person for r in records if r.person and r.primary in out_of}
+    written = [
+        a
+        for a in aliases
+        if a.state == alias_rows.REMOVED or (a.address not in out_of and a.person not in blocked)
+    ]
+    await store.insert_people(list(people.values()))
+    await identity_stream.write_keyed(
+        direct_key(org),
+        {
+            g.group_id: None if g.members is None else [m for m in g.members if m not in out_of]
+            for g in kept
+        },
+        read_at,
+        capped=False,
+    )
+    await store.insert_groups(
+        [
+            {
+                "org": org,
+                "group_id": g.group_id,
+                "display_name": g.display_name,
+                "emails": g.emails,
+                "member_groups": g.member_groups,
+                "complete": int(g.complete),
+                "synced_at": read_at,
+            }
+            for g in kept
+        ]
+    )
+    await alias_rows.write(written)
+
+
+# -- the turn's end ---------------------------------------------------------------------------
+
+
+@dataclass
+class Ended:
+    """What the end of a designated source's turn did."""
+
+    # Whether every write of the end landed and, for a whole turn, its retirement ran.
+    whole: bool = True
+    unread: bool = False
+    kept_out: int = 0
+    depth_cut: int = 0
+    cycle_cut: int = 0
+    retired: int = 0
+
+
+async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prove: Prove) -> Ended:
+    """End the designated source's turn read at `read_at`: flatten each group it listed
+    through the groups it holds into the memberships group entries read, a page at a time
+    under the sources lease with the keep-out lists read again; then, for a `whole` turn,
+    retire the groups, people and directory aliases it did not list; and count the readers
+    past the per-reader cap into the org key's over-cap row."""
+    org = src.org
+    ended = Ended()
+    set_query_tag("knowledge.identity.flatten")
+    listed = await store.turn_groups(org, read_at)
+    edges = {str(r["group_id"]): [str(g) for g in r["member_groups"]] for r in listed}
+    complete = {str(r["group_id"]): bool(r["complete"]) for r in listed}
+    depth = int(settings.knowledge_identity_nesting_max_depth)
+    flats = flatten_all(edges, sorted(edges), depth)
+    ended.depth_cut = sum(f.depth_cut for f in flats.values())
+    ended.cycle_cut = sum(f.cycle_cut for f in flats.values())
+    roots = sorted(flats)
+    for at in range(0, len(roots), PAGE):
+        some = roots[at : at + PAGE]
+        needed = {g for root in some for g in flats[root].groups if g in complete}
+        own = await store.direct_members(org, needed, read_at)
+        members = {g: own.get(g) if complete[g] else None for g in needed}
+        page = {root: union_members(flats[root], members, GROUP_MEMBERS_MAX) for root in some}
+        async with source_ops.sources_lease(org, src.namespace):
+            await _proved(prove)
+            addresses = {m for found in page.values() for m in found or ()}
+            hashes = {a: _hash(org, a) for a in addresses}
+            try:
+                keep = await keep_out(org, src.namespace, hashes.values())
+            except KeepOutUnreadable:
+                ended.unread, ended.whole = True, False
+                return ended
+            out_of = {a for a, h in hashes.items() if h in keep.held}
+            ended.kept_out += len(out_of)
+            await identity_stream.write_keyed(
+                org_key(org),
+                {
+                    root: None if found is None else [m for m in found if m not in out_of]
+                    for root, found in page.items()
+                },
+                read_at,
+                capped=True,
+            )
+    async with source_ops.sources_lease(org, src.namespace):
+        await _proved(prove)
+        if whole:
+            set_query_tag("knowledge.identity.retire")
+            await identity_stream.retire_keyed(direct_key(org), before=read_at)
+            ended.retired = await identity_stream.retire_keyed(org_key(org), before=read_at)
+            await retire(org, read_at)
+        counted = await identity_stream.write_cap_keyed(
+            org_key(org),
+            read_at=read_at,
+            cap=int(settings.knowledge_identity_max_groups_per_reader),
+        )
+    ended.whole = whole and counted
+    return ended
+
+
+# -- retirement -------------------------------------------------------------------------------
+
+
+async def retire(org: str, before: datetime, *, spent: Callable[[], bool] = _never) -> int:
+    """Write `removed` over every `active` or `deactivated` people row no turn listed since
+    `before`, then over every `directory` alias whose address no people row listed since
+    `before` holds, in pages of `PAGE`; each page reads its rows again right before its
+    write, and an alias an admin's or a person's write changed since its page picked it
+    stays. Takes no alias lease: a removal makes no person hold an address. Stops after
+    the page that `spent` answers true for. How many rows it wrote."""
+    at = as_aware_utc(before)
+    done = 0
+    after = ""
+    while True:
+        rows = await store.unlisted_people(org, before, after=after, limit=PAGE)
+        if not rows:
+            break
+        now = await store.people_of(org, [str(r["address_sha256"]) for r in rows])
+        stale = [
+            {**{c: n[c] for c in store.PEOPLE_COLUMNS}, "state": REMOVED}
+            for r in rows
+            if (n := now.get(str(r["address_sha256"]))) is not None
+            and n["state"] in (ACTIVE, DEACTIVATED)
+            and as_aware_utc(n["synced_at"]) < at
+        ]
+        await store.insert_people(stale)
+        done += len(stale)
+        after = str(rows[-1]["address_sha256"])
+        if len(rows) < PAGE:
+            break
+        if spent():
+            return done
+    picked_after = ("", "")
+    while True:
+        page = await alias_rows.directory_aliases(org, after=picked_after, limit=PAGE)
+        if not page:
+            break
+        hashes = {a.address: _hash(org, a.address) for a in page}
+        people = await store.people_of(org, set(hashes.values()))
+        listed_since = {h for h, row in people.items() if as_aware_utc(row["synced_at"]) >= at}
+        stale_aliases = [a for a in page if hashes[a.address] not in listed_since]
+        done += await alias_rows.remove_unchanged(org, stale_aliases)
+        picked_after = (page[-1].person, page[-1].address)
+        if len(page) < PAGE or spent():
+            break
+    return done
+
+
+@dataclass
+class Orphaned:
+    """What `retire_orphaned` did: whether it ran out of its budget before it finished, and
+    how many orgs failed."""
+
+    cut: bool = False
+    failed: int = 0
+    orgs: list[str] = field(default_factory=list)
+
+
+async def retire_orphaned(budget: PassBudget, *, worker: str, actor: str) -> Orphaned:
+    """Retire the evidence of each org whose designated source was removed: the inactive
+    rows that still hold the option, an org at a time under the designation lease. With
+    no source designated since, every org identity group, directory alias and people row
+    is retired as a clear does; with one designated since, nothing is, since its first
+    complete turn retires what its directory lacks. Then each such row is rewritten
+    without the option under its sources lease, while it is still that inactive row, so
+    no later pass reads it. Checked against `budget` between orgs and between pages; an
+    org whose retirement fails is counted and the others go on."""
+    result = Orphaned()
+    rows = await source_store.retired_org_identity_sources(limit=ORPHANS_MAX)
+    for org, group in itertools.groupby(rows, key=lambda r: r.org):
+        if budget.exhausted():
+            result.cut = True
+            return result
+        removed = list(group)
+        with pipeline_actor(actor):
+            set_worker_identity(worker, org=org)
+            try:
+                if not await _retire_org(org, removed, budget):
+                    result.cut = True
+                    return result
+                result.orgs.append(org)
+            except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others
+                log.warning("knowledge.identity: an org's retirement failed: %s", type(e).__name__)
+                result.failed += 1
+    return result
+
+
+async def stale_sources() -> int:
+    """How many designated sources, in every org, started their last complete identity turn
+    longer ago than their bound, or never did: their org's memberships admit nobody."""
+    rows = await source_store.designated_sources(limit=ORPHANS_MAX)
+    states = await source_store.read_states_across(
+        {(s.org, s.namespace, s.name): s.source_id for s in rows}
+    )
+    now = utc_now()
+    stale = 0
+    for src in rows:
+        try:
+            config, _items = decode_assigned_source(src)
+        except AssignedSourceRefused:
+            continue  # a registration this build does not read runs no turn here
+        state = states.get((src.org, src.namespace, src.name), {})
+        read = schedule.parsed_time(
+            schedule.identity_state(json_object(state.get("detail", ""))).read_at
+        )
+        if read is None or (now - read).total_seconds() > assigned_bound_s(config):
+            stale += 1
+    return stale
+
+
+async def _retire_org(org: str, removed: Sequence[KnowledgeSource], budget: PassBudget) -> bool:
+    """`retire_orphaned` of one org; False when the budget ran out before it finished."""
+    async with designation_lease(org):
+        if await source_of(org) is None:
+            before = _millis(utc_now())
+            for key in (direct_key(org), org_key(org)):
+                await identity_stream.retire_keyed(key, before=before, spent=budget.exhausted)
+                if budget.exhausted():
+                    return False
+            await retire(org, before, spent=budget.exhausted)
+            if budget.exhausted():
+                return False
+        for src in removed:
+            async with source_ops.sources_lease(src.org, src.namespace):
+                held = await source_store.latest_source(src.org, src.namespace, src.name)
+                if held is not None and held.version == src.version and not held.active:
+                    await source_store.insert_source(_off(held))
+    return True
+
+
+# -- a user erasure ---------------------------------------------------------------------------
+
+
+async def write_erased(org: str, addresses: Collection[str]) -> int:
+    """Write `erased` people rows, at the top version, for each of `addresses`, so no turn
+    row replaces them and every later write of a turn holds the addresses out: the first
+    step of a user erasure. How many."""
+    hashes = set()
+    for address in addresses:
+        try:
+            hashes.add(_hash(org, address))
+        except ValueError:
+            continue  # a blank spelling names no address
+    at = _millis(utc_now())
+    await store.insert_people(
+        [
+            {
+                "org": org,
+                "address_sha256": h,
+                "state": ERASED,
+                "has_account": 0,
+                "synced_at": at,
+                "version": TOP_VERSION,
+            }
+            for h in sorted(hashes)
+        ]
+    )
+    return len(hashes)
+
+
+async def rewrite_members(org: str, spellings: Collection[str]) -> int:
+    """Write each live org identity membership row that names any of `spellings` again at a
+    higher version without them, read past every committed write: the user erasure's
+    rewrite, once the turns that read the keep-out lists before its `erased` rows have
+    ended. How many rows."""
+    names = {s.lower() for s in spellings if s}
+    rows = await store.members_naming(org, names)
+    rewritten: list[dict[str, Any]] = []
+    for sid in sorted({str(r["source_id"]) for r in rows}):
+        version = await group_store.version_for(org, ORG_NAMESPACE, sid)
+        rewritten += [
+            {**r, "members": [m for m in r["members"] if m not in names], "version": version}
+            for r in rows
+            if r["source_id"] == sid
+        ]
+    await group_store.insert(rewritten)
+    return len(rewritten)
+
+
+# -- group evidence ---------------------------------------------------------------------------
+
+
+async def known_address(org: str, address_hashes: Collection[str]) -> set[str]:
+    """Of `address_hashes` (`person_hash(org, "email", address)`), those an org identity
+    people row holds in any state: a person the directory lists or listed, with or without
+    an account, removed or erased. Raises when the table cannot be read, never answering
+    none for an unread table."""
+    return await store.known(org, address_hashes)
+
+
+@dataclass(frozen=True)
+class EvidenceGroup:
+    """One group a source's lists name that the org identity source matches."""
+
+    entry: str
+    group_id: str
+    matched_by: str  # "id" or "email"
+    items: int
+    members: int
+    added: int
+
+
+def is_mirrored(src: KnowledgeSource) -> bool:
+    return src.access == MIRRORED_ACCESS
+
+
+def evidence_hash(
+    src: KnowledgeSource, evidence: GroupEvidence, designated: KnowledgeSource | None
+) -> str:
+    """The `preview_sha256` of declaring `evidence` on `src` while `designated` is the org's
+    identity source: over the source's version, the change and the designated source,
+    never a count, which ingestion moves between a preview and its confirm."""
+    return widening.decision_hash(
+        {
+            "op": "knowledge.source.update",
+            "field": "group_evidence",
+            "org": src.org,
+            "namespace": src.namespace,
+            "name": src.name,
+            "source_id": src.source_id,
+            "version": src.version,
+            "mode": evidence.mode,
+            "authoritative_directory": evidence.authoritative_directory,
+            "designated": None
+            if designated is None
+            else [designated.namespace, designated.name, designated.source_id],
+        },
+        grants=(),
+    )
+
+
+async def evidence_preview(
+    src: KnowledgeSource, evidence: GroupEvidence, *, limit: int
+) -> tuple[list[EvidenceGroup], KnowledgeSource | None, str]:
+    """What declaring `evidence` on `src` admits: each group its copies' lists name that
+    the org identity source matches, by stable id or, from an authoritative directory, by
+    one of its addresses, with how many copies name it, how many members the directory
+    holds and how many of those the source's own evidence does not; at most `limit`, the
+    most named first. And the designated source and the `preview_sha256` a confirm sends
+    (`evidence_hash`)."""
+    groups: list[EvidenceGroup] = []
+    designated = await source_of(src.org)
+    mirror = await mirrors.live_mirror(src.org, src.namespace) if is_mirrored(src) else ""
+    if evidence.org and mirror:
+        named = await store.named_groups(src.org, mirror, src.source_id, limit=limit)
+        ids = {g for g in named if g}
+        by_email = (
+            await store.groups_by_email(src.org, list(ids))
+            if evidence.authoritative_directory
+            else {}
+        )
+        pairs = [(g, g, "id") for g in sorted(ids)]
+        pairs += [(g, gid, "email") for g in sorted(by_email) for gid in sorted(by_email[g])]
+        counts = await store.evidence_counts(
+            src.org, mirror, src.source_id, [(e, gid) for e, gid, _ in pairs]
+        )
+        for entry, gid, how in pairs:
+            found = counts.get((entry, gid))
+            if found is None:
+                continue
+            members, added = found
+            groups.append(EvidenceGroup(entry, gid, how, named[entry], members, added))
+        groups.sort(key=lambda g: (-g.items, g.entry, g.group_id))
+    return groups[:limit], designated, evidence_hash(src, evidence, designated)
+
+
+__all__ = [
+    "Answer",
+    "EvidenceGroup",
+    "KeepOut",
+    "KeepOutUnreadable",
+    "Orphaned",
+    "Page",
+    "answer",
+    "clear",
+    "designate",
+    "designation_lease",
+    "direct_key",
+    "end_turn",
+    "evidence_hash",
+    "evidence_preview",
+    "keep_out",
+    "known_address",
+    "org_key",
+    "retire",
+    "retire_orphaned",
+    "rewrite_members",
+    "source_of",
+    "stale_sources",
+    "write_erased",
+    "write_page",
+]

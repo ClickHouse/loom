@@ -1501,6 +1501,26 @@ class KnowledgeSourceIdentities(BaseModel):
         description="When the next identity turn may start, ISO UTC: half the bound after "
         "read_at, later after a turn that did not end ok.",
     )
+    org_identity: bool = Field(
+        default=False,
+        description="Whether the source is the org's identity source (org.identity_source), "
+        "whose turns load the org's directory.",
+    )
+    kept_out: int | None = Field(
+        default=None,
+        description="The org's identity source only: addresses the last turn held out "
+        "because an erasure keeps them out; null for any other source.",
+    )
+    depth_cut: int | None = Field(
+        default=None,
+        description="The org's identity source only: paths of groups held by groups the last "
+        "turn cut past knowledge_identity_nesting_max_depth; null for any other source.",
+    )
+    cycle_cut: int | None = Field(
+        default=None,
+        description="The org's identity source only: groups held back into their own path "
+        "the last turn cut; null for any other source.",
+    )
 
 
 class KnowledgeSourceSync(BaseModel):
@@ -3038,6 +3058,61 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     )
 
 
+class KnowledgeSourceGroupEvidence(BaseModel):
+    """Where a source's group entries find their members."""
+
+    mode: Literal["source", "org"] = Field(
+        description="source: the groups the source itself reads; org: the org identity "
+        "source's, matched by the directory's stable group id. org widens who reads the "
+        "source's copies to the members the directory holds."
+    )
+    authoritative_directory: bool = Field(
+        False,
+        description="With org: a group entry also matches a directory group by one of its "
+        "addresses, for a source whose upstream names groups by the directory's addresses.",
+    )
+
+
+class KnowledgeSourceEvidenceGroup(BaseModel):
+    # The group entry the source's access lists name.
+    entry: str
+    # The directory group it matches.
+    group_id: str
+    # `id`: by the directory's stable group id; `email`: by one of the group's addresses.
+    matched_by: Literal["id", "email"]
+    # The source's copies whose list names the entry.
+    items: int
+    # The members the directory holds for the group.
+    members: int
+    # Of those, the members the source's own evidence for the entry does not hold.
+    added: int
+
+
+class KnowledgeSourceGroupEvidencePreview(BaseModel):
+    mode: Literal["source", "org"]
+    authoritative_directory: bool
+    # The org's designated identity source, as namespace and name; null when none is.
+    identity_source: list[str] | None = None
+    # With org: the groups the source's copies name that the directory matches, the most
+    # named first, at most 100.
+    groups: list[KnowledgeSourceEvidenceGroup] = Field(default_factory=list)
+    # What a confirm sends as preview_sha256.
+    preview_sha256: str
+
+
+class KnowledgeSourceGroupEvidenceShown(BaseModel):
+    """Where a source's group entries find their members, as stored."""
+
+    mode: Literal["source", "org"]
+    authoritative_directory: bool = False
+    # With org, answered to the namespace's admin: the org's designated identity source as
+    # namespace and name, null when none is (every group entry then admits nobody) and to
+    # any other caller, and when its last complete turn started, ISO UTC, '' before the
+    # first.
+    identity_source: list[str] | None = None
+    identity_read_at: str = ""
+
+
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
@@ -3307,15 +3382,25 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     dry_run: bool = Field(
         False,
         description="With reads_as: answer reads_as_preview and the preview_sha256 that "
-        "confirms the mapping; with profile: preview the change over up to 200 stored "
-        "items. Either writes nothing.",
+        "confirms the mapping; with group_evidence: answer what the change admits and its "
+        "preview_sha256; with profile: preview the change over up to 200 stored items. "
+        "Each writes nothing.",
+    )
+    group_evidence: KnowledgeSourceGroupEvidence | None = Field(
+        None,
+        description="Namespace admins only, sent with no other change but dry_run and "
+        "preview_sha256: where the source's group entries find their members. A change to "
+        "org, or to an authoritative directory, widens who reads the source's copies and "
+        "needs the preview_sha256 of its dry run; null leaves it as stored.",
     )
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
         description="With reads_as: the preview_sha256 of the dry run of this mapping, "
         "required when it adds a target; it holds while the source and the mapping sent are "
-        "unchanged.",
+        "unchanged. With group_evidence, when it widens: the preview_sha256 of its dry run, "
+        "which holds while the source's version and the org's designated identity source "
+        "are unchanged.",
     )
     recheck_after_s: int | None = Field(
         None,
@@ -3482,6 +3567,11 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="With profile and dry_run: what the change would do to the source's "
         "stored items; left out otherwise.",
+    )
+    group_evidence: KnowledgeSourceGroupEvidencePreview | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="With group_evidence and dry_run: what the change admits; left out otherwise.",
     )
     derivation: KnowledgeSourceDerivation | None = Field(
         default=None,
@@ -3715,6 +3805,12 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # lookup answers; none of them is known as a person. Answered with `reads_as`; None
     # where it is.
     reads_as_unchecked: list[str] | None = None
+    group_evidence: KnowledgeSourceGroupEvidenceShown | None = Field(
+        default=None,
+        description="Where the source's group entries find their members, with the org's "
+        "identity source and its freshness when they read its; null for a source whose "
+        "copies carry no access list.",
+    )
     # Whether the worker of a source assigned to a worker subject also reads its users and
     # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every
     # other source.

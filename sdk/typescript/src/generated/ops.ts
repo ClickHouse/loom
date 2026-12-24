@@ -13690,6 +13690,14 @@ export interface KnowledgeSourceIdentities {
   users_status?: string;
   /** When the next identity turn may start, ISO UTC: half the bound after read_at, later after a turn that did not end ok. */
   due_at?: string;
+  /** Whether the source is the org's identity source (org.identity_source), whose turns load the org's directory. */
+  org_identity?: boolean;
+  /** The org's identity source only: addresses the last turn held out because an erasure keeps them out; null for any other source. */
+  kept_out?: number | null;
+  /** The org's identity source only: paths of groups held by groups the last turn cut past knowledge_identity_nesting_max_depth; null for any other source. */
+  depth_cut?: number | null;
+  /** The org's identity source only: groups held back into their own path the last turn cut; null for any other source. */
+  cycle_cut?: number | null;
 }
 
 export interface KnowledgeSourceDocument {
@@ -13704,6 +13712,13 @@ export interface KnowledgeSourceDocument {
   item_time?: string;
   /** Its turn map's precision: turn, marker or section (a page store's page, whose map holds its blocks' authors, is section); '' with no map (as for a document that */
   time_precision?: string;
+}
+
+export interface KnowledgeSourceGroupEvidenceShown {
+  mode: "source" | "org";
+  authoritative_directory?: boolean;
+  identity_source?: string[] | null;
+  identity_read_at?: string;
 }
 
 export interface KnowledgeSourceWorker {
@@ -14696,6 +14711,13 @@ export interface TermsInput {
   note?: string;
 }
 
+export interface KnowledgeSourceGroupEvidence {
+  /** source: the groups the source itself reads; org: the org identity source's, matched by the directory's stable group id. org widens who reads the source's copies */
+  mode: "source" | "org";
+  /** With org: a group entry also matches a directory group by one of its addresses, for a source whose upstream names groups by the directory's addresses. */
+  authoritative_directory?: boolean;
+}
+
 export interface KnowledgeSourceUpdateInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -14895,6 +14917,23 @@ export interface PreviewBackfill {
   classes?: string[];
 }
 
+export interface KnowledgeSourceGroupEvidencePreview {
+  mode: "source" | "org";
+  authoritative_directory: boolean;
+  identity_source?: string[] | null;
+  groups?: KnowledgeSourceEvidenceGroup[];
+  preview_sha256: string;
+}
+
+export interface KnowledgeSourceEvidenceGroup {
+  entry: string;
+  group_id: string;
+  matched_by: "id" | "email";
+  items: number;
+  members: number;
+  added: number;
+}
+
 export interface KnowledgeSourceUpdateOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -14943,6 +14982,8 @@ export interface KnowledgeSourceUpdateOutput {
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
   preview?: ProfilePreview | null;
+  /** With group_evidence and dry_run: what the change admits; left out otherwise. */
+  group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
   /** The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. */
   derivation?: KnowledgeSourceDerivation | null;
 }
@@ -15255,6 +15296,10 @@ export interface KnowledgeSourceWorkerIdentityUser {
   email?: string;
   /** Whether the upstream verified `email`: only a verified address becomes a match value of the user's entity record. */
   email_verified?: boolean;
+  /** The org identity source only: the user's other addresses, which become verified aliases of the person whose account holds the verified `email`. Ignored on any o */
+  emails?: string[];
+  /** The org identity source only: false for a user the directory lists as deactivated. */
+  active?: boolean;
 }
 
 export interface KnowledgeSourceWorkerIdentityGroup {
@@ -15264,6 +15309,12 @@ export interface KnowledgeSourceWorkerIdentityGroup {
   members?: string[];
   /** Whether every member was read; a group sent incomplete admits nobody. */
   complete?: boolean;
+  /** The org identity source only: the group's display name, which no access list entry is matched by. */
+  display_name?: string;
+  /** The org identity source only: the group's own addresses, by which an access list entry is matched where the directory is declared authoritative. */
+  emails?: string[];
+  /** The org identity source only: the ids of the groups this group holds, whose members become its members within the nesting depth bound. */
+  member_groups?: string[];
 }
 
 export interface KnowledgeSourceWorkerPutIdentitiesInput {
@@ -24068,6 +24119,27 @@ export interface OrgGetInput {
   name: string;
 }
 
+export interface OrgIdentitySourceInput {
+  /** The org: the caller's own. */
+  org: string;
+}
+
+export interface OrgIdentitySourceOutput {
+  org: string;
+  /** The collection the source is registered in. Null when none is designated. */
+  namespace?: string | null;
+  /** The source's name. Null when none is designated. */
+  name?: string | null;
+  /** When the source's last complete identity turn started (UTC): the time its memberships were read. Null before the first, and when none is designated. */
+  last_complete_turn_at?: string | null;
+  /** Addresses the source's last turn held out because an erasure keeps them out; null when none is designated. */
+  kept_out?: number | null;
+  /** Paths of groups held by groups the last turn cut past knowledge_identity_nesting_max_depth: members only such a path reaches are not members. Null when none is  */
+  depth_cut?: number | null;
+  /** Groups held back into their own path the last turn cut; null when none is designated. */
+  cycle_cut?: number | null;
+}
+
 export interface OrgIssuersDeleteInput {
   /** The org whose issuers these are: the caller's own. */
   org: string;
@@ -24208,6 +24280,17 @@ export interface OrgScimRevokeInput {
 export interface OrgScimRevokeOutput {
   /** How many live tokens this call revoked. */
   revoked: number;
+}
+
+export interface OrgSetIdentitySourceInput {
+  /** The org: the caller's own. */
+  org: string;
+  /** The collection the source is registered in. Not sent with clear. */
+  namespace?: string;
+  /** The source's name. Not sent with clear. */
+  name?: string;
+  /** Clear the designation instead. */
+  clear?: boolean;
 }
 
 export interface OrgSetModelCallsInput {
@@ -28882,6 +28965,7 @@ export type OpName =
   | "org.domain.remove"
   | "org.domain.verify"
   | "org.get"
+  | "org.identity_source"
   | "org.issuers.delete"
   | "org.issuers.get"
   | "org.issuers.set"
@@ -28890,6 +28974,7 @@ export type OpName =
   | "org.retention"
   | "org.scim.issue"
   | "org.scim.revoke"
+  | "org.set_identity_source"
   | "org.set_model_calls"
   | "org.set_retention"
   | "org.sso.delete"
@@ -29490,6 +29575,7 @@ export interface OpMap {
   "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
   "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
   "org.get": { input: OrgGetInput; output: Org };
+  "org.identity_source": { input: OrgIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.issuers.delete": { input: OrgIssuersDeleteInput; output: OrgIssuersDeleteOutput };
   "org.issuers.get": { input: OrgIssuersGetInput; output: OrgIssuersOutput };
   "org.issuers.set": { input: OrgIssuersSetInput; output: OrgIssuersOutput };
@@ -29498,6 +29584,7 @@ export interface OpMap {
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
   "org.scim.revoke": { input: OrgScimRevokeInput; output: OrgScimRevokeOutput };
+  "org.set_identity_source": { input: OrgSetIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
@@ -30098,6 +30185,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "org.identity_source", group: "org", method: "identitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.delete", group: "org", method: "issuersDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "org.issuers.get", group: "org", method: "issuersGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.set", group: "org", method: "issuersSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -30106,6 +30194,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.sso.delete", group: "org", method: "ssoDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

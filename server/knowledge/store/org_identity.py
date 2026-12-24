@@ -1,0 +1,335 @@
+"""The statements of the org identity source on its own tables, `loom.org_identity_people`
+and `loom.org_identity_groups`, and its reads of the org's rows of
+`loom.knowledge_group_members` (namespace ''). Every insert is committed before it returns,
+so the next read on any replica finds it; every read that decides what a turn or a
+retirement writes runs past every write another replica committed."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from datetime import datetime
+from typing import Any
+
+from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_writes import committed_insert_settings
+from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.org_identity import (
+    DIRECT_SOURCE_ID,
+    ERASED,
+    ORG_NAMESPACE,
+    ORG_SOURCE_ID,
+)
+from server.knowledge.domain.sources import source_id_tag
+
+PEOPLE = "loom.org_identity_people"
+GROUPS = "loom.org_identity_groups"
+MEMBERS = "loom.knowledge_group_members"
+PEOPLE_COLUMNS = ("org", "address_sha256", "state", "has_account", "synced_at")
+GROUP_COLUMNS = (
+    "org",
+    "group_id",
+    "display_name",
+    "emails",
+    "member_groups",
+    "complete",
+    "synced_at",
+)
+# not a setting: the groups one turn's flattening reads, one past the turn's bound
+TURN_GROUPS_MAX = 50_001
+# not a setting: the org's membership rows one erasure read takes, one past what its two
+# keys hold (each at most one source's groups, and an over-cap row)
+MEMBER_ROWS_MAX = 2 * TURN_GROUPS_MAX + 1
+
+
+def _client(ch: _CHClient | None) -> _CHClient:
+    return ch or _default_client()
+
+
+async def insert_people(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+    """Write people rows, each whole, committed. A row without `version` takes the column's
+    time-based default; an `erased` row carries the top version."""
+    if rows:
+        await _client(ch).insert(PEOPLE, list(rows), settings=committed_insert_settings())
+
+
+async def insert_groups(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+    """Write group rows, each whole, committed."""
+    if rows:
+        await _client(ch).insert(GROUPS, list(rows), settings=committed_insert_settings())
+
+
+async def erased(org: str, hashes: Collection[str], *, ch: _CHClient | None = None) -> set[str]:
+    """Of `hashes`, those an `erased` people row holds: a turn writes nothing for them. One
+    statement read past every committed write; raises when it cannot be read."""
+    wanted = sorted(set(hashes))
+    if not wanted:
+        return set()
+    with sequential_reads(), decision_reads():
+        rows = await _client(ch).query_all(
+            f"SELECT address_sha256 FROM {PEOPLE} FINAL WHERE org = {{org:String}} "
+            "AND address_sha256 IN {hashes:Array(String)} AND state = {erased:String} "
+            "LIMIT {limit:UInt32}",
+            params={"org": org, "hashes": wanted, "erased": ERASED, "limit": len(wanted)},
+        )
+    return {str(r["address_sha256"]) for r in rows}
+
+
+async def known(org: str, hashes: Collection[str], *, ch: _CHClient | None = None) -> set[str]:
+    """Of `hashes`, those any people row holds, in any state. One statement; raises when it
+    cannot be read."""
+    wanted = sorted(set(hashes))
+    if not wanted:
+        return set()
+    with decision_reads():
+        rows = await _client(ch).query_all(
+            f"SELECT address_sha256 FROM {PEOPLE} FINAL WHERE org = {{org:String}} "
+            "AND address_sha256 IN {hashes:Array(String)} LIMIT {limit:UInt32}",
+            params={"org": org, "hashes": wanted, "limit": len(wanted)},
+        )
+    return {str(r["address_sha256"]) for r in rows}
+
+
+async def people_of(
+    org: str, hashes: Collection[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The people rows of `hashes` as they stand, by hash, read past every committed write."""
+    wanted = sorted(set(hashes))
+    if not wanted:
+        return {}
+    with sequential_reads(), decision_reads():
+        rows = await _client(ch).query_all(
+            f"SELECT {', '.join(PEOPLE_COLUMNS)}, version FROM {PEOPLE} FINAL "
+            "WHERE org = {org:String} AND address_sha256 IN {hashes:Array(String)} "
+            "LIMIT {limit:UInt32}",
+            params={"org": org, "hashes": wanted, "limit": len(wanted)},
+        )
+    return {str(r["address_sha256"]): r for r in rows}
+
+
+async def unlisted_people(
+    org: str, before: datetime, *, after: str, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Up to `limit` `active` or `deactivated` people rows that no turn listed since
+    `before`, by hash after `after`: what a complete turn claimed at `before` retires."""
+    with sequential_reads(), decision_reads():
+        return await _client(ch).query_all(
+            f"SELECT {', '.join(PEOPLE_COLUMNS)} FROM {PEOPLE} FINAL "
+            "WHERE org = {org:String} AND state IN ('active', 'deactivated') "
+            "AND synced_at < {before:DateTime64(3, 'UTC')} AND address_sha256 > {after:String} "
+            "ORDER BY address_sha256 LIMIT {limit:UInt32}",
+            params={"org": org, "before": before, "after": after, "limit": limit},
+        )
+
+
+async def turn_groups(
+    org: str, synced_at: datetime, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The groups the turn claimed at `synced_at` listed, each with the ids of the groups it
+    holds and whether its own members were read whole. Raises past the turn's bound."""
+    with sequential_reads(), decision_reads():
+        rows = await _client(ch).query_all(
+            f"SELECT group_id, member_groups, complete FROM {GROUPS} FINAL "
+            "WHERE org = {org:String} AND synced_at = {at:DateTime64(3, 'UTC')} "
+            "ORDER BY group_id LIMIT {limit:UInt32}",
+            params={"org": org, "at": synced_at, "limit": TURN_GROUPS_MAX},
+        )
+    if len(rows) >= TURN_GROUPS_MAX:
+        raise RuntimeError("a turn listed more groups than one source holds")
+    return rows
+
+
+async def groups_by_email(
+    org: str, emails: Collection[str], *, ch: _CHClient | None = None
+) -> dict[str, set[str]]:
+    """The directory groups each of `emails` (lower-cased) is an address of. One statement;
+    raises when it cannot be read."""
+    wanted = sorted(set(emails))
+    if not wanted:
+        return {}
+    with decision_reads():
+        rows = await _client(ch).query_all(
+            f"SELECT e AS email, group_id FROM {GROUPS} FINAL ARRAY JOIN emails AS e "
+            "WHERE org = {org:String} AND e IN {emails:Array(String)} LIMIT {limit:UInt32}",
+            params={"org": org, "emails": wanted, "limit": len(wanted) * 8},
+        )
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["email"]), set()).add(str(r["group_id"]))
+    return out
+
+
+async def group_names(
+    org: str, group_ids: Collection[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The directory rows of `group_ids`: display name and addresses."""
+    wanted = sorted(set(group_ids))
+    if not wanted:
+        return {}
+    rows = await _client(ch).query_all(
+        f"SELECT group_id, display_name, emails FROM {GROUPS} FINAL "
+        "WHERE org = {org:String} AND group_id IN {ids:Array(String)} LIMIT {limit:UInt32}",
+        params={"org": org, "ids": wanted, "limit": len(wanted)},
+    )
+    return {str(r["group_id"]): r for r in rows}
+
+
+async def direct_members(
+    org: str, groups: Collection[str], read_at: datetime, *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """The own members of `groups` as the turn claimed at `read_at` stored them, by group:
+    a group that turn did not store is left out. Read past every committed write."""
+    wanted = sorted(set(groups))
+    if not wanted:
+        return {}
+    with sequential_reads(), decision_reads():
+        rows = await _client(ch).query_all(
+            f"SELECT `group`, members FROM {MEMBERS} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND source_id = {sid:String} "
+            "AND `group` IN {groups:Array(String)} AND NOT deleted "
+            "AND read_at = {at:DateTime64(3, 'UTC')} LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": ORG_NAMESPACE,
+                "sid": DIRECT_SOURCE_ID,
+                "groups": wanted,
+                "at": read_at,
+                "limit": len(wanted),
+            },
+        )
+    return {str(r["group"]): [str(m) for m in r["members"]] for r in rows}
+
+
+async def flattened(
+    org: str, groups: Collection[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The live flattened membership rows of `groups`, each with its member count and when
+    it was read: what the evidence of a group entry declaring `group_evidence: org` is."""
+    wanted = sorted(set(groups))
+    if not wanted:
+        return {}
+    with decision_reads():
+        rows = await _client(ch).query_all(
+            f"SELECT `group`, length(members) AS members, read_at FROM {MEMBERS} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {sid:String} "
+            "AND `group` IN {groups:Array(String)} AND NOT deleted LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": ORG_NAMESPACE,
+                "sid": ORG_SOURCE_ID,
+                "groups": wanted,
+                "limit": len(wanted),
+            },
+        )
+    return {str(r["group"]): r for r in rows}
+
+
+async def members_naming(
+    org: str, spellings: Collection[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The live org identity membership rows, every column, that name any of `spellings`
+    (lower-cased, as members are stored), read past every committed write: what a user
+    erasure rewrites without them. Raises past what the org's keys hold rather than
+    leave a row out."""
+    names = sorted(set(spellings))
+    if not names:
+        return []
+    with sequential_reads(), decision_reads():
+        rows = await _client(ch).query_all(
+            "SELECT org, namespace, source_id, `group`, name, members, read_at, deleted, version "
+            f"FROM {MEMBERS} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+            "AND source_id IN {sids:Array(String)} AND hasAny(members, {names:Array(String)}) "
+            "LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": ORG_NAMESPACE,
+                "sids": [ORG_SOURCE_ID, DIRECT_SOURCE_ID],
+                "names": names,
+                "limit": MEMBER_ROWS_MAX,
+            },
+        )
+    if len(rows) >= MEMBER_ROWS_MAX:
+        raise RuntimeError("the org's membership rows exceed what its keys hold")
+    return rows
+
+
+async def named_groups(
+    org: str, mirror: str, source_id: str, *, limit: int, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The groups the access lists of the source's live copies in `mirror` name, each with
+    how many copies name it, the most named first, at most `limit`."""
+    rows = await _client(ch).query_all(
+        "SELECT g AS group, count() AS items FROM loom.documents FINAL "
+        "ARRAY JOIN arrayDistinct(JSONExtract(access_json, 'groups', 'Array(String)')) AS g "
+        "WHERE org = {org:String} AND namespace = {mirror:String} AND superseded_at IS NULL "
+        "AND has(tags, {tag:String}) AND access_json != '' "
+        "GROUP BY g ORDER BY items DESC, g LIMIT {limit:UInt32}",
+        params={"org": org, "mirror": mirror, "tag": source_id_tag(source_id), "limit": limit},
+    )
+    return {str(r["group"]): int(r["items"]) for r in rows}
+
+
+async def evidence_counts(
+    org: str,
+    mirror: str,
+    source_id: str,
+    pairs: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], tuple[int, int]]:
+    """For each (group entry, directory group id) of `pairs`, by the pair: how many members
+    the directory group's live flattened row names, and how many of them the source's own
+    live row of the entry does not. A pair whose directory group has no live row is left
+    out. Counts only: no member leaves the store."""
+    wanted = sorted(set(pairs))
+    if not wanted:
+        return {}
+    rows = await _client(ch).query_all(
+        "SELECT p.entry AS entry, p.gid AS gid, length(o.members) AS members, "
+        "length(arrayFilter(m -> NOT has(s.members, m), o.members)) AS added "
+        "FROM (SELECT tupleElement(pair, 1) AS entry, tupleElement(pair, 2) AS gid "
+        "FROM (SELECT arrayJoin({pairs:Array(Tuple(String, String))}) AS pair)) AS p "
+        f"INNER JOIN (SELECT `group` AS gid, members FROM {MEMBERS} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {sid:String} "
+        "AND `group` IN {gids:Array(String)} AND NOT deleted) AS o ON o.gid = p.gid "
+        f"LEFT JOIN (SELECT `group` AS entry, members FROM {MEMBERS} FINAL "
+        "WHERE org = {org:String} AND namespace = {mirror:String} "
+        "AND source_id = {source:String} AND `group` IN {entries:Array(String)} "
+        "AND NOT deleted) AS s ON s.entry = p.entry "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": ORG_NAMESPACE,
+            "sid": ORG_SOURCE_ID,
+            "mirror": mirror,
+            "source": source_id,
+            "pairs": wanted,
+            "gids": sorted({gid for _, gid in wanted}),
+            "entries": sorted({entry for entry, _ in wanted}),
+            "limit": len(wanted),
+        },
+    )
+    return {(str(r["entry"]), str(r["gid"])): (int(r["members"]), int(r["added"])) for r in rows}
+
+
+__all__ = [
+    "GROUPS",
+    "GROUP_COLUMNS",
+    "MEMBERS",
+    "PEOPLE",
+    "PEOPLE_COLUMNS",
+    "TURN_GROUPS_MAX",
+    "direct_members",
+    "erased",
+    "evidence_counts",
+    "flattened",
+    "group_names",
+    "groups_by_email",
+    "insert_groups",
+    "insert_people",
+    "known",
+    "members_naming",
+    "named_groups",
+    "people_of",
+    "turn_groups",
+    "unlisted_people",
+]

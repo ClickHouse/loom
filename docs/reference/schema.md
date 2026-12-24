@@ -407,6 +407,8 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `org_admins` | `ReplacingMergeTree(version)` | `(org, subject)` |  |  |  |
 | `org_deletions` | `ReplacingMergeTree(version)` | `org` |  |  |  |
 | `org_directory` | `ReplacingMergeTree(version)` | `org` |  |  |  |
+| `org_identity_groups` | `ReplacingMergeTree(version)` | `(org, group_id)` |  |  |  |
+| `org_identity_people` | `ReplacingMergeTree(version)` | `(org, address_sha256)` |  |  |  |
 | `org_model_calls` | `ReplacingMergeTree(version)` | `org` |  |  |  |
 | `org_retention` | `ReplacingMergeTree(version)` | `org` |  |  |  |
 | `person_aliases` | `ReplacingMergeTree(version)` | `(org, person, address)` |  |  |  |

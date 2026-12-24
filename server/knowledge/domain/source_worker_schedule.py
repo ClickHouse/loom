@@ -690,6 +690,15 @@ class IdentityState:
     # Whether the turn refused a group past the bound on one source's groups, so it
     # cannot end whole.
     overflow: bool = False
+    # The org identity source's turn: whether a write found its keep-out lists or its
+    # source's designation unreadable and wrote nothing, so it cannot end whole.
+    unread: bool = False
+    # The org identity source's turn so far, or the last turn in all: the addresses it held
+    # out because an erasure keeps them out, and the paths its flattening cut past the depth
+    # bound and the edges it cut back into a path (`org_identity.flatten`).
+    kept_out: int = 0
+    depth_cut: int = 0
+    cycle_cut: int = 0
 
 
 def identity_state(detail: dict[str, Any]) -> IdentityState:
@@ -707,6 +716,10 @@ def identity_state(detail: dict[str, Any]) -> IdentityState:
         groups=_number(held.get("groups")),
         users_status=_text(held.get("users_status")),
         overflow=held.get("overflow") is True,
+        unread=held.get("unread") is True,
+        kept_out=_number(held.get("kept_out")),
+        depth_cut=_number(held.get("depth_cut")),
+        cycle_cut=_number(held.get("cycle_cut")),
     )
 
 
@@ -724,6 +737,10 @@ def _with_identities(detail: dict[str, Any], state: IdentityState) -> dict[str, 
         "groups": state.groups,
         "users_status": state.users_status,
         "overflow": state.overflow,
+        "unread": state.unread,
+        "kept_out": state.kept_out,
+        "depth_cut": state.depth_cut,
+        "cycle_cut": state.cycle_cut,
     }
     return after
 
@@ -773,6 +790,10 @@ def identities_claimed(
             groups=0,
             users_status="",
             overflow=False,
+            unread=False,
+            kept_out=0,
+            depth_cut=0,
+            cycle_cut=0,
             failures=failures,
             not_before=held.replace(microsecond=0).isoformat(),
         ),
@@ -789,10 +810,15 @@ def identities_put(
     groups: int,
     users_status: str,
     overflow: bool,
+    unread: bool = False,
+    kept_out: int = 0,
+    depth_cut: int = 0,
+    cycle_cut: int = 0,
 ) -> dict[str, Any]:
-    """The sync state once the put `seq` of the identity turn `turn` landed: its users and
-    groups added to the turn's, which a put of another turn starts again, and its
-    `users_status` kept unless an earlier page of the turn was not ok."""
+    """The sync state once the put `seq` of the identity turn `turn` landed: its users,
+    groups and the org identity source's counts added to the turn's, which a put of another
+    turn starts again, and its `users_status` kept unless an earlier page of the turn was
+    not ok."""
     state = identity_state(detail)
     same = state.turn == turn
     kept = same and state.users_status not in ("", IDENTITY_OK)
@@ -807,6 +833,10 @@ def identities_put(
             groups=(state.groups if same else 0) + groups,
             users_status=state.users_status if kept else users_status,
             overflow=(state.overflow and same) or overflow,
+            unread=(state.unread and same) or unread,
+            kept_out=(state.kept_out if same else 0) + kept_out,
+            depth_cut=(state.depth_cut if same else 0) + depth_cut,
+            cycle_cut=(state.cycle_cut if same else 0) + cycle_cut,
         ),
     )
 
@@ -837,7 +867,9 @@ def identities_ended(
     clock where it was, so its memberships age past the bound rather than look fresher
     than their last whole read."""
     state = identity_state(detail)
-    status = identity_status(complete=complete and not state.overflow, error=error)
+    status = identity_status(
+        complete=complete and not state.overflow and not state.unread, error=error
+    )
     if status == IDENTITY_OK:
         read = parsed_time(state.read_at)
         read_at = claimed_at if read is None else max(read, claimed_at)

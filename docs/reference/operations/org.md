@@ -198,6 +198,26 @@ Record that the org holds a mail domain once DNS serves the TXT record org.domai
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 
+## `org.identity_source`
+
+Read the org's identity source: the designated source, when its last complete identity turn started, and that turn's counts.
+
+`POST /v1/org.identity_source` · MCP `loom_org_identity_source` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str \| None` | The collection the source is registered in. |
+| `name` | `str \| None` | The source's name. |
+| `last_complete_turn_at` | `datetime \| None` | When the source's last complete identity turn started (UTC): the time its memberships were read. |
+| `kept_out` | `int \| None` | Addresses the source's last turn held out because an erasure keeps them out; null when none is designated. |
+| `depth_cut` | `int \| None` | Paths of groups held by groups the last turn cut past knowledge_identity_nesting_max_depth: members only such a path reaches are not members. |
+| `cycle_cut` | `int \| None` | Groups held back into their own path the last turn cut; null when none is designated. |
+
 ## `org.issuers.delete`
 
 Remove one of the org's own end-user token issuers.
@@ -339,6 +359,29 @@ The org's default retention; 0 when it was never set.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `revoked` | `int` | How many live tokens this call revoked. |
+
+## `org.set_identity_source`
+
+Designate the org's identity source, replacing any other, or clear the designation with `clear`.
+
+`POST /v1/org.set_identity_source` · not served over MCP · role `org_admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org: the caller's own. |
+| `namespace` | `str` | `''` | The collection the source is registered in. |
+| `name` | `str` | `''` | The source's name. |
+| `clear` | `bool` | `False` | Clear the designation instead. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str \| None` | The collection the source is registered in. |
+| `name` | `str \| None` | The source's name. |
+| `last_complete_turn_at` | `datetime \| None` | When the source's last complete identity turn started (UTC): the time its memberships were read. |
+| `kept_out` | `int \| None` | Addresses the source's last turn held out because an erasure keeps them out; null when none is designated. |
+| `depth_cut` | `int \| None` | Paths of groups held by groups the last turn cut past knowledge_identity_nesting_max_depth: members only such a path reaches are not members. |
+| `cycle_cut` | `int \| None` | Groups held back into their own path the last turn cut; null when none is designated. |
 
 ## `org.set_model_calls`
 

@@ -448,6 +448,10 @@ async def _planned(request: _Request) -> _Plan:
             discover_org_wide=None if request.discovery_sent else assigned.discover_org_wide,
             identity_stream=None if request.identity_stream_sent else assigned.identity_stream,
             identity_kind=None if request.identity_kind_sent else assigned.identity_kind,
+            # Set by other calls (`org.set_identity_source`, `knowledge.source.update`),
+            # which an assignment never changes.
+            org_identity=assigned.org_identity,
+            group_evidence=assigned.group_evidence,
         )
         # The assign op sends no mapping: a re-sent assignment keeps the held one, and a
         # switch to namespace access drops it, since only a mirrored source holds one.
@@ -774,6 +778,8 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             reads_as=held.reads_as,
             identity_stream=held.identity_stream,
             identity_kind=held.identity_kind,
+            org_identity=held.org_identity,
+            group_evidence=held.group_evidence,
         )
         changed = _change(held, row, registrant)
         if not paused:

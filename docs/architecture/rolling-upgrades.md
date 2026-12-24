@@ -18835,6 +18835,39 @@ in ClickHouse as before.
      remove each with `tracker.source.remove` on N before rolling back
      ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
      `tests/unit/test_tracker_source_add.py` checks N's gate; the mixed-version gate does
+
+783. **The org identity source and group evidence** (`398_org_identity.sql`: the tables
+     `loom.org_identity_groups` and `loom.org_identity_people`;
+     `org_identity.ORG_IDENTITY_MIGRATION`; the ops `org.set_identity_source` and
+     `org.identity_source`; `emails`, `active`, `display_name` and `member_groups` on
+     `knowledge.source.worker.put_identities`; `group_evidence` and `preview_sha256` on
+     `knowledge.source.update` and `group_evidence` in its answer and in the answer of
+     `knowledge.source.inspect`; `org_identity`, `kept_out`, `depth_cut` and `cycle_cut` in
+     an assigned source's `identities`; the stored option keys `org_identity` and
+     `group_evidence`; the user erasure step `org_identity_members.rewrite`). N-1 knows
+     neither table nor option: it reads a designated source's turn as any source's and
+     writes its groups under the source's own key, and it reads every source's group
+     entries from the source's own memberships. So `org.set_identity_source`, and a
+     `group_evidence` of `org`, are refused with 503 `OVERLOADED` and reason
+     `rollout_incomplete` (`retry_after_s` 30) until `machines.fleet_at` says every live
+     replica runs migration 398: while N-1 serves, no source is designated, so no N-1
+     replica serves a page of a designated source's turn, and no source declares org
+     evidence, so no read of N-1 admits by less than N's. N-1 answers the two ops 404 and
+     names the new fields in `ignored_args`; a `group_evidence` sent to it changes
+     nothing. A rollback after a designation leaves the option on the row, which N-1
+     ignores: the source's turns write under its own key again, the org's memberships age
+     past their bound and admit nobody, its directory aliases stay `verified` until an
+     admin removes them, and each write of the assigned source N-1 makes stores the
+     options without the two keys, which clears both. A rollback after a crawl source
+     declared `group_evidence` leaves the key in its options, where N-1 reads its selectors
+     as unread and refuses to crawl it: set `group_evidence` back to `source` before
+     rolling back. N-1's user erasure has no `org_identity_members.rewrite` step and its
+     census does not count the org's membership rows, so an erasure it completes after a
+     rollback leaves the user in them and in no `erased` row: request it again once N
+     serves alone. N's `knowledge_source_retire` pass retires a removed designated
+     source's evidence; N-1's does not, and leaves the inactive row holding the option for
+     N's next pass. `tests/unit/test_org_identity_reads.py` and
+     `tests/unit/test_org_identity_flatten.py` check N's side; the mixed-version gate does
      not check this rule.
 
 789. **A synthesis keeps no stored answer** (no migration; wire change: `replays` of

@@ -491,6 +491,7 @@ module ClickHouse
         "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.verify" => OpSpec.new("org.domain.verify", "org", "domain_verify", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
+        "org.identity_source" => OpSpec.new("org.identity_source", "org", "identity_source", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.issuers.delete" => OpSpec.new("org.issuers.delete", "org", "issuers_delete", true, false, "org_admin", "experimental", %w[org issuer].freeze, %w[org issuer].freeze),
         "org.issuers.get" => OpSpec.new("org.issuers.get", "org", "issuers_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.issuers.set" => OpSpec.new("org.issuers.set", "org", "issuers_set", true, false, "org_admin", "experimental", %w[org issuer jwks_url audiences enabled required_claims].freeze, %w[org issuer].freeze),
@@ -4374,6 +4375,13 @@ module ClickHouse
           call_op("org.get", body, fields, request_options)
         end
 
+        # `org.identity_source` (org_admin, Idempotency-Key, experimental).
+        # Read the org's identity source: the designated source, when its last complete
+        # Required: org.
+        def identity_source(body = nil, request_options: nil, **fields)
+          call_op("org.identity_source", body, fields, request_options)
+        end
+
         # `org.issuers.delete` (org_admin, Idempotency-Key, experimental).
         # Remove one of the org's own end-user token issuers.
         # Required: org, issuer.
@@ -4422,6 +4430,13 @@ module ClickHouse
         # Required: org.
         def scim_revoke(body = nil, request_options: nil, **fields)
           call_op("org.scim.revoke", body, fields, request_options)
+        end
+
+        # `org.set_identity_source` (org_admin, Idempotency-Key, experimental).
+        # Designate the org's identity source, replacing any other, or clear the designation
+        # Required: org.
+        def set_identity_source(body = nil, request_options: nil, **fields)
+          call_op("org.set_identity_source", body, fields, request_options)
         end
 
         # `org.set_model_calls` (org_admin, Idempotency-Key, experimental).

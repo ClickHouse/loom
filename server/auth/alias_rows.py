@@ -67,7 +67,9 @@ TABLE = "loom.person_aliases"
 COLUMNS = pg_alias_rows.COLUMNS
 STEP = pg_alias_rows.STEP
 
-ADMIN = "admin"
+# Who entered an alias: an org admin, or the org identity source's directory, whose
+# addresses arrive verified (`directory_rows`).
+ADMIN, DIRECTORY = "admin", "directory"
 PENDING, VERIFIED, REMOVED = "pending", "verified", "removed"
 # The refusals of a claim (`check`).
 TAKEN, LIMIT = "alias_taken", "limit_reached"
@@ -555,6 +557,144 @@ async def prove(org: str, person: str, wanted: str, email: str) -> AliasRow | No
         new = replace(row, **_next(row, state=VERIFIED, proved_at=naive_utc_now_ms()))
         await write([new])
     return new
+
+
+# -- the org identity source's directory (`server.knowledge.app.org_identity`) --------------
+
+
+async def persons_of(org: str, addresses: Collection[str]) -> dict[str, str]:
+    """Of `addresses` (lower-cased), each that exactly one account holds (`_holders`) whose
+    account is active with a verified email, with that account's login handle lower-cased:
+    the person a directory record whose primary is the address is. One decision statement
+    on the head of the memory authority; raises when it cannot be read."""
+    wanted = sorted(set(addresses))
+    if not wanted:
+        return {}
+    if pg.enabled():
+        accounts = await pg_alias_rows.accounts(None, org, wanted)
+    else:
+        with sequential_reads(), decision_reads():
+            accounts = await _accounts_in_clickhouse(get_client(), org, wanted)
+    active = {str(a["owner_email"]).lower() for a in accounts if a["active"] and a["verified"]}
+    out: dict[str, str] = {}
+    for address, owners in _holders(accounts, wanted).items():
+        if len(owners) == 1 and (person := next(iter(owners))) in active:
+            out[address] = person
+    return out
+
+
+def directory_changes(
+    held: Sequence[AliasRow], wanted: Mapping[str, Collection[str]]
+) -> tuple[list[AliasClaim], list[tuple[str, str]]]:
+    """What a directory page changes for the persons of `wanted` (a person's login handle to
+    the addresses their record lists beyond its primary), given their aliases not `removed`
+    (`own`): a claim of each address the person does not hold `verified`, and the (person,
+    address) of each `directory` alias of theirs the record no longer lists. Nothing when
+    the page changes no alias, so it takes no lease."""
+    mine = {(r.person, r.address): r for r in held}
+    claims = [
+        AliasClaim(person, address, DIRECTORY, VERIFIED)
+        for person, addresses in sorted(wanted.items())
+        for address in sorted(set(addresses))
+        if (row := mine.get((person, address))) is None or row.state != VERIFIED
+    ]
+    removals = [
+        (r.person, r.address)
+        for r in held
+        if r.person in wanted and r.origin == DIRECTORY and r.address not in wanted[r.person]
+    ]
+    return claims, removals
+
+
+async def directory_rows(
+    org: str, claims: Sequence[AliasClaim], removals: Collection[tuple[str, str]]
+) -> tuple[list[AliasRow], int]:
+    """The rows a directory page writes, under the org's alias lease the caller holds until
+    it writes them: `removed` over each of `removals` still a `directory` alias not
+    `removed`, then each claim that passes the claim check (`check`), `verified` with origin
+    `directory`; and the count of claims refused. Two statements, however many claims."""
+    stored, accounts = await _read_for_check(
+        org,
+        {c.address for c in claims} | {address for _, address in removals},
+        {c.person for c in claims} | {person for person, _ in removals},
+    )
+    limit = settings.knowledge_identity_alias_max_per_person
+    verdicts = judge(claims, stored, accounts, removals, limit)
+    out = [
+        replace(row, **_next(row, state=REMOVED))
+        for person, address in removals
+        if (row := _row_of(stored, person, address)) is not None
+        and row.origin == DIRECTORY
+        and row.state != REMOVED
+    ]
+    proved = naive_utc_now_ms()
+    for c, why in zip(claims, verdicts, strict=True):
+        if why is not None:
+            continue
+        row = _row_of(stored, c.person, c.address)
+        stamp = _next(row, origin=DIRECTORY, state=VERIFIED, entered_by="", proved_at=proved)
+        out.append(AliasRow(org=org, person=c.person, address=c.address, **stamp))
+    return out, sum(why is not None for why in verdicts)
+
+
+async def directory_aliases(org: str, *, after: tuple[str, str], limit: int) -> list[AliasRow]:
+    """Up to `limit` of the org's `directory` aliases not `removed`, by (person, address)
+    after `after`: what a retirement picks. Read past every write another replica
+    committed."""
+    if pg.enabled():
+        rows = await pg_alias_rows.directory_page(org, after, limit)
+    else:
+        with sequential_reads(), decision_reads():
+            rows = await get_client().query_all(
+                f"SELECT {', '.join(COLUMNS)} FROM {TABLE} FINAL WHERE org = {{org:String}}"
+                " AND origin = {origin:String} AND state != 'removed'"
+                " AND (person, address) > ({person:String}, {address:String})"
+                " ORDER BY person, address LIMIT {limit:UInt32}",
+                params={
+                    "org": org,
+                    "origin": DIRECTORY,
+                    "person": after[0],
+                    "address": after[1],
+                    "limit": limit,
+                },
+            )
+    return [AliasRow.of(r) for r in rows]
+
+
+async def remove_unchanged(org: str, picked: Sequence[AliasRow]) -> int:
+    """Write `removed` over each of `picked` whose row still stands as it was picked (its
+    origin, state and version), read again from its head right before the write: `FINAL`
+    past every committed write under ClickHouse-only, `FOR UPDATE` in the write's
+    transaction under the Postgres authority, so an admin's or a person's write that landed
+    since stays. Takes no lease: a removal makes no person hold an address. How many."""
+    if not picked:
+        return 0
+    persons = sorted({r.person for r in picked})
+    addresses = sorted({r.address for r in picked})
+
+    def changed(rows: Sequence[AliasRow]) -> list[AliasRow]:
+        now = {(r.person, r.address): (r.origin, r.state, r.version) for r in rows}
+        return [
+            replace(r, **_next(r, state=REMOVED))
+            for r in picked
+            if now.get((r.person, r.address)) == (r.origin, r.state, r.version)
+        ]
+
+    if pg.enabled():
+        async with pg.transaction() as conn:
+            stored = await pg_alias_rows.held(conn, org, addresses, persons, lock=True)
+            out = changed([AliasRow.of(r) for r in stored])
+            if out:
+                await pg_alias_rows.upsert(conn, [asdict(r) for r in out])
+        return len(out)
+    with sequential_reads(), decision_reads():
+        stored = await _held_in_clickhouse(get_client(), org, addresses, persons)
+    out = changed([AliasRow.of(r) for r in stored])
+    if out:
+        await get_client().insert(
+            TABLE, [asdict(r) for r in out], settings=committed_insert_settings()
+        )
+    return len(out)
 
 
 # -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------

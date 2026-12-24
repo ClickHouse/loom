@@ -3168,6 +3168,58 @@ connected `notion` source, the owner alone, so only the owner sees a page. The l
 lives and dies with its document: a retirement's tombstone carries no list, and no read
 op returns the column.
 
+### Org identity evidence
+
+An org admin may designate one source assigned to a worker, with its
+[identity stream](access-lists.md#identity-stream) on, as the org's identity source
+(`org.set_identity_source`; Settings → Identity). Its memberships are evidence for every
+source that declares `group_evidence: org`: such a source's group entries read the org
+identity source's memberships instead of its own. A source admin declares it, after a dry
+run that lists each group the source's copies name that the directory matches, the copies
+naming it and the members the directory adds beyond the source's own evidence; the confirm
+sends the dry run's `preview_sha256`, which holds while the source's version and the
+designated source are unchanged. The declaration and the designation are two people's
+acts: the declaration trusts whichever source the org admin designates, and both are
+journalled as widenings. A group entry matches a directory group by its stable id; by one
+of the group's addresses only where the source declares the directory authoritative; and
+never by a display name, so a group the directory knows only by its name admits nobody.
+
+A designated source's turn writes under the org's key (namespace `''` of
+`loom.knowledge_group_members`) whatever its `access`: each group's own members
+(`org-identity-direct`) and, at the turn's end, each group's members flattened through the
+groups it holds, breadth first, at most `knowledge_identity_nesting_max_depth` levels
+(`org-identity`). A path deeper than that is cut and its members are not admitted through
+that group; a group held back into its own path is cut once; both are counted
+(`depth_cut`, `cycle_cut`, on `org.identity_source` and on the source's `inspect`). A
+group flattened through one whose members were not read whole admits nobody. The turn also
+writes a row per address a directory record lists, kept only as
+`person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
+record's other addresses as `verified` aliases, `origin: directory`, of the person whose
+account holds its primary, through the org's alias claim check. A complete turn retires
+the groups, people and directory aliases it did not list.
+
+Each write of the turn holds its source's sources lease from its proof that the source is
+still designated and active, and its read of two keep-out lists, to its insert: the erasure
+keep-out entries of the source's namespace, and the people rows in state `erased`. An
+address either holds is left out of every membership and alias and counted (`kept_out`). A
+list that cannot be read writes nothing, and the turn is not complete. A user erasure
+writes the user's addresses `erased` first, waits for the designated source's running turn,
+then rewrites every org membership row that names the user without them. An `erased` hash
+is never lifted, since a refusal record outlives the person on purpose: an address the org
+later gives to someone else joins no org membership and no directory alias, so that person
+is admitted through their sources' own evidence and their grants, as a person outside the
+directory is, and `kept_out` shows how many listed addresses are held out.
+
+A clear retires every org membership, directory alias and people row before it answers. A
+replace keeps them serving until the new source's first complete turn retires what its
+directory lacks. A removal of the designated source, or of its namespace, writes only the
+inactive row, which ends its turns' writes; the `knowledge_source_retire` worker retires
+its evidence, in the first `ORPHAN_SECONDS` (10 s) of each pass. Until then the removed
+source's evidence serves: about one pass for each 10 s of retirement work, passes
+`knowledge_source_sync_interval_seconds` (900 s) apart while work is left and the first
+within `knowledge_source_sync_idle_interval_seconds` (1,800 s) after an idle pass, so a
+directory near the per-source group bound (50,000) can take several passes.
+
 ### Who may read
 
 A reader sees a mirrored document when all of these hold:

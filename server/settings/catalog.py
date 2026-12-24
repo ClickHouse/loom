@@ -3920,6 +3920,10 @@ class KnowledgeSettings(BaseModel):
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # Most levels of groups held by groups that the org identity source's flattening walks
+    # from each group: a member reached only through a deeper path is not a member of that
+    # group, and the cut path is counted. 1 reads the groups a group holds directly.
+    knowledge_identity_nesting_max_depth: Annotated[int, LIVE] = Field(default=10, ge=1, le=32)
     # Groups of one person counted for an audience that names them; past it no group grant
     # counts, only what the person's own grants and everyone's admit. Also the groups of one
     # mirrored source that admit one reader: past it no listed group of that source admits
@@ -10569,6 +10573,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.domain.list": 400,
     "org.domain.remove": 400,
     "org.domain.verify": 1500,
+    # The designated rows and the designated source's sync state.
+    "org.identity_source": 100,
+    # A set: the fleet gate, the org's designation lease, the source read and an option
+    # write under each touched source's lease. A clear also retires every membership,
+    # directory alias and person the source loaded, a page at a time.
+    "org.set_identity_source": 3000,
     # A Postgres read or one-row write; a set with a jwks_url resolves its host once to vet it.
     "org.issuers.delete": 200,
     "org.issuers.get": 100,

@@ -156,6 +156,9 @@ burst raised with the rate cut records both.
 | `loom.knowledge_sources` | `access` | `per_value` (mirrored restrictive, namespace widening, observed restrictive; another value unclassified) | namespace | `knowledge.source.update` | 279 |
 | `loom.knowledge_sources` | `active` | `flag_off_restrictive` | namespace | `knowledge.source.update` | 279 |
 | `loom.knowledge_sources` | `discover_org_wide` | `flag_off_restrictive` | namespace | `knowledge.source.update` | 279 |
+| `loom.knowledge_sources` | `group_evidence` | `per_value` (org widening, source restrictive; another value unclassified) | namespace | `knowledge.source.update` | 279 |
+| `loom.knowledge_sources` | `group_evidence_authoritative` | `flag_off_restrictive` | namespace | `knowledge.source.update` | 279 |
+| `loom.knowledge_sources` | `org_identity` | `flag_off_restrictive` | org | `org.set_identity_source` | 279 |
 | `loom.knowledge_sources` | `paused` | `flag_on_restrictive` | namespace | `knowledge.source.update` | 279 |
 | `loom.knowledge_sources` | `pending_delete` | `flag_on_restrictive` | namespace | `knowledge.source.add` | 279 |
 | `loom.knowledge_sources` | `reads_as` | `set_diff` (an added item widens) | namespace | `knowledge.source.update` | 279 |

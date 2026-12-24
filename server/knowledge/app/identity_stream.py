@@ -10,7 +10,7 @@ line, a metric or an answer."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -48,6 +48,17 @@ def email(value: str) -> str:
     if not at or not local or "@" in domain or "." not in domain.strip("."):
         return ""
     return address
+
+
+@dataclass(frozen=True)
+class GroupKey:
+    """A key membership rows are written under other than a source's own: the org identity
+    source's org-wide ones (`server.knowledge.app.org_identity`)."""
+
+    org: str
+    mirror: str
+    source_id: str
+    name: str
 
 
 @dataclass
@@ -201,24 +212,62 @@ async def write_groups(
     return len(kept) == len(found)
 
 
-async def retire_groups(src: KnowledgeSource, *, before: datetime) -> int:
+async def write_keyed(
+    key: store.Keyed,
+    groups: Mapping[str, Sequence[str] | None],
+    read_at: datetime,
+    *,
+    capped: bool,
+) -> int:
+    """Store `groups` (a group's members, None for one stored with no member) under `key`,
+    read at `read_at`, in one insert; how many. With `capped`, a key with no live over-cap
+    row gets one that caps every reader in that insert, as `write_groups` does, so no group
+    admits a reader past the cap before the key's next count."""
+    if not groups:
+        return 0
+    version = await store.version_for(key.org, key.mirror, key.source_id)
+    rows = [
+        store.membership_row(key, name, members or [], read_at, version)
+        for name, members in sorted(groups.items())
+    ]
+    if capped and not await store.holds_cap(key.org, key.mirror, key.source_id):
+        rows.append(store.membership_row(key, CAP_GROUP, [ALL_READERS], read_at, version))
+    await store.insert(rows)
+    return len(groups)
+
+
+def _never() -> bool:
+    return False
+
+
+async def retire_groups(
+    src: KnowledgeSource, *, before: datetime, spent: Callable[[], bool] = _never
+) -> int:
     """Tombstone the source's groups read before `before`, the start of the complete
     turn that did not send them, in pages, IDENTITY_GROUPS_PER_SOURCE at most; never the
-    over-cap row. How many were retired."""
+    over-cap row. Stops after the page that `spent` answers true for. How many were
+    retired."""
     if not mirrored(src):
         return 0
+    return await retire_keyed(src, before=before, spent=spent)
+
+
+async def retire_keyed(
+    key: store.Keyed, *, before: datetime, spent: Callable[[], bool] = _never
+) -> int:
+    """`retire_groups` of the rows under `key`, whatever source owns them."""
     retired = 0
     while retired < IDENTITY_GROUPS_PER_SOURCE:
         limit = min(RETIRE_PAGE, IDENTITY_GROUPS_PER_SOURCE - retired)
-        names = await store.older_than(src.org, src.mirror, src.source_id, before, limit=limit)
+        names = await store.older_than(key.org, key.mirror, key.source_id, before, limit=limit)
         if not names:
             break
-        version = await store.version_for(src.org, src.mirror, src.source_id)
+        version = await store.version_for(key.org, key.mirror, key.source_id)
         await store.insert(
-            [store.membership_row(src, name, [], before, version, deleted=True) for name in names]
+            [store.membership_row(key, name, [], before, version, deleted=True) for name in names]
         )
         retired += len(names)
-        if len(names) < limit:
+        if len(names) < limit or spent():
             break
     return retired
 
@@ -232,9 +281,14 @@ async def write_cap(src: KnowledgeSource, *, read_at: datetime, cap: int) -> boo
     count could not be read."""
     if not mirrored(src):
         return True
+    return await write_cap_keyed(src, read_at=read_at, cap=cap)
+
+
+async def write_cap_keyed(key: store.Keyed, *, read_at: datetime, cap: int) -> bool:
+    """`write_cap` of the rows under `key`, whatever source owns them."""
     try:
         over = await store.over_cap_members(
-            src.org, src.mirror, src.source_id, cap=cap, bound=GROUP_MEMBERS_MAX + 1
+            key.org, key.mirror, key.source_id, cap=cap, bound=GROUP_MEMBERS_MAX + 1
         )
     except Exception as e:  # noqa: BLE001 — an unread count caps every reader of the source
         log.warning("knowledge.identity: the over-cap count failed: %s", type(e).__name__)
@@ -246,20 +300,24 @@ async def write_cap(src: KnowledgeSource, *, read_at: datetime, cap: int) -> boo
             metrics.record_group_cap("exceeded")
         if len(over) > GROUP_MEMBERS_MAX:
             over = [ALL_READERS]
-    version = await store.version_for(src.org, src.mirror, src.source_id)
-    await store.insert([store.membership_row(src, CAP_GROUP, over, read_at, version)])
+    version = await store.version_for(key.org, key.mirror, key.source_id)
+    await store.insert([store.membership_row(key, CAP_GROUP, over, read_at, version)])
     return read
 
 
 __all__ = [
     "IDENTITY_GROUPS_PER_SOURCE",
     "RETIRE_PAGE",
+    "GroupKey",
     "Written",
     "email",
     "mirrored",
     "origin",
     "retire_groups",
+    "retire_keyed",
     "write_cap",
+    "write_cap_keyed",
     "write_groups",
+    "write_keyed",
     "write_users",
 ]

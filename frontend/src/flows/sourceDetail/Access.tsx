@@ -23,6 +23,7 @@ import {
   RESTORABLE_CHIP,
   retentionSummary,
   ruleCountLine,
+  groupEvidenceLine,
   ruleLabel,
   takesControls,
   type AccessRuleWords,
@@ -34,7 +35,7 @@ import { cascadeLine } from "../../lib/deletedDocuments";
 import { waitingDeletions } from "../../lib/legalHolds";
 import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../lib/sourceRules";
 import { useStore } from "../../lib/state";
-import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
 import { ExplainAccess } from "./ExplainAccess";
 import { RecheckAge } from "./RecheckAge";
@@ -187,6 +188,22 @@ export function Access({
                 <span className="font-mono text-xs">{label}</span>: {targets.map(targetLine).join(", ")}
               </div>
             ))}
+          </MetaRow>
+        )}
+        {detail.group_evidence && (
+          <MetaRow label="Group evidence">
+            <div>{groupEvidenceLine(detail.group_evidence)}</div>
+            {detail.group_evidence.identity_source && (
+              <div className="text-text-muted">
+                {detail.group_evidence.identity_read_at ? (
+                  <>
+                    Last complete directory read <ListTime time={detail.group_evidence.identity_read_at} />
+                  </>
+                ) : (
+                  "No complete directory read yet: its group entries admit nobody."
+                )}
+              </div>
+            )}
           </MetaRow>
         )}
       </MetaList>

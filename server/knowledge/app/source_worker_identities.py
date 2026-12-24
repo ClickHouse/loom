@@ -6,13 +6,18 @@ page with groups makes its namespace's mirror if it has none, as a document turn
 first upload with a list does. The last page counts the readers past the per-reader cap
 into the source's over-cap row, after a whole turn retired the groups it did not send,
 while the turn still holds the source's turn lease; the state write alone runs under the
-sources lease, with the turn proved again."""
+sources lease, with the turn proved again.
+
+A turn of the org's designated identity source writes its groups, people and directory
+aliases under the org's key instead (`org_identity`), each write under the sources lease
+with the turn proved again, whatever the source's access."""
 
 from __future__ import annotations
 
 import dataclasses
 import logging
 import math
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -24,7 +29,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutIdentitiesInput,
     KnowledgeSourceWorkerPutIdentitiesOutput,
 )
-from server.knowledge.app import identity_stream, mirrors
+from server.knowledge.app import identity_stream, mirrors, org_identity
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_worker_turns import IDENTITIES, Turn, current
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -101,30 +106,7 @@ async def handle_knowledge_source_worker_put_identities(
     set_query_tag("knowledge.identity.users")
     await identity_stream.write_users(turn.src, input.users, written)
     set_query_tag("knowledge.identity.groups")
-    if input.groups:
-        turn = await _with_mirror(turn)
-    fit = await identity_stream.write_groups(
-        turn.src,
-        input.groups,
-        claimed_at,
-        written,
-        room=identity_stream.IDENTITY_GROUPS_PER_SOURCE - (state.groups if same else 0),
-    )
-    # `_check` admits `complete` only with `done` and without an `error`.
-    whole = input.complete and fit and not (same and state.overflow)
-    if input.done and identity_stream.mirrored(turn.src):
-        note_budget_shape("last")
-        await turn.still_current()
-        if whole:
-            written.groups_retired = await identity_stream.retire_groups(
-                turn.src, before=claimed_at
-            )
-        counted = await identity_stream.write_cap(
-            turn.src,
-            read_at=claimed_at,
-            cap=int(settings.knowledge_identity_max_groups_per_reader),
-        )
-        whole = whole and counted
+    done = await _groups(input, turn, name, state if same else None, claimed_at, written)
     async with source_ops.sources_lease(input.org, input.namespace):
         turn = await current(input.org, input.namespace, name, input.claim, kind=IDENTITIES)
         now = utc_now()
@@ -136,13 +118,17 @@ async def handle_knowledge_source_worker_put_identities(
             users=len(input.users),
             groups=len(input.groups),
             users_status=written.users_status,
-            overflow=not fit,
+            overflow=not done.fit,
+            unread=done.unread,
+            kept_out=done.kept_out,
+            depth_cut=done.depth_cut,
+            cycle_cut=done.cycle_cut,
         )
         if input.done:
             after = schedule.identities_ended(
                 after,
                 claimed_at=claimed_at,
-                complete=whole,
+                complete=done.whole,
                 error=input.error,
                 interval=turn.interval,
                 bound_s=assigned_bound_s(turn.config),
@@ -161,6 +147,86 @@ async def handle_knowledge_source_worker_put_identities(
         await _ended(turn, after)
         out.next_due_s = _next_due(turn, after, now)
     return out
+
+
+@dataclass
+class _Groups:
+    """What a page's groups, and on the turn's last page its end, wrote."""
+
+    # Whether the page's groups fit the bound on one source's groups.
+    fit: bool
+    # Whether the turn, ended on this page, read and wrote everything.
+    whole: bool
+    # Whether a keep-out list could not be read during the turn.
+    unread: bool
+    kept_out: int = 0
+    depth_cut: int = 0
+    cycle_cut: int = 0
+
+
+async def _groups(
+    input: KnowledgeSourceWorkerPutIdentitiesInput,
+    turn: Turn,
+    name: str,
+    state: schedule.IdentityState | None,
+    claimed_at: datetime,
+    written: identity_stream.Written,
+) -> _Groups:
+    """Write the page's groups, under the source's own key or, for the org's designated
+    identity source, the org's, and end the turn on its last page. `state` is the turn's
+    identity state when an earlier page of the same turn landed."""
+    room = identity_stream.IDENTITY_GROUPS_PER_SOURCE - (state.groups if state else 0)
+    # Whether the source row held the designation at the claim this proof read it under.
+    designated = turn.src.org_identity
+    page = org_identity.Page()
+    ended = org_identity.Ended()
+
+    async def prove() -> domain.KnowledgeSource:
+        return (await current(input.org, input.namespace, name, input.claim, kind=IDENTITIES)).src
+
+    if designated:
+        page = await org_identity.write_page(
+            turn.src, input.users, input.groups, claimed_at, written, room=room, prove=prove
+        )
+        fit = page.fit
+    else:
+        if input.groups:
+            turn = await _with_mirror(turn)
+        fit = await identity_stream.write_groups(
+            turn.src, input.groups, claimed_at, written, room=room
+        )
+    # `_check` admits `complete` only with `done` and without an `error`.
+    whole = input.complete and fit and not (state is not None and state.overflow)
+    unread = page.unread or (state is not None and state.unread)
+    if input.done and designated:
+        note_budget_shape("last")
+        ended = await org_identity.end_turn(
+            turn.src, claimed_at, whole=whole and not unread, prove=prove
+        )
+        written.groups_retired = ended.retired
+        whole = whole and ended.whole
+        unread = unread or ended.unread
+    elif input.done and identity_stream.mirrored(turn.src):
+        note_budget_shape("last")
+        await turn.still_current()
+        if whole:
+            written.groups_retired = await identity_stream.retire_groups(
+                turn.src, before=claimed_at
+            )
+        counted = await identity_stream.write_cap(
+            turn.src,
+            read_at=claimed_at,
+            cap=int(settings.knowledge_identity_max_groups_per_reader),
+        )
+        whole = whole and counted
+    return _Groups(
+        fit,
+        whole,
+        unread,
+        kept_out=page.kept_out + ended.kept_out,
+        depth_cut=ended.depth_cut,
+        cycle_cut=ended.cycle_cut,
+    )
 
 
 async def _ended(turn: Turn, after: dict[str, Any]) -> None:

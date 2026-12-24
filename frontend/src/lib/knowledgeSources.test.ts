@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BLANK_SYNC,
+  groupEvidenceLine,
   statusBadge,
   TIP_LINE_STATUSES,
   absentHeldLine,
@@ -2388,5 +2389,16 @@ describe("a private channel's listing state and members read", () => {
 
   it("shows a code this build does not know as it is", () => {
     expect(containerStateWords("withheld")).toBe("withheld");
+  });
+});
+
+describe("groupEvidenceLine", () => {
+  const org = { mode: "org" as const, authoritative_directory: false, identity_source: null, identity_read_at: "" };
+  it("says where group entries find their members", () => {
+    expect(groupEvidenceLine({ ...org, mode: "source" })).toBe("Group entries admit the members this source reads.");
+    expect(groupEvidenceLine(org)).toBe("Group entries admit the members of the org directory's group by group id.");
+    expect(groupEvidenceLine({ ...org, authoritative_directory: true, identity_source: ["it", "directory"] })).toBe(
+      "Group entries admit the members of the org directory's group by group id or address, read from directory in it.",
+    );
   });
 });

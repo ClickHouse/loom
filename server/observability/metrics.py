@@ -122,6 +122,7 @@ _access_withheld: Any = None
 _access_stale_sources: Any = None
 _access_group_cap: Any = None
 _identity_turns: Any = None
+_org_identity_stale: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
@@ -779,6 +780,7 @@ def _init_access_instruments(meter: Any) -> None:
     """The instruments of the uploads an access list kept from their readers, and of the
     mirrored sources the copy age scan finds with stale lists."""
     global _access_withheld, _access_stale_sources, _access_group_cap, _identity_turns
+    global _org_identity_stale
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
@@ -809,6 +811,13 @@ def _init_access_instruments(meter: Any) -> None:
         "claimed), rate_limited (the turn ran out of its upstream budget, or the budget "
         "granted none at the claim) or no_identity_reader",
         unit="{turn}",
+    )
+    _org_identity_stale = meter.create_counter(
+        name="loom.knowledge.identity.org_stale",
+        description="Org identity sources whose last complete identity turn started longer "
+        "ago than their permission_lag_bound_s, so the org's memberships admit nobody; each "
+        "pass of the retirement worker adds those it found",
+        unit="{source}",
     )
 
 
@@ -3380,6 +3389,17 @@ def record_access_stale_sources(n: int) -> None:
     try:
         if _access_stale_sources is not None and n > 0:
             _access_stale_sources.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_org_identity_stale(n: int) -> None:
+    """Add `n` org identity sources a pass found with no complete identity turn within their
+    bound. No org, namespace or source. Never raises."""
+    try:
+        if _org_identity_stale is not None and n > 0:
+            _org_identity_stale.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
