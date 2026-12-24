@@ -5,8 +5,9 @@ a redeem spends its claim once under the org's lease and makes the owner's accou
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
 removing an org admin ends only that org's org_admin tokens of the subject, an absorb
 counts an org that holds only the row a start gave it as new here, deleting that row once it
-claims the org, and a create that names an owner address keeps it and mails a claim bound to
-it, under a test mailer. Needs LOOM_CH_HOST."""
+claims the org, a create that names an owner address keeps it and mails a claim bound to it,
+under a test mailer, and an org in use with no row has no owner address while a name in no
+use answers 404. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -47,7 +48,8 @@ from server.identity.api.models_org import (
     OrgUpdateInput,
 )
 from server.identity.api.models_org_admins import OrgAdminChangeInput
-from server.identity.app import account_admin, mail, org_admin_changes
+from server.identity.api.models_org_owner import OrgOwnerGetInput
+from server.identity.app import account_admin, mail, org_admin_changes, org_owner
 from server.identity.app import orgs as handlers
 from server.identity.store import namespace_census
 from server.identity.store import namespaces as namespaces_repo
@@ -145,6 +147,18 @@ async def test_a_create_naming_an_owner_mails_a_claim_whose_redeem_makes_the_own
     spent = await local_orgs.claimable(org)
     assert spent is None or not spent.admits(letter["claim"], "owner@example.test")
     assert (await local_orgs.get(org))["owner_email"] == "owner@example.test"
+
+
+async def test_the_owner_address_of_an_org_in_use_with_no_row_is_none_and_of_no_org_404() -> None:
+    org = unique_org("norow")
+    await self_signup.provision_account(
+        org=org, namespace="ann", subject="ann", contact_email="ann@example.test"
+    )
+    with acting_as(ADMIN):
+        got = await org_owner.handle_get(OrgOwnerGetInput(org=org))
+        assert got.owner_email == ""
+        with pytest.raises(NotFoundError):
+            await org_owner.handle_get(OrgOwnerGetInput(org=unique_org("typo")))
 
 
 async def test_two_redeems_of_one_claim_make_one_org_admin_who_signs_in_as_one() -> None:
