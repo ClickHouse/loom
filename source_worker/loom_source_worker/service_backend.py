@@ -37,7 +37,7 @@ from .readers.sitemap import SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
-from .upstream_http import Resolver
+from .upstream_http import Resolver, no_delay
 
 # The profiles one claim names at most, and the reader names.
 MAX_PROFILES = 64
@@ -254,10 +254,6 @@ async def _recorded_address(host: str) -> ipaddress.IPv6Address:
     return _RECORDED_ADDRESS
 
 
-async def _no_delay(seconds: float) -> None:
-    """A recorded epoch answers each request itself, so a replay waits for no origin."""
-
-
 def load_profiles(directory: Path) -> dict[str, Profile]:
     """The profiles of `directory`, one a `*.json` file, by file name. A directory that
     cannot be listed raises `OSError`, a file that is no profile `ValueError` or
@@ -348,9 +344,7 @@ class ServiceBackend:
                 recorded = profile.upstream.over(transport)
                 held.append(recorded)
                 replay = dataclasses.replace(profile, upstream=recorded)
-            built = replayed(
-                replay, transport=transport, resolve=_recorded_address, sleep=_no_delay
-            )
+            built = replayed(replay, transport=transport, resolve=_recorded_address, sleep=no_delay)
             held.append(built)
             # The recording lists its own container item.
             scope = (upstream.scope,) if upstream.scope else binding.items

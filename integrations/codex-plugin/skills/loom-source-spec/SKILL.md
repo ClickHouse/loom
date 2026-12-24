@@ -29,7 +29,7 @@ send no request.
 ## 2. The calls
 
 - Pick the transport: the tools of one MCP server, or HTTP requests to one
-  `https` origin.
+  `https` origin. Every call of one mapping goes by that transport.
 - Map read calls only: a listing of the scope, a fetch of one document, and the
   answer that shows a removal. Refuse any call that creates, changes or deletes.
   A `POST` is mapped only when the reference says it reads, and a GraphQL body
@@ -66,15 +66,22 @@ Leave out what the reference does not document. Never guess a path, and never
 invent a `definition_sha256`: compute it as `reference.md` says, or ask for the
 `tools/list` answer.
 
-## 4. No profile, unless the user names its reader
+## 4. Where it runs
 
-A mapping runs beside an account host, whose connection adds the credential to
-each call, and needs no profile. A worker run as a service reads through the
-readers it ships, and none of them runs a mapping. Write `profile.json` only
-when the user names a reader their worker runs: its `reader`, the upstream
-`origin` (`https://host[:port]`) and that reader's own keys. A reader that
-sends a credential names it only by an absolute path,
-`"credential_file": "/run/secrets/<name>"`. Write the path, never the secret.
+- Beside an account host, whose connection adds the credential to each call, a
+  tool mapping runs from `mapping.json` alone.
+- A worker run as a service reads a mapping through `profile.json`, whose
+  `"mapping"` holds the object `mapping.json` holds:
+  `{"reader": "http_mapped", "origin": "https://host[:port]", "mapping": {...}}`
+  for HTTP requests to that origin, or `"reader": "mcp_mapped"` and the
+  server's `"path"` at the origin, such as `"/mcp"`, for its tools. An HTTP
+  mapping runs only as a service.
+- When the upstream needs a credential, the profile names its file by an
+  absolute path, `"credential_file": "/run/secrets/<name>"`. Write the path,
+  never the secret.
+- Ask where the worker runs when the user has not said. For another reader
+  the user names, the profile holds its `reader`, `origin` and that reader's
+  own keys.
 
 ## 5. Check
 
@@ -82,7 +89,8 @@ sends a credential names it only by an absolute path,
 loom-source-sync spec-check mapping.json
 ```
 
-Add `--profile profile.json` when you wrote a profile.
+Add `--profile profile.json` when you wrote a profile. Fix a finding under
+`$.mapping` in `mapping.json`, then copy the mapping into the profile again.
 
 - `ok <digest>  <file>` for each file: the checks pass.
 - Otherwise the command exits 1 and each line is
@@ -102,10 +110,11 @@ Add `--profile profile.json` when you wrote a profile.
   provides `loom-source-sync`. An error that calls `spec-check` unknown: their
   worker is older than the command, and they upgrade it.
 
-Then run `loom-source-sync qualify --offline --mapping mapping.json`. Exit 0
-means this worker runs the mapping. `this worker does not run <features>` names
-what a later worker adds: tell the user, and rework the mapping around it only
-when they ask.
+For a tool mapping, then run
+`loom-source-sync qualify --offline --mapping mapping.json`: exit 0 means a
+host's worker runs it. An HTTP mapping answers
+`a mapping with an HTTP request is qualified through its profile`: its profile
+passing `spec-check` is the check.
 
 ## 6. Next steps
 
@@ -114,12 +123,12 @@ stays with the person.
 
 1. Record fixtures from the upstream where its credential lives, claim the
    spec's capability words in a `conformance` block, and qualify it on them with
-   `loom-source-sync qualify --offline` ("Recording fixtures" in
+   `loom-source-sync qualify --offline`, `--mapping mapping.json` beside a host
+   or `--profile profile.json` as a service ("Recording fixtures" in
    `docs/architecture/source-mapping.md`).
 2. Beside an account host: put `mapping.json` in the job's mappings directory
    and assign the source with the digest the `ok` line printed
    (`docs/guides/document-worker-beside-a-host.md`).
-3. Only with a profile for a reader their worker runs: mount `profile.json`,
-   and the secret file if it names one, and assign the source with the digest
-   the profile's `ok` line printed
+3. As a service: mount `profile.json`, and the secret file if it names one,
+   and assign the source with the digest the profile's `ok` line printed
    (`docs/guides/document-worker-as-a-service.md`).

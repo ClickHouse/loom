@@ -21,7 +21,7 @@ from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.host import load_mappings
 from loom_source_worker.loom_client import ToolCallerLoom
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mapped import MappedReader
+from loom_source_worker.readers.mapped import MappedReader, spacing_of
 from loom_source_worker.readers.mcp_mapped import McpSite, mcp_reader
 from loom_source_worker.sync import SyncLimits, run_turn
 from loom_source_worker.sync_types import (
@@ -36,6 +36,7 @@ from mapped_fakes import (
     ORIGIN,
     PATH,
     TOKEN,
+    Clock,
     ToolServer,
     bound_to,
     errored,
@@ -182,6 +183,21 @@ async def test_a_session_opens_lists_the_tools_once_and_calls_them(
         assert request.headers["mcp-protocol-version"] == "2025-06-18"
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_an_answer_that_arrives_a_byte_at_a_time_is_read_whole(stream: bool) -> None:
+    """Fails when an answer whose pieces split a line end, or the blank line that ends an
+    event, is not read as the one answer it is, or when an event that answers no request
+    is taken for the answer."""
+    server = ToolServer(list(_TOOLS), _Pages(["one"]))
+    server.stream, server.piece = stream, 1
+    raw = _mapping()
+    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
+        bound_to("mcp_mapped", raw)
+    )
+    document = await reader.fetch("one", deadline=_soon())
+    assert (document.title, document.text) == ("Page one", "Text one.")
+
+
 @pytest.mark.parametrize(
     ("status", "code"),
     [
@@ -219,31 +235,30 @@ async def test_a_stalled_session_ends_inside_the_call_timeout() -> None:
     assert loop.time() - started < 1.2
 
 
-async def test_the_mapping_pacing_spaces_every_request_of_the_session() -> None:
+async def test_the_mapping_pacing_spaces_every_request_of_every_session() -> None:
     """Fails when the requests that open the session and list its tools reach the server
     back to back inside the turn's first call, which a server that holds a strict rate
-    would refuse, or when a request's deadline starts before its wait: at a pace slower
-    than three requests a call timeout, the first call of every turn would end
-    `timeout`."""
+    would refuse; when the reader ends a call through the session by a call timeout that
+    started before the session's waits: at a pace slower than three requests a call
+    timeout, the first call of every turn would end `timeout`; or when the profile's
+    next reader, such as a live check's, opens its session with no wait after the last
+    reader's tool call."""
+    clock = Clock()
     server = ToolServer(list(_TOOLS), _Pages(["one"]))
+    server.clock = clock
     raw = _mapping(pacing={"requests_per_second": 10})
-    options = server.options(sleep=asyncio.sleep, call_timeout_s=0.2)
-    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **options).reader(
-        bound_to("mcp_mapped", raw)
-    )
+    options = server.options(clock=clock, sleep=clock.sleep, call_timeout_s=0.2)
+    site = McpSite(profile("mcp_mapped", raw, path=PATH), **options)
 
+    reader = site.reader(bound_to("mcp_mapped", raw))
     await _pages(reader)
-    await reader.fetch("one", deadline=_soon())
+    await reader.fetch("one", deadline=clock.t + 30)
+    await site.reader(bound_to("mcp_mapped", raw)).fetch("one", deadline=clock.t + 30)
 
-    assert server.methods == [
-        "initialize",
-        "notifications/initialized",
-        "tools/list",
-        "tools/call",
-        "tools/call",
-    ]
+    opening = ["initialize", "notifications/initialized", "tools/list"]
+    assert server.methods == [*opening, "tools/call", "tools/call", *opening, "tools/call"]
     gaps = [later - earlier for earlier, later in zip(server.times, server.times[1:], strict=False)]
-    assert all(gap >= 0.095 for gap in gaps)
+    assert gaps == pytest.approx([0.1] * 8)
 
 
 async def test_a_session_whose_sleep_moves_no_clock_sends_every_request() -> None:
@@ -265,10 +280,10 @@ async def test_a_session_whose_sleep_moves_no_clock_sends_every_request() -> Non
     assert len(paced) == 10 and all(wait <= 5 for wait in paced)
 
 
-async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_its_bound() -> None:
-    """Fails when the session refuses a request that may start only past the turn's
-    deadline at once, with time still left: the turn would end with `timeout` as its
-    error instead of at its own bound."""
+async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_once() -> None:
+    """Fails when a request of the session that may start only past the turn's deadline
+    ends the turn with `timeout` as its error instead of as its time spent, or holds the
+    worker idle until the deadline."""
     clock = _Clock()
     # The session's requests end on the turn's clock, which starts at the running loop's
     # time: a request's own timeout runs on the loop.
@@ -290,7 +305,8 @@ async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_its_bound(
 
     assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
     assert report.counts["uploaded"] == 2 and tools.methods.count("tools/call") == 3
-    assert clock.t == pytest.approx(started + 7)
+    # The turn ends at the last request it sent: it waits for no start it cannot use.
+    assert clock.t == pytest.approx(started + 6.25)
 
 
 def _followed() -> dict[str, Any]:
@@ -439,7 +455,9 @@ async def test_a_turn_waits_for_its_share_before_every_upstream_call() -> None:
     raw = _levels()
     raw["fetch"] = _followed()["fetch"]
     mapping = load(json.dumps(raw).encode())
-    reader = mcp_reader(mapping, _Tools(answer), items=[], scope="space", clock=clock)
+    reader = mcp_reader(
+        mapping, _Tools(answer), items=[], scope="space", spacing=spacing_of(mapping, clock=clock)
+    )
 
     async def sleep(seconds: float) -> None:
         clock.t += seconds

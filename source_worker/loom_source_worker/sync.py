@@ -94,6 +94,7 @@ from .sync_types import (
     ReaderError,
     ReportsOptions,
     SourceReader,
+    StepSpent,
     SyncDocument,
 )
 
@@ -987,9 +988,14 @@ class _Turn:
         commit of the turn landed: the deadline lands in the request in flight, and that
         is the turn's own time bound. A turn that committed nothing keeps the `timeout`,
         so a request that never answers fails the turn and its source backs off, rather
-        than being due again at once to be cut at the same request."""
+        than being due again at once to be cut at the same request. A reader's
+        `StepSpent` raises `_Spent` whether or not a commit landed: its pace left its
+        next request no time and no request is in flight, as when the share has no step
+        left."""
         try:
             yield
+        except StepSpent as e:
+            raise _Spent from e
         except ReaderError as e:
             # A commit that failed ended the turn, so each one counted has landed.
             if e.code == "timeout" and self._seq and self._now() >= self._deadline:

@@ -33,7 +33,13 @@ from loom_source_worker.host_backend import HostBackend
 from loom_source_worker.mapping import Mapping, definition_digest, digest, load
 from loom_source_worker.mapping_budget import MappingRefused
 from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import ONE_DOCUMENT, ReaderError, ToolDefinition, ToolResult
+from loom_source_worker.sync_types import (
+    ONE_DOCUMENT,
+    ReaderError,
+    StepSpent,
+    ToolDefinition,
+    ToolResult,
+)
 from test_reader_contract import _mapping, _raw, _Upstream
 from test_sync_engine import _NO_COUNTS, _Server
 
@@ -478,6 +484,24 @@ async def test_a_tool_call_ends_by_the_hosts_call_timeout(tmp_path: Path) -> Non
     assert loop.time() - started < 2
 
 
+async def test_a_mappings_pace_holds_across_the_readers_of_one_connection() -> None:
+    """Fails when each reader bound to a connection starts the mapping's pace again: a
+    turn's live checks bind readers one after another, and each one's first call would
+    reach the upstream with no wait after the last one's."""
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.01}}
+    host = _Host(_Assigned())
+    backend = _backend(host, raw=raw)
+    deadline = asyncio.get_running_loop().time() + 30
+    await (await backend.bind(_binding(raw))).fetch("page-1", deadline=deadline)
+
+    # The next call may start 100 s after the first, past the step's deadline: the next
+    # reader sends nothing.
+    second = await backend.bind(_binding(raw))
+    with pytest.raises(StepSpent):
+        await second.fetch("page-1", deadline=deadline)
+    assert host.upstream_calls() == [("list_tools",), ("call_tool", "get", "page-1")]
+
+
 async def test_a_put_over_the_channels_request_cap_is_counted_and_not_sent(
     tmp_path: Path,
 ) -> None:
@@ -736,6 +760,24 @@ async def test_a_mapping_that_claims_words_is_qualified_on_its_recording(tmp_pat
     assert outcome(await qualified(plan), "listing") == ("proven", "")
     # A mapping without the block claims nothing.
     assert _backend(host).qualification_plan(_binding()) is None
+
+
+async def test_a_paced_mapping_is_qualified_on_its_recording_with_no_wait(
+    tmp_path: Path,
+) -> None:
+    """Fails when the reader of a recorded epoch waits out the mapping's pace in real
+    time: at one call every 10 s the recording's calls would run past the
+    qualification's bound, and words the recording proves would fail `deadline`."""
+    ids = [f"doc-000{n}" for n in range(1, 5)]
+    paced = {"requests_per_second": 0.1}
+    raw = _claiming(_recording(tmp_path, {"ids": ids}), ["listing"], pacing=paced)
+    mapping = load(json.dumps(raw).encode())
+    plan = _holding(_Host(_Assigned()), mapping).qualification_plan(
+        _binding(raw, items=("scope-0001",))
+    )
+    assert plan is not None
+    async with asyncio.timeout(5):
+        assert outcome(await qualified(plan), "listing") == ("proven", "")
 
 
 @pytest.mark.parametrize(

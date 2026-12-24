@@ -19,6 +19,7 @@ from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.spec_check import BUDGET
 from loom_source_worker.sync_types import SyncDocument
+from mapped_fakes import HTTP_MAPPING
 from table_fakes import secret
 from test_host_backend import _EXAMPLE, _PAGE_COUNT, _claiming, _recording
 
@@ -174,8 +175,9 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
 ) -> None:
     """Fails when a mapping over the complexity budget or refused by the format is
     qualified, or its refusal is not the finding `spec-check` prints or echoes a value of
-    the file; or when a mapping is qualified live here, or with an HTTP request, which
-    a host's channel does not send."""
+    the file; or when a mapping is qualified live here, with an HTTP request, which a
+    host's channel does not send, or with tool calls and HTTP requests, which no reader
+    runs."""
     raw = _claiming(_recording(tmp_path, {"ids": ["doc-0001"]}), ["listing"])
     path = _mapping_file(tmp_path, raw)
     error = "loom-source-sync qualify: error: "
@@ -203,6 +205,11 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     assert _qualify(monkeypatch, "--live", "--mapping", str(path)) == 2
     assert capsys.readouterr().err == f"{error}a read mapping qualifies live on its host's turn\n"
 
+    path = _mapping_file(tmp_path, HTTP_MAPPING)
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    expected = f"{error}a mapping with an HTTP request is qualified through its profile\n"
+    assert capsys.readouterr().err == expected
+
     fetch = {
         key: value
         for key, value in raw["fetch"].items()
@@ -211,8 +218,8 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     fetch["http"] = {"path": ["pages", {"$value": "document_id"}]}
     path = _mapping_file(tmp_path, {**raw, "version": 2, "fetch": fetch})
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
-    expected = f"{error}a mapping with an HTTP request is qualified through its profile\n"
-    assert capsys.readouterr().err == expected
+    mixes = "every call of a mapping is a tool call, or every one an HTTP request"
+    assert capsys.readouterr().err == f"{refused}$: {mixes} (invalid)\n"
 
 
 def test_a_mapping_with_no_conformance_block_loads_and_exits_0(

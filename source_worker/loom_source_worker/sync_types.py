@@ -53,6 +53,16 @@ class ReaderError(Exception):
         super().__init__(code)
 
 
+class StepSpent(ReaderError):
+    """The reader's own pace lets its next request start only at or past the step's
+    deadline, so it sends none. No request is in flight: the turn reads it as its time
+    spent, as when its share answers `budget.Step.SPENT`, and ends the step at once.
+    Anything else reads it as a `timeout`."""
+
+    def __init__(self) -> None:
+        super().__init__("timeout")
+
+
 @dataclass(frozen=True)
 class Listed:
     """One listed document. A string the listing does not give is empty."""

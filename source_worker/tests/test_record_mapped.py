@@ -16,7 +16,7 @@ import pytest
 from loom_source_worker.mapping import load
 from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
-from record_mapped import CALLS, NEUTRAL, Neutral, Replay, record, upstream_ids
+from record_mapped import CALLS, NEUTRAL, Neutral, Replay, expected, record, upstream_ids
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example"
 _WORKSPACE, _PERSON = "Northwind Field Notes", "Robin Vale"
@@ -220,6 +220,17 @@ async def test_the_recorder_replaces_an_id_as_a_link_spells_it(tmp_path: Path) -
     assert [item.link for page in pages for item in page.items] == [
         f"https://docs.example.test/doc-000{n}" for n in range(1, 5)
     ]
+
+
+async def test_the_reading_of_a_recording_waits_for_no_pace() -> None:
+    """Fails when the reader that writes `expected.json` waits out the mapping's pace in
+    real time: the recording answers each call at once."""
+    raw = json.loads((_EXAMPLE / "mapping.json").read_text())
+    paced = load(json.dumps({**raw, "version": 2, "pacing": {"requests_per_second": 0.1}}).encode())
+    async with asyncio.timeout(5):
+        made = await expected(paced, _EXAMPLE, "scope-0001", "doc-0001")
+    recorded = json.loads((_EXAMPLE / "expected.json").read_text())["documents"]
+    assert [one["id"] for one in made["documents"]] == [one["id"] for one in recorded]
 
 
 async def test_the_recorder_refuses_a_scope_that_is_not_two_pages(tmp_path: Path) -> None:

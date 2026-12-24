@@ -24,7 +24,7 @@ from ..mapping_read import size, transport
 from ..sync_types import ONE_DOCUMENT, ReaderError, ToolCaller, ToolDefinition, ToolResult
 from ..upstream_http import PinnedOrigin, Token, is_path
 from ..upstream_mcp import McpSession
-from .mapped import MappedReader, MappedSite, Reply, spacing
+from .mapped import MappedReader, MappedSite, Reply
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -144,8 +144,6 @@ class McpSite(MappedSite):
             self._path,
             token=token,
             limit=self.mapping.limits.max_result_bytes,
-            spacing=spacing(
-                self.mapping, timeout_s=self.call_timeout_s, clock=self._clock, sleep=self._sleep
-            ),
+            spacing=self.spacing,
         )
         return McpBinder(self.mapping, session, spaces_requests=True)

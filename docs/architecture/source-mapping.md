@@ -505,8 +505,9 @@ costs that document and retires nothing.
 ## Transports and deadlines
 
 `MappedReader` walks the mapping, and a `Binder` sends each call. Every call of one
-mapping goes by one transport (`mapping_read.transport`), and a mapping that mixes them
-is refused:
+mapping goes by one transport (`mapping_read.transport`). No reader runs a mapping that
+mixes them: `spec-check` and `qualify` refuse one at `$`, a mapped profile that holds
+one is refused, and a host leaves one out.
 
 - **Tools.** `McpBinder` calls each tool through a `ToolCaller`: an account host's
   channel ([the host backend](mcp-source-worker-boundary.md#the-host-backend)), or, in
@@ -570,12 +571,16 @@ an expired cursor, and the follow-ups of a fetch. The turn's share of the upstre
 budget allows the step's first call, and the reader awaits the share before each call
 after it (`sync_types.CallsPerStep`), so every call is one step of the share. The
 mapping's `pacing` spaces the calls at the upstream's own rate as well, one call at a
-time, and a call's own deadline starts once its wait is over. A wait that would reach
-the step's deadline runs to it and raises `timeout`, so a turn cut there ends at its own
-bound. A service's protocol session sends requests of its own beside the calls, so the
-session spaces each of its requests by the pacing in the reader's place: the requests
-that open the session and list its tools keep that rate as well, and each waits for its
-start before its deadline starts.
+time, and a call's own deadline starts once its wait is over. A call whose wait would
+reach the step's deadline is not sent: the step ends at once, and the turn reads it as
+its time spent, as when its share has no step left (`sync_types.StepSpent`). A
+service's protocol session sends requests of its own beside the calls, so the session
+spaces each of its requests by the pacing in the reader's place: the requests that open
+the session and list its tools keep that rate as well, and each waits for its start
+before its deadline starts. The pace holds per upstream, not per reader: a service's
+reader class, and beside a host each connection under each mapping, holds one spacing
+for every reader it builds, so the readers of a turn, its live checks included, and the
+next turn keep it. A replay of a recording waits for no pace.
 
 **Listing.** A listing with `levels` lists the scope's items, then each item's items
 under the `parent` placeholder, down to the documents. Its checkpoint's cursor holds,

@@ -426,6 +426,22 @@ def test_a_mapped_profiles_mapping_is_checked_as_a_mapping_file() -> None:
     )
 
 
+def test_a_mapping_whose_calls_mix_the_transports_is_refused() -> None:
+    """Fails when a mapping whose listing calls a tool and whose fetch is an HTTP request
+    passes the checks: no reader runs it, and a host would leave it out after an
+    operator approved and mounted it."""
+    mixed = _mapping()
+    del mixed["list"]["http"]
+    cursor = {"token": {"$value": "cursor"}}
+    mixed["list"].update(
+        tool="list", definition_sha256="0" * 64, arguments=cursor, changed_since=False
+    )
+    mixes = "every call of a mapping is a tool call, or every one an HTTP request"
+    assert _mapping_findings(mixed) == [Finding("$", mixes, "invalid")]
+    profile = {"reader": "http_mapped", "origin": "https://pages.example.com", "mapping": mixed}
+    assert _profile_findings(profile) == [Finding("$.mapping", mixes, "invalid")]
+
+
 def test_a_field_profile_is_checked_as_the_worker_loads_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

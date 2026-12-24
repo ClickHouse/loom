@@ -49,22 +49,25 @@ _ENDPOINT_CODES: Final = frozenset({"denied", "not_found", "protocol"})
 class _Body:
     """The body of one answer as it arrives, read until it holds the answer to the
     request `request_id`: an event stream stops being read at the event that holds it,
-    and a JSON body is read whole."""
+    and a JSON body is read whole. `data` is the body with its carriage returns dropped:
+    a line of an event stream may end with one, and in JSON one is whitespace outside a
+    string and never written inside one, so no valid body reads otherwise."""
 
     def __init__(self, request_id: int) -> None:
         self._id = request_id
         self.data = bytearray()
-        # The stream with its carriage returns dropped, and how far its events were read.
-        self._stream = bytearray()
+        # Where the event being read starts in `data`.
         self._read = 0
         self.event: dict[str, Any] | None = None
 
     def feed(self, chunk: bytes) -> bool:
-        self.data += chunk
-        self._stream += chunk.replace(b"\r", b"")
-        while self.event is None and (end := self._stream.find(b"\n\n", self._read)) >= 0:
-            lines = bytes(self._stream[self._read : end]).split(b"\n")
-            self._read = end + 2
+        # Only the new bytes, and the line end right before them, can end an event: the
+        # bytes before were searched when they came.
+        start = max(self._read, len(self.data) - 1)
+        self.data += chunk.replace(b"\r", b"")
+        while self.event is None and (end := self.data.find(b"\n\n", start)) >= 0:
+            lines = bytes(self.data[self._read : end]).split(b"\n")
+            self._read = start = end + 2
             data = b"\n".join(
                 line.removeprefix(b"data:").removeprefix(b" ")
                 for line in lines

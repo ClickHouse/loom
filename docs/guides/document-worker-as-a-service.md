@@ -288,13 +288,12 @@ and 1; at 1 no retirement is held
 
 The `loom-source-spec` skill of the coding-agent plugins
 (`/clickhouse-loom:loom-source-spec` under Claude Code, `$loom-source-spec` under Codex)
-drafts a read mapping from the API reference you give it. The readers a service runs
-read no mapping, so it writes a profile only for a reader you name that your worker
-runs. It maps read calls only, writes a credential only as the path of a file you
-mount, and runs `spec-check` until the files pass, at most three rounds. It calls no
-upstream: recording fixtures and qualifying on them stay with you, where the credential
-is, and the skill only checks that your worker runs the mapping
-(`qualify --offline --mapping`).
+drafts a read mapping from the API reference you give it, and the profile that holds it
+for the `http_mapped` or `mcp_mapped` reader
+([an upstream read through a mapping](#an-upstream-read-through-a-mapping)). It maps read
+calls only, writes a credential only as the path of a file you mount, and runs
+`spec-check` on both files until they pass, at most three rounds. It calls no upstream:
+recording fixtures and qualifying on them stay with you, where the credential is.
 
 `spec-check` reads a mapping, a profile or both, offline:
 

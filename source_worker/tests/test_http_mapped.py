@@ -23,6 +23,7 @@ from mapped_fakes import (
     ORIGIN,
     PIN,
     TOKEN,
+    Clock,
     Origin,
     PagesApi,
     bound_to,
@@ -32,6 +33,7 @@ from mapped_fakes import (
     token_file,
     tool_call,
 )
+from test_sync_engine import _Backend, _Server, _turn
 
 
 def _soon() -> float:
@@ -230,13 +232,44 @@ async def test_an_html_page_is_read_as_markdown() -> None:
     assert site.requests[0].headers["accept"] == "text/*"
 
 
-async def test_the_mapping_pacing_spaces_every_call() -> None:
+def _gaps(times: list[float]) -> list[float]:
+    return [later - earlier for earlier, later in zip(times, times[1:], strict=False)]
+
+
+async def test_the_mapping_pacing_spaces_every_call_of_every_reader() -> None:
+    """Fails when two calls reach the origin closer than the mapping's pacing allows, or
+    when each reader of the profile starts the pace again: a turn's live checks build
+    readers one after another, and each one's first call would reach the origin with no
+    wait after the last one's."""
+    clock = Clock()
     site = Origin(PagesApi(["a", "b", "c", "d", "e"]))
-    reader = _reader(site, _mapping(pacing={"requests_per_second": 20}), sleep=asyncio.sleep)
-    await _pages(reader)
-    assert len(site.times) == 3
-    gaps = [later - earlier for earlier, later in zip(site.times, site.times[1:], strict=False)]
-    assert all(gap >= 0.045 for gap in gaps)
+    site.clock = clock
+    raw = _mapping(pacing={"requests_per_second": 20})
+    held = HttpSite(profile("http_mapped", raw), **site.options(clock=clock, sleep=clock.sleep))
+
+    await _pages(held.reader(bound_to("http_mapped", raw)))
+    await held.reader(bound_to("http_mapped", raw)).fetch("a", deadline=clock.t + 30)
+
+    assert site.targets() == ["/v1/pages", "/v1/pages?token=2", "/v1/pages?token=4", "/v1/pages/a"]
+    assert _gaps(site.times) == pytest.approx([0.05] * 3)
+
+
+async def test_a_call_the_pace_puts_past_the_deadline_ends_the_turn_at_once() -> None:
+    """Fails when a turn whose next call the mapping's pacing allows only past its
+    deadline waits for the deadline, holding the worker idle, or ends with `timeout`
+    though no request was in flight."""
+    clock = Clock()
+    started = clock.t
+    site = Origin(PagesApi(["a", "b"]))
+    # One request every 1,000 s, longer than the turn.
+    raw = _mapping(pacing={"requests_per_second": 0.001})
+    held = HttpSite(profile("http_mapped", raw), **site.options(clock=clock, sleep=clock.sleep))
+
+    reader = held.reader(bound_to("http_mapped", raw))
+    report = await _turn(_Server(), _Backend(reader), clock=clock)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert site.targets() == ["/v1/pages"] and clock.t == started
 
 
 async def test_a_stalled_call_ends_inside_the_call_timeout() -> None:

@@ -16,11 +16,11 @@ from typing import Any
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .mapping import Mapping
-from .readers.mapped import Binder, MappedOperation, bound_reader
+from .readers.mapped import Binder, MappedOperation, bound_reader, spacing_of
 from .readers.mcp_mapped import McpBinder, mcp_reader
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader, ToolDefinition, ToolResult
-from .upstream_http import REQUEST_TIMEOUT_S
+from .upstream_http import REQUEST_TIMEOUT_S, Spacing, no_delay
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +71,9 @@ class HostBackend:
     leaves out the rest); `allowed_refs` the connections it allowed for indexing;
     `home_namespace` the one namespace whose sources this worker syncs;
     `call_timeout_s` how long one tool call of a turn lasts at most, the first with the
-    tool listing it starts with."""
+    tool listing it starts with. A mapping's pacing holds for each connection across
+    the readers of a turn, its live checks included, and from one turn to the next: the
+    backend runs one turn at a time."""
 
     def __init__(
         self,
@@ -88,6 +90,8 @@ class HostBackend:
         self._allowed_refs = allowed_refs
         self._home_namespace = home_namespace
         self._call_timeout_s = call_timeout_s
+        # The spacing of each connection's calls under each mapping, by (ref, digest).
+        self._spacings: dict[tuple[str, str], Spacing] = {}
 
     def _allowed(self, ref: str) -> bool:
         return ref in self._allowed_refs and _REF.fullmatch(ref) is not None
@@ -104,12 +108,11 @@ class HostBackend:
         mapping = self._mappings.get(binding.profile_digest)
         if mapping is None:
             raise ReaderError("mapping_changed")
-        return bound_reader(
-            mapping,
-            McpBinder(mapping, connection),
-            binding,
-            call_timeout_s=self._call_timeout_s,
-        )
+        key = (binding.ref, binding.profile_digest)
+        spacing = self._spacings.get(key)
+        if spacing is None:
+            spacing = self._spacings[key] = spacing_of(mapping, timeout_s=self._call_timeout_s)
+        return bound_reader(mapping, McpBinder(mapping, connection), binding, spacing=spacing)
 
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self._allowed(binding.ref)
@@ -117,7 +120,8 @@ class HostBackend:
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound mapping as the conformance harness qualifies it: over a recorded
         epoch, a reader of the mapping and its live operations, which call the
-        recording's tools, the reader bound to the container item the recording lists;
+        recording's tools with no delay between them, the reader bound to the container
+        item the recording lists;
         live, the reader `bind` answers and operations that call the bound connection.
         A host's turn runs on a person's connection, so its credential mode is
         `connected`. None for a mapping with no `conformance` block."""
@@ -135,6 +139,7 @@ class HostBackend:
                 upstream.caller(faults),
                 items=[] if listed else list(items),
                 scope=items[0] if listed and items else "",
+                spacing=spacing_of(mapping, timeout_s=self._call_timeout_s, sleep=no_delay),
             )
 
         def binder_of(upstream: Recorded | None) -> Binder:

@@ -9,7 +9,7 @@ import asyncio
 import ipaddress
 import json
 import os
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ from loom_source_worker.mapping import definition_digest
 from loom_source_worker.service_backend import Profile, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import SourceReader, ToolDefinition
+from loom_source_worker.upstream_http import loop_time
 
 ORIGIN = "https://pages.example.com"
 # The address the origin's name resolves to: a public one that no test connects to.
@@ -71,6 +72,22 @@ def profile(reader: str, mapping: dict[str, Any], **keys: Any) -> Profile:
     return parse_profile(json.dumps(document).encode())
 
 
+class Clock:
+    """A turn's clock that its sleep alone moves, started at the running loop's time so a
+    deadline on it is one the loop's timeouts read too. `waits` are its sleeps."""
+
+    def __init__(self) -> None:
+        self.t = loop_time()
+        self.waits: list[float] = []
+
+    def __call__(self) -> float:
+        return self.t
+
+    async def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.t += seconds
+
+
 class Origin(httpx.AsyncBaseTransport):
     """The origin: `answer` answers each request. With `hangs` a request waits until it
     is cancelled, as an origin that never answers."""
@@ -79,7 +96,8 @@ class Origin(httpx.AsyncBaseTransport):
         self.answer = answer
         self.hangs = False
         self.requests: list[httpx.Request] = []
-        # When each request arrived, on the running loop's clock.
+        # When each request arrived, on `clock`: a test's clock, or the running loop's.
+        self.clock: Callable[[], float] = loop_time
         self.times: list[float] = []
         self.waits: list[float] = []
 
@@ -95,7 +113,7 @@ class Origin(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        self.times.append(asyncio.get_running_loop().time())
+        self.times.append(self.clock())
         if self.hangs:
             await asyncio.Event().wait()
         return self.answer(request)
@@ -201,10 +219,23 @@ def errored(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 
+class _Pieces(httpx.AsyncByteStream):
+    """A body that arrives `size` bytes at a time."""
+
+    def __init__(self, body: bytes, size: int) -> None:
+        self._body, self._size = body, size
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for start in range(0, len(self._body), self._size):
+            yield self._body[start : start + self._size]
+
+
 class ToolServer(Origin):
     """A protocol server at `PATH`: it opens a session, lists `tools` and answers each
     call with `call(name, arguments)`, a tool result. With `stream` every answer is an
-    event stream. `methods` are the methods it was sent, notices included."""
+    event stream, after a notice that answers no request; with `piece` every body
+    arrives that many bytes at a time. `methods` are the methods it was sent, notices
+    included."""
 
     def __init__(
         self, tools: list[ToolDefinition], call: Callable[[str, dict[str, Any]], dict[str, Any]]
@@ -212,6 +243,7 @@ class ToolServer(Origin):
         super().__init__(self._answer)
         self.tools, self.call = tools, call
         self.stream = False
+        self.piece = 0
         self.methods: list[str] = []
 
     def entries(self) -> list[dict[str, Any]]:
@@ -247,12 +279,17 @@ class ToolServer(Origin):
             params = message["params"]
             result = self.call(params["name"], params["arguments"])
         body = {"jsonrpc": "2.0", "id": message["id"], "result": result}
-        if not self.stream:
-            return httpx.Response(200, json=body, headers=headers)
-        events = f"event: message\r\ndata: {json.dumps(body)}\r\n\r\n".encode()
-        return httpx.Response(
-            200, content=events, headers={**headers, "content-type": "text/event-stream"}
-        )
+        if self.stream:
+            notice = {"jsonrpc": "2.0", "method": "notifications/progress"}
+            events = (
+                f"event: message\r\ndata: {json.dumps(one)}\r\n\r\n" for one in (notice, body)
+            )
+            content, headers["content-type"] = "".join(events).encode(), "text/event-stream"
+        else:
+            content, headers["content-type"] = json.dumps(body).encode(), "application/json"
+        if not self.piece:
+            return httpx.Response(200, content=content, headers=headers)
+        return httpx.Response(200, headers=headers, stream=_Pieces(content, self.piece))
 
 
 def tool_call(name: str, **arguments: Any) -> dict[str, Any]:

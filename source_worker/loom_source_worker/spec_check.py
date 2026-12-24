@@ -5,12 +5,13 @@ profile or of both, run before anything is recorded, qualified or approved.
 
 It reads only the files it is given, needs no settings file, opens no connection and
 never opens a file a profile names: a credential's path is held to be absolute, and is
-not read. The mapping a mapped profile holds is checked as a mapping file is, each
-finding at its key under `$.mapping`. Each finding names the file, the JSON path of the
-key at fault, the reason and a code, and never a value, since a spec is operator input
-and may hold a token pasted by mistake. Exit 0 with each file's digest when nothing is
-found, 1 with a line a finding, 2 for a usage error or a file that cannot be read.
-`qualify` runs the same checks before it builds a reader.
+not read. A mapping whose calls mix tool calls and HTTP requests, which no reader runs,
+is refused at `$`. The mapping a mapped profile holds is checked as a mapping file is,
+each finding at its key under `$.mapping`. Each finding names the file, the JSON path
+of the key at fault, the reason and a code, and never a value, since a spec is operator
+input and may hold a token pasted by mistake. Exit 0 with each file's digest when
+nothing is found, 1 with a line a finding, 2 for a usage error or a file that cannot be
+read. `qualify` runs the same checks before it builds a reader.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from .mapping_budget import (
     sent_values,
 )
 from .mapping_budget import Rule as BudgetRule
+from .mapping_read import transport
 from .service_backend import (
     MAPPED_READERS,
     PROFILE_BYTES,
@@ -128,6 +130,7 @@ class Finding(NamedTuple):
 
 
 _TOO_DEEP: Final = Finding("$", "the document nests too deep", "invalid")
+_MIXED: Final = "every call of a mapping is a tool call, or every one an HTTP request"
 
 
 def _json_path(where: str) -> str:
@@ -293,6 +296,9 @@ def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
     except ValueError as e:
         # Any other refusal of the format, which names no value.
         findings.append(Finding("$", str(e), "invalid"))
+    if mapping is not None and transport(mapping) is None:
+        # The format reads each call alone, and no reader runs both transports.
+        findings.append(Finding("$", _MIXED, "invalid"))
     return (None, sorted(set(findings))) if findings else (mapping, [])
 
 

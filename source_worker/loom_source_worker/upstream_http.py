@@ -34,7 +34,7 @@ import httpx
 from . import budget
 from ._mcp_transport import AddressResolutionError, _is_public
 from ._syntax import MAX_METADATA_BYTES, visible_ascii
-from .sync_types import ReaderError
+from .sync_types import ReaderError, StepSpent
 
 # The worker's name in `User-Agent`.
 AGENT: Final = "loom-source-worker"
@@ -61,11 +61,16 @@ def loop_time() -> float:
     return asyncio.get_running_loop().time()
 
 
+async def no_delay(seconds: float) -> None:
+    """The sleep of a replay: a recording answers each request at once, so its requests
+    wait for no pace."""
+
+
 class Spacing:
     """When each request to one upstream may start and by when it ends, one request at a
     time: `interval_s` after the one before it started at the soonest, and `timeout_s`
     after it starts at the latest. A start is read on `clock` once its wait is over, so
-    a `sleep` that does not move `clock`, such as a replay's, sends each request at once
+    a `sleep` that does not move `clock`, such as `no_delay`, sends each request at once
     and never runs the next start further ahead of `clock` than `interval_s`."""
 
     def __init__(
@@ -83,14 +88,12 @@ class Spacing:
 
     async def slot(self, deadline: float) -> float:
         """Wait until the next request may start, and answer when it ends: `timeout_s`
-        after it starts, never past `deadline`. A wait that would reach `deadline` runs
-        to it and raises `timeout`, so a turn cut there ends at its own bound."""
+        after it starts, never past `deadline`. A request whose wait would reach
+        `deadline` raises `StepSpent` at once, with no wait."""
         now = self._clock()
         if self._next > now:
             if self._next >= deadline:
-                if deadline > now:
-                    await self._sleep(deadline - now)
-                raise ReaderError("timeout")
+                raise StepSpent
             await self._sleep(self._next - now)
             now = self._clock()
         self._next = now + self._interval_s

@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 from loom_source_worker.budget import observation
-from loom_source_worker.sync_types import ReaderError
+from loom_source_worker.sync_types import ReaderError, StepSpent
 from loom_source_worker.upstream_http import AGENT, Answer, PinnedOrigin, Spacing, classify
 from mapped_fakes import ORIGIN, PIN, TOKEN, Origin, json_answer
 
@@ -205,16 +205,18 @@ async def test_a_request_ends_its_own_timeout_after_its_wait() -> None:
     assert clock.waits == [2.0, 2.0]
 
 
-async def test_a_start_past_the_deadline_waits_for_the_deadline() -> None:
-    """Fails when a request that may start only past the deadline raises `timeout` at
-    once: a turn would end with that error while time is left, instead of at its own
-    bound."""
+async def test_a_start_at_or_past_the_deadline_spends_the_step_at_once() -> None:
+    """Fails when a request that may start only at or past the deadline is waited for,
+    holding the worker idle until the deadline, or ends as anything but `StepSpent`,
+    which the turn reads as its time spent and every other caller as a `timeout`."""
     clock = _Clock()
     spacing = Spacing(2.0, clock=clock, sleep=clock.sleep)
     assert await spacing.slot(101.0) == 101.0
-    with pytest.raises(ReaderError, match="^timeout$"):
-        await spacing.slot(101.0)
-    assert clock.t == 101.0
+    for deadline in (101.0, 102.0):
+        with pytest.raises(StepSpent) as spent:
+            await spacing.slot(deadline)
+        assert spent.value.code == "timeout"
+    assert clock.t == 100.0 and clock.waits == []
 
 
 async def test_a_sleep_that_moves_no_clock_never_runs_the_starts_ahead() -> None:
