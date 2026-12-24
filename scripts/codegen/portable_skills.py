@@ -113,6 +113,13 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "If the user asks you not to remember something or not to use memory, give\n",
             until="says so.\n\n",
         ),
+        # Without the plugin no session start asks about out-of-date memories: the agent does.
+        Edit(
+            "add it\n  to the question about out-of-date memories that this session already asks,"
+            " and\n  send `memory.verify` when the person says keep.",
+            "add it\n  to the one question you ask the user about out-of-date memories, and send\n"
+            "  `memory.verify` when they say keep.",
+        ),
         # Capture review and suggestions are reviewed through the plugin's script.
         Edit('- Memories and suggestions waiting for review: "Review" in reference.md.\n'),
     ),
@@ -131,6 +138,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "## Review: memories waiting for review\n",
             until="Relay what they print. Let a Loom line the user ignores pass.\n\n",
+        ),
+        # Without the plugin no hook opens the run.
+        Edit(
+            "`run_id` is left out in Claude Code; in Codex it is that of the session's start line.",
+            "`run_id` is that of a run your `run.begin` returned.",
         ),
         Edit(
             "The plugin's Stop hook (`loom-validate-gate`) runs that call",

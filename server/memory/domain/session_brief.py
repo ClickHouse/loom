@@ -875,7 +875,8 @@ def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefS
     """A brief the agent wrote itself (`sections` on the save): every state
     section it filled replaces the previous one, except constraints and pointers,
     which merge into the previous ones; history sections append; the ones it left
-    empty keep the previous value."""
+    empty keep the previous value. An item without its text, or a file without its path,
+    is left out."""
     p = prev or BriefSections()
     return BriefSections(
         goal=given.goal or p.goal,
@@ -886,7 +887,7 @@ def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefS
         done=_append_history(p.done, given.done, "what", LIST_CAPS["done"]),
         open_questions=(given.open_questions or p.open_questions)[: LIST_CAPS["open_questions"]],
         next_steps=(given.next_steps or p.next_steps)[: LIST_CAPS["next_steps"]],
-        files=(given.files or p.files)[: LIST_CAPS["files"]],
+        files=([f for f in given.files if f.path] or p.files)[: LIST_CAPS["files"]],
         constraints=_union_str(given.constraints, p.constraints, LIST_CAPS["constraints"]),
         pointers=_union_str(given.pointers, p.pointers, LIST_CAPS["pointers"]),
     )

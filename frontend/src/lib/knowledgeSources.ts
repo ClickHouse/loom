@@ -212,6 +212,8 @@ export interface KnowledgeSourceSync {
   /** The age its copies may reach before it stops reading current; null with none. Only
    *  the namespace's source list sends it. */
   lag_bound_s?: number | null;
+  /** A github source's repositories as its sync turns left them; absent for another kind. */
+  repositories?: KnowledgeSourceRepositoryState[];
 }
 
 /** How a source's last probe ended. A later server may send another. */
@@ -318,6 +320,62 @@ export interface KnowledgeSourceTeam {
   withheld?: number | null;
   /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
   documents?: number | null;
+}
+
+/** One repository of a github source, as its sync turns left it. */
+export interface KnowledgeSourceRepositoryState {
+  /** owner/name, lower-cased. */
+  repository: string;
+  /** ok, no_access, rate_limited or withdrawn_pending; "" before a turn read it. */
+  status: string;
+  /** Why it is no_access (http_<status>, unreachable, too_large, bad_answer,
+   *  private_unattested, `renamed: <owner/name>`), or withdrawn. */
+  reason: string;
+  /** With no_access: since when the next page of its listing has kept failing, ISO UTC; ""
+   *  while it is not stuck, and absent from an older server. */
+  stuck_since?: string;
+  /** With `stuck_since`: the size that page failed at last. */
+  stuck_size?: number;
+  /** With rate_limited: when its reads go on, ISO UTC. */
+  reset_at: string;
+  /** Its issues the source stores. */
+  documents: number;
+}
+
+/** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
+export const STUCK_HINT =
+  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size.";
+
+const REPOSITORY_STATUS_WORDS: Record<string, string> = {
+  ok: "Read",
+  no_access: "No access",
+  rate_limited: "Rate limited",
+  withdrawn_pending: "No longer in the installation",
+  "": "Not read yet",
+};
+
+/** A repository's status in words: "Stuck" for one whose listing is stuck at a page, which
+ *  the wire answers no_access, since the cause is the code host's outage, not access. */
+export function repositoryStatusWords(r: KnowledgeSourceRepositoryState): string {
+  if (r.stuck_since) return "Stuck";
+  return REPOSITORY_STATUS_WORDS[r.status] ?? r.status;
+}
+
+/** Since when a repository's listing is stuck, and the size its next page fails at; "" when
+ *  it is not. */
+export function stuckLine(r: KnowledgeSourceRepositoryState): string {
+  if (!r.stuck_since) return "";
+  const since = listTimeTitle(r.stuck_since) || r.stuck_since;
+  return `Stuck since ${since}: its next page fails at size ${r.stuck_size ?? 0}`;
+}
+
+/** One repository's line in a source's details: its status in words, why, and its copies. */
+export function repositoryLine(r: KnowledgeSourceRepositoryState): string {
+  const parts = [repositoryStatusWords(r)];
+  if (r.reason) parts.push(r.reason);
+  if (r.status === "rate_limited" && r.reset_at) parts.push(`until ${listTimeTitle(r.reset_at) || r.reset_at}`);
+  parts.push(`${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`);
+  return parts.join("; ");
 }
 
 const TEAM_STATUS_WORDS: Record<string, string> = {
@@ -1648,6 +1706,8 @@ export const ITEM_LABELS: Record<string, string> = {
   project: "Project",
   team: "Team",
   workspace: "Whole workspace",
+  exclude_data_source: "Excluded data source",
+  exclude_creator: "Excluded creator",
   channel: "Channel",
   name_contains: "name contains",
   kinds: "file types",
@@ -1813,7 +1873,7 @@ export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
 /** The kinds whose sync checks every listed item against retention before it is fetched,
  *  as the server's `source_controls.RETENTION_KINDS` says (tests/unit/test_source_retention_words.py
  *  keeps the two equal): the server refuses retention on another kind (`kind_not_ready`). */
-export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack"];
+export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack", "github"];
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
@@ -1848,7 +1908,7 @@ export const PRIVACY_AND_RETENTION = "Privacy and retention…";
 /** How long a source with no retention of its own keeps its documents, after "kept",
  *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
 export const KEPT_WHILE: Record<string, string> = {
-  github: "until someone deletes them in Loom",
+  github: "while GitHub has them",
   recording: "until someone deletes them in Loom",
   gdrive: "while Drive has them",
   slack: "while Slack has them",
@@ -1909,7 +1969,7 @@ export function startedStoreCheck(out: {
  *  recording source, which has a switch, and for a kind that names none. */
 export function storeAlwaysLine(kind: string): string {
   if (kind === "slack") return "Messages deleted in Slack are removed from Loom. Always on.";
-  if (kind === "gdrive" || kind === "notion" || kind === "linear")
+  if (kind === "gdrive" || kind === "notion" || kind === "linear" || kind === "github")
     return "Documents deleted at the store are removed from Loom. Always on.";
   return "";
 }
@@ -1988,7 +2048,7 @@ export type RetentionScope = "" | "discussions" | "all";
 /** Whether a kind's retention scope is fixed to every document: it holds no meeting
  *  transcripts, and the server takes retention there only with `all` named. */
 export function allDocumentsOnly(kind: string): boolean {
-  return kind === "notion" || kind === "linear";
+  return kind === "notion" || kind === "linear" || kind === "github";
 }
 
 /** The days field's words, around the number: "Delete meeting transcripts [30] days after
@@ -1996,6 +2056,7 @@ export function allDocumentsOnly(kind: string): boolean {
 export function retentionSentence(kind: string, scope: RetentionScope): { lead: string; tail: string } {
   if (kind === "recording") return { lead: "Delete meeting transcripts", tail: "days after the meeting" };
   if (kind === "slack") return { lead: "Delete threads", tail: "days after their last message" };
+  if (kind === "github") return { lead: "Delete issues", tail: "days after the issue's last change" };
   return {
     lead: kind === "gdrive" && scope !== "all" ? "Delete meeting transcripts" : "Delete documents",
     tail: "days after the document's last change",
@@ -2025,6 +2086,7 @@ export function retentionClause(days: number, scope: string, kind: string): stri
   const span = plural(days, "day");
   if (kind === "recording") return `${span} after the meeting`;
   if (kind === "slack") return `${span} after the conversation`;
+  if (kind === "github") return `${span} after the issue's last change`;
   if (scope === "discussions") return `${span} after each document's last change, for meeting transcripts`;
   return `${span} after each document's last change`;
 }
@@ -2684,7 +2746,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   notion: {
     about:
-      "A page store's pages and databases. Share them with an integration that has read content access and paste its token; Loom checks the token and every page and database before anything is stored.",
+      "A page store's pages and databases, or everything shared with its integration. Share them with an integration that has read content access and paste its token; Loom checks the token and every page and database before anything is stored.",
     reads: "The token reads the pages and databases",
     noCredential: "Paste the integration token.",
   },
@@ -2900,6 +2962,12 @@ export interface SourceForm {
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
+  /** notion, shared credential: read everything shared with the integration instead. */
+  notionWorkspace: boolean;
+  /** notion, workspace: the data sources (ids or links) and creators (ids) kept out, one
+   *  per line. */
+  excludedDataSources: string;
+  excludedCreators: string;
   /** recording: Zoom meeting ids. */
   meetings: string;
   /** slack: channel links or ids, one per line. */
@@ -3068,6 +3136,9 @@ export function emptySourceForm(): SourceForm {
     linearInclude: [...LINEAR_DEFAULT_INCLUDE],
     pages: "",
     databases: "",
+    notionWorkspace: false,
+    excludedDataSources: "",
+    excludedCreators: "",
     meetings: "",
     channels: "",
     backfillDays: "30",
@@ -3138,17 +3209,37 @@ export function projectIds(text: string): string[] {
   return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
 }
 
-/** A bare id (dashed or not), a peek link's `p=` (pages field), or the 32 hex digits ending
- *  a link's last path segment; a link in the wrong field, or anything else, is kept as
- *  typed so the form names it. Lower-case without dashes; the server stores it dashed. */
+/** A bare id (dashed or not), a peek link's `p=` (pages field), or the id ending a link's
+ *  last path segment; a link in the wrong field or of another host, or anything else, is
+ *  kept as typed so the form names it. Lower-case without dashes; the server stores it
+ *  dashed. */
 function pageStoreId(piece: string, inPages: boolean): string {
   if (!piece.includes("/")) return bareId(piece) || piece;
-  const page = inPages ? /[?&]p=([^&#]*)/.exec(piece)?.[1] : undefined;
-  if (page !== undefined) return bareId(page) || piece;
-  if (inPages ? isDatabaseLink(piece) : isPageLink(piece)) return piece;
-  // The id is the whole segment, or what follows the title's last `-`.
-  const segment = (piece.split(/[?#]/)[0] ?? "").replace(/\/+$/, "").split("/").pop() ?? "";
-  return /(?:^|-)([0-9a-f]{32})$/.exec(segment.toLowerCase())?.[1] ?? piece;
+  const link = pageStoreLink(piece);
+  if (!link || (inPages ? isDatabaseLink(piece) : isPageLink(piece))) return piece;
+  return (inPages && link.peek !== null ? link.peek : link.segment) || piece;
+}
+
+/** The ids a page store link names, as the server reads one, each 32 lower-case hex digits
+ *  or "": the page its `p=` opens (null with no `p=`) and the id ending its last path
+ *  segment, which is the whole segment or what follows the title's last `-`. Null for
+ *  anything but a web link on the page store's hosts. */
+function pageStoreLink(text: string): { peek: string | null; segment: string } | null {
+  let url: URL;
+  try {
+    url = new URL(text.includes("://") ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  const host = url.hostname;
+  const web = url.protocol === "https:" || url.protocol === "http:";
+  if (!web || !(host === "notion.so" || host === "www.notion.so" || host.endsWith(".notion.site"))) return null;
+  const peek = url.searchParams.get("p");
+  const segment = url.pathname.replace(/\/+$/, "").split("/").pop() ?? "";
+  return {
+    peek: peek === null ? null : (/^-?([0-9a-f]{32})$/.exec(peek.toLowerCase())?.[1] ?? ""),
+    segment: /(?:^|-)([0-9a-f]{32})$/.exec(segment.toLowerCase())?.[1] ?? "",
+  };
 }
 
 /** A page store id with or without dashes as its 32 lower-case hex digits, or "". */
@@ -3175,6 +3266,99 @@ export function pageIds(text: string): string[] {
 /** Database ids; a peek link gives its database, never the page it opens. */
 export function databaseIds(text: string): string[] {
   return pieces(text, ANY_SPACE, (p) => pageStoreId(p, false));
+}
+
+/** A page store source's exclusion items, at most: the server's MAX_NOTION_EXCLUSIONS. */
+export const MAX_NOTION_EXCLUSIONS = 100;
+
+/** What the page store's Workspace switch and its exclusion lists say, on the add form and
+ *  in Edit items. */
+export const NOTION_WORKSPACE_WORDS = {
+  label: "Workspace: everything shared with the integration",
+  help: "Reads every page and database row the integration can see, including pages shared with it later.",
+  dataSources: "Excluded data sources (one per line)",
+  dataSourcesNote: "Paste the data source's link or id.",
+  creators: "Excluded creators (one per line)",
+  creatorsNote: "The person's or integration's id, as the page store's member settings or API show it.",
+  count: (n: number) => `${n} of ${MAX_NOTION_EXCLUSIONS} exclusions`,
+  database: "This is a database: exclude its data sources instead",
+  replace: (n: number) => `Exclude its ${n} data ${n === 1 ? "source" : "sources"}`,
+};
+
+/** Whether the form adds a page store source that reads everything shared with its
+ *  integration: a shared one with the Workspace switch on. */
+export function notionWorkspace(f: SourceForm): boolean {
+  return f.kind === "notion" && f.credentialMode === "shared" && f.notionWorkspace;
+}
+
+/** The dashed id a pasted value names, as the server reads it: an id with or without
+ *  dashes, or a page store link's (its `p=`, else its last path segment); "" otherwise. */
+export function pageStoreDashedId(value: string): string {
+  const text = value.trim();
+  let hexes = bareId(text);
+  if (!hexes) {
+    const link = pageStoreLink(text);
+    hexes = link?.peek || link?.segment || "";
+  }
+  return hexes ? dashed(hexes) : "";
+}
+
+/** 32 lower-case hex digits in the dashed form the server stores. */
+function dashed(hexes: string): string {
+  return `${hexes.slice(0, 8)}-${hexes.slice(8, 12)}-${hexes.slice(12, 16)}-${hexes.slice(16, 20)}-${hexes.slice(20)}`;
+}
+
+/** Whether a page store source's item is an exclusion. */
+export function isNotionExclusion(item: Record<string, unknown>): boolean {
+  return item.type === "exclude_data_source" || item.type === "exclude_creator";
+}
+
+/** The data sources and the creators a workspace source keeps out, as typed one per line:
+ *  each data source as pasted (the server reads a link), each creator as its dashed id. */
+export function notionExclusions(dataSources: string, creators: string): Record<string, string>[] {
+  return [
+    ...pieces(dataSources, ANY_SPACE, (p) => p.trim()).map((id) => ({ type: "exclude_data_source", id })),
+    ...pieces(creators, ANY_SPACE, (p) => (bareId(p) ? dashed(bareId(p)) : p.trim())).map((id) => ({
+      type: "exclude_creator",
+      id,
+    })),
+  ];
+}
+
+/** What keeps a workspace source's exclusions from being sent, beside the `held` ones it
+ *  keeps; [] when none does. */
+export function notionExclusionProblems(dataSources: string, creators: string, held = 0): string[] {
+  const items = notionExclusions(dataSources, creators);
+  const problems =
+    held + items.length > MAX_NOTION_EXCLUSIONS ? [`At most ${MAX_NOTION_EXCLUSIONS} exclusions in all.`] : [];
+  const sources = items.filter((i) => i.type === "exclude_data_source" && !pageStoreDashedId(i.id));
+  if (sources.length > 0) problems.push(`Not a data source id or link: ${sources.map((i) => i.id).join(", ")}.`);
+  const people = items.filter((i) => i.type === "exclude_creator" && !bareId(i.id));
+  if (people.length > 0) problems.push(`Not an id (32 hex digits): ${people.map((i) => i.id).join(", ")}.`);
+  return problems;
+}
+
+/** A refusal of a database's id pasted as an excluded data source: the database's dashed
+ *  id and its data sources' ids, to exclude instead; null for any other error. */
+export function databaseNotDataSource(error: unknown): { database: string; dataSources: string[] } | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
+  if (detail.reason !== "database_not_data_source" || typeof detail.database !== "string") return null;
+  const dataSources = Array.isArray(detail.data_sources)
+    ? detail.data_sources.filter((d): d is string => typeof d === "string")
+    : [];
+  return { database: detail.database, dataSources };
+}
+
+/** `text` (one excluded data source a line) with the line that names `database` replaced
+ *  by `dataSources`, one a line. */
+export function replaceDatabaseRow(text: string, database: string, dataSources: readonly string[]): string {
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((line) =>
+    pieces(line, ANY_SPACE, (p) => p.trim()).some((p) => pageStoreDashedId(p) === database),
+  );
+  if (at < 0) return text;
+  return [...lines.slice(0, at), ...dataSources, ...lines.slice(at + 1)].join("\n");
 }
 
 /** Zoom meeting ids with the spaces they are shown with dropped (`812 3456 7890`).
@@ -3512,6 +3696,7 @@ export function sourceLinkProblems(kind: string, links: string[]): string[] {
 function configProblems(f: SourceForm): string[] {
   if (f.kind === "slack") return slackProblems(f);
   if (linearTeams(f)) return linearTeamProblems(f);
+  if (notionWorkspace(f)) return notionExclusionProblems(f.excludedDataSources, f.excludedCreators);
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
@@ -3586,9 +3771,9 @@ export function formFollowStore(f: SourceForm): boolean {
   return f.followStore && f.credentialMode === "shared" && f.kind === "recording";
 }
 
-/** The retention an add sends, or null for none: notion and linear name `all`, which the
- *  server needs there; gdrive names the scope picked; a recording source takes no scope,
- *  and names `follow_store` when it deletes what Zoom deleted. */
+/** The retention an add sends, or null for none: notion, linear and github name `all`,
+ *  which the server needs there; gdrive names the scope picked; a recording source takes
+ *  no scope, and names `follow_store` when it deletes what Zoom deleted. */
 function addRetention(
   f: SourceForm,
 ): { retention_days?: number; retention_scope?: "discussions" | "all"; follow_store?: true } | null {
@@ -3626,6 +3811,8 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.teams,
     f.pages,
     f.databases,
+    f.excludedDataSources,
+    f.excludedCreators,
     f.meetings,
     f.channels,
     f.followInclude,
@@ -3695,12 +3882,14 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     kind: f.kind,
     ...(linearTeams(f)
       ? { items: linearItems(f) }
-      : f.inputMode === "links" && f.kind !== "recording"
-        ? {
-            links: sourceLinks(f.links),
-            ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
-          }
-        : { config: sourceConfig(f) }),
+      : notionWorkspace(f)
+        ? { items: [{ type: "workspace" }, ...notionExclusions(f.excludedDataSources, f.excludedCreators)] }
+        : f.inputMode === "links" && f.kind !== "recording"
+          ? {
+              links: sourceLinks(f.links),
+              ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
+            }
+          : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
       : // On is the server's default, so only off is sent; no repository is its default too.

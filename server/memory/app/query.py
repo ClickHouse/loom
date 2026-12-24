@@ -48,6 +48,7 @@ from server.memory.api.models_search import (
 from server.memory.app import private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
+from server.memory.app.expiry import awaits_delete
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
@@ -329,6 +330,7 @@ async def _hidden_under_prefix(
         pinned_only=input.pinned_only,
         conflicted_only=input.conflicted_only,
         undecided_only=input.undecided_only,
+        deleted_only=input.deleted_only,
         include_tombstoned=input.include_tombstoned,
         include_duplicates=True,
         include_superseded=True,
@@ -348,6 +350,12 @@ async def _hidden_under_prefix(
     }
 
 
+def _moves_with_time(input: MemoryListInput) -> bool:
+    """Whether the rows a list matches change with no write: a session or branch ends, a
+    row expires. The namespace version then says nothing about the answer."""
+    return input.applies == "ended" or input.deleted_only
+
+
 async def _handle_memory_list(
     input: MemoryListInput, *, code_states: bool = False
 ) -> MemoryListOutput:
@@ -360,6 +368,8 @@ async def _handle_memory_list(
     import server.memory.store as memory_repo
     from server.operations import read_projection
 
+    if input.deleted_only:
+        input = input.model_copy(update={"include_tombstoned": True, "sort_by": "recency"})
     # The entry field whitelist (None = every field) and the hard tag filter, in any case
     # (memory.search matches tags exactly).
     keep = read_projection.resolve(
@@ -395,10 +405,9 @@ async def _handle_memory_list(
     nsv = await memory_repo.namespace_version(input.org, input.namespace)
     namespace_version = str(nsv) if nsv else ""
     known = input.known_version
-    # Not under `applies="ended"`: what has ended moves with time, not with the version.
     if (
         known is not None
-        and input.applies != "ended"
+        and not _moves_with_time(input)
         and namespace_version
         and str(known) == namespace_version
     ):
@@ -432,6 +441,7 @@ async def _handle_memory_list(
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
             undecided_only=input.undecided_only,
+            deleted_only=input.deleted_only,
             order_by="created_at_desc",
             limit=input.limit + 1,
             offset=input.offset,
@@ -478,6 +488,7 @@ async def _handle_memory_list(
                 created_at=r.created_at,
                 updated_at=r.updated_at or r.created_at,
                 expires_at=r.expires_at,
+                expired=awaits_delete(r),
                 valid_at=r.valid_at,
                 tombstoned_at=r.tombstoned_at,
                 status=r.status or "active",
@@ -625,6 +636,7 @@ async def _list_counts(
         bool(input.pinned_only),
         bool(input.conflicted_only),
         bool(input.undecided_only),
+        bool(input.deleted_only),
         bool(input.include_tombstoned),
         tuple(sorted(_served.items())),
         ids["id_prefix"],
@@ -639,9 +651,9 @@ async def _list_counts(
         namespace_version,
         _today_start.date().isoformat(),
     )
-    # Not under `applies="ended"` either: what has ended moves with time, not with the
-    # namespace version.
-    remembered = bool(namespace_version) and ids["ref_states"] is None and ids["applies"] != "ended"
+    remembered = (
+        bool(namespace_version) and ids["ref_states"] is None and not _moves_with_time(input)
+    )
     cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
         total, today = cached
@@ -657,6 +669,7 @@ async def _list_counts(
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
             undecided_only=input.undecided_only,
+            deleted_only=input.deleted_only,
             include_tombstoned=input.include_tombstoned,
             **_served,
             **ids,
@@ -768,7 +781,7 @@ async def _list_by_score(
     sql = f"""
         SELECT
             memory_id, memory_key, memory_type, confidence, version,
-            created_at, expires_at, valid_at, pinned, pinned_by, status,
+            created_at, expires_at, on_expire, valid_at, pinned, pinned_by, status,
             evidence_count, recall_count, last_recalled_at,
             tags, entities, files, source_trace, sensitivity,
             verified_by, verified_sha256, verified_at, verified_via, confirmed_at,
@@ -872,6 +885,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
         created_at=r["created_at"],
         updated_at=r["created_at"],
         expires_at=r.get("expires_at"),
+        expired=awaits_delete(r),
         valid_at=r.get("valid_at"),
         status=str(r.get("status") or "active"),
         pinned=bool(r.get("pinned") or False),

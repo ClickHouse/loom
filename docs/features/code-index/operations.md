@@ -11,20 +11,23 @@ the `X-Loom-Code-Scope: <org>/<namespace>` header the coding-agent plugins send 
 current checkout, and otherwise the deployment's default code namespace
 (`LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`). Explicit arguments win, and authorization
 runs on the named namespace either way: a header naming a namespace the token cannot
-read is refused, never widened. With no default set, a code read of an MCP client that
-says nothing of its checkout runs on the only repository its token reads, and the answer
-says so ([a connection bound to no
+read is refused, never widened. With no default set, or one the caller cannot read, a code
+read of an MCP client that says nothing of its checkout runs on the only repository its
+caller reads, and the answer says so ([a connection bound to no
 repository](../../reference/mcp.md#sessions-and-identity)). Any other call that names no
 namespace is refused with a validation error, or with `IDENTITY_INCOMPLETE` for a
-namespace-scoped token. Either refusal names the code namespaces the caller can read in
-the org the call acts in, the ones `code.repos` lists to it as readable: up to 20,
-sorted, in the message and in `detail.namespaces` (`namespaces` in an MCP result). To an
-MCP client bound to no repository the message names up to three and says how to bind it.
-A caller that reads none gets an empty list and is pointed to `code.repos`. The names
-are read within a rate limit of the caller's own: each lookup draws the `code` buckets
-on a slot per caller, and the org's. Past it, or when the listing cannot be read, the
-refusal points to `code.repos` and carries no `namespaces`: a missing list means the
-names were not read, an empty one that the caller reads none.
+namespace-scoped token. Where the deployment sets a default the caller cannot read, an MCP
+client bound to no repository that reads several gets `IDENTITY_INCOMPLETE` whatever its
+token, and any other call is refused on that default (`AUTH_INSUFFICIENT`). The validation
+error and `IDENTITY_INCOMPLETE` name the code namespaces the caller can read in the org the
+call acts in, the ones `code.repos` lists to it as readable: up to 20, sorted, in the
+message and in `detail.namespaces` (`namespaces` in an MCP result). To an MCP client bound
+to no repository the message names up to three and says how to bind it. A caller that
+reads none gets an empty list and is pointed to `code.repos`. The names are read within a
+rate limit of the caller's own: each lookup draws the `code` buckets on a slot per caller,
+and the org's. Past it, or when the listing cannot be read, the refusal points to
+`code.repos` and carries no `namespaces`: a missing list means the names were not read, an
+empty one that the caller reads none.
 
 Over MCP, a `namespace` that is no namespace runs on the one it names: a repository's
 name, or an indexed namespace's name with a longer or shorter commit hash, when the
@@ -1437,27 +1440,27 @@ no GitHub call; a title alone never reads as a duplicate.
 
 ## Status and administration
 
-| Op                      | Role   | Returns                                                                                                                                                                                                                                                         |
-| ----------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index); `groups`, the repository groups holding its namespace                            |
-| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier)), `groups`, the repository groups holding the namespace                                                                                                    |
-| `code.coverage`         | viewer | per-language `tier` (`compiler`, `fast`, `text_search_only`), files, chunks, symbols per tier, edges, `text_languages` (source languages held only as text, with the re-read command for one not re-read yet), and `gaps` — what the index does not know        |
-| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                                                                                                     |
-| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                                                                                                       |
-| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                                                                                                                 |
-| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                                                                                                               |
-| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                                                                        |
-| `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events))                                            |
-| `code.agent_use`        | viewer | how coding agents used the index, per repository, client and week: counts only, for a repository, a group or every repository you read ([agent-use.md](agent-use.md#the-adoption-report), [`code.agent_use`](../../reference/operations/code.md#codeagent_use)) |
-| `code.agent_sessions`   | viewer | the coding-agent sessions you may see, latest first and paged: everyone's on repositories you maintain, your own elsewhere ([agent-use.md](agent-use.md#sessions), [`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions))              |
-| `code.session_timeline` | viewer | one coding-agent session's code calls and hook decisions in order, by session or run id, with an optional compare ([agent-use.md](agent-use.md#one-sessions-timeline), [`code.session_timeline`](../../reference/operations/code.md#codesession_timeline))      |
-| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                          |
-| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                           |
-| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                    |
-| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                                                                                                             |
-| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                                                                                                           |
-| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                                                                                                        |
-| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                                                                                                         |
+| Op                      | Role   | Returns                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index); `groups`, the repository groups holding its namespace                                                                                    |
+| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier)), `groups`, the repository groups holding the namespace                                                                                                                                                            |
+| `code.coverage`         | viewer | per-language `tier` (`compiler`, `fast`, `text_search_only`), files, chunks, symbols per tier, edges, `text_languages` (source languages held only as text, with the re-read command for one not re-read yet), and `gaps` — what the index does not know                                                                |
+| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                                                                                                                                                             |
+| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                                                                                                                                                               |
+| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                                                                                                                                                                         |
+| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                                                                                                                                                                       |
+| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                                                                                                                                |
+| `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events))                                                                                                    |
+| `code.agent_use`        | viewer | how coding agents used the index, per repository, client and week: counts only, for a repository, a group or every repository you read ([agent-use.md](agent-use.md#the-adoption-report), [`code.agent_use`](../../reference/operations/code.md#codeagent_use))                                                         |
+| `code.agent_sessions`   | viewer | the coding-agent sessions you may see, latest first and paged: everyone's on repositories you maintain, your own elsewhere; those that used only memory follow the memory namespace they ran in ([agent-use.md](agent-use.md#sessions), [`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions)) |
+| `code.session_timeline` | viewer | one coding-agent session's code calls and hook decisions in order, by session or run id, with an optional compare ([agent-use.md](agent-use.md#one-sessions-timeline), [`code.session_timeline`](../../reference/operations/code.md#codesession_timeline))                                                              |
+| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                                                                                  |
+| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                                                                                   |
+| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                                                                            |
+| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                                                                                                                                                                     |
+| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                                                                                                                                                                   |
+| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                                                                                                                                                                |
+| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                                                                                                                                                                 |
 
 Each `code.repos` row names its repository's `default_branch`: the branch the remote's
 HEAD named when this host cloned the mirror. It is empty when this host keeps no mirror

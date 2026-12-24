@@ -1208,7 +1208,8 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
 
 `namespace.register` gives `kind = "bench"` to a new name only, so a harness mints a name
 for each throwaway namespace; a registration with `kind = "bench"` that names a namespace
-registered under another kind answers 422, which `register_bench_namespace` logs and
+registered under another kind, or a name outside the bench prefixes that already holds
+rows, answers 422, which `register_bench_namespace` logs and
 answers as `False`; the harness decides whether its run goes on.
 
 Erasure needs an org-admin token. `bench/raw_sessions.py` instead erases each namespace

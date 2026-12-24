@@ -159,9 +159,14 @@ answers a redirect to another of the store's hosts is read there once, without t
 Any other address that answers a redirect to another scheme, host or port fails as any
 status that is no success does; where it is a setting or a repository entry's remote,
 configure the address it redirects to. The cloud credential refresh follows no redirect:
-one fails the refresh as a credential service that cannot be reached does. The rule does not
-cover the download of pinned model files, which holds no credential and checks each file by
-hash, or the senders inside libraries, such as the database driver and the object store.
+one fails the refresh as a credential service that cannot be reached does. A client of
+another ClickHouse (a tracker host, a query-history source, a live source, a record
+database) follows none either: `server/core/remote_ch.py` builds each one, a redirect
+fails the statement as any status that is no success does, and a plain connection to a
+vetted address goes through no proxy the environment names. The rule does not cover the
+download of pinned model files, which holds no credential and checks each file by hash,
+or the senders inside libraries, such as the object store and the database driver's
+clients of the deployment's own ClickHouse.
 `tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
 commands, the extractor and the source worker for a sender that asks otherwise.
 
@@ -589,7 +594,12 @@ repositories its startup instructions name and the only readable one, which answ
 code reads (`source.readable_code`). It is kept for 60 seconds per org, token and
 subject, never when it is empty or a read of it failed, and decides no access: the gate
 authorizes each call on the namespace it gives, so a grant revoked since is refused. What
-is kept is the caller's own. A call for an audience is never answered from the only
+is kept is the caller's own. A default of the deployment that such a connection's caller
+cannot read is passed over: its only readable repository answers, or the refusal names
+those it reads (`gates._default_not_read`), and a caller that reads none is refused on the
+default. A call with no token gets a repository this way only on a single-user server,
+where it reads them all; a server that signs its callers in gives it none, its MCP
+endpoint in `open` mode included. A call for an audience is never answered from the only
 readable repository, and its refusal looks up the namespaces both the caller and the
 audience read. A token bound to an audience, and a bot that must name one, are told of no
 repository at startup.
@@ -1884,11 +1894,14 @@ so that namespace's grants decide who reads it: the person, the agents that use 
 and the organisation's admins. The team's namespace never holds it
 (`server/memory/app/private_notes.py`).
 
-- **Every private save is refused.** `PRIVATE_NOTES_MIGRATION` names the migration by which
-  every live server is known to keep a private note private, and is None: `memory.set` or
-  `memory.pin` with `private: true` answers 503 `OVERLOADED`, `reason: "rollout_incomplete"`.
-  A build without the field would save the text in the team's namespace. The rest of this
-  section is what a server does once the number is set.
+- **Open once every server keeps notes private.** A build without the field saves the text
+  in the team's namespace, and one that does not cut what a session repeats files it there
+  later. So `memory.set` or `memory.pin` with `private: true` answers 503 `OVERLOADED`,
+  `reason: "rollout_incomplete"`, until every live server runs migration
+  `377_private_notes_gate.sql` (`PRIVATE_NOTES_MIGRATION`), and until then the MCP listing
+  leaves the field out. `GET /v1/whoami` says in `private_notes` whether the caller can keep
+  a note private, and if not, why and what to do. It makes no namespace: the token of a
+  person who has none is judged on the one their first note would create.
 - **Addressed before the gate.** `private_notes.address` runs in both transports before
   validation and authorization and rewrites the call: `namespace` becomes the person's own,
   `user_id` and `session_id` become `-`. Authorization, the read scope, policy, quotas,
@@ -1914,6 +1927,48 @@ and the organisation's admins. The team's namespace never holds it
   `restricted`. A move that lands leaves one audit row in the team, which names the team's
   memory. A conversation the team's namespace records still holds what the person typed,
   which the answer says (`recorded_conversation_note`).
+- **What a session leaves the team.** A session that wrote or read a note repeats it in its
+  turns, its commands' output and its reports. Before a call stores or queues such a text in
+  another namespace, each sentence that restates a private note of the session's person is
+  cut (`server/memory/app/private_echo.py`), whatever team the note is about: a session's
+  MCP calls and its hooks carry different ids, and nothing else ties them. This covers the
+  turns, session values, served keys and facts of `memory.set_from_messages` (a dropped fact
+  is counted in `dropped_private`, for the person alone), `observe.record`,
+  `session.brief_save`, working memory, and the texts, check names, metadata and reflection
+  of a run. An agent's own `memory.set` into the team, a question it asks, and the
+  conversation records of a namespace that keeps them are stored as sent.
+- **A note saved after the text.** What is stored or queued is cut again before more is made
+  of it. A deferred extraction cuts its turns when it runs, for the stored owner of the
+  session. The pass that distils a session's observed steps cuts each step by the notes of
+  the person who wrote it, whose token may be revoked since, and extracts one person's steps
+  apart from another's. `run.complete` cuts every text the run's row holds and the keys it
+  recalled. The server's own close of a run or an MCP session that its client left open cuts
+  the same texts, by the notes of the person who began it.
+- **What counts as repeating.** `server/memory/domain/private_echo.py` compares words, not
+  meaning, and leaves the common ones out. A sentence is cut when four fifths of its words
+  stand in one passage of a note, a run of neighbouring sentences of about 40 words, or when
+  it holds four fifths of the words of one of the note's sentences. A sentence of two words
+  counts only when they stand side by side in both. A secret or a name alone on its line, in
+  its field or in an item of a list, such as a password or a number, counts together with
+  what stands before it: the line, the field's name or the item. A paraphrase
+  is not recognised, and neither is a sentence a client cut short before sending it. The
+  newest 20,000 texts of a person's notes are compared, earlier versions and deleted notes
+  included; the server logs a warning at that number.
+- **A note that moved to the team.** Its text is the team's, so a sentence of it is not cut,
+  though an earlier version of the note held it too. A sentence that only an earlier version
+  held is still cut. One that says it together with the team's text beside it is cut when it
+  holds a word of the note that no moved note holds.
+- **A note's key.** It is cut as a word of its own and at the end of a longer name, as in
+  `[memory:<home>/<key>]`, unless the team holds a memory under that key. A key is looked for
+  when it is unlikely as plain text: with a `/` or a `:`, with a digit and six characters or
+  more, or of three joined parts. `release-notes` or a date is not. An entry of an object
+  whose name is such a key goes with its value.
+- **When the notes cannot be read.** The call answers 503 `OVERLOADED`,
+  `reason: "private_notes_unread"`, within a second a read, and stores no memory; a deferred
+  extraction stays queued. `run.begin`, `run.progress` and `run.intent` keep their row with
+  these texts empty, so that no run is lost, and a begin sent again leaves the texts its run
+  already holds. `run.complete` stores nothing, and the server's own close waits for its next
+  pass.
 - **What the reads show.** A read of the team by the note's owner carries their notes about
   it apart from the team's rows: up to three in `memory.search` and `loom_search`
   (`private_results`), up to 50 on the first page of `memory.list` (`private_entries`,
@@ -3610,15 +3665,16 @@ white text, an element styled `display:none`, invisible PDF text) is a way to pu
 in front of an agent that no person who read the file saw. The extractor marks it by
 formatting alone ([hidden text](living-documents.md#hidden-text)), and the server leaves
 those passages out of every agent read: search, `knowledge.get`, the outline, synthesis,
-grep, citation checks, list previews, the context pack and the text download. An
-agent is refused the original file of a document that holds them. Nothing judges what a
-passage says: a hidden passage is left out whatever it holds, and a visible one is served
-whatever it holds. Only a person's call over HTTP may read them, with `include_hidden`
-on the read; the server refuses it to an agent's token and to any call over MCP, where
-the answer reaches a model (403 `include_hidden_person_only`). That opt-in does not stop
-a person from pasting what they read into an agent's context. A hidden slide or sheet is
-served, labelled. Text an extractor did not check, or could not judge, is served as
-written.
+grep, citation checks, list previews, a source profile's dry run (whose links, keys and
+facet values can therefore differ from a write's), the context pack and the text
+download. An agent is refused the original file of a document that holds them. Nothing
+judges what a passage says: a hidden passage is left out whatever it holds, and a visible
+one is served whatever it holds. Only a person's call over HTTP may read them, with
+`include_hidden` on the read; the server refuses it to an agent's token and to any call
+over MCP, where the answer reaches a model (403 `include_hidden_person_only`). That
+opt-in does not stop a person from pasting what they read into an agent's context. A
+hidden slide or sheet is served, labelled. Text an extractor did not check, or could not
+judge, is served as written.
 
 The curator's [draft step](curator.md#the-draft-step) sends a model a question people
 keep asking, or the first 600 characters of an open missing-knowledge report, and
@@ -4547,7 +4603,10 @@ destination, never about the proxy's host. The HTTP clients connect through
 `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`,
 which uses none of them (`server/knowledge/app/mcp_worker_read.py`,
 `server/router/app.py`, `server/insights/app/cell_admin_auth.py`); the Vertex AI
-credential refresh connects through the same three (`server/llm/vertex_auth.py`); the
+credential refresh connects through the same three (`server/llm/vertex_auth.py`); a
+client of another ClickHouse connects through `HTTPS_PROXY` over TLS and `HTTP_PROXY`
+on a plain connection by name, never through `ALL_PROXY`, and through none on a plain
+connection to a vetted address (`server/core/remote_ch.py`); the
 local model download connects through `HTTPS_PROXY`, and the boto3 clients through
 `HTTPS_PROXY`, or `HTTP_PROXY` for an `http` endpoint, neither through `ALL_PROXY`. So is
 an address a resolver or a hosts file maps `localhost` to: loopback is decided on the

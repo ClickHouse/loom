@@ -254,12 +254,41 @@ test("source that names a secret without holding one is sent", () => {
     `API_KEY = """${value}"""`,
     `API_KEY = '''${value}'''`,
     `API_KEY = """\n    ${value}\n"""`,
+    `token = """\npassword: "${value}"\n"""`,
   ])
     assert.equal(holds(text), true, text);
   assert.equal(holds(`token: ${value}`, "run.sh"), true, "a shell has no types");
   assert.equal(holds(`TOKEN=${value}.x`), false);
   assert.equal(holds(`TOKEN=${value}.x`, "run.sh"), true, "a shell takes a bare word as it is");
   assert.equal(holds('TOKEN="$(read_token 12345678)"', "run.sh"), false);
+  assert.equal(holds(`token: ${value}`, "run.sh.in"), true, "every shell the hook sends");
+  assert.equal(holds(`token: ${value}`, "values.yaml.tmpl"), true, "a template renders YAML");
+  assert.equal(holds("token: {{ .Values.token2024 }}", "values.yaml.tmpl"), false);
+  const notebook = (...source) => JSON.stringify({ cells: [{ cell_type: "code", source }] }, null, 1);
+  assert.equal(holds(notebook("import os\n", `token = "${value}"`), "a.ipynb"), true, "its quotes are escaped");
+  assert.equal(holds(notebook('API_KEY = """\n', `    ${value}\n`, '"""'), "a.ipynb"), true);
+  assert.equal(holds(notebook("token = read()\n", "password: str"), "a.ipynb"), false);
+  for (const text of [
+    `local token = [[${value}]]`,
+    `t["token"]=[==[\n${value}\n]==]`,
+    `token[ids[1]] = "${value}"`,
+    `local a = [[b]]\ntoken[ids[1]] = [[${value}]]`,
+    `local open = "[["\nlocal token = [[${value}]]`,
+    `local open = "[["\ntoken[ids[1]] = "${value}"`,
+    `-- see [[\ntoken[ids[1]] = "${value}"`,
+    `s:find("[[", 1, true)\ntoken[ids[1]] = "${value}"`,
+    `token = "[[${value}"`,
+    `--[==[\nlocal token = [[${value}]]\n]==]`,
+    `local script = [==[\nlocal token = [[${value}]]\n]==]`,
+    `-- x = [[\nlocal token = [[${value}]]`,
+    `-- token = [[\nlocal token = [[${value}]]`,
+  ])
+    assert.equal(holds(text, "a.lua"), true, text);
+  assert.equal(holds("local token = [[]] .. read(index0001)", "a.lua"), false, "the literal ends at its brackets");
+  assert.equal(holds("local token = seen[ids[index0001]]", "a.lua"), false);
+  assert.equal(holds(`{ password: |||\n    ${value}\n  ||| }`, "a.libsonnet"), true);
+  assert.equal(holds(`{ password: "|||${value}" }`, "a.jsonnet"), true, "a quoted literal stays whole");
+  assert.equal(holds("{ password: |||\n    ${secret2024}\n  ||| }", "a.jsonnet"), false);
 });
 
 const line = (rows, over = {}, about = {}) =>

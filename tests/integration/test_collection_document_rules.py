@@ -109,12 +109,13 @@ def test_rules_set_and_child_copy(control_plane_url: str, mint_test_token: Any) 
     assert (copied["namespace"], copied["updated_by"]) == (child, "human:vic")
 
     # The copied prefix holds: an agent's create under it is refused, one outside it
-    # is stored.
+    # is stored. The agent read nothing: its text is content from outside Loom.
     _ok(dana("grants.create", namespace=child, subject="ci-bot", role="writer"))
-    locked = bot("knowledge.upsert", namespace=child, source_uri="rfc/001.md", content="# RFC")
+    outside: dict[str, Any] = {"namespace": child, "labels": []}
+    locked = bot("knowledge.upsert", **outside, source_uri="rfc/001.md", content="# RFC")
     assert locked.status_code == 423, locked.text
     assert locked.json()["detail"]["reason"] == "document_protected"
-    _ok(bot("knowledge.upsert", namespace=child, source_uri="notes/a.md", content="# Notes"))
+    _ok(bot("knowledge.upsert", **outside, source_uri="notes/a.md", content="# Notes"))
 
 
 def test_existing_child_needs_apply_to_children(
@@ -159,7 +160,13 @@ def test_collection_draft_counted_for_publisher_not_viewer(
     _ok(dana("knowledge.upsert", namespace=col, source_uri="deploy.md", content="# Deploy\n\nv1\n"))
     _ok(dana("collection.document_rules_set", namespace=col, document_review="agent_drafts"))
     held = _ok(
-        bot("knowledge.upsert", namespace=col, source_uri="deploy.md", content="# Deploy\n\nv2\n")
+        bot(
+            "knowledge.upsert",
+            namespace=col,
+            source_uri="deploy.md",
+            content="# Deploy\n\nv2\n",
+            labels=[],  # the agent read nothing: content from outside Loom
+        )
     )
     assert held["outcome"] == "draft", held
 

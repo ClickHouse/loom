@@ -619,6 +619,200 @@ async def test_a_go_function_calls_the_namesake_in_its_own_file(world, computed)
     assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
 
 
+@pytest.mark.parametrize("run", ["pkg/app/run.go", "pkg/run.go"], ids=["sibling", "parent"])
+async def test_a_range_reads_no_go_callers_file_for_a_callee_in_another_package(
+    world, monkeypatch, run
+):
+    """Fails when the range reads a Go caller's file to tell which definition it calls
+    although the callee's directory has another package scope (`go_dir_scope`): the names of
+    each file hold its scope, so no id of the two files is the same, and the read spends a
+    version of the pass for nothing. In `pkg/`, the callee's name inside its module is
+    `Open`, as in its own file."""
+    sys = "pkg/sys/open.go"
+    caller = f'package {run.split("/")[-2]}\n\nimport "example.com/m/pkg/sys"\n\n'
+    caller += "func Run(s string) int { return sys.Open(s) }\n"
+    callee = "package sys\n\nfunc Open(s string) int { return 1 }\n"
+    base = world.repo.commit({run: caller, sys: callee})
+    await world.calls(base, (run, "Run"), (sys, "Open"))
+    await world.follow(base)
+    await world.link(base, run, "Run")
+    read = _parses(monkeypatch)
+    head = world.repo.commit({sys: callee.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert world.marks() == [("Open", head)]
+    assert sorted(read) == sorted([(base, sys), (head, sys)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_go_function_calls_its_own_namesake_of_an_id_another_language_shares(
+    world, computed
+):
+    """Fails when the package scope check takes a callee of another language for a Go file
+    of another package: `check` of package `service` in `web/app/` and of
+    `web/app.service.ts` have one qualified name and signature, so one id, whose row names
+    the TypeScript file, whose directory has another scope; its change then marks the link
+    to `run`, which calls the `check` of its own file."""
+    a, b = "web/app/run.go", "web/app.service.ts"
+    mine = "package service\n\nfunc check() { println(1) }\n\nfunc run() { check() }\n"
+    theirs = "export function check() { return 3; }\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "run"), (a, "check"))
+    shared = world.index.holds(await _defined(base, b, "check"))
+    assert shared == (await _defined(base, a, "check")).symbol_id
+    await world.follow(base)
+    await world.link(base, a, "run", computed=computed)
+    await world.follow(world.repo.commit({b: theirs.replace("return 3", "return 4")}))
+    assert world.marks() == []
+    head = world.repo.commit({a: mine.replace("println(1)", "println(2)")})
+    await world.link(base, a, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
+
+
+# `run` calls the `check` of its own file
+_RUN = "export function check() { return 1; }\n\nexport function run() { return check(); }\n"
+
+
+@pytest.mark.parametrize("computed", [True, False])
+@pytest.mark.parametrize(
+    ("a", "b", "theirs"),
+    [
+        (
+            "web/app.service.ts",
+            "web/app/check.go",
+            "package service\n\nfunc check() { println(3) }\n",
+        ),
+        ("web/app.service.ts", "web/app/service.ts", "export function check() { return 3; }\n"),
+        (
+            "lib/index.mjs",
+            "lib/index.cjs",
+            "function check() { return 3; }\nexports.check = check;\n",
+        ),
+    ],
+    ids=["go", "typescript", "javascript"],
+)
+async def test_a_function_calls_its_own_namesake_of_an_id_a_file_of_its_module_name_shares(
+    world, computed, a, b, theirs
+):
+    """Fails when a caller outside C, C++ and Go is not read for the definition it calls:
+    `check` of `web/app.service.ts` has the qualified name and signature of `check` of
+    package `service` in `web/app/` and of `web/app/service.ts`, as `check` of
+    `lib/index.mjs` has those of `lib/index.cjs`, so the two share an id, whose row names
+    the other file. The other file's change then marks the link to `run`, and a link to it
+    computed whole compares the other `check` and misses the change of its own."""
+    base = world.repo.commit({a: _RUN, b: theirs})
+    await world.calls(base, (a, "run"), (a, "check"))
+    shared = world.index.holds(await _defined(base, b, "check"))
+    assert shared == (await _defined(base, a, "check")).symbol_id
+    await world.follow(base)
+    await world.link(base, a, "run", computed=computed)
+    await world.follow(world.repo.commit({b: theirs.replace("3", "4")}))
+    assert world.marks() == []
+    head = world.repo.commit({a: _RUN.replace("return 1", "return 2")})
+    await world.link(base, a, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_typescript_function_whose_row_names_a_go_file_has_its_callees_followed(
+    world, computed
+):
+    """Fails when a link computed whole reads the ids of its own definition from the index
+    alone outside C, C++ and Go: `check` of `web/app.service.ts` and of package `service`
+    in `web/app/` share an id, whose row names the Go file, so the index holds no id at the
+    link's place and the change of the `helper` it calls is never marked. A computed link,
+    which the range finds from the changed callee, is a control."""
+    a, b = "web/app.service.ts", "web/app/check.go"
+    mine = "export function helper() { return 1; }\n\n"
+    mine += "export function check() { return helper(); }\n"
+    theirs = "package service\n\nfunc check() { println(3) }\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "check"), (a, "helper"))
+    shared = world.index.holds(await _defined(base, b, "check"))
+    assert shared == (await _defined(base, a, "check")).symbol_id
+    await world.follow(base)
+    await world.link(base, a, "check", computed=computed)
+    head = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([("helper", head)], head)
+
+
+def _calls_f(path: str) -> str:
+    """`path` as `_READ_FOR_CALLEE` has it: the callee defines `f`, a caller's `run` calls
+    it."""
+    if path.endswith(".py"):
+        return "def f():\n    return 1\n" if "rules" in path else "def run():\n    return f()\n"
+    if path == "web/y.ts":
+        return "export function f() { return 1; }\n"
+    run = "export function run() { return f(); }\n"
+    return f'<script lang="ts">\n{run}</script>\n' if path.endswith(".vue") else run
+
+
+# (caller, callee, whether the caller's file is read for the callee): only where `f` has
+# one local name in both files may a definition of the caller share its id
+_READ_FOR_CALLEE = [
+    pytest.param("pkg/use.py", "pkg/rules.py", False, id="python"),
+    pytest.param("web/x.ts", "web/y.ts", False, id="typescript"),
+    pytest.param("web/x.js", "web/y.ts", False, id="javascript"),
+    pytest.param("web/Comp.vue", "web/y.ts", False, id="vue"),
+    pytest.param("web/y.js", "web/y.ts", True, id="javascript of the module"),
+]
+
+
+@pytest.mark.parametrize("computed", [True, False])
+@pytest.mark.parametrize(("caller", "callee", "own"), _READ_FOR_CALLEE)
+async def test_a_callers_file_is_read_only_where_the_callee_has_its_local_name(
+    world, monkeypatch, computed, caller, callee, own
+):
+    """Fails when the pass reads the file of a caller to tell which definition it calls
+    where no definition of that file can share the callee's id: `f` of `web/y.ts` is `y.f`
+    in `web/x.js` and `web/Comp.vue`, as `f` of `pkg/rules.py` is `rules.f` in
+    `pkg/use.py`, and only `web/y.js` names it `f`. Fails too when a link outside C, C++
+    and Go computed whole reads its own file although the index holds an id at its place."""
+    base = world.repo.commit({caller: _calls_f(caller), callee: _calls_f(callee)})
+    await world.calls(base, (caller, "run"), (callee, "f"))
+    await world.follow(base)
+    await world.link(base, caller, "run", computed=computed)
+    read = _parses(monkeypatch)
+    head = world.repo.commit({callee: _calls_f(callee).replace("1", "2")})
+    await world.follow(head)
+    assert world.marks() == [("f", head)]
+    read_own = [(head, caller)] if own else []
+    assert sorted(read) == sorted([(base, callee), (head, callee), *read_own])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+@pytest.mark.parametrize(
+    ("mine", "theirs", "package"),
+    [("main.go", "root/main.go", "main"), ("a/b/x.go", "a.b/y.go", "b")],
+    ids=["root", "dotted"],
+)
+async def test_two_go_directories_of_one_package_scope_call_their_own_namesakes(
+    world, computed, mine, theirs, package
+):
+    """Fails when a Go caller and its callee count as two packages by their directories
+    alone: the repository's root and a top-level `root/` have one package scope (`root`),
+    as do `a/b/` and `a.b/` (`a.b`), so `helper` of the two files shares an id, whose row
+    names the other file, and its change there marks the link to `run`, which calls the
+    `helper` of its own file."""
+    text = f"package {package}\n\nfunc helper() int {{ return 1 }}\n\n"
+    text += "func run() int { return helper() }\n"
+    other = f"package {package}\n\nfunc helper() int {{ return 3 }}\n"
+    base = world.repo.commit({mine: text, theirs: other})
+    await world.calls(base, (mine, "run"), (mine, "helper"))
+    shared = world.index.holds(await _defined(base, theirs, "helper"))
+    assert shared == (await _defined(base, mine, "helper")).symbol_id
+    await world.follow(base)
+    await world.link(base, mine, "run", computed=computed)
+    await world.follow(world.repo.commit({theirs: other.replace("return 3", "return 4")}))
+    assert world.marks() == []
+    head = world.repo.commit({mine: text.replace("return 1", "return 2")})
+    await world.link(base, mine, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("helper", head)], [("helper", head)])
+
+
 async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(
     world, monkeypatch
 ):

@@ -40,6 +40,7 @@ PAGE_SEGMENTS = frozenset(
     {
         "admin",
         "assistant",
+        "clean-up",
         "conversations",
         "copy-rules",
         "documents",

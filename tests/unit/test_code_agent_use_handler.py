@@ -13,6 +13,7 @@ import pytest
 
 from server.code.api.models_agent_use import CodeAgentUseInput, CodeAgentUseOutput
 from server.code.app import agent_use as app
+from server.code.app.call_identity import OwnPrincipals
 from server.code.app.reach import CodeReach
 from server.code.domain import agent_use as au
 from server.core import ch, request_work
@@ -126,12 +127,12 @@ def reach_of(monkeypatch: pytest.MonkeyPatch, *, admin: set[str]) -> None:
 
 
 def own_of(monkeypatch: pytest.MonkeyPatch, result: list[str] | Exception) -> None:
-    async def own(org: str) -> list[str]:
+    async def own(org: str) -> OwnPrincipals:
         if isinstance(result, Exception):
             raise result
-        return result
+        return OwnPrincipals(subjects=[], actors=result)
 
-    monkeypatch.setattr(app, "own_actor_spellings", own)
+    monkeypatch.setattr(app, "own_principals", own)
 
 
 def call(**kw: Any) -> CodeAgentUseOutput:

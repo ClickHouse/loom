@@ -642,8 +642,8 @@ async def _cross_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
     """code.agent_use's reads: the scope's activity, org-wide or within its namespaces,
     then every report statement over one scope; code.agent_sessions' list, page 1 and a
-    later page; and code.session_timeline's reads of one session, its namespaces
-    org-wide or among the readable ones."""
+    later page, and which sessions have code rows; and code.session_timeline's reads of one
+    session, its namespaces org-wide or among the readable ones."""
     from server.code.domain.agent_use import ReportQuery, Window
     from server.code.domain.clients import REPORT_CLIENTS
     from server.code.domain.session_timeline import SessionQuery
@@ -678,6 +678,9 @@ async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
         own=["alice"],
         after=after,
         limit=51,
+    )
+    await repo.sessions_with_code(
+        ORG, window, ["sess-1"], namespaces=[NS], admin_ns=[NS], own=["alice"]
     )
     await repo.session_namespaces(ORG, "sess-1", window, readable=named)
     session = SessionQuery(

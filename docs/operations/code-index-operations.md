@@ -51,9 +51,9 @@ when the deployment indexes more than one repository.
   on the server's `PATH`). C/C++ needs scip-clang and the project's build setup.
 
 - **An embedder.** Chunks are embedded with the server's `LOOM_EMBEDDING_MODEL`.
-  `loom code backfill --embed` refuses the fake embedder unless you pass
-  `--allow-fake-embedder` (development only), and exits 2 before indexing when an
-  HTTP provider refuses the credentials: a 403, a 401 outside the workload-token
+  `loom code backfill --embed` and `--phase embed` refuse the fake embedder unless you
+  pass `--allow-fake-embedder` (development only), and `--embed` exits 2 before indexing
+  when an HTTP provider refuses the credentials: a 403, a 401 outside the workload-token
   bearer mode, where the next call reads the token file again, or Gemini's 400 for a
   bad key, from its own API (`API_KEY_INVALID`) or its OpenAI-compatible endpoint.
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
@@ -625,9 +625,12 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `--no-edges-second-pass`, and is sized from the host because it runs the pass
   anyway. `--workers 1` keeps any run in the command's
   own process; on a host the backfill shares with a busy server, set the flag or the
-  setting. The run cuts its files into about four batches per worker, from 25 to 200
-  files each, so no worker waits while another finishes the heaviest batch. The cursor
-  is an index into the file list, so a run resumes at it under any worker count.
+  setting. Under Loom Lite (`LOOM_STORAGE=chdb`) every run stays in the command's own
+  process, which holds the data directory that chDB lets one process open; a run that
+  names more workers says on standard error that it runs one. The run cuts its files into
+  about four batches per worker, from 25 to 200 files each, so no worker waits while
+  another finishes the heaviest batch. The cursor is an index into the file list, so a
+  run resumes at it under any worker count.
 - The first full backfill of a namespace also re-derives every file's edges after the
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
   it, unless batches were written side by side by this run or by an earlier run that
@@ -3332,7 +3335,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 742). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 749). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3640,7 +3643,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 742). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 749). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the

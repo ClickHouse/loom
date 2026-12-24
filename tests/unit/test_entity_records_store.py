@@ -130,6 +130,7 @@ def _row(ns: str, key: str, **over: Any) -> dict[str, Any]:
         "name_keys": [],
         "aliases": [],
         "match_keys": [],
+        "person_keys": [],
         "attributes": {},
         "state": "live",
         "retired_at": None,

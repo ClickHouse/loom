@@ -267,6 +267,15 @@ function codeSentence(err: ApiError): string | undefined {
   return ERROR_CODE_PREFIXES[err.code];
 }
 
+/** The first input a validation refusal names (`detail.errors`, `server/transport/http.py`):
+ *  its path, such as `["objects", 1, "type"]`, and its message; null for any other failure. */
+export function firstFieldError(err: unknown): { loc: unknown[]; msg: string } | null {
+  const first: unknown = err instanceof ApiError && Array.isArray(err.detail.errors) ? err.detail.errors[0] : null;
+  return isRecord(first) && Array.isArray(first.loc) && typeof first.msg === "string"
+    ? { loc: first.loc, msg: first.msg }
+    : null;
+}
+
 /** How many errors of a validation refusal a line names: as many as the MCP tool error. */
 const LISTED_ERRORS = 4;
 /** How a line counts the errors it does not name. The command lines count in the same

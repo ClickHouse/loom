@@ -16,14 +16,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
-from server.auth.context import set_current_auth
+from server.auth.context import current_auth, set_current_auth
 from server.core.ch import current_query_tag
 from server.core.logging_config import request_id_var
 from server.core.request_ids import bind_request
-from server.identity.domain.read_scope import ReadFilters, bind_request_read_filters
+from server.identity.domain.read_scope import (
+    ReadFilters,
+    bind_request_read_filters,
+    request_read_filters,
+)
 from server.observability import consumer, ledger, run_context, traffic_class
 from server.transport import mcp, mcp_call, mcp_outcome, mcp_primer
+from tests.unit.nesting_transports import IDENT, probe, tool, wire
 from tests.unit.principals import principal
 
 
@@ -93,10 +99,12 @@ def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
     write a row of their own, sent alone or after a served call in a batch (MCP forbids
     `initialize` in one, but a client may send it): the connection's token names its
     subject, the party acting for it and its consumer, and it carries none of the call's
-    hint, traffic class, run or user. Its reads carry none of the call's request id or
-    statement tag."""
+    hint, traffic class, run or user. Its read of the caller's defaults runs under none of
+    the call's statement tag or request id: an `initialize` reads them under none, and a
+    primer read under the request it binds (`_render_primer_and_emit`), the one its row
+    names."""
     rows: list[Any] = []
-    # The request id and the statement tag each read of the caller's defaults ran under.
+    # The statement tag and the request id each read of the caller's defaults ran under.
     read_under: list[tuple[str, str | None]] = []
 
     class _Emitter:
@@ -152,9 +160,8 @@ def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
         row.run_id,
         row.user_id,
     ) == (operation, "alice@example.com", "sa:gateway", "user", None, "", "", "-")
-    assert read_under
-    for tag, request_id in read_under:
-        assert "req-earlier" not in tag and request_id != "req-earlier", (tag, request_id)
+    own = (f"{operation} {row.request_id}", row.request_id)
+    assert read_under == [("", None) if entry == "initialize" else own]
 
 
 # Each message that renders the caller's profile, so writes the restricted-access audit
@@ -178,7 +185,8 @@ def test_a_primer_renders_audit_row_names_the_tokens_consumer(
     """A message that renders the caller's profile after a served call in a batch writes
     the restricted-access audit row of the caller's restricted default namespace with the
     token's consumer and token id, as the ledger row of the same render names them, not
-    the consumer the call declared."""
+    the consumer the call declared. The render runs under neither the call's read scope
+    nor its statement tag."""
     from server.identity.app import namespace_classification
     from server.insights.app import mentor
     from server.memory.app import profile
@@ -189,7 +197,11 @@ def test_a_primer_renders_audit_row_names_the_tokens_consumer(
     async def _restricted(org: str, namespace: str) -> bool:
         return True
 
+    # The read scope and the statement tag each profile render ran under.
+    rendered_under: list[tuple[ReadFilters, str]] = []
+
     async def _no_section(_inp: Any) -> Any:
+        rendered_under.append((request_read_filters(current_auth()), current_query_tag()))
         return SimpleNamespace(section_count=0, rendered="")
 
     async def _defaults(auth: Any, client_name: str | None = None, **_: Any) -> dict[str, str]:
@@ -208,8 +220,11 @@ def test_a_primer_renders_audit_row_names_the_tokens_consumer(
 
     async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         if req["params"].get("name") == "loom_memory_get":
-            # What a served call that declared `consumer="nightly-eval"` leaves on the task.
+            # What a served call that declared `consumer="nightly-eval"` and asked for
+            # bob's memory leaves on the task: its consumer, scope and statement tag.
             consumer.set_current_consumer("nightly-eval", "self-reported")
+            bind_request_read_filters(_CALLER, ReadFilters("own_user", "bob", None))
+            bind_request("memory.get", "req-earlier")
             return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
         return await mcp._dispatch_request(req, auth=_CALLER, client_name="client")
 
@@ -226,3 +241,76 @@ def test_a_primer_renders_audit_row_names_the_tokens_consumer(
         "human:alice@example.com",
     )
     assert json.loads(row["subject"])["op"] == "mcp.primer"
+    ((scope, tag),) = rendered_under
+    assert scope.user_id != "bob" and "req-earlier" not in tag, (scope, tag)
+
+
+def test_a_later_entrys_steps_before_its_dispatch_take_no_earlier_entrys_state() -> None:
+    """A batch's later entry starts the steps before its dispatch (the `tools/call` screen
+    with its branch and grant reads, the rate charge, `loom_op` routing) under none of the
+    earlier entry's statement tag, request id, read scope or consumer, so the query log
+    and the usage measures charge none of them to the earlier entry."""
+    seen: list[tuple[str, str | None, str | None, str]] = []
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        if req["id"] == 1:
+            # What a served call that asked for bob's memory leaves on the task.
+            bind_request("memory.get", "req-earlier")
+            bind_request_read_filters(_CALLER, ReadFilters("own_user", "bob", None))
+            consumer.set_current_consumer("nightly-eval", "self-reported")
+        else:
+            # What the entry's first step before its dispatch runs under.
+            scope = request_read_filters(_CALLER)
+            seen.append(
+                (
+                    current_query_tag(),
+                    request_id_var.get(),
+                    scope.user_id,
+                    consumer.current_consumer(),
+                )
+            )
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    get = {"name": "loom_memory_get", "arguments": {"memory_key": "k", "user_id": "bob"}}
+    entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": get} for i in (1, 2)]
+    asyncio.run(mcp._dispatch_batch(entries, dispatch))
+    assert seen == [("", None, None, "")]
+
+
+class _Addressed(BaseModel):
+    org: str
+    namespace: str
+    agent: str = "-"
+
+
+class _Ran(BaseModel):
+    ran: bool = True
+
+
+def test_a_batch_entrys_screen_behind_mcp_takes_no_earlier_entrys_tag_or_request_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A two-entry batch sent to `POST /mcp`, each entry a served tool call: each entry's
+    `tools/call` screen runs under no statement tag or request id, so the query log charges
+    none of the second's branch and grant reads to the first entry."""
+    # The statement tag and the request id each handler and each screen ran under.
+    served: list[tuple[str, str | None]] = []
+    screened: list[tuple[str, str | None]] = []
+
+    async def _run(_inp: Any) -> _Ran:
+        served.append((current_query_tag(), request_id_var.get()))
+        return _Ran()
+
+    async def _screen(*_a: Any, **_k: Any) -> None:
+        screened.append((current_query_tag(), request_id_var.get()))
+
+    op = probe("test.batch_screen", _Addressed, _Ran, _run, writes=False)
+    wired = wire(monkeypatch, [op])
+    monkeypatch.setattr(mcp, "_screen_tool_call", _screen)
+    call = {"name": tool(op), "arguments": IDENT}
+    entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": call} for i in (1, 2)]
+    answers = wired.http.post("/mcp", json=entries).json()
+    assert [a["result"]["isError"] for a in answers] == [False, False], answers
+    (first_tag, first_id), _ = served
+    assert first_tag == f"{op.name} {first_id}"
+    assert screened == [("", None), ("", None)]
