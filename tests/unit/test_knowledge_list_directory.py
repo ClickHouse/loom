@@ -64,6 +64,20 @@ def _entries(*inserts: str, namespaces: tuple[str, ...] = ("team",), **kw: Any) 
     return [tuple(e) for e in found]
 
 
+def _paged(tree: list[str], size: int, **kw: Any) -> list[Any]:
+    """The entries of a folder of `tree` read `size` a page, each page after the bound of
+    the last entry of the page before it, up to the first page that is not full."""
+    paged: list[Any] = []
+    after: PathBound | None = None
+    while True:
+        page = _entries(*tree, after=after, limit=size, **kw)
+        paged += page
+        if len(page) < size:
+            return paged
+        ns, entry, is_prefix, _ = page[-1]
+        after = list_order.after_path_entry(ns, entry, is_prefix)
+
+
 @needs_clickhouse
 def test_folder_lists_documents_directly_under_and_next_segments_with_counts() -> None:
     tree = [_doc(uri) for uri in TREE]
@@ -124,6 +138,26 @@ def test_the_slashes_after_a_scheme_end_no_folder() -> None:
         ("team", "doc://kb/policy.md", False, 1),
     ]
     assert _entries(*tree, prefix="file://") == [("team", "file:///srv/", True, 1)]
+
+
+@needs_clickhouse
+def test_a_scheme_is_an_ascii_letter_then_ascii_letters_digits_plus_dot_or_hyphen() -> None:
+    """Each character a scheme holds, in each place it holds it: the four addresses that
+    start with a scheme are counted under their first folder, and the two that start
+    with a digit or with letters outside ASCII under the folder that ends at their first
+    '/'. Fails when the pattern takes fewer characters (lowercase letters alone list
+    `s3:/`, `git+ssh:/`, `X-a.1:/` and `HTTP:/`) or more (a digit first lists `1a://h/`,
+    any letter lists `док://kb/`)."""
+    schemes = ("s3://bucket/key.md", "git+ssh://host/r.md", "X-a.1://h/p.md", "HTTP://h/p.md")
+    tree = [_doc(u) for u in (*schemes, "1a://h/p.md", "док://kb/a.md")]
+    assert _entries(*tree, prefix="") == [
+        ("team", "1a:/", True, 1),
+        ("team", "HTTP://h/", True, 1),
+        ("team", "X-a.1://h/", True, 1),
+        ("team", "git+ssh://host/", True, 1),
+        ("team", "s3://bucket/", True, 1),
+        ("team", "док:/", True, 1),
+    ]
 
 
 @needs_clickhouse
@@ -191,16 +225,7 @@ def test_pages_cover_every_entry_once() -> None:
     whole = _entries(*tree, namespaces=("n1", "n2"), prefix="")
     assert len(whole) == 10
     for size in range(1, 6):
-        paged: list[Any] = []
-        after: PathBound | None = None
-        while True:
-            page = _entries(*tree, namespaces=("n1", "n2"), prefix="", after=after, limit=size)
-            paged += page
-            if len(page) < size:
-                break
-            ns, entry, is_prefix, _ = page[-1]
-            after = list_order.after_path_entry(ns, entry, is_prefix)
-        assert paged == whole, size
+        assert _paged(tree, size, namespaces=("n1", "n2"), prefix="") == whole, size
 
 
 @needs_clickhouse
@@ -209,7 +234,12 @@ def test_pages_cover_every_entry_once_under_schemes() -> None:
     entries a page: the pages hold each entry of one page of 500 once. Fails when only
     a scheme's `//` ends no folder: `ab:/z/w.md` is then listed under `ab:/`, a prefix
     of the addresses under `ab://x/`, and the page after it continues at `ab:0`, past
-    every `ab://` address."""
+    every `ab://` address.
+
+    From `ab:/`, a prefix that ends at the scheme start of `ab:/z/w.md` and inside those
+    of the other four `ab:` addresses, pages of one entry hold the four entries of the
+    five addresses once, and their counts add up to five. Fails when the '/' is looked
+    for after the prefix whenever there is one: `ab://` then counts four of them."""
     uris = ["ab.md", "ab:/z/w.md", "ab://solo", "ab://x/y.md", "ab://x/z.md", "ab:///q/r.md"]
     tree = [_doc(u) for u in (*uris, "abc/d.md")]
     whole = _entries(*tree, prefix="")
@@ -222,16 +252,10 @@ def test_pages_cover_every_entry_once_under_schemes() -> None:
         ("team", "abc/", True, 1),
     ]
     for size in range(1, 5):
-        paged: list[Any] = []
-        after: PathBound | None = None
-        while True:
-            page = _entries(*tree, prefix="", after=after, limit=size)
-            paged += page
-            if len(page) < size:
-                break
-            ns, entry, is_prefix, _ = page[-1]
-            after = list_order.after_path_entry(ns, entry, is_prefix)
-        assert paged == whole, size
+        assert _paged(tree, size, prefix="") == whole, size
+    paged = _paged(tree, 1, prefix="ab:/")
+    assert paged == whole[1:5]
+    assert sum(count for *_, count in paged) == 5
 
 
 @needs_clickhouse

@@ -40,13 +40,12 @@ PathBound = tuple[str, str, bool]
 _AFTER_SLASH = "0"
 
 # The start of an address that names a scheme: the scheme, its ':' and every '/' right
-# after it (`doc://`, `file:///`), as a pattern RE2 and Python's `re` read alike. Those
-# slashes separate the scheme from the address's first segment, so a folder listing ends
-# no folder at them: the first folder of `doc://kb/a.md` is `doc://kb/`, not `doc:/` and
-# then a folder with an empty name. The pattern takes the whole run, a single '/' too
-# (`file:/etc/`): were `ab:/` a folder beside `ab://x/`, it would be a prefix of
-# addresses listed under another entry, and the bound after it (`after_path_entry`)
-# would pass them unread.
+# after it (`doc://`, `file:///`). Those slashes separate the scheme from the address's
+# first segment, so a folder listing ends no folder at them: the first folder of
+# `doc://kb/a.md` is `doc://kb/`, not `doc:/` and then a folder with an empty name. The
+# pattern takes the whole run, a single '/' too (`file:/etc/`): were `ab:/` a folder
+# beside `ab://x/`, it would be a prefix of addresses listed under another entry, and the
+# bound after it (`after_path_entry`) would pass them unread.
 SCHEME_START = "^[A-Za-z][A-Za-z0-9+.-]*:/+"
 
 
