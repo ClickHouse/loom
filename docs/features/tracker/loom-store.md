@@ -224,10 +224,12 @@ write the run makes afterwards is labelled from them.
   A duplicate check's lexical and frames legs and its error names find nothing on it, a
   bisect reads no vocabulary and no cause statements from it, and a review brief and a
   symbol history list no open issue that names a function.
-- **Credential and mapping operations.** `tracker.source.rotate`, `tracker.source.inspect`
-  and a `tracker.source.set_mapping` with neither `store` nor `store_spec` refuse a binding
-  on Loom's store with `NOT_EXTERNAL`. Its mapping changes once it is
-  [switched back](#switching-stores) to its external database.
+- **Credential and mapping operations.** `tracker.source.inspect` and a
+  `tracker.source.set_mapping` with neither `store` nor `store_spec` refuse a binding on
+  Loom's store with `NOT_EXTERNAL`. Its mapping changes once it is
+  [switched back](#switching-stores) to its external database. `tracker.source.rotate`
+  replaces the credential of the external database the binding keeps, and refuses
+  `NOT_EXTERNAL` on a binding added on Loom's store, which keeps none.
 
 ## Switching stores
 
@@ -251,11 +253,16 @@ loom call tracker.source.set_mapping org=acme name=code store=external
 - **Back to the external database.** `store: external` probes the database the binding
   keeps, with its stored credential, before it switches. An omitted `mapping` keeps the
   stored one; `mapping: null` returns to Loom's views. A binding added on Loom's store
-  keeps no external database and refuses with `NO_EXTERNAL`.
+  keeps no external database and refuses with `NO_EXTERNAL`. When the database's password
+  changed while the binding read Loom's store, the probe refuses: `tracker.source.rotate`
+  sets the new credential on the binding first, which stays on Loom's store, and the
+  switch back then signs in with it.
 - **What the binding keeps.** Its registry row keeps the other store's settings: on Loom's
   store the external connection, credential and mapping, on the external database the
   spec. Switching back needs only `store`. `tracker.source.list` shows a binding on Loom's
-  store with the `host` and `database` it keeps, empty when it keeps none.
+  store with the `host` and `database` it keeps, empty when it keeps none, and an external
+  binding with the `store_spec` it keeps to an admin of every one of its namespaces. The
+  dashboard's Store… starts from that spec and sends each field the admin leaves as it is.
 - **When a switch is served.** Each request reads the store its binding names by the
   binding's key, at most a second old, so every replica serves a switch from its next
   request, with no restart. A replica whose registry snapshot still names the other store

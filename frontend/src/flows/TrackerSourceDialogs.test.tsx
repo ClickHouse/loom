@@ -1228,6 +1228,31 @@ describe("Switch the store a tracker reads", () => {
     );
   });
 
+  it("a switch back to Loom's store sends the spec the tracker keeps, but for a field edited or emptied", async () => {
+    const kept = { ...SPEC, read_namespaces: ["docs"], columns: { state: "status", labels: "label" } };
+    vi.mocked(setTrackerStore).mockResolvedValue(answer({ store_spec: kept }));
+    const d = dialog({ store: "external", store_spec: kept });
+    fireEvent.click(within(d).getByRole("radio", { name: "Loom's store" }));
+    expect(within(d).getByRole("checkbox", { name: "docs" })).toBeChecked();
+    fireEvent.click(within(d).getByRole("button", { name: "Check" }));
+    await waitFor(() =>
+      expect(setTrackerStore).toHaveBeenLastCalledWith("dev", "kj", { store: "loom", store_spec: kept }, true),
+    );
+    fireEvent.click(within(d).getByRole("button", { name: /Advanced/ }));
+    fireEvent.change(within(d).getByLabelText(/^Families/), { target: { value: "" } });
+    fireEvent.change(within(d).getByLabelText(/^Column map/), { target: { value: '{"state": "state"}' } });
+    fireEvent.click(within(d).getByRole("button", { name: "Check" }));
+    const { kinds: _emptied, ...rest } = kept;
+    await waitFor(() =>
+      expect(setTrackerStore).toHaveBeenLastCalledWith(
+        "dev",
+        "kj",
+        { store: "loom", store_spec: { ...rest, columns: { state: "state" } } },
+        true,
+      ),
+    );
+  });
+
   it("adding on Loom's store hides the address and credential, and Check sends the read namespaces only", async () => {
     vi.mocked(addTrackerSource).mockResolvedValueOnce(
       result({ host: "", database: "", store: "loom", store_spec: SPEC, contract: { ok: true, summary: "ok" } }),

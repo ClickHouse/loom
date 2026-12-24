@@ -3366,6 +3366,7 @@ async def test_a_switch_back_probes_the_kept_database_with_the_mapping_kept_or_s
     _cfg, monkeypatch
 ) -> None:
     from server.tracker.domain import mapping as m
+    from server.tracker.domain import store_loom
 
     ch = _cfg
     raw = {"tables": {"github_issues": _MAPPED_ISSUES}}
@@ -3382,10 +3383,61 @@ async def test_a_switch_back_probes_the_kept_database_with_the_mapping_kept_or_s
     assert seen.count(("counted", "external")) == 1  # the switch back counts nothing
     back = _switches(ch)[-1]["subject"]
     assert (back["from"], back["to"], back["store_spec_sha256"]) == ("loom", "external", "")
+    # the spec it keeps for switching back is listed to an admin of every namespace alone
+    listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+    card = next(s for s in listed.sources if s["name"] == "clickstack")
+    assert card["store"] == "external"
+    assert store_loom.StoreSpec.model_validate(card["store_spec"]) == store_loom.parse_spec(
+        loom_spec
+    )
+
+    async def no_grants(org: str, subject: str, names: list[str]) -> dict[str, Any]:
+        return {}
+
+    with monkeypatch.context() as m:
+        m.setattr(sources_app, "_caller_grants", no_grants)
+        listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+    assert "store_spec" not in next(s for s in listed.sources if s["name"] == "clickstack")
     await handle_tracker_source_set_mapping(to_loom)
     await handle_tracker_source_set_mapping(_switch(store="external", mapping=None))
     assert seen[-1] is None and ch.inserted["loom.qa_sources"][-1]["mapping_json"] == ""
     assert len(_switches(ch)) == 8
+
+
+@pytest.mark.asyncio
+async def test_a_binding_on_loom_rotates_the_credential_it_keeps_for_switching_back(
+    _cfg, monkeypatch
+) -> None:
+    """A password changed upstream while the binding reads Loom's store is set on the row,
+    after a probe of the kept database with it; the binding stays on Loom's store, and the
+    switch back signs in with the new credential."""
+    ch = _cfg
+    await _external_binding(monkeypatch)
+    await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    )
+    before = ch.inserted["loom.qa_sources"][-1]
+    probe = sources_app._probe_or_refuse
+    signed_in: list[tuple[str, str]] = []
+
+    async def recorded(**kw: Any) -> Any:
+        signed_in.append((kw["user"], kw["password"]))
+        return await probe(**kw)
+
+    monkeypatch.setattr(sources_app, "_probe_or_refuse", recorded)
+    await handle_tracker_source_rotate(
+        TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro2", password="n3w")
+    )
+    row = ch.inserted["loom.qa_sources"][-1]
+    assert (row["store"], row["store_spec"], row["user"]) == (
+        "loom",
+        before["store_spec"],
+        "loom_ro2",
+    )
+    assert row["password_enc"] != before["password_enc"]
+    out = await handle_tracker_source_set_mapping(_switch(store="external"))
+    assert out.store == "external"
+    assert signed_in == [("loom_ro2", "n3w"), ("loom_ro2", "n3w")]
 
 
 @pytest.mark.asyncio

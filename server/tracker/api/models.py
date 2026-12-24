@@ -632,8 +632,9 @@ class TrackerSourceListInput(ReplyResume):
 class TrackerSourceListOutput(BaseModel):
     # [{name, origin: config|registry, host, port, database (on a loom binding, the external
     #   database it keeps for switching back; "" and 0 when it keeps none), configured,
-    #   store: external|loom, store_spec (a loom binding's, for an admin of every one of
-    #         its namespaces), mode: views|mapping|loom,
+    #   store: external|loom, store_spec (a loom binding's, or the one an external binding
+    #         keeps for switching back, for an admin of every one of its namespaces),
+    #   mode: views|mapping|loom,
     #   feed: {provider, last_run_at, ok, error}|None (the last feed run; None when none
     #         was reported),
     #   contract: {ok: bool|None, summary, checked_at, optional_present[], features{}},
@@ -952,9 +953,8 @@ class TrackerSourceSetMappingOutput(BaseModel):
     dry_run: bool = False
     # True when the change was stored; False on a dry run.
     written: bool = True
-    # The store the binding reads after the call (on a dry run, would read): external or
-    # loom.
-    store: str = "external"
+    # The store the binding reads after the call (on a dry run, would read).
+    store: Literal["external", "loom"] = "external"
     # For store loom: the spec the binding stores (on a dry run, would store), with every
     # default written out; null for store external.
     store_spec: StoreSpec | None = None
@@ -1070,9 +1070,10 @@ class TrackerSourceSetAudienceOutput(BaseModel):
 
 
 class TrackerSourceRotateInput(BaseModel):
-    """Replace a registered source's credential. An admin of every one
-    of its namespaces may; the new credential
-    passes the same read-only and contract checks first."""
+    """Replace a registered source's credential; on a binding over Loom's store, that of
+    the external database it keeps for switching back. An admin of every one of its
+    namespaces may; the new credential passes the same read-only and contract checks
+    first."""
 
     org: str = Field(..., description="The org.")
     name: str = Field(..., description="The source name.")

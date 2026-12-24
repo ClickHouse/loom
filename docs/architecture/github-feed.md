@@ -16,8 +16,9 @@ live in the team's database.
 When a [GitHub source](document-sources.md#a-github-source) syncs the issues and pull
 requests into Loom, a binding on [Loom's store](../features/tracker/loom-store.md) needs
 no feed. Its edges come from the documents' strong links, while the feed's `edges` view
-stays empty until evidence exists. A binding switches between the two with `tracker.source.set_mapping` and
-`store` ([switching stores](../features/tracker/loom-store.md#switching-stores)).
+stays empty until evidence exists. A binding switches between the two with
+`tracker.source.set_mapping` and `store`
+([switching stores](../features/tracker/loom-store.md#switching-stores)).
 
 ## Ownership and credentials
 

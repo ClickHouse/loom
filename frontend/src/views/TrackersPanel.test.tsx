@@ -195,13 +195,15 @@ describe("a tracker on Loom's store in the Trackers list", () => {
     expect(within(row).queryByText("Nothing fills it yet")).toBeNull();
   });
 
-  it("reads as Loom's store without the spec, and names the database it keeps for switching back", () => {
+  it("reads as Loom's store without the spec, names the database it keeps for switching back, and rotates its credential", () => {
     panel(loomRow({ store_spec: undefined, host: "db.example.com", database: "team_db" }), ["admin"]);
     const row = screen.getByRole("listitem");
     expect(
       within(row).getByText(/· Loom's store · keeps team_db on db.example.com for switching back/),
     ).toBeInTheDocument();
     expect(within(row).queryByText(/reads/)).toBeNull();
+    expect(within(row).getByRole("button", { name: "Rotate credential" })).toBeEnabled();
+    expect(within(row).queryByRole("button", { name: "Edit mapping" })).toBeNull();
   });
 
   it("an external tracker keeps Edit mapping, Rotate credential, Store… and its mode text", () => {
@@ -293,6 +295,19 @@ describe("a tracker on Loom's store in the Trackers list", () => {
       .map((t) => t.textContent);
     expect(terms).toEqual([...TRACKER_PREVIEW_FIELDS, "synced from"]);
     expect(within(group).getByText("widgets-sync")).toBeInTheDocument();
+  });
+
+  it("names the number it looked up when the tracker has no such item, whatever the field holds since", async () => {
+    vi.mocked(trackerItem).mockResolvedValueOnce({ items: [], unknown: [41], tracker_unavailable: false });
+    panel(src([ADMIN]), ["admin"]);
+    fireEvent.click(screen.getByRole("button", { name: "Preview item" }));
+    const group = screen.getByRole("group", { name: "Preview an item of acme" });
+    const number = within(group).getByLabelText("Number");
+    fireEvent.change(number, { target: { value: "41" } });
+    fireEvent.click(within(group).getByRole("button", { name: "Preview" }));
+    expect(await within(group).findByText("The tracker has no item 41.")).toBeInTheDocument();
+    fireEvent.change(number, { target: { value: "42" } });
+    expect(within(group).getByText("The tracker has no item 41.")).toBeInTheDocument();
   });
 
   it("with one namespace the preview's namespace choice is disabled", () => {

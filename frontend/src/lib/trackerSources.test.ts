@@ -7,6 +7,7 @@ import {
   canAdminister,
   healthLines,
   keptLine,
+  keptSpecFields,
   loomAddBody,
   readNamespaceChoices,
   sourceFormProblems,
@@ -505,6 +506,19 @@ describe("a tracker on Loom's store", () => {
     expect(advancedText({ read_namespaces: ["a"], relations: { fixes: "fixes" } }, "relations")).toBe(
       '{\n  "fixes": "fixes"\n}',
     );
+  });
+
+  it("keeps each field of the spec a tracker keeps that the person did not edit or empty", () => {
+    const kept = {
+      read_namespaces: ["a"],
+      kinds: { issue: { kind: "github", address: "github://{container}/issues/{number}" } },
+      columns: { state: "status" },
+      relations: null,
+      tables: {},
+    };
+    expect(keptSpecFields(kept, {})).toEqual({ kinds: kept.kinds, columns: kept.columns, tables: {} });
+    expect(keptSpecFields(kept, { kinds: "", columns: '{"state": "state"}' })).toEqual({ tables: {} });
+    expect(keptSpecFields(null, {})).toEqual({});
   });
 
   it("adds with no endpoint or credential, and offers the namespaces the caller administers", () => {

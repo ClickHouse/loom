@@ -436,7 +436,7 @@ The tracker sources of an org: every configured source with its contract verdict
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database (on a loom binding, the external database it keeps for switching back; "" and 0 when it keeps none), configured, store: external\|loom, store_spec (a loom binding's, for an admin of… |
+| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database (on a loom binding, the external database it keeps for switching back; "" and 0 when it keeps none), configured, store: external\|loom, store_spec (a loom binding's, or the one an… |
 | `self_service` | `bool` | Whether tracker.source.add/rotate/remove answer on this deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the form only when they do |
 
 ## `tracker.source.remove`
@@ -460,7 +460,7 @@ Retire a registered tracker source and its namespaces.
 
 ## `tracker.source.rotate`
 
-Replace a registered source's credential.
+Replace a registered source's credential; on a binding over Loom's store, that of the external database it keeps for switching back.
 
 `POST /v1/tracker.source.rotate` · not served over MCP · role `writer` · write · audited · experimental
 
@@ -522,7 +522,7 @@ Change a registered tracker's mapping, with the same checks as add; `mapping: nu
 | `contract` | `dict[str, Any]` | The record-contract report for the new mapping or store (`ok`, missing tables and columns, …). |
 | `dry_run` | `bool` | True when the call only checked. |
 | `written` | `bool` | True when the change was stored; False on a dry run. |
-| `store` | `str` | The store the binding reads after the call (on a dry run, would read): external or loom. |
+| `store` | `Literal['external', 'loom']` | The store the binding reads after the call (on a dry run, would read). |
 | `store_spec` | `StoreSpec \| None` | For store loom: the spec the binding stores (on a dry run, would store), with every default written out; null for store external. |
 | `ids_follow_addresses` | `int \| None` | On a switch to store loom: the items whose id would follow their address, for their document holds no host document id, counted under the caller's reach; null otherwise. |
 

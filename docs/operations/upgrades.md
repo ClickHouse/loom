@@ -932,16 +932,20 @@ cannot remove it. The columns the migration adds stay, and an older build ignore
 `tracker.source.set_mapping` switches the store a tracker binding reads, with `store`,
 `store_spec` and `allow_address_ids`, and each replica of this release serves a switch from
 its next request ([switching stores](../features/tracker/loom-store.md#switching-stores)).
-No migration is involved: a switch writes the store columns that bindings on Loom's store
-already use, and a switch to Loom's store waits until every replica reads them, as an add
-on Loom's store does. While replicas of the previous release still run:
+A switch writes the store columns that bindings on Loom's store use, so a switch to Loom's
+store waits until every replica reads them, as an add on Loom's store does. While replicas
+of the previous release still run, send no switch:
 
-- a switch that lands on one of them answers 422 with `reason: "store_switch_unsupported"`
-  and changes nothing; send it again once every replica runs this release;
-- they serve a switch made on a replica of this release within
-  `tracker_sources_refresh_seconds` (60 by default), from their snapshot of the registry;
-- their `tracker.source.list` shows a binding on Loom's store with no host or database,
-  whatever external database it keeps.
+- a replica of this release answers a switch to Loom's store, a dry run included, with 503
+  `rollout_incomplete` and changes nothing;
+- a replica of the previous release does not know `store`, `store_spec` or
+  `allow_address_ids`: it names them in `ignored_args` and serves the call as a mapping
+  change with no `mapping`. It returns the binding to Loom's views when its database holds
+  them, refuses with the contract's failure when it does not, and switches nothing. The
+  dashboard's Store… shows such an answer as not applied, so its Check never offers
+  Switch.
+
+Once every replica runs this release, a switch is served from the next request.
 
 ## The reserved subject `public`
 

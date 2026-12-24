@@ -59,6 +59,7 @@ import {
   healthLines,
   idBasisLine,
   idsFollowWarning,
+  keptSpecFields,
   loomAddBody,
   mappingProblems,
   NO_EXTERNAL_TO_SWITCH,
@@ -1909,7 +1910,8 @@ type EditedSpec = Partial<Record<StoreSpecAdvancedField, string>>;
 /** What a tracker on Loom's store reads: its read namespaces, among those the caller
  *  administers, then the Advanced fields, closed by default. Advanced shows `filled` (the
  *  last Check's answer, else the stored spec), so the defaults live on the server; a field
- *  the person edits is kept as typed in `edited` and sent, an untouched one is not. */
+ *  the person edits is kept as typed in `edited` and sent, an untouched one only as the
+ *  tracker keeps it (`keptSpecFields`). */
 function StoreSpecFields({
   read,
   onRead,
@@ -1983,7 +1985,9 @@ function StoreSpecFields({
 
 /** Switch the store a registered tracker reads, or send a new store spec: Check (a dry run)
  *  first, which for Loom's store also counts the items whose ids follow their address, then
- *  Switch. A tracker added on Loom's store keeps no external database to switch to. */
+ *  Switch. The spec starts from the one the tracker keeps, so a switch back to Loom's store
+ *  keeps what an earlier spec set. A tracker added on Loom's store keeps no external
+ *  database to switch to. */
 export function EditStoreDialog({
   open,
   onOpenChange,
@@ -2009,7 +2013,9 @@ export function EditStoreDialog({
   const advanced = advancedSpecFields(edited);
   const change = {
     store: target,
-    ...(target === "loom" ? { store_spec: storeSpecBody(read, advanced.value) } : {}),
+    ...(target === "loom"
+      ? { store_spec: storeSpecBody(read, { ...keptSpecFields(source.store_spec, edited), ...advanced.value }) }
+      : {}),
   };
   const fp = JSON.stringify(change);
   const problems = [

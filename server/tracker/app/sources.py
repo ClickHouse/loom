@@ -644,9 +644,15 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
             for ns, e in sorted(entries.items())
             if e.source == key
         ]
+        row = (
+            registry_sources.find(input.org, name)
+            if sources.source_origin(key) == "registry"
+            else None
+        )
         if ep is not None and ep.store == "loom":
-            out.append(_loom_row(name, key, ep, ns_views, registry_sources.find(input.org, name)))
+            out.append(_loom_row(name, key, ep, ns_views, row))
             continue
+        kept = store_loom.parse_spec(row.store_spec_json) if row is not None else None
         configured = ep is not None and sources.credential_configured(key)
         fresh_ns = next((v["namespace"] for v in ns_views if v["classification"] == "standard"), "")
         contract_view, freshness = await asyncio.gather(
@@ -672,6 +678,13 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
                 "mode": "mapping" if (ep is not None and ep.mapping_json) else "views",
                 "mapping": _mapping_view(ep.mapping_json if ep is not None else ""),
                 "store": "external",
+                # the spec it keeps for switching back to Loom's store, to whom a loom
+                # binding's is shown
+                **(
+                    {"store_spec": kept.model_dump(mode="json")}
+                    if kept is not None and _admin_of_every(ns_views)
+                    else {}
+                ),
                 # The last feed run (None: none was reported); left out when unread.
                 **({} if feeds is None else {"feed": feeds.get(name)}),
             }
@@ -693,9 +706,6 @@ def _loom_row(
     from server.tracker.domain import sources
 
     spec = store_loom.parse_spec(ep.store_spec_json)
-    admin = current_auth() is None or (
-        bool(ns_views) and all(v["held_role"] == "admin" for v in ns_views)
-    )
     kept = row if row is not None and row.host else None
     return {
         "name": name,
@@ -711,8 +721,20 @@ def _loom_row(
         "mode": "loom",
         "mapping": None,
         "store": "loom",
-        **({"store_spec": spec.model_dump(mode="json")} if spec is not None and admin else {}),
+        **(
+            {"store_spec": spec.model_dump(mode="json")}
+            if spec is not None and _admin_of_every(ns_views)
+            else {}
+        ),
     }
+
+
+def _admin_of_every(ns_views: list[dict[str, Any]]) -> bool:
+    """Whether the caller administers every namespace of a binding, as the listing shows
+    them, or calls with auth off: who is shown the binding's store spec."""
+    return current_auth() is None or (
+        bool(ns_views) and all(v["held_role"] == "admin" for v in ns_views)
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1596,7 +1618,9 @@ async def _switch_store(
     request; every other one from the next request it reads the row on."""
     from server.tracker.app import loom_reads, registry_sources
 
-    target = input.store or src.store
+    target: Literal["external", "loom"] = input.store or (
+        "loom" if src.store == "loom" else "external"
+    )
     dry_run = bool(input.dry_run)
     follow: int | None = None
     spec: store_loom.StoreSpec | None = None
@@ -2397,9 +2421,11 @@ async def handle_tracker_source_rotate(
     _require_self_service()
     name = str(input.name).strip().lower()
     key, src = await _authority(input.org, name, "every")
-    if src.store == "loom":
+    # A binding on Loom's store that keeps its external database rotates the credential it
+    # keeps for switching back: a password changed upstream meanwhile is set before the switch.
+    if not src.host:
         raise ValidationError(
-            f"{name!r} reads Loom's store and holds no credential", code="NOT_EXTERNAL"
+            f"{name!r} reads Loom's store and keeps no external database", code="NOT_EXTERNAL"
         )
     _probe, report = await _probe_or_refuse(
         host=src.host,

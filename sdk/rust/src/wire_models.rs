@@ -150780,6 +150780,15 @@ impl TrackerSourceSetAudienceInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceSetMappingOutputStore {
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "loom")]
+    Loom,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceSetMappingOutput {
@@ -150791,7 +150800,7 @@ pub struct TrackerSourceSetMappingOutput {
     #[serde(default = "default_tracker_source_set_mapping_output_written")]
     pub written: bool,
     #[serde(default = "default_tracker_source_set_mapping_output_store")]
-    pub store: String,
+    pub store: TrackerSourceSetMappingOutputStore,
     #[serde(default = "default_tracker_source_set_mapping_output_store_spec")]
     pub store_spec: Option<StoreSpec>,
     #[serde(default = "default_tracker_source_set_mapping_output_ids_follow_addresses")]
@@ -175935,7 +175944,7 @@ fn default_tracker_source_set_mapping_output_dry_run() -> bool {
 fn default_tracker_source_set_mapping_output_written() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
-fn default_tracker_source_set_mapping_output_store() -> String {
+fn default_tracker_source_set_mapping_output_store() -> TrackerSourceSetMappingOutputStore {
     serde_json::from_str("\"external\"").expect("schema default")
 }
 fn default_tracker_source_set_mapping_output_store_spec() -> Option<StoreSpec> {

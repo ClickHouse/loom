@@ -428,8 +428,23 @@ export function readNamespaceChoices(
   return [...new Set([...read, ...admin])].sort((a, b) => a.localeCompare(b));
 }
 
-/** A store spec to send: the read namespaces, and only the Advanced fields the person
- *  edited, so the server fills every other one. */
+/** The Advanced fields of the spec a tracker keeps (`kept`, its stored spec) that the person
+ *  has not edited: sent as they are, so a switch never resets an earlier spec to the
+ *  server's defaults. A field the person emptied is not among them, and the server fills it. */
+export function keptSpecFields(
+  kept: TrackerStoreSpec | null | undefined,
+  edited: Partial<Record<StoreSpecAdvancedField, string>>,
+): Partial<Record<StoreSpecAdvancedField, unknown>> {
+  const out: Partial<Record<StoreSpecAdvancedField, unknown>> = {};
+  for (const field of STORE_SPEC_ADVANCED) {
+    const value = kept?.[field];
+    if (edited[field] === undefined && value !== undefined && value !== null) out[field] = value;
+  }
+  return out;
+}
+
+/** A store spec to send: the read namespaces, and only the Advanced fields given (those the
+ *  person edited, and those the tracker keeps), so the server fills every other one. */
 export function storeSpecBody(
   readNamespaces: readonly string[],
   edited: Partial<Record<StoreSpecAdvancedField, unknown>>,

@@ -28399,7 +28399,7 @@ export interface TrackerSourceSetMappingOutput {
   contract?: Record<string, unknown>;
   dry_run?: boolean;
   written?: boolean;
-  store?: string;
+  store?: "external" | "loom";
   store_spec?: StoreSpec | null;
   ids_follow_addresses?: number | null;
 }

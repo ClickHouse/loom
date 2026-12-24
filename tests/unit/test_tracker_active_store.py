@@ -276,3 +276,51 @@ def test_a_statement_is_moved_to_the_bound_database_by_its_qualified_names() -> 
         " JOIN x_loom_store.edges ON 1 JOIN other.loom_store.t ON 1"
         " WHERE id IN (SELECT id FROM team_db.github_prs)"
     )
+
+
+def test_a_database_named_as_an_alias_moves_its_tables_and_leaves_the_aliased_columns() -> None:
+    sql = (
+        "SELECT e.to_id, p.source_id FROM e.edges AS e"
+        " INNER JOIN (SELECT * FROM e.github_prs FINAL) AS p ON p.id = e.from_id"
+    )
+    assert base._in_database(sql, "e", store_loom.LOOM_STORE_DB) == (
+        "SELECT e.to_id, p.source_id FROM loom_store.edges AS e"
+        " INNER JOIN (SELECT * FROM loom_store.github_prs FINAL) AS p ON p.id = e.from_id"
+    )
+
+
+async def test_a_reader_picks_its_path_from_the_binding_without_reading_the_store(
+    registry, monkeypatch
+) -> None:
+    """Which store the binding reads is the point read of its row alone: no contract check
+    reaches the external database before the reader's own first read."""
+    checked: list[Any] = []
+
+    async def contract(cfg: Any) -> None:
+        checked.append(cfg)
+
+    monkeypatch.setattr("server.tracker.app.contract.ensure", contract)
+    s = _source()
+    assert not await s.reads_loom()
+    assert len(registry.point_reads) == 1
+    assert checked == [] and registry.external == []
+    await s.item_counts(tl.ORG, tl.NAMESPACE)
+    assert checked and len(registry.point_reads) == 1  # the read checks; one point read
+
+
+async def test_a_statement_formatted_before_the_binding_compares_both_id_forms(registry) -> None:
+    """Before `_bind` the snapshot's contract report may belong to the store a switch left,
+    so an edge end is compared under both of its forms; once bound, under the report's."""
+    from server.tracker.domain import contract as rc
+    from server.tracker.store.source import contract_reports
+
+    contract_reports.mark_for_tests(
+        sources.registry_key(tl.ORG, tl.NAME),
+        rc.ContractReport(
+            source=tl.NAME, database="team_db", missing_columns={"github_issues": ["upstream_id"]}
+        ),
+    )
+    s = _source()
+    assert s._end_forms("github_issues").startswith("arrayDistinct(")
+    await s.reads_loom()
+    assert s._end_forms("github_issues") == "[id]"

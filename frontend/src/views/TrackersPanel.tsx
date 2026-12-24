@@ -2,9 +2,9 @@
  * The org's trackers in one place on the Repositories page — every tracker with its state
  * in plain words, the store it reads, the repositories it lists, its scopes and counts, and
  * a preview of one item as agents read it; when the deployment serves self-service, Check
- * for any caller of a registry tracker and, for its admin, Store… / Retire (and Edit
- * mapping / Rotate on an external database), and Edit audience for an admin of one of its
- * private namespaces. Adding one starts here too, for anyone signed in (not only a
+ * for any caller of a registry tracker and, for its admin, Store… / Retire, Edit mapping
+ * on an external database and Rotate on the one it reads or keeps for switching back, and
+ * Edit audience for an admin of one of its private namespaces. Adding one starts here too, for anyone signed in (not only a
  * repository's maintainer), when the deployment serves self-service. Reads the page's one
  * `tracker.source.list`, and for an admin of a namespace a tracker feeds, those trackers'
  * stored credentials (`credentials.list`, a call per hundred trackers).
@@ -247,21 +247,17 @@ function TrackerRow({
             </Button>
             {admin && (
               <>
-                {/* Both refuse a tracker on Loom's store: it has no tables to map and no credential */}
+                {/* A tracker on Loom's store has no tables to map; one that keeps its external
+                    database rotates the credential it keeps for switching back */}
                 {!loom && (
-                  <>
-                    <Button
-                      type="empty"
-                      htmlType="button"
-                      disabled={!verbs.manage}
-                      onClick={() => setDialog("mapping")}
-                    >
-                      Edit mapping
-                    </Button>
-                    <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("rotate")}>
-                      Rotate credential
-                    </Button>
-                  </>
+                  <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("mapping")}>
+                    Edit mapping
+                  </Button>
+                )}
+                {(!loom || s.host) && (
+                  <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("rotate")}>
+                    Rotate credential
+                  </Button>
                 )}
                 <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("store")}>
                   Store…
@@ -411,8 +407,10 @@ function ItemPreview({ org, s }: { org: string; s: TrackerSource }) {
   const [open, setOpen] = useState(false);
   const [namespace, setNamespace] = useState(s.namespaces[0]?.namespace ?? "");
   const [number, setNumber] = useState("");
+  // `asked`: the number the shown answer is for, whatever the field holds since
   const [state, setState] = useState<{
     busy: boolean;
+    asked?: number;
     item?: TrackerItem | null;
     error?: string;
   }>({ busy: false });
@@ -424,6 +422,7 @@ function ItemPreview({ org, s }: { org: string; s: TrackerSource }) {
       const out = await trackerItem({ org, namespace }, [n]);
       setState({
         busy: false,
+        asked: n,
         ...(out.tracker_unavailable ? { error: "The tracker could not be read." } : { item: out.items[0] ?? null }),
       });
     } catch (e) {
@@ -476,7 +475,7 @@ function ItemPreview({ org, s }: { org: string; s: TrackerSource }) {
           {state.error}
         </p>
       )}
-      {state.item === null && <p className="text-xs text-text-muted">The tracker has no item {n}.</p>}
+      {state.item === null && <p className="text-xs text-text-muted">The tracker has no item {state.asked}.</p>}
       {state.item && (
         <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-xs" aria-label="Item preview">
           {TRACKER_PREVIEW_FIELDS.map((field) => (

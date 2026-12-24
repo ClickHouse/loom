@@ -5172,7 +5172,7 @@ module ClickHouse
         end
 
         # `tracker.source.rotate` (writer, experimental).
-        # Replace a registered source's credential. An admin of every one
+        # Replace a registered source's credential; on a binding over Loom's store, that of
         # Required: org, name, user, password.
         def source_rotate(body = nil, request_options: nil, **fields)
           call_op("tracker.source.rotate", body, fields, request_options)
