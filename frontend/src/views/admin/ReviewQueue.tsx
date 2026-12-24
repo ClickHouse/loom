@@ -2506,16 +2506,21 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
     [identity.org, identity.namespace, reload],
   );
 
-  // A slow refresh can remove the link after the drawer has already returned focus to it.
-  const beforeRefresh = useRef<HTMLElement | null>(null);
+  // Both a status refresh and Undo can replace the focused action. Check focus when the
+  // reply arrives so moving away during the request keeps the user's new selection.
+  const beforeUpdate = useRef<HTMLElement | null>(null);
+  const rememberFocus = () => {
+    const focused = document.activeElement;
+    beforeUpdate.current = focused instanceof HTMLElement && listBox.current?.contains(focused) ? focused : null;
+  };
   useLayoutEffect(() => {
-    const previous = beforeRefresh.current;
-    beforeRefresh.current = null;
+    const previous = beforeUpdate.current;
+    beforeUpdate.current = null;
     if (active && previous && !previous.isConnected && document.activeElement === document.body) {
       const key = previous.dataset.focusKey;
       if (key) keyedTarget(key)?.focus();
     }
-  }, [rows, active]);
+  }, [rows, active, outcome, undone]);
 
   // A drawer write can restore a retired memory or delete its replacement. Keep the loaded pages and cursor.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
@@ -2536,8 +2541,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
           refreshed.push(...part);
         }
         if (!live()) return;
-        const focused = document.activeElement;
-        beforeRefresh.current = focused instanceof HTMLElement && listBox.current?.contains(focused) ? focused : null;
+        rememberFocus();
         setRows(refreshed);
         setCheckedVersion(memoriesVersion);
         // Keep local Undo results unless the memory has since been retired or removed again.
@@ -2570,6 +2574,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
       )
         .then((m) => {
           if (!live()) return;
+          rememberFocus();
           setUndone((prev) => mergeUndone(prev, m));
           setUndoneSince(oldest);
         })
@@ -2662,6 +2667,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
       const became = await runUndo(r);
       if (!mounted.current) return;
       const restored = became === "restored";
+      rememberFocus();
       setOutcome((m) => new Map(m).set(k, became));
       const said = restored
         ? `Restored ${r.memory_key}`
@@ -2772,18 +2778,18 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
     if (o === "checking") return <span className="text-sm text-text-muted">Checking…</span>;
     return (
       <Unavailable reason={restoreReason}>
-        <Button
+        <BusyButton
           type="secondary"
           htmlType="button"
           iconLeft="history"
-          data-focus-key={opensMemory(r) ? undefined : rowFocusKey(r)}
+          data-focus-key={rowFocusKey(r)}
           data-row-open={opensMemory(r) ? undefined : ""}
           onClick={() => undo(r)}
-          disabled={busy.has(entryKey(r))}
+          busy={busy.has(entryKey(r))}
           aria-label={`Undo retirement of ${r.memory_key}`}
         >
           Undo
-        </Button>
+        </BusyButton>
       </Unavailable>
     );
   };

@@ -4425,6 +4425,19 @@ describe("ReviewQueue", () => {
       expect(clearMemoryExpiry).not.toHaveBeenCalled();
     });
 
+    it("keeps keyboard navigation on the second row when Undo gives it a memory link", async () => {
+      await show(cleaned("first", expired), cleaned("middle", expired), cleaned("last", expired));
+      undo("first")!.focus();
+      await userEvent.keyboard("{ArrowDown}");
+      expect(undo("middle")).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      const link = await screen.findByRole("button", { name: "Open retired memory middle" });
+      expect(link).toHaveFocus();
+      expect(link.tabIndex).toBe(0);
+      await userEvent.keyboard("{ArrowDown}");
+      expect(undo("last")).toHaveFocus();
+    });
+
     it("keeps a replacement's status and link consistent with its own retirement", async () => {
       await show(
         retired("first", { superseded_by: "id-swept", superseded_by_key: "swept", replacement: deleted }),
