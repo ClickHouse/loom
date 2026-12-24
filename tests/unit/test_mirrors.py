@@ -756,13 +756,17 @@ async def test_the_sweep_keeps_an_entry_s_own_checkout_when_it_excludes_the_tier
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("target", ["checkout-code-cfg.python", "checkout-old/tree"])
+@pytest.mark.parametrize(
+    "target",
+    ["checkout-code-cfg.python", "checkout-old/tree", "checkout-code-cfg.partial-1-2"],
+)
 async def test_the_sweep_keeps_the_directories_an_entry_s_links_lead_to(
     monkeypatch, tmp_path, target: str
 ) -> None:
-    """The entry's checkout is a link to the directory of the Python tier it excludes, or to
-    one inside a directory no entry names, and its mirror is a link too. The sweep keeps
-    what the links lead to, with the file written through one, and removes the rest."""
+    """The entry's checkout is a link to the directory of the Python tier it excludes, to
+    one named like a clone's temp tree or to one inside a directory no entry names, and its
+    mirror is a link too. The sweep keeps what the links lead to, with the file written
+    through one, and removes the rest."""
     from server.code.store import index as store
 
     root = tmp_path / "self"
