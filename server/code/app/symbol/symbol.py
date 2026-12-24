@@ -345,24 +345,27 @@ class _SymbolLegs:
         self.hierarchy = asyncio.ensure_future(
             _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
         )
-        # where the first definition, a function, is registered
+        # where the first definition, a function, is registered; an edit read's when the name
+        # resolved to one declaration, as its calls
         self.registrations = (
             asyncio.ensure_future(
-                _staged(
-                    "symbol.registrations",
-                    seed_registrations(
-                        repo,
-                        org,
-                        ns,
-                        served[:1],
-                        sent=sent.tree.registrations() if sent is not None else {},
-                        unread=sent.tree.registrations_unread() if sent is not None else (),
-                        defined=sent.tree.symbols() if sent is not None else (),
-                        linked=(),
-                    ),
+                _with_own_notes(
+                    _staged(
+                        "symbol.registrations",
+                        seed_registrations(
+                            repo,
+                            org,
+                            ns,
+                            served[:1],
+                            sent=sent.tree.registrations() if sent is not None else {},
+                            unread=sent.tree.registrations_unread() if sent is not None else (),
+                            defined=sent.tree.symbols() if sent is not None else (),
+                            linked=(),
+                        ),
+                    )
                 )
             )
-            if not (for_edit or matched_members)
+            if not for_edit or _uses_brief.one_declaration(head)
             else None
         )
 
@@ -379,7 +382,18 @@ class _SymbolLegs:
         return await self.lead if self.lead is not None else code_lead.Block([], ran=False)
 
     async def registered(self) -> SeedRegistrations:
-        return await self.registrations if self.registrations is not None else SeedRegistrations()
+        """Where the first definition is registered. An edit read says it only where its
+        `callers` block counts none: beside callers, or without that block, neither the
+        registrations nor what their read noted are in the answer."""
+        if self.registrations is None:
+            return SeedRegistrations()
+        if self.calls is not None and (await self.calls).get("callers", {}).get("count") != 0:
+            self.registrations.cancel()
+            return SeedRegistrations()
+        found: SeedRegistrations
+        found, notes = await self.registrations
+        degradations.restore(notes)
+        return found
 
     def cancel(self) -> None:
         for t in (
@@ -1487,6 +1501,8 @@ def _edit_target_entry(
         documented_in=result.documented_in,
         trace_run_id=result.trace_run_id,
         picked_by=result.picked_by,
+        registrations=result.registrations,
+        registrations_more=result.registrations_more,
     )
 
 

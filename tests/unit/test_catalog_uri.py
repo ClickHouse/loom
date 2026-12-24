@@ -287,6 +287,27 @@ async def test_a_field_of_a_documents_past_drafts_turns_or_hidden_text_is_refuse
     assert cards == [(ORG, NS, "handbook", "source")]
 
 
+@pytest.mark.parametrize(
+    ("over", "reason"),
+    [
+        ({"lines": {"start": 5, "end": 2}}, "bad_lines"),
+        ({"lines": {"start": 1, "end": 2}, "chars": {"start": 0, "end": 10}}, "chars_with_lines"),
+        ({"chars": {"start": 10, "end": 5}}, "bad_chars"),
+    ],
+)
+async def test_a_span_a_document_read_refuses_is_refused_on_a_card(
+    cards: list[Any], over: dict[str, Any], reason: str
+) -> None:
+    """Fails when a read of a card the reader is shown serves `lines` or `chars` that a
+    read of one document refuses. A card write checks an example's call as a document's
+    read and leaves the card's address to the card's answer, which must refuse them too
+    (`catalog_probe.check_before_read`)."""
+    with pytest.raises(ValidationError) as refused:
+        await document_reads.handle_knowledge_get(_get(card_uri(NS, "handbook"), **over))
+    assert refused.value.extra["reason"] == reason
+    assert cards == [(ORG, NS, "handbook", "source")]
+
+
 async def test_a_long_card_pages_by_chars(cards: list[Any]) -> None:
     out = await document_reads.handle_knowledge_get(
         _get(card_uri(NS, "handbook"), chars={"start": 0, "end": 20})

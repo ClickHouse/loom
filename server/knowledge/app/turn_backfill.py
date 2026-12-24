@@ -8,8 +8,12 @@ transcript file was read, when its first file's render does: the map then descri
 stored text. One the store no longer has, or that renders other text now, reads
 `section`; so does one whose read failed on MAX_ATTEMPTS passes. A Meet export is
 mapped from its stored text: its time markers, or `section` when the text is not one
-Loom recognizes. A map never names a person a speaker erasure kept out of the namespace
-(`_suppressed_maps`).
+Loom recognizes. A map never names a person a speaker erasure kept out of the namespace,
+nor an attendee on its attribution opt-out list who never spoke (`_kept_out_maps`); one
+whose text the list would change is kept for the stored-map opt-out rewrite to relabel.
+Its participants are stamped with their person identities before the insert
+(`discussion_writes.stamp`), but for the listed people in such a map, who get no keys and
+are never looked up.
 
 Each source is handled under its sync turn's lease, so the sync and the backfill never
 write one source at once, and its maps go in one insert. Its state (a cursor, the failed
@@ -34,16 +38,27 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from server.auth import machines
 from server.clients import recording
 from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry, upstream_budget
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import legal_holds, mirrors, private_sync, source_draw, suppression
+from server.knowledge.app import (
+    discussion_writes,
+    legal_holds,
+    mirrors,
+    private_sync,
+    source_draw,
+    suppression,
+)
 from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
+from server.knowledge.domain import recording_scope
+from server.knowledge.domain.attribution_optout import match_listed, relabel_matched
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
+from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
 from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
@@ -176,12 +191,13 @@ def _backfilled(src: KnowledgeSource) -> bool:
     source's backfill keeps its state and goes on once it is resumed. A Slack conversation
     and a Notion page get their maps only from the sync's write of them, since their
     authors are not in their text: one whose map write failed waits for its next write,
-    and a page stored with none is read again by its sync."""
+    and a page stored with none is read again by its sync. A recording source kept for
+    each meeting's attendees, which no older build wrote, holds no copy without its map."""
     return (
         src.kind not in {"slack", "notion"}
         and not src.paused
         and turn_mapped(src)
-        and (served(src) or mirror_synced(src))
+        and (served(src) or (src.kind == "gdrive" and mirror_synced(src)))
     )
 
 
@@ -299,8 +315,8 @@ async def _backfill_source(src: KnowledgeSource, result: BackfillResult, *, figu
         walk = await _drive_maps(src.org, namespace, rows, state)
     pass_context.check_stop()
     if walk.maps:
-        kept = await _suppressed_maps(src, namespace, walk.maps)
-        walk.maps = kept.maps
+        kept = await _kept_out_maps(src, namespace, walk.maps)
+        walk.maps = await _stamped(src, kept)
         # Under the turn lease, which the sync and the saga's wait for running turns take
         # too: an erasure registered since the read writes nothing this pass.
         if await suppression.entry_ids(src.org, src.namespace) != kept.applied:
@@ -326,33 +342,43 @@ async def _backfill_source(src: KnowledgeSource, result: BackfillResult, *, figu
 
 
 @dataclass
-class _Suppressed:
-    """A walk's maps after the speaker suppression of the source's namespace, the ids of
-    the entries applied, and the documents a hold keeps the person's turns in."""
+class _KeptOut:
+    """A walk's maps after the two filters that keep people out of the source's
+    namespace, the speaker suppression and the attribution opt-out list: the ids of the
+    suppression entries applied, the documents a hold keeps an erased person's turns in,
+    and by address the participants the list names in a map kept for the stored-map
+    rewrite, which get no person keys."""
 
     maps: list[tuple[PendingDoc, TurnMap]]
     applied: frozenset[str]
     held: list[tuple[str, suppression.SuppressionResult, tuple[int, ...]]]
+    listed: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
 
-async def _suppressed_maps(
+async def _kept_out_maps(
     src: KnowledgeSource, namespace: str, maps: list[tuple[PendingDoc, TurnMap]]
-) -> _Suppressed:
+) -> _KeptOut:
     """`maps` after the speaker suppression of `src.namespace`
-    (docs/architecture/speaker-erasure.md). The backfill never changes a stored text, so a
-    map an entry changes is kept only when the text is the same without the person's turns
-    (their participant entry dropped); else it reads `section` and names no one. A held
-    document keeps its map as built, and a wait row has the release erase the turns. The
-    holds are those of `namespace`, for a mirrored source its mirror, which reads its
-    namespace's source targets. A document gone or written again since its map was built
-    stays pending. SuppressionUnreadable, HoldsUnreadable: the source fails the pass and
-    its maps stay pending."""
+    (docs/architecture/speaker-erasure.md), then its attribution opt-out list
+    (`discussion_writes.turn_optout`), as a sync write applies them. The backfill never
+    changes a stored text. A map the suppression changes is kept only when the text is the
+    same without the person's turns (their participant entry dropped); else it reads
+    `section` and names no one. A held document keeps its map as built, and a wait row has
+    the release erase the turns. The list then drops an attendee on it who never spoke;
+    a map whose text it would change is kept as it stands, its listed participants in
+    `listed`, for the stored-map rewrite (`attribution_optout.rewrite_namespace`, a held
+    map at its release) to relabel the text and the map. The holds are those of
+    `namespace`, for a mirrored source its mirror, which reads its namespace's source
+    targets. A document gone or written again since its map was built stays pending.
+    SuppressionUnreadable, HoldsUnreadable, OptOutUnreadable: the source fails the pass
+    and its maps stay pending."""
     # not served: the stored text is compared without the person's turns; the pass serves none
     suppress = await suppression.suppressor(src.org, src.namespace)
-    out = _Suppressed(maps, suppression.applied_ids(suppress), [])
-    if not suppress.entries:
+    optout = await discussion_writes.turn_optout(src)
+    out = _KeptOut(maps, suppression.applied_ids(suppress), [])
+    if not suppress.entries and optout.empty():
         return out
-    held = await legal_holds.held_set(src.org, namespace)
+    held = await legal_holds.held_set(src.org, namespace) if suppress.entries else EMPTY_HOLDS
     out.maps = []
     for start in range(0, len(maps), TEXT_BATCH):
         pass_context.check_stop()
@@ -383,13 +409,33 @@ async def _suppressed_maps(
             )
             if hold_ids:
                 out.held.append((row.source_uri, result, hold_ids))
-            if not result.entries or hold_ids:
-                out.maps.append((row, tm))
-            elif result.item.text == doc.content:
-                out.maps.append((row, result.item.turn_map))
-            else:
-                out.maps.append((row, _section(row)))
+            elif result.entries:
+                if result.item.text != doc.content:
+                    out.maps.append((row, _section(row)))
+                    continue
+                item = result.item
+            listed = match_listed(item, optout)
+            relabelled, _ = relabel_matched(item, listed)
+            if relabelled.text == doc.content:
+                out.maps.append((row, relabelled.turn_map))
+                continue
+            # The stored-map rewrite relabels the text and the map; until then the people
+            # `relabel` reads as `Participant` get no keys.
+            out.maps.append((row, item.turn_map))
+            out.listed[row.source_uri] = listed.participants
     return out
+
+
+async def _stamped(src: KnowledgeSource, kept: _KeptOut) -> list[tuple[PendingDoc, TurnMap]]:
+    """`kept.maps` with their participants' person identities (`discussion_writes.stamp`),
+    the participants of `kept.listed` left unkeyed."""
+    rows = [row for row, _ in kept.maps]
+    stamped = await discussion_writes.stamp(
+        src,
+        [tm for _, tm in kept.maps],
+        unkeyed=[kept.listed.get(row.source_uri, ()) for row in rows],
+    )
+    return list(zip(rows, stamped, strict=True))
 
 
 async def _pending(
@@ -485,7 +531,16 @@ async def _zoom_maps(
     if session is None:
         walk.stopped = True
         return walk
-    source = zoom.ZoomDiscussionSource(src, session, recording_links=await _links(src))
+    source = zoom.ZoomDiscussionSource(
+        src,
+        session,
+        recording_links=await _links(src),
+        # A meeting transcript is read as the sync turn reads it: not while a process
+        # older than the option runs.
+        fleet_reads_options=await machines.fleet_at_cached(
+            recording_scope.RECORDING_CONTENT_MIGRATION
+        ),
+    )
     for row in rows:
         pass_context.check_stop()
         found, step = await _zoom_one(src, source, row, state, result)

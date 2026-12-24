@@ -1,8 +1,8 @@
 """namespace.tune's ontology drafts.
 
-A relation verb the namespace's rows state on enough memories and facts, that no entry
-names at any status and that is no seed relation's name, drafts an accept and a reject,
-both namespace.register_ontology.
+A relation verb the namespace's rows state on enough memories and facts, that no term
+names at any status and that folds as no word of a term that applies, a seed relation's
+included, drafts an accept and a reject, both namespace.register_ontology.
 Entity types are drafted only on request, for an admin, under the spend cap and the model
 timeout; of the model's reply the server keeps a plain lower-case name no entry holds and
 that holds no sampled entity, with enough members from the sample, and a definition in
@@ -24,6 +24,7 @@ import pytest
 from server.identity.api.models_namespace_tune import NamespaceTuneInput, NamespaceTuneOutput
 from server.identity.app import namespace_tune as tune
 from server.identity.app import namespace_tune_ontology as onto
+from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.observability.budget_shape import current_budget_shape
 from server.observability.genai import current_stage
@@ -39,8 +40,27 @@ def _prose_names(p: Any) -> list[str]:
     return [r for r in p.refs if r in text]
 
 
-def _entry(kind: str, name: str, status: str = "accepted", aliases: tuple[str, ...] = ()) -> Any:
-    return SimpleNamespace(kind=kind, name=name, status=status, aliases=list(aliases))
+def _entry(
+    kind: str,
+    name: str,
+    status: str = "accepted",
+    aliases: tuple[str, ...] = (),
+    hidden: bool = False,
+) -> Any:
+    return SimpleNamespace(
+        kind=kind, name=name, status=status, aliases=list(aliases), hidden=hidden
+    )
+
+
+def _listed(entries: list[Any]) -> list[Any]:
+    """`entries`, then each seed relation none of them stores, as the list serves them."""
+    stored = {(e.kind, e.name) for e in entries}
+    seed = [
+        _entry("relation_verb", d.name, aliases=d.aliases)
+        for d in relations.seed()
+        if ("relation_verb", d.name) not in stored
+    ]
+    return [*entries, *seed]
 
 
 class World:
@@ -69,10 +89,9 @@ class World:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def listed(inp: Any) -> Any:
             assert inp.status is None  # every status: a rejected name is not drafted again
-            # The namespace's own entries: the drafts add the seed relations' names.
-            assert inp.origin == "namespace"
+            assert inp.origin is None  # every origin: the seed relations' words are taken
             self.reads.append("ontology")
-            return SimpleNamespace(entries=self.entries)
+            return SimpleNamespace(entries=_listed(self.entries))
 
         async def verbs(*a: Any, **k: Any) -> Any:
             self.reads.append("verbs")
@@ -247,8 +266,8 @@ async def test_no_draft_reads_no_writers(world: World) -> None:
         # Registered by hand: blocks both the stem and the double stem.
         ("founded_by", "found_by"),
         ("founded_by", "find_by"),
-        # A seed relation's name, stored by retiring the relation: an entry of the
-        # namespace's own, which blocks the stemmed form too.
+        # A seed relation's name, its row stored by hiding the relation: it blocks the
+        # stemmed form too.
         ("blocks", "block"),
     ],
 )
@@ -263,14 +282,18 @@ async def test_a_registered_verb_blocks_every_form_a_write_stores(
 
 
 @pytest.mark.asyncio
-async def test_a_seed_relation_blocks_only_its_own_name(world: World) -> None:
+async def test_a_seed_relation_blocks_its_words(world: World) -> None:
     # Triples store `member_of` as written and `blocks` as `block`. A draft of the seed's
-    # own name would be declined by registering it tombstoned, which retires the seed
-    # relation for links in the whole namespace. An entry named `block` leaves `blocks`
-    # as it is, and accepting it is what stops extraction's warnings for the verb.
+    # name could not be declined, which would hide the relation, and the register refuses
+    # a name that folds as `blocks` while the relation applies: Use for memory facts reads
+    # `block` as `blocks` instead. Hidden, the relation still holds its words, which its
+    # show brings back.
     world.verbs = [_verb("member_of"), _verb("block"), _verb("depend_on")]
     drafts, _, _ = await _drafts()
-    assert [d.proposed for d in drafts] == ["block", "depend_on"]
+    assert [d.proposed for d in drafts] == ["depend_on"]
+    world.entries = [_entry("relation_verb", "blocks", "tombstoned", hidden=True)]
+    drafts, _, _ = await _drafts()
+    assert [d.proposed for d in drafts] == ["depend_on"]
 
 
 @pytest.mark.asyncio
@@ -669,6 +692,38 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
         "o", "ns", scope=other, min_rows=5, name_pattern=".*", per=2, limit=10, ch=ch
     )
     assert narrowed == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_an_excluded_form_leaves_the_limit_to_the_others_and_counts_alone() -> None:
+    # Fails if `exclude` is applied after the limit ranks the verbs (the panel would then
+    # show fewer verbs than it asked for), or if a form's count needs `min_rows`.
+    rows = [_memory(n) for n in range(1, 6)]
+    rows += [_triple(n, f"svc{n}", "depend_on", "db") for n in range(1, 6)]
+    rows += [_triple(n, f"t{n}", "block", "u") for n in range(1, 5)]
+    rows += [_triple(1, "a", "caus", "b")]
+    ch = LocalCH("SET enable_quantized_codec = 1", ddl("memory"), ddl("entity_triple_rows"), *rows)
+    found = await onto.store.relation_verbs(
+        "o",
+        "ns",
+        scope=WHOLE_NAMESPACE,
+        min_rows=2,
+        name_pattern=".*",
+        per=1,
+        limit=1,
+        exclude=["depend_on"],
+        ch=ch,
+    )
+    assert [(r["relation"], int(r["memories"])) for r in found] == [("block", 4)]
+    counts = await onto.store.relation_form_counts(
+        "o", "ns", scope=WHOLE_NAMESPACE, forms=["block", "caus", "never"], ch=ch
+    )
+    assert counts == {"block": 4, "caus": 1}
+    assert (
+        await onto.store.relation_form_counts("o", "ns", scope=WHOLE_NAMESPACE, forms=[], ch=ch)
+        == {}
+    )
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

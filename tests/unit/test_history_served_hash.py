@@ -34,6 +34,7 @@ def _hash(value: str, value_json: str) -> str:
             "value_json": value_json,
             "confidence": 1.0,
             "source_trace": "",
+            "source_class": "",
             "created_at": datetime(2026, 1, 1),
             "tombstoned_at": datetime(2026, 1, 2),
         }

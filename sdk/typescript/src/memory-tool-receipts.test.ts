@@ -1,8 +1,14 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
 import type { MemorySearchOutput } from "./generated/ops.js";
 import { Transport } from "./transport.js";
+
+// What loom_recall answers for a search answer, which every SDK with the tool is held to.
+const RECALL_VECTORS: { name: string; max_result_chars: number; answer: unknown; result: unknown }[] = JSON.parse(
+  readFileSync(new URL("../../testdata/recall_vectors.json", import.meta.url), "utf8"),
+).vectors;
 
 function tools(reply: unknown, maxResultChars = 8000) {
   const fetch = async () => new Response(JSON.stringify(reply), { status: 200 });
@@ -16,6 +22,12 @@ function tools(reply: unknown, maxResultChars = 8000) {
 }
 
 describe("memory tool evidence", () => {
+  it.each(RECALL_VECTORS.map((v) => [v.name, v] as const))("recall vector: %s", async (_name, vector) => {
+    const text = await tools(vector.answer, vector.max_result_chars).execute("loom_recall", { query: "retries" });
+    expect(text.length).toBeLessThanOrEqual(vector.max_result_chars);
+    expect(JSON.parse(text)).toEqual(vector.result);
+  });
+
   it.each([true, false])("separates governed authority from ordinary risk: %s", async (withGoverned) => {
     const ordinary = {
       memory_key: "ordinary",

@@ -39,6 +39,7 @@ import sys
 import time
 import typing
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -291,6 +292,7 @@ _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "code.repo.remote_branches": "the read that prepares code.repo.add",
     "erasure.export": "names a scope, not a namespace, so the gate has none to check",
     "erasure.speaker_preview": "names a list of namespaces, which its handler checks one by one",
+    "knowledge.source.list_org": "an org admin's list of the org's sources: it names no namespace",
 }
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
@@ -2058,7 +2060,11 @@ def test_a_withheld_private_team_s_issue_is_found_by_no_principal(
     """A tracker source's private team is withheld: its issue is never written, so no
     principal finds it, tenant A's admin included, while tenant A finds the public team's
     issue (the positive control) and no principal of namespace B or of another org does."""
+    from server.knowledge.domain.kinds import linear as kind
+    from tests.unit.linear_fake import ORG_ID, uid
+
     public, private, public_uri, private_uri = _seed_tracker_teams(seed, ch_client, monkeypatch)
+    ghost = kind.address(ORG_ID, "issue", uid(99))
 
     def search(who: str, namespace: str, word: str, mode: str) -> httpx.Response:
         body = {"org": seed.org, "namespace": namespace, "query": word, "top_k": 10}
@@ -2080,7 +2086,16 @@ def test_a_withheld_private_team_s_issue_is_found_by_no_principal(
                     assert word not in r.text, f"{who} found {word} in {namespace}"
         address = {"org": seed.org, "namespace": seed.ns_a, "source_uri": private_uri}
         r = _past_own_pace(control_plane_url, tokens[who], "knowledge.get", address)
-        assert r.status_code in (403, 404), f"{who} {r.status_code}: {r.text[:200]}"
+        if who == "a_writer":
+            # A reader of the namespace is answered as for an address no document holds.
+            unknown = _past_own_pace(
+                control_plane_url, tokens[who], "knowledge.get", address | {"source_uri": ghost}
+            )
+            assert r.status_code == unknown.status_code == 200, r.text[:200]
+            assert r.json()["found"] is False, r.text[:200]
+            assert r.text.replace(private_uri, ghost) == unknown.text, (r.text, unknown.text)
+        else:
+            assert r.status_code in (403, 404), f"{who} {r.status_code}: {r.text[:200]}"
         assert private not in r.text
 
 
@@ -2089,11 +2104,17 @@ def _store_links(
     org: str,
     links: list[tuple[str, str, str, str]],
     items: list[tuple[str, str, str, int]],
+    *,
+    declared: tuple[str, str] | None = None,
+    keyed: Sequence[tuple[str, str, str]] = (),
 ) -> None:
     """Link rows as the link writer stores them: each of `links`, (namespace, owning
-    item, source, target), a strong stated `references` link; and each of `items`,
-    (namespace, stored address, the address links name it by, revision), the lookup alias
-    of its own address."""
+    item, source, target), a strong stated `references` link, or with `declared`,
+    (relation, asserter), a strong declared link, as a field rule states one; each of
+    `items`, (namespace, stored address, the address links name it by, revision), the
+    lookup alias of its own address; and each of `keyed`, (namespace, stored address,
+    another address), an `external_key` alias naming the item by that address, as a pull
+    request's derive aliases its commits."""
     from server.core.datetimes import naive_utc_now_ms
     from server.knowledge.domain.item_links import (
         STATED_ASSERTER,
@@ -2108,13 +2129,20 @@ def _store_links(
 
     writer = Writer(actor="human:alice", source_class="derived", user_id="alice")
     now, version = naive_utc_now_ms(), time.time_ns()
+    relation, asserter = declared or ("references", STATED_ASSERTER)
+    basis = Basis.DECLARED if declared else Basis.STATED
+    aliases = [
+        *(
+            (ns, uri, address, revision, AliasReason.LOOKUP_FORM)
+            for ns, uri, address, revision in items
+        ),
+        *((ns, uri, address, 1, AliasReason.EXTERNAL_KEY) for ns, uri, address in keyed),
+    ]
     rows = {
         "loom.item_links": [
             link_row(
                 ItemRef(org, ns, owner, 1),
-                LinkAssertion(
-                    "references", source, target, Basis.STATED, Authority.STRONG, STATED_ASSERTER
-                ),
+                LinkAssertion(relation, source, target, basis, Authority.STRONG, asserter),
                 writer,
                 asserted_at=now,
                 version=version,
@@ -2127,11 +2155,11 @@ def _store_links(
                 writer,
                 alias_address=address,
                 canonical_address=uri,
-                reason=AliasReason.LOOKUP_FORM,
+                reason=reason,
                 asserted_at=now,
                 version=version,
             )
-            for ns, uri, address, revision in items
+            for ns, uri, address, revision, reason in aliases
         ],
     }
     for table, written in rows.items():
@@ -2187,6 +2215,95 @@ def test_a_link_namespace_a_asserts_reaches_no_reader_of_namespace_b(
     graph = r.json()["graph"]
     assert [(e["from"], e["to"]) for e in graph["edges"]] == [(a_doc, b_doc)]
     assert [n["title"] for n in graph["nodes"][1:]] == [f"Runbook {nonce}"]
+
+
+def _two_documents(base: str, seed: _Seed, tokens: dict[str, str], a_title: str) -> tuple[str, str]:
+    """A document of namespace A titled `a_title` and one of B, each added by its
+    namespace's writer; their addresses."""
+    tag = uuid.uuid4().hex[:6]
+    a_doc, b_doc = f"kb://leak-a-{tag}.md", f"kb://leak-b-{tag}.md"
+    for token, ns, uri, title in (
+        (tokens["a_writer"], seed.ns_a, a_doc, a_title),
+        (tokens["b_writer"], seed.ns_b, b_doc, "Notes"),
+    ):
+        body = {"org": seed.org, "namespace": ns, "source_uri": uri, "title": title}
+        r = _past_own_pace(base, token, "knowledge.add", {**body, "content": f"{title}."})
+        assert r.status_code == 200, r.text[:300]
+    return a_doc, b_doc
+
+
+def _no_link_reaches_namespace_a(
+    base: str, seed: _Seed, tokens: dict[str, str], b_doc: str, *hidden: str
+) -> None:
+    """`knowledge.get` of B's document with `links` shows every reader of B, and a token
+    scoped to B whose subject holds a grant on A, no edge, no other node and a degree of
+    0, for any authority, and none of `hidden`."""
+    asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc}
+    for who in ("b_viewer", "b_writer", "b_admin", "b_scoped"):
+        for authority in ("strong", "all"):
+            body = {**asked, "links": {"authority": authority, "limit": 1}}
+            r = _past_own_pace(base, tokens[who], "knowledge.get", body)
+            assert r.status_code == 200, f"{who}: {r.status_code} {r.text[:300]}"
+            graph = r.json()["graph"]
+            assert graph["edges"] == [], (who, graph)
+            (node,) = graph["nodes"]
+            assert node["address"] == b_doc and node["degree"] == 0, (who, node)
+            assert not [h for h in hidden if h in r.text], who
+
+
+def test_a_commit_alias_namespace_a_holds_resolves_for_no_reader_of_namespace_b(
+    control_plane_url, seed, tokens, mint_test_token, ch_client
+) -> None:
+    """`knowledge.get` with `links`: B's document links a commit's address, which an
+    `external_key` alias of namespace A names A's document by, as a pull request's derive
+    aliases its commits. A reader of B is shown no edge and nothing of A's document, for
+    any authority; a reader of both namespaces is shown the link to it."""
+    base, nonce = control_plane_url, _canary()
+    a_doc, b_doc = _two_documents(base, seed, tokens, f"Pull request {nonce}")
+    commit = f"github://acme/api/commit/{uuid.uuid4().hex}{uuid.uuid4().hex[:8]}"
+    _store_links(
+        ch_client,
+        seed.org,
+        links=[(seed.ns_b, b_doc, b_doc, commit)],
+        items=[(seed.ns_a, a_doc, a_doc, 1), (seed.ns_b, b_doc, b_doc, 1)],
+        keyed=[(seed.ns_a, a_doc, commit)],
+    )
+    _no_link_reaches_namespace_a(base, seed, tokens, b_doc, nonce, a_doc)
+    both = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["viewer"], subject="erin"
+    )
+    asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc, "links": {}}
+    r = _past_own_pace(base, both, "knowledge.get", asked)
+    assert r.status_code == 200, r.text[:300]
+    graph = r.json()["graph"]
+    assert [(e["from"], e["to"]) for e in graph["edges"]] == [(b_doc, a_doc)]
+
+
+def test_a_fixes_link_from_namespace_a_shows_a_reader_of_namespace_b_no_end(
+    control_plane_url, seed, tokens, mint_test_token, ch_client
+) -> None:
+    """`knowledge.get` with `links`: B's document holds the `fixes` link a closing
+    reference states, as an issue's field rule writes it, from A's document. A reader of
+    B is shown no edge, no end and no count of it, for any authority; a reader of both
+    namespaces is shown the link."""
+    base, nonce = control_plane_url, _canary()
+    a_doc, b_doc = _two_documents(base, seed, tokens, f"Pull request {nonce}")
+    _store_links(
+        ch_client,
+        seed.org,
+        links=[(seed.ns_b, b_doc, a_doc, b_doc)],
+        items=[(seed.ns_a, a_doc, a_doc, 1), (seed.ns_b, b_doc, b_doc, 1)],
+        declared=("fixes", "field:source_closed_by"),
+    )
+    _no_link_reaches_namespace_a(base, seed, tokens, b_doc, nonce, a_doc)
+    both = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["viewer"], subject="erin"
+    )
+    asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc, "links": {}}
+    r = _past_own_pace(base, both, "knowledge.get", asked)
+    assert r.status_code == 200, r.text[:300]
+    edges = r.json()["graph"]["edges"]
+    assert [(e["from"], e["to"], e["relation"]) for e in edges] == [(a_doc, b_doc, "fixed_by")]
 
 
 async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_out(
@@ -2554,13 +2671,43 @@ def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> N
         assert r.json()["detail"]["code"] != "AUTH_INSUFFICIENT", f"{op}: {r.text[:200]}"
 
 
+def test_a_binding_on_loom_over_another_tenants_namespace_answers_as_over_a_missing_one(
+    control_plane_url, seed, tokens
+) -> None:
+    """Tenant B's writer passes the gate of `tracker.source.add` and asks for a binding on
+    Loom's store that reads tenant A's namespace: the read-namespace admin check refuses it
+    with the refusal a namespace nobody created gets, so it confirms nothing. A dry run, so a
+    wrong answer writes no row."""
+    nobody = f"tracker-nobody-{uuid.uuid4().hex[:8]}"
+
+    def shown(read: str) -> tuple[int, Any]:
+        body = {
+            "org": seed.org,
+            "name": "no-such-source",
+            "store": "loom",
+            "store_spec": {"read_namespaces": [read]},
+            "namespaces": [{"namespace": "tracker-none"}],
+            "dry_run": True,
+        }
+        r = _post(control_plane_url, tokens["b_writer"], "tracker.source.add", body)
+        assert r.status_code >= 400, f"{r.status_code} {r.text[:200]}"
+        return r.status_code, json.loads(r.text.replace(read, "NS"))
+
+    status, answer = shown(seed.ns_a)
+    # the read-namespace admin check answers, not a refusal both bodies meet before it
+    assert (status, answer["detail"]["code"]) == (403, "AUTH_INSUFFICIENT"), answer
+    assert "does not administer read namespace 'NS'" in answer["detail"]["message"], answer
+    assert (status, answer) == shown(nobody)
+
+
 def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
     control_plane_url, seed, tokens
 ) -> None:
     """A principal of another org reads tenant A's namespace with each tracker read, naming
     tenant A's org and naming none (its own org then): every answer is the one a namespace
     nobody configured gets, so none confirms the namespace. Two orgs that each hold a
-    tracker binding are checked in tests/integration/test_tracker_two_orgs.py."""
+    tracker binding are checked in tests/integration/test_tracker_two_orgs.py, and the
+    readers of a binding on Loom's store in tests/integration/test_tracker_loom_store.py."""
     reads = {
         "tracker.item": {"numbers": [1]},
         "tracker.links": {"issue_number": 1},
@@ -4667,7 +4814,17 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
     named = provenance(both)
     assert named["copied_from_namespace"] == seed.ns_a, named
     assert named["copied_from_key"] == f"src/{nonce}", named
-    assert stated(both)[f"held/{nonce}"]["state"] == "readable"
+
+    def listed_both() -> dict[str, Any] | None:
+        sources = stated(both)
+        return sources if len(sources) == 2 else None
+
+    # memory.proposals finds proposals in ClickHouse alone: under the Postgres authority it
+    # lists one once the publication lanes have sent its row there.
+    mine = wait_until(
+        listed_both, max_wait=15, description="the writer's listing to hold both proposals"
+    )
+    assert mine[f"held/{nonce}"]["state"] == "readable"
     for who in ("b_writer", "b_viewer", "b_scoped"):
         out = provenance(tokens[who])
         lineage = [out[f] for f in ("copied_from_namespace", "copied_from_memory_id")]
@@ -8188,7 +8345,7 @@ def test_set_access_inheritance_answers_a_caller_without_rights_as_an_unknown_na
                 hidden, unknown = call(token, branch, **body), call(token, ghost, **body)
                 assert hidden.status_code == unknown.status_code, (who, body, hidden.text[:300])
                 assert hidden.text.replace(branch, ghost) == unknown.text, (who, body)
-                assert trunk not in hidden.text, (who, body)
+                assert trunk not in unknown.text, (who, body)
         assert _in_process.run(stored) == inheritance.NO
     finally:
         _in_process.run(unregister)
@@ -8918,7 +9075,7 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     named = {**at, "name": name}
 
     # Positive control: an admin of the namespace is shown the values and the confirmer.
-    for entry in _source_answers(control_plane_url, admin, at, name):
+    for entry in _source_answers_at(control_plane_url, admin, at, name):
         (pending,) = entry["pending_changes"]
         assert (pending["id"], pending["confirmed_by"]) == ("pc_1", confirmer), entry
         assert pending["next"] == {"retention_days": 30, "retention_scope": "all"}
@@ -8927,7 +9084,7 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
             2,
         ), entry
     # A viewer is shown the change, its count and time, and nothing an admin decides on.
-    for entry in _source_answers(control_plane_url, reader, at, name):
+    for entry in _source_answers_at(control_plane_url, reader, at, name):
         (pending,) = entry["pending_changes"]
         assert (pending["id"], pending["documents"]) == ("pc_1", 2), entry
         assert (pending["previous"], pending["next"], pending["confirmed_by"]) == (None,) * 3
@@ -8972,6 +9129,102 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     assert [c["id"] for c in after.json()["pending_changes"]] == ["pc_1"], after.text[:300]
 
 
+def test_a_recording_sources_held_store_deletions_are_shown_to_its_namespaces_readers_only(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A recording source that reads people's meetings and follows the store, whose store
+    deletions governance holds over the absent share, beside a done store check: every
+    reader of its namespace is shown the held count, its admins alone the check. A
+    viewer, writer and admin of another namespace of the org and an admin of another org
+    get the gate's refusal for `list` and `inspect` on it, none of the answers names the
+    source, its id, the held count or the check, and an admin naming the source from its
+    own namespace is answered as for a missing source."""
+    org, nonce = unique_org("leak-store-held"), _canary()
+    home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
+    name, source_id = f"s{nonce[-12:]}", str(uuid.uuid4())
+    config = {"provider": "zoom", "scope": "users", "users": ["ada@acme.com"]}
+    from tests.integration._sources import put_source
+
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": home,
+            "name": name,
+            "source_id": source_id,
+            "kind": "recording",
+            "config_json": json.dumps(config),
+            "credential_enc": "not-sealed",
+            "created_by": "ana",
+            "active": True,
+            "credential_mode": "shared",
+        },
+    )
+    controls = {"org": org, "namespace": home, "source_name": name, "source_id": source_id}
+    controls |= {"follow_store": 1, "exclude_authors": [], "version": 1}
+    ch_client.insert(
+        "loom.knowledge_source_controls", [list(controls.values())], column_names=list(controls)
+    )
+    held = 8
+    governed = {"v": 1, "counts": {"store_deleted_held": held}, "unsettled": []}
+    done = {"v": 1, "state": "done", "check_id": "sc_1", "checked": 3, "total": 3}
+    done |= {"missing_at_store": 2, "finished_at": datetime.now(UTC).isoformat()}
+    ch_client.insert(
+        "loom.code_index_state",
+        [
+            [org, home, f"knowledge_source_governance:{name}", source_id, json.dumps(governed)],
+            [org, home, f"knowledge_source_store_check:{name}", source_id, json.dumps(done)],
+        ],
+        column_names=["org", "namespace", "state_key", "state_value", "detail"],
+    )
+    human = {"is_service_account": False}
+    admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
+    reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
+    at = {"org": org, "namespace": home}
+    named = {**at, "name": name}
+
+    def answers(token: str) -> list[dict[str, Any]]:
+        listed = _post(control_plane_url, token, "knowledge.source.list", at)
+        assert listed.status_code == 200, listed.text[:300]
+        (entry,) = [s for s in listed.json()["sources"] if s["name"] == name]
+        seen = _post(control_plane_url, token, "knowledge.source.inspect", named)
+        assert seen.status_code == 200, seen.text[:300]
+        return [entry, seen.json()]
+
+    # Positive control: an admin of the namespace is shown the count and the check.
+    for entry in answers(admin):
+        assert (entry["follow_store"], entry["sync"]["store_deleted_held"]) == (True, held)
+        assert entry["store_check"]["state"] == "done", entry
+    # A viewer is shown the count, and not the check.
+    for entry in answers(reader):
+        assert entry["sync"]["store_deleted_held"] == held, entry
+        assert entry.get("store_check") is None
+
+    secrets = (nonce, name, source_id)
+    principals = {
+        f"other_{role}": mint_test_token(
+            org=org, namespaces=[other], roles=[role], subject=f"{role}-b", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-store-held-other"), namespaces=["*"], roles=["admin"], **human
+    )
+    for who, token in principals.items():
+        for op, body in (("knowledge.source.list", at), ("knowledge.source.inspect", named)):
+            r = _post(control_plane_url, token, op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            # The body echoes the namespace the caller named; nothing of the row.
+            assert not any(s in r.text.replace(home, "") for s in secrets), f"{who} {op}"
+            assert "store_deleted_held" not in r.text and "store_check" not in r.text
+    # The source named from the admin's own namespace: no source there, so a missing one.
+    mine = {"org": org, "namespace": other, "name": name}
+    r = _post(control_plane_url, principals["other_admin"], "knowledge.source.inspect", mine)
+    assert r.status_code == 404, r.text[:300]
+    assert not any(s in r.text.replace(name, "") for s in (nonce, source_id))
+    assert "store_deleted_held" not in r.text and "store_check" not in r.text
+
+
 def test_a_sources_exclusion_rules_are_shown_to_its_namespaces_admins_only(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
@@ -9013,12 +9266,12 @@ def test_a_sources_exclusion_rules_are_shown_to_its_namespaces_admins_only(
     assert added.status_code == 200, added.text[:300]
 
     # Positive control: an admin of the namespace is shown the rule's value and note.
-    for entry in _source_answers(control_plane_url, admin, at, name):
+    for entry in _source_answers_at(control_plane_url, admin, at, name):
         (shown,) = entry["rules"]
         assert (shown["rule_id"], shown["value"], shown["note"]) == ("r_1", {"text": text}, nonce)
         assert entry["rule_counts"] == {"title_contains": 1}, entry
     # A viewer is shown how many rules there are, and nothing of what they say.
-    for entry in _source_answers(control_plane_url, reader, at, name):
+    for entry in _source_answers_at(control_plane_url, reader, at, name):
         assert entry["rule_counts"] == {"title_contains": 1}, entry
         assert entry.get("rules") is None
         assert nonce not in json.dumps(entry) and text not in json.dumps(entry)
@@ -9071,7 +9324,9 @@ async def _registered_sources(*found: Any) -> None:
             await sources.insert_source(src)
 
 
-def _source_answers(base: str, token: str, at: dict[str, str], name: str) -> list[dict[str, Any]]:
+def _source_answers_at(
+    base: str, token: str, at: dict[str, str], name: str
+) -> list[dict[str, Any]]:
     """The source as `knowledge.source.list` and `knowledge.source.inspect` answer it."""
     listed = _post(base, token, "knowledge.source.list", at)
     assert listed.status_code == 200, listed.text[:300]
@@ -9109,14 +9364,14 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
     )
     at = {"org": org, "namespace": ns}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
-    for answer in _source_answers(control_plane_url, admin, at, "handbook"):
+    for answer in _source_answers_at(control_plane_url, admin, at, "handbook"):
         assert answer["owner_subject"] == owner, answer
         assert answer["owned_by_caller"] is False and answer["items"] == []
         assert answer["created_by"] == "" and answer["sync"]["status"] == ""
         assert item not in json.dumps(answer)
     for role in ("viewer", "writer"):
         reader = mint_test_token(org=org, namespaces=[ns], roles=[role], subject="rita")
-        for answer in _source_answers(control_plane_url, reader, at, "handbook"):
+        for answer in _source_answers_at(control_plane_url, reader, at, "handbook"):
             assert answer["owner_subject"] == "" and nonce not in json.dumps(answer), role
 
 
@@ -9144,13 +9399,13 @@ async def test_an_administrator_reads_stale_on_a_shared_permission_checked_sourc
     at = {"org": org, "namespace": ns}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="rita")
-    listed, seen = _source_answers(control_plane_url, admin, at, "policies")
+    listed, seen = _source_answers_at(control_plane_url, admin, at, "policies")
     rule = "source_permission_checked"
     assert seen["access_rule"]["reader_policy"] == rule, seen
     assert seen["permission_evidence"] == "stale", seen
     # The list answers no state to anyone.
     assert "permission_evidence" not in listed
-    listed, seen = _source_answers(control_plane_url, reader, at, "policies")
+    listed, seen = _source_answers_at(control_plane_url, reader, at, "policies")
     assert seen["access_rule"]["reader_policy"] == rule and seen["permission_evidence"] == ""
     assert "permission_evidence" not in listed
 
@@ -13307,6 +13562,12 @@ _THREAD_SOURCE, _THREAD_CHANNEL, _THREAD_CHANNEL_NAME = (
     "C0SEEDED01",
     "seeded-private",
 )
+# A tracker source's private team and its one issue, read by the same member.
+_TEAM_SOURCE, _TEAM_ID, _TEAM_NAME = (
+    "seeded-tracker",
+    "5b0e8f8a-2d4c-4c1e-9a43-1f2a3b4c5d6e",
+    "seeded-private-team",
+)
 _THREAD_MEMBER = "member@example.com"
 _THREAD_QUESTION = "what do the harbour board minutes say about the north quay lights"
 _THREAD_ASKED = {"query": _THREAD_QUESTION, "namespace_scope": "this"}
@@ -13338,12 +13599,14 @@ _PER_REQUEST = frozenset({"ms", "request_id"})
 
 @dataclasses.dataclass
 class _PrivateThread:
-    """A mirrored chat source's private channel, whose one thread, at `uri`, holds `secret`
-    under an access list naming the member alone, counted into the catalogue, and a token
-    per caller: `m` the member, `n` a viewer of the namespace, `a` its admin and `p` a
-    platform admin (neither a member), `s` a service account, `o` a caller acting for the
-    member (`X-Loom-On-Behalf-Of`, from the caller the integration servers trust), and `b`
-    a writer of another namespace of the org."""
+    """A mirrored source's private container, a chat source's channel or a tracker
+    source's team, whose one thread or issue, at `uri`, holds `secret` under an access
+    list naming the member alone, counted into the catalogue, and a token per caller: `m`
+    the member, `n` a viewer of the namespace, `a` its admin and `p` a platform admin
+    (neither a member), `s` a service account, `o` a caller acting for the member
+    (`X-Loom-On-Behalf-Of`, from the caller the integration servers trust), and `b` a
+    writer of another namespace of the org. `source` names the source, and `unwritten` an
+    address of the same kind no copy holds."""
 
     base: str
     org: str
@@ -13351,6 +13614,8 @@ class _PrivateThread:
     uri: str
     secret: str
     tokens: dict[str, str]
+    source: str
+    unwritten: str
 
     def headers(self, who: str) -> dict[str, str]:
         sent = {"Authorization": f"Bearer {self.tokens[who]}"}
@@ -13385,9 +13650,12 @@ class _PrivateThread:
         return dict(answer.get("result") or answer)
 
 
-async def _private_thread(base: str, mint_test_token: Any, ch_client: Any) -> _PrivateThread:
-    """The seed: a private channel's thread its member reads, on a server that requires a
-    token (`_server_requires_a_bearer`), the member's address verified."""
+async def _private_thread(
+    base: str, mint_test_token: Any, ch_client: Any, *, kind: str = "slack"
+) -> _PrivateThread:
+    """The seed: a private channel's thread, or with `kind` linear a private team's issue,
+    its member reads, on a server that requires a token (`_server_requires_a_bearer`), the
+    member's address verified."""
     from server.knowledge.domain.access_list import AccessList
     from tests.integration import _mirrored_copy
     from tests.integration._consolidation import process_stores
@@ -13396,17 +13664,27 @@ async def _private_thread(base: str, mint_test_token: Any, ch_client: Any) -> _P
     ns, ns_b = f"team-{uuid.uuid4().hex[:6]}", f"lab-{uuid.uuid4().hex[:6]}"
     secret = _canary()
     text = f"The harbour board minutes say {secret} keeps the north quay lights on at night."
+    tracker = kind == "linear"
+    name, container_id, container_name = (
+        (_TEAM_SOURCE, _TEAM_ID, _TEAM_NAME)
+        if tracker
+        else (_THREAD_SOURCE, _THREAD_CHANNEL, _THREAD_CHANNEL_NAME)
+    )
     async with process_stores(base):
         copy = await _mirrored_copy.install_container(
             org,
             ns,
             text,
             AccessList(emails=(_THREAD_MEMBER,)),
-            container_id=_THREAD_CHANNEL,
-            container_name=_THREAD_CHANNEL_NAME,
-            name=_THREAD_SOURCE,
+            container_id=container_id,
+            container_name=container_name,
+            name=name,
+            kind=kind,
         )
     _verified_address(ch_client, org, _THREAD_MEMBER)
+    # The same address with another thread's time or another issue's id.
+    head, _, _ = copy.public_uri.rpartition("/")
+    unwritten = f"{head}/{uuid.uuid4() if tracker else '1700000999.000900'}"
 
     def person(subject: str, role: str, namespace: str = ns, *, first_party: bool = False) -> str:
         return str(
@@ -13434,16 +13712,15 @@ async def _private_thread(base: str, mint_test_token: Any, ch_client: Any) -> _P
         "o": service("gateway", "viewer"),
         "b": service("writer-b@example.com", "writer", ns_b),
     }
-    return _PrivateThread(base, org, ns, copy.public_uri, secret, tokens)
+    return _PrivateThread(base, org, ns, copy.public_uri, secret, tokens, name, unwritten)
 
 
 def _as_unwritten(t: _PrivateThread, who: str, op: str, body: Any) -> None:
-    unwritten = t.uri.replace("1700000000.000100", "1700000999.000900")
-    held, never = t.call(who, op, body(t.uri)), t.call(who, op, body(unwritten))
+    held, never = t.call(who, op, body(t.uri)), t.call(who, op, body(t.unwritten))
     assert held.status_code < 500 and t.secret not in held.text, (who, op, held.text[:300])
     assert held.status_code == never.status_code, (who, op, held.text[:300], never.text[:300])
     if held.status_code == 200:
-        assert _no_instant(json.loads(held.text.replace(t.uri, unwritten))) == _no_instant(
+        assert _no_instant(json.loads(held.text.replace(t.uri, t.unwritten))) == _no_instant(
             never.json()
         ), (who, op)
 
@@ -13457,7 +13734,24 @@ async def test_private_channel_thread_reaches_only_its_members(
     service account, a caller acting for the member through a trusted caller, or a writer
     of another namespace. A read by the thread's address answers each of them as for an
     address never written. The control: the member finds the thread on search and get."""
-    t = await _private_thread(control_plane_url, mint_test_token, ch_client)
+    _reaches_only_its_members(await _private_thread(control_plane_url, mint_test_token, ch_client))
+
+
+async def test_private_team_issue_reaches_only_its_members(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when any search, list, get or answer path, over HTTP or MCP, serves the issue
+    of a tracker's private team, kept in the namespace's mirror for the team's members, to
+    a caller outside the team's list: the same callers and paths as a private channel's
+    thread. The control: the member finds the issue on search and get."""
+    t = await _private_thread(control_plane_url, mint_test_token, ch_client, kind="linear")
+    _reaches_only_its_members(t)
+
+
+def _reaches_only_its_members(t: _PrivateThread) -> None:
+    """The member finds the seeded copy on search, get and `loom_fetch`; every other
+    caller finds it on no path, and a read by its address answers as for one never
+    written."""
     found = t.call("m", "knowledge.search", _THREAD_ASKED)
     assert found.status_code == 200 and t.secret in found.text, found.text[:300]
     got = t.call("m", "knowledge.get", {"source_uri": t.uri})
@@ -13479,13 +13773,114 @@ async def test_private_channel_thread_reaches_only_its_members(
             assert t.secret not in answer, (who, tool, answer[:300])
 
 
+# A recording source's copy of one meeting, kept for the meeting's attendees, its list
+# naming the attendee and a group whose membership the source never reads.
+_ATTENDEE = "attendee@example.com"
+_GROUP, _GROUP_MEMBER = "team@example.com", "group-member@example.com"
+_MEETING = "https://api.zoom.us/v2/meetings/{}/recordings"
+
+
+async def _meeting_copy(base: str, mint_test_token: Any, ch_client: Any) -> _PrivateThread:
+    """The seed: a recording source of each meeting's attendees, with its copy of one
+    meeting in the namespace's mirror as the source's sync writes it, on a server that
+    requires a token (`_server_requires_a_bearer`), the attendee's and the group member's
+    addresses verified. Tokens as `_private_thread`'s, `m` the attendee, with `g` a
+    member of the listed group and `x` an admin of another org."""
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, other_org = unique_org("leak-meeting-copy"), unique_org("leak-meeting-other")
+    ns, ns_b = f"team-{uuid.uuid4().hex[:6]}", f"lab-{uuid.uuid4().hex[:6]}"
+    secret, name = _canary(), "meeting-calls"
+    text = f"The harbour board minutes say {secret} keeps the north quay lights on at night."
+    config = {
+        "provider": "zoom",
+        "scope": "users",
+        "users": [_ATTENDEE],
+        "audience": "participants",
+        "audience_groups": [_GROUP],
+    }
+    async with process_stores(base):
+        copy = await _mirrored_copy.install(
+            org,
+            ns,
+            text,
+            AccessList(emails=(_ATTENDEE,), groups=(_GROUP,)),
+            name=name,
+            actor=SYNC_WORKER_ACTOR,
+            kind="recording",
+            config=config,
+            public_uri=_MEETING.format("T2pSyKNWQ7aRT1uh5IqkRQ%3D%3D"),
+        )
+    _verified_address(ch_client, org, _ATTENDEE)
+    _verified_address(ch_client, org, _GROUP_MEMBER)
+
+    def person(subject: str, role: str, namespace: str = ns, *, at: str = org, **kw: Any) -> str:
+        return str(
+            mint_test_token(
+                org=at,
+                namespaces=[namespace],
+                roles=[role],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+                **kw,
+            )
+        )
+
+    def service(subject: str, role: str, namespace: str = ns) -> str:
+        return str(mint_test_token(org=org, namespaces=[namespace], roles=[role], subject=subject))
+
+    tokens = {
+        "m": person(_ATTENDEE, "viewer"),
+        "n": person("viewer-n@example.com", "viewer"),
+        "g": person(_GROUP_MEMBER, "viewer"),
+        "a": person("admin-a@example.com", "admin"),
+        # Signed in to the dashboard: a third-party client's session wields no platform role.
+        "p": person("platform-p@example.com", "platform_admin", "*", first_party=True),
+        "s": service("sa:seeded-service", "writer"),
+        "o": service("gateway", "viewer"),
+        "b": service("writer-b@example.com", "writer", ns_b),
+        "x": person("admin-x@example.com", "admin", at=other_org),
+    }
+    unwritten = _MEETING.format("bm90LXdyaXR0ZW4tbWVldA%3D%3D")
+    return _PrivateThread(base, org, ns, copy.public_uri, secret, tokens, name, unwritten)
+
+
+async def test_a_meeting_copy_reaches_only_the_meeting_s_attendees(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when any search, list, get or answer path serves the copy of a meeting kept
+    for its attendees to a caller its list leaves out: a viewer of its namespace who did
+    not attend, a member of the group on its list (whose membership the source never
+    reads), its admin, a platform admin, a service account, a caller acting for the
+    attendee through a trusted caller, a writer of another namespace, or an admin of
+    another org. A read by the copy's address answers each of them as for an address
+    never written. The control: the attendee finds the copy on search and get."""
+    t = await _meeting_copy(control_plane_url, mint_test_token, ch_client)
+    found = t.call("m", "knowledge.search", _THREAD_ASKED)
+    assert found.status_code == 200 and t.secret in found.text, found.text[:300]
+    got = t.call("m", "knowledge.get", {"source_uri": t.uri})
+    assert got.status_code == 200 and t.secret in got.text, got.text[:300]
+
+    for who in ("n", "g", "a", "p", "s", "o", "b", "x"):
+        for op, body in _THREAD_PROBES:
+            r = t.call(who, op, body)
+            assert r.status_code < 500 and t.secret not in r.text, (who, op, r.text[:300])
+        for op, body in _ADDRESSED_READS:
+            _as_unwritten(t, who, op, body)
+
+
 def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
-    """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`."""
+    """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`,
+    through `t.call`, whose client waits 60 s, where `_source_answers_at`'s waits 30 s."""
     listed = t.call(who, "knowledge.source.list", {})
-    inspected = t.call(who, "knowledge.source.inspect", {"name": _THREAD_SOURCE})
+    inspected = t.call(who, "knowledge.source.inspect", {"name": t.source})
     for r in (listed, inspected):
         assert r.status_code == 200, (who, r.text[:300])
-    [entry] = [s for s in listed.json()["sources"] if s["name"] == _THREAD_SOURCE]
+    [entry] = [s for s in listed.json()["sources"] if s["name"] == t.source]
     return [entry, inspected.json()]
 
 
@@ -13497,16 +13892,16 @@ def _names_the_channel(answer: dict[str, Any]) -> bool:
 def _card_of(t: _PrivateThread, who: str) -> dict[str, Any]:
     r = t.call(who, "knowledge.catalog", {})
     assert r.status_code == 200, (who, r.text[:300])
-    [card] = [c for c in r.json()["sources"] if c["name"] == _THREAD_SOURCE]
+    [card] = [c for c in r.json()["sources"] if c["name"] == t.source]
     return dict(card)
 
 
 def _fetched_card(t: _PrivateThread, who: str) -> dict[str, Any]:
     """The source's card as `loom_fetch` of its `catalog://` address serves `who`."""
-    answer = t.tool(who, "loom_fetch", {"source_uri": f"catalog://{t.ns}/{_THREAD_SOURCE}"})
+    answer = t.tool(who, "loom_fetch", {"source_uri": f"catalog://{t.ns}/{t.source}"})
     assert answer.get("isError") is not True, (who, answer)
     found = dict(answer["structuredContent"])
-    assert str(found.get("content") or "").startswith(f"# {_THREAD_SOURCE}\n"), (who, found)
+    assert str(found.get("content") or "").startswith(f"# {t.source}\n"), (who, found)
     return found
 
 
@@ -13517,7 +13912,7 @@ def _searched(t: _PrivateThread, who: str, query: str) -> dict[str, Any]:
     return dict(answer["structuredContent"])
 
 
-def _hits(answer: dict[str, Any], section: str | None = None) -> list[Any]:
+def _section_hits(answer: dict[str, Any], section: str | None = None) -> list[Any]:
     """The hits of a search answer: of its `section`, or of every section."""
     held = [answer.get(section)] if section else list(answer.values())
     return [hit for found in held if isinstance(found, dict) for hit in found.get("results") or ()]
@@ -13585,20 +13980,26 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
         assert await catalog_section.refresh_index(t.org, t.ns)
     # A private channel has no index line, so no viewer's search finds it by its name,
     # while a search for the source's name finds the source's card.
-    named = _hits(_searched(t, "n", _THREAD_SOURCE), "catalog")
+    named = _section_hits(_searched(t, "n", _THREAD_SOURCE), "catalog")
     assert any(h["type"] == "source" and h["name"] == _THREAD_SOURCE for h in named), named
     for who in ("m", "a", "p", "n"):
-        hits = _hits(_searched(t, who, _THREAD_CHANNEL_NAME), "catalog")
+        hits = _section_hits(_searched(t, who, _THREAD_CHANNEL_NAME), "catalog")
         assert not any(h["type"] == "item" or _names_the_channel(h) for h in hits), (who, hits)
     # The answer echoes the query, so the viewer's is read through its hits, and for the id.
     viewer = _searched(t, "n", _THREAD_CHANNEL_NAME)
-    assert not _names_the_channel({"hits": _hits(viewer)}), viewer
+    assert not _names_the_channel({"hits": _section_hits(viewer)}), viewer
     assert _THREAD_CHANNEL not in json.dumps(viewer), viewer
 
+    _answered_as_absent(t)
+
+
+def _answered_as_absent(t: _PrivateThread) -> None:
+    """A writer of another namespace of the org (`b`) is answered list and inspect as for
+    a namespace that does not exist."""
     absent = f"absent-{uuid.uuid4().hex[:6]}"
     for op, body in (
         ("knowledge.source.list", {}),
-        ("knowledge.source.inspect", {"name": _THREAD_SOURCE}),
+        ("knowledge.source.inspect", {"name": t.source}),
     ):
         held = t.call("b", op, body)
         never = t.call("b", op, {**body, "namespace": absent})
@@ -13607,6 +14008,47 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
             never.status_code,
             never.text,
         ), op
+
+
+def _names_the_team(answer: dict[str, Any]) -> bool:
+    text = json.dumps(answer)
+    return _TEAM_ID in text or _TEAM_NAME in text
+
+
+async def test_private_team_listing_per_viewer(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a tracker source's list or inspect answer shows a private team, or a
+    count of its copies, beyond the per-viewer rule: the member sees the team with the
+    copy its list admits, a platform admin with every copy, the namespace's admin its name
+    and state alone with no count and no read of its members, and a viewer neither the
+    team nor its item. A caller of another namespace is answered list and inspect as for
+    a namespace that does not exist."""
+    from server.knowledge.domain.listing_visibility import TEAM_NAME_ONLY_FIELDS
+
+    t = await _private_thread(control_plane_url, mint_test_token, ch_client, kind="linear")
+    for who in ("m", "p"):
+        for answer in _source_answers(t, who):
+            [shown] = answer["teams"]
+            assert (shown["id"], shown["name"], shown["private"], shown["documents"]) == (
+                _TEAM_ID,
+                _TEAM_NAME,
+                True,
+                1,
+            ), (who, shown)
+            assert shown["acl_state"] == "ok", (who, shown)
+            assert [i["id"] for i in answer["items"]] == [_TEAM_ID], who
+    for answer in _source_answers(t, "a"):
+        [named] = answer["teams"]
+        assert {k for k, v in named.items() if v not in ("", 0, None, False)} <= (
+            TEAM_NAME_ONLY_FIELDS
+        )
+        assert (named["name"], named["documents"], named["acl_state"]) == (_TEAM_NAME, None, "")
+        assert answer["items"] == [{"type": "team", "id": _TEAM_ID}]
+    for answer in _source_answers(t, "n"):
+        assert answer["teams"] == [] and answer["items"] == [], answer
+        assert answer["teams_total"] == 0 and not _names_the_team(answer), answer
+    _answered_as_absent(t)
 
 
 async def test_an_overlap_channel_of_a_namespace_read_source_shows_to_admins_alone(
@@ -15452,22 +15894,17 @@ def built_from(control_plane_url: str, mint_test_token) -> _BuiltFrom:
     s.ok(
         source_writer, "knowledge.upsert", {**source, "content": "Bands rise 3 percent."}, secret_ns
     )
-    page = {
-        "source_uri": s.PAGE,
-        "content": "# Team handbook\n\nPay reviews happen each spring.\n",
-        "derived_from": [{"namespace": secret_ns, "source_uri": s.secret_uri, "revision": 1}],
-    }
-    # No labelled write is stored: the upsert of a page built from the source is refused,
-    # naming its namespace, and knowledge.add, which computes no label, stores the page.
-    refused = s.call(both, "knowledge.upsert", page)
-    assert refused.status_code == 422, refused.text[:400]
-    detail = refused.json()["detail"]
-    assert (detail["reason"], detail["cause"], detail["namespaces"]) == (
-        "label_too_wide",
-        "unstored",
-        [secret_ns],
+    # Through knowledge.add, which labels no write: a page knowledge.upsert builds from
+    # the source is stored apart from the reader's namespace (the stored-apart case below).
+    s.ok(
+        both,
+        "knowledge.add",
+        {
+            "source_uri": s.PAGE,
+            "content": "# Team handbook\n\nPay reviews happen each spring.\n",
+            "derived_from": [{"namespace": secret_ns, "source_uri": s.secret_uri, "revision": 1}],
+        },
     )
-    s.ok(both, "knowledge.add", page)
     s.ok(
         source_writer, "knowledge.upsert", {**source, "content": "Bands rise 4 percent."}, secret_ns
     )
@@ -15507,17 +15944,42 @@ def test_unreadable_source_is_unnamed_everywhere(built_from: _BuiltFrom) -> None
     s.unnamed(s.call(s.reader, "knowledge.upsert", {"source_uri": s.PAGE, "content": text}))
 
 
+def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _BuiltFrom) -> None:
+    """A page `knowledge.upsert` builds from a source its reader cannot read is stored
+    apart from the reader's namespace: the writer of both namespaces finds it under the
+    namespace it named, and the reader finds nothing of it. No answer names the stored
+    name."""
+    s = built_from
+    page, text = "kb/pay-notes.md", "Quarterly pay notes for the review board."
+    built = [{"namespace": s.secret_ns, "source_uri": s.secret_uri, "revision": 2}]
+    wrote = s.call(
+        s.both, "knowledge.upsert", {"source_uri": page, "content": text, "derived_from": built}
+    )
+    assert wrote.status_code == 200 and "~derived" not in wrote.text, wrote.text[:400]
+
+    search = {"query": "quarterly pay notes review board", "top_k": 10}
+    # Positive control: the writer reads every namespace the page was built from.
+    mine = s.call(s.both, "knowledge.search", search)
+    assert mine.status_code == 200 and "~derived" not in mine.text, mine.text[:400]
+    assert page in [h["source_uri"] for h in mine.json()["results"]], mine.text[:400]
+
+    theirs = s.call(s.reader, "knowledge.search", search)
+    assert theirs.status_code == 200, theirs.text[:400]
+    s.unnamed(theirs)
+    assert page not in theirs.text, theirs.text[:400]
+
+
 def test_derived_into_lists_readable_dependants_only(built_from: _BuiltFrom) -> None:
     """A source the reader reads, built into one page they read and one in a namespace
     they cannot: `derived_into` lists the first alone, and does not count the other."""
     s = built_from
     source = "kb/policy.md"
-    s.ok(s.both, "knowledge.upsert", {"source_uri": source, "content": "Reviews each spring."})
+    policy = {"source_uri": source, "content": "Reviews each spring.", "labels": []}
+    s.ok(s.both, "knowledge.upsert", policy)  # `labels: []`: content from outside Loom
     built = {"derived_from": [{"namespace": s.page_ns, "source_uri": source, "revision": 1}]}
     s.ok(s.both, "knowledge.upsert", {"source_uri": "kb/open.md", "content": "One.", **built})
+    # Through knowledge.add, which labels no write, so the page stays in the namespace.
     hidden_page = {"source_uri": s.secret_uri, "content": "Two.", **built}
-    # An upsert of it would be labelled with page_ns, which secret_ns's readers may not
-    # read, and refused; knowledge.add computes no label.
     s.ok(s.both, "knowledge.add", hidden_page, s.secret_ns)
 
     # Positive control: the writer of both namespaces is told both pages.
@@ -15683,12 +16145,33 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
         assert r.status_code == 200, r.text[:300]
         assert not seed.leaked(r.text), seed.leaked(r.text)
         assert seed.ns_a not in r.text
-        out = dict(r.json())
-        for leg in out["coverage"]["legs"]:
-            leg.pop("ms", None)
-        return out
+        return _without_per_read(r.json())
 
     assert answer(wide) == answer(narrow)
+
+
+# What changes between two reads of the same rows: wall-clock measures and the
+# read-your-writes flags. sdk/testdata/read_parity/search.query.json marks the timing keys
+# and `read_your_writes_window` volatile too.
+_VARIES_PER_READ = frozenset(
+    {
+        "ms",
+        "fallback_elapsed_ms",
+        "loop_lag_ms",
+        "stage_ms",
+        "read_your_writes_window",
+        "read_your_writes_fresh_hit",
+    }
+)
+
+
+def _without_per_read(value: Any) -> Any:
+    """`value` without the `_VARIES_PER_READ` keys, at any depth."""
+    if isinstance(value, dict):
+        return {k: _without_per_read(v) for k, v in value.items() if k not in _VARIES_PER_READ}
+    if isinstance(value, list):
+        return [_without_per_read(v) for v in value]
+    return value
 
 
 def test_positive_control_the_walks_bot_reads_namespace_a_through_its_grant(
@@ -15711,25 +16194,23 @@ def test_positive_control_the_walks_bot_reads_namespace_a_through_its_grant(
 def test_delegated_reach_through_a_group_ends_when_its_creator_leaves_the_group(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """End user `b` reads collection K only through group `g`. A token `b` makes for K,
-    through the mint every child token takes (`delegation.delegate`), is held to what `b`
-    reads: holding its own viewer grant on K, as a token reads a collection, it reads K's
-    canary. End user `c`, outside `g`, makes none for K and reads nothing of it. Once `b`
-    leaves `g`, the token's read of K answers as for a collection that does not exist."""
-    from fastapi import HTTPException
-
-    from server.auth import delegation
-    from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
+    """Person `b`, a Loom account, reads collection K only through group `g`. The token `b`
+    makes for K (`/v1/me/service_accounts.create`, which mints through
+    `delegation.delegate`) is held to what `b` reads: holding its own viewer grant on K, as
+    a token reads a collection, it reads K's canary. Person `c`, outside `g`, is refused a
+    token for K and reads nothing of it. Once `b` leaves `g`, the token's read of K answers
+    as for a collection that does not exist. A SCIM push holds each member as an end user
+    (`user:<id>`), which no Loom token's creator may be, so `g` is written through the
+    group store with `b`'s account subject as its member."""
+    from server.identity.app import scim_groups
     from tests import end_user_issuer
 
     if not end_user_issuer.configured():
         pytest.skip("no test end-user issuer: run `python -m tests.end_user_issuer <dir>`")
     org, tag = unique_org("leak-delegated-group"), uuid.uuid4().hex[:6]
     k, gone, group = f"col-dg-{tag}", f"col-dg-{tag}-gone", f"g{tag}"
-    held_by, nonce, uri = f"sa:dg-{tag}", _canary(), f"doc/{tag}"
-    idp = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="leak-idp")
-    scim = {"Authorization": f"Bearer {idp}"}
+    b, c = f"b-{tag}@example.com", f"c-{tag}@example.com"
+    nonce, uri = _canary(), f"doc/{tag}"
 
     def owner(op: str, body: dict[str, Any]) -> None:
         r = _post_as(control_plane_url, org, "owner", op, {"org": org, **body})
@@ -15737,74 +16218,62 @@ def test_delegated_reach_through_a_group_ends_when_its_creator_leaves_the_group(
         if op in ACL_OPS:
             acl_change_adopted()
 
-    owner("collection.create", {"namespace": k})
-    made = httpx.post(
-        f"{control_plane_url}/scim/v2/Groups",
-        json={"externalId": group, "members": [{"value": "b"}]},
-        headers=scim,
-        timeout=30.0,
-    )
-    assert made.status_code == 201, made.text[:300]
-    acl_change_adopted()
-    for subject in (f"group:{group}", held_by):
-        owner("grants.create", {"namespace": k, "subject": subject, "role": "viewer"})
-    content = f"{nonce} quarterly renewal plan"
-    owner("knowledge.upsert", {"namespace": k, "source_uri": uri, "content": content})
+    def members(*held: str) -> None:
+        """Group `g`, holding `held`, written as a SCIM change writes it."""
+        row = scim_groups.group_row(
+            org, group, display_name=group, external_id=group, members=list(held)
+        )
+        _in_process.run(lambda: scim_groups._write(row, event="scim.group_changed", actor="scim"))
+        acl_change_adopted()
 
-    def made_by(user: str) -> str:
-        """The token end user `user` makes for K, signed for `held_by`."""
-        parent = AuthInfo(
-            subject=f"user:{user}",
-            org=org,
-            namespaces=(),
-            roles=(Role.VIEWER,),
-            is_service_account=False,
-            impersonated_by=end_user_issuer.ISSUER,
-            read_scope="own_user",
-            read_user_id=user,
-            token_id=f"eu-{uuid.uuid4().hex}",
-            issued_at=int(time.time()),
+    signed_in = {
+        person: mint_test_token(
+            org=org, namespaces=["*"], roles=["writer"], subject=person, is_service_account=False
         )
-        child = _in_process.run(
-            lambda: delegation.delegate(
-                parent,
-                org=org,
-                requested={k: "viewer"},
-                scoped=True,
-                ttl_seconds=600,
-                is_service_account=True,
-            )
+        for person in (b, c)
+    }
+
+    def mint_for_k(person: str) -> httpx.Response:
+        body = {
+            "name": f"dg-{uuid.uuid4().hex[:6]}",
+            "namespaces": [{"namespace": k, "role": "viewer"}],
+            "ttl_days": 1,
+        }
+        return past_rate_limit_sync(
+            lambda: _post(control_plane_url, signed_in[person], "me/service_accounts.create", body)
         )
-        return child.mint(held_by)
 
     def get(token: str, namespace: str) -> httpx.Response:
         body = {"org": org, "namespace": namespace, "source_uri": uri}
         return past_rate_limit_sync(lambda: _post(control_plane_url, token, "knowledge.get", body))
 
-    token = made_by("b")
+    owner("collection.create", {"namespace": k})
+    members(b)
+    owner("grants.create", {"namespace": k, "subject": f"group:{group}", "role": "viewer"})
+    content = f"{nonce} quarterly renewal plan"
+    # An end-user token is a bot's that read nothing: the canary is content from outside Loom.
+    doc = {"namespace": k, "source_uri": uri, "content": content, "labels": []}
+    owner("knowledge.upsert", doc)
+
+    minted = mint_for_k(b)
+    assert minted.status_code == 200, minted.text[:300]
+    token, held_by = str(minted.json()["token"]), str(minted.json()["sa_subject"])
+    owner("grants.create", {"namespace": k, "subject": held_by, "role": "viewer"})
     read = get(token, k)
     assert read.status_code == 200 and nonce in read.text, read.text[:300]
 
-    with pytest.raises(HTTPException) as refused:
-        made_by("c")
-    assert refused.value.status_code == 403
-    assert nonce not in json.dumps(refused.value.detail)
+    refused = mint_for_k(c)
+    assert refused.status_code == 403, refused.text[:300]
+    assert nonce not in refused.text
     # The search asks with the canary's words, not its nonce, which an echo would repeat.
     for op, extra in (
         ("knowledge.get", {"source_uri": uri}),
         ("knowledge.search", {"query": "quarterly renewal plan"}),
     ):
-        r = _post_as(control_plane_url, org, "c", op, {"org": org, "namespace": k, **extra})
+        r = _post(control_plane_url, signed_in[c], op, {"org": org, "namespace": k, **extra})
         assert r.status_code in (200, 403) and nonce not in r.text, f"c {op}: {r.text[:300]}"
 
-    left = httpx.patch(
-        f"{control_plane_url}/scim/v2/Groups/{group}",
-        json={"Operations": [{"op": "remove", "path": 'members[value eq "b"]'}]},
-        headers=scim,
-        timeout=30.0,
-    )
-    assert left.status_code == 200, left.text[:300]
-    acl_change_adopted()
+    members()
     after, missing = get(token, k), get(token, gone)
     assert nonce not in after.text
     assert after.status_code == missing.status_code != 200, (after.text[:300], missing.text[:300])
@@ -19034,6 +19503,7 @@ def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_nam
         "org": org,
         "namespace_roles": [f"{n}=viewer", f"{r}=viewer"],
         "reads_as": ["support"],
+        "generate_key": True,
     }
     created = _post(control_plane_url, operator, "admin/bots.create", body)
     assert created.status_code == 200, created.text[:300]
@@ -19201,7 +19671,12 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
         subject="operator@example.com",
         is_service_account=False,
     )
-    body = {"name": bot, "org": org, "namespace_roles": [f"{n}=viewer", f"{r}=viewer"]}
+    body = {
+        "name": bot,
+        "org": org,
+        "namespace_roles": [f"{n}=viewer", f"{r}=viewer"],
+        "generate_key": True,
+    }
     created = _post(control_plane_url, operator, "admin/bots.create", body)
     assert created.status_code == 200, created.text[:300]
     now = datetime.now(UTC)
@@ -19691,6 +20166,7 @@ def _link_search(
 
 
 def _hits(answer: dict[str, Any]) -> set[tuple[str, str]]:
+    """The namespace and address of each hit of a `knowledge.search` answer."""
     return {(hit["namespace"], hit["source_uri"]) for hit in answer["results"]}
 
 
@@ -21861,3 +22337,522 @@ async def test_an_entity_dry_run_counts_only_the_mentions_the_admin_reads(
         (ns_b, uri) for uri in sorted(readable)
     ]
     assert ns_a not in json.dumps(got)
+
+
+async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads_records(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source profile gives a facet field the class `customer_id`, and an item holds a
+    value of it in its facets and its text. Fails when the value reaches the answer to a
+    viewer of the namespace without the class, to a reader whose grant lists the class in
+    another namespace only, or to a principal of another org, which is refused as for any
+    address of another org; or when it reaches the ledger rows, read receipts or search
+    traces of those reads. The controls: the namespace's admin reads the value, and so
+    does a viewer of another org whose source declares no class for the same field."""
+    from server.auth import field_access
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core.field_classes import MASKED
+    from server.knowledge.app import (
+        item_links_read,
+        item_links_write,
+        links_expand,
+        source_profile,
+        source_sync,
+    )
+    from server.knowledge.domain.source_profile import SourceProfile
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import sources as sources_store
+    from server.memory.domain.provenance import pipeline_actor
+    from server.operations.base import Role
+    from tests.integration._consolidation import process_stores
+    from tests.integration._sources import NAME, seed_source
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    async def ready() -> None:
+        return None
+
+    # This process's writes run as on a fleet that runs the link writers and the grant column.
+    for module, name in (
+        (item_links_write, "links_open"),
+        (item_links_write, "may_hold_rows"),
+        (item_links_read, "fleet_at_cached"),
+        (links_expand, "fleet_at_cached"),
+    ):
+        monkeypatch.setattr(module, name, opened)
+    monkeypatch.setattr(field_access, "require_rollout", ready)
+
+    org, plain_org, tag = unique_org("leak-classed"), unique_org("leak-unclassed"), _canary()[-6:]
+    ns, other = f"tickets-{tag}", f"sales-{tag}"
+    value, uri = _canary(), f"https://tracker.example.com/acme/{tag}"
+
+    def profile(classed: bool) -> SourceProfile:
+        rule: dict[str, Any] = {
+            "id": "customer",
+            "field": "customer",
+            "type": "keyword",
+            "rule": {"kind": "label_map", "entries": [{"match": ["cust-acme"], "value": value}]},
+        }
+        if classed:
+            rule["field_class"] = "customer_id"
+        return SourceProfile.model_validate({"facets": [rule]})
+
+    async def stored(at_org: str, *, classed: bool) -> None:
+        seed_source(ch_client, at_org, ns, NAME)
+        src = await sources_store.get_source(at_org, ns, NAME)
+        assert src is not None
+        admin = AuthInfo(
+            subject="ops",
+            org=at_org,
+            namespaces=(ns,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+        bound = current_auth_var.set(admin)
+        try:
+            await source_profile.apply(src, profile(classed))
+        finally:
+            current_auth_var.reset(bound)
+        now = datetime.now(UTC).replace(microsecond=0).isoformat()
+        item = {"id": tag, "name": "Ticket", "modifiedTime": now}
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            assert await source_sync.write_document(
+                src,
+                item,
+                uri,
+                f"Checkout fails for {value} since the last deploy.\n",
+                ingested_format="",
+                extra_metadata={"labels": ["cust-acme"]},
+            )
+
+    async with process_stores(control_plane_url) as ch:
+        await stored(org, classed=True)
+        await stored(plain_org, classed=False)
+        classes = {"field_classes": ["customer_id"]}
+        await grant_rows(ch, [{**_grant_row(org, other, "reader", "viewer", by="ops"), **classes}])
+
+    def person(at_org: str, namespaces: list[str], role: str, subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=at_org,
+                namespaces=namespaces,
+                roles=[role],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    base, at = control_plane_url, {"org": org, "namespace": ns}
+    get = {**at, "source_uri": uri}
+    for token, body in (
+        (person(org, [ns], "admin", "ops"), get),
+        (person(plain_org, [ns], "viewer", "jane"), {**get, "org": plain_org}),
+    ):
+        control = _post(base, token, "knowledge.get", body)
+        assert control.status_code == 200, control.text[:300]
+        assert value in control.json()["content"], control.text[:300]
+
+    viewer = person(org, [ns], "viewer", "jane")
+    reader = person(org, [ns, other], "viewer", "reader")
+    stranger = person(plain_org, ["*"], "admin", "ops")
+    answers = []
+    for token, op, body in (
+        (viewer, "knowledge.get", get),
+        (viewer, "knowledge.search", {**at, "query": "checkout", "search_mode": "lexical"}),
+        (viewer, "knowledge.list", at),
+        (reader, "knowledge.get", get),
+        (stranger, "knowledge.get", get),
+    ):
+        r = _post(base, token, op, body)
+        assert r.status_code in (200, 403, 404), (op, r.text[:300])
+        assert value not in r.text.lower(), (op, r.text[:300])
+        answers.append(r)
+    for masked in (answers[0], answers[3]):
+        assert masked.status_code == 200, masked.text[:300]
+        assert MASKED in masked.json()["content"], masked.text[:300]
+    assert answers[4].status_code in (403, 404), answers[4].text[:300]
+
+    ids = [r.headers["X-Request-Id"] for r in answers]
+
+    def rows(table: str, *, of_the_reads: bool = True) -> list[Any]:
+        """The table's rows of both orgs; of the reads above alone, by request id."""
+        sql = f"SELECT * FROM {table} WHERE org IN {{orgs:Array(String)}}"
+        params: dict[str, Any] = {"orgs": [org, plain_org]}
+        if of_the_reads:
+            sql += " AND request_id IN {ids:Array(String)}"
+            params["ids"] = ids
+        return list(ch_client.query(sql, parameters=params).result_rows)
+
+    served = {r.headers["X-Request-Id"] for r in answers if r.status_code == 200}
+
+    def ledger() -> list[Any] | None:
+        found = rows("loom.agent_events")
+        landed = {v for row in found for v in row if isinstance(v, str)}
+        return found if served <= landed else None
+
+    recorded = {
+        "loom.agent_events": wait_until(ledger, max_wait=30, description="the reads' ledger rows"),
+        "loom.read_receipts": rows("loom.read_receipts"),
+        "loom.read_receipts_private": rows("loom.read_receipts_private"),
+        "loom.search_trace_log": rows("loom.search_trace_log", of_the_reads=False),
+    }
+    for table, kept in recorded.items():
+        assert value not in repr(kept).lower(), table
+
+
+async def test_knowledge_get_links_derived(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Derived links tell nothing of an org or namespace the caller cannot read, over the
+    linked corpus and its rule `fix_lines`: a reader of `eng` without `ops` gets no
+    derived edge, `via` entry or node from `ops`, and a reader of another org fetching
+    the item gets the answer an item never written gets. The control: a reader of `ops`
+    gets the path through it. Fails when a step reads past the caller's reach or a
+    derived edge names what the plain links read would not."""
+    from tests.fixtures import linked_corpus as corpus
+    from tests.integration._consolidation import process_stores
+
+    corpus.open_writers(monkeypatch)
+    org = unique_org("leak-derived")
+    async with process_stores(control_plane_url):
+        c = await corpus.seed(org, ch_client, version=time.time_ns())
+        corpus.add_fix_lines(ch_client, c)
+    links = {"derived": True, "authority": "all"}
+
+    def get(token: str, uri: str) -> httpx.Response:
+        body = {"org": org, "namespace": corpus.ENG, "source_uri": uri, "links": links}
+        return _post(control_plane_url, token, "knowledge.get", body)
+
+    def ends(r: httpx.Response) -> dict[str, list[str]]:
+        assert r.status_code == 200, r.text[:300]
+        return {e["to"]: e["via"] for e in r.json()["graph"]["edges"] if e.get("derived")}
+
+    def reader(namespaces: list[str], subject: str, *, of: str = org) -> str:
+        return str(
+            mint_test_token(org=of, namespaces=namespaces, roles=["viewer"], subject=subject)
+        )
+
+    fix, carried = corpus.CHANGES[2], corpus.CHANGES[0]
+    wide = get(reader([corpus.ENG, corpus.OPS], "ops-reader"), corpus.ISSUES[2])
+    assert ends(wide) == {fix: [], corpus.OPS_TARGET: [], carried: [corpus.OPS_TARGET]}
+    narrowed = get(reader([corpus.ENG], "eng-reader"), corpus.ISSUES[2])
+    assert ends(narrowed) == {fix: []}
+    assert corpus.OPS_TARGET not in narrowed.text and f'"{corpus.OPS}"' not in narrowed.text
+    stranger = reader([corpus.ENG], "b-reader", of=unique_org("leak-derived-b"))
+    held, never = get(stranger, corpus.ISSUES[2]), get(stranger, corpus.MISSING)
+    assert held.status_code == never.status_code, (held.text[:300], never.text[:300])
+    assert held.status_code in _OK_STATUSES, held.text[:300]
+    for address in (fix, carried, corpus.OPS_TARGET):
+        assert address not in held.text, held.text[:300]
+
+    def answered(r: httpx.Response) -> dict[str, Any]:
+        return _no_instant({k: v for k, v in r.json().items() if k != "source_uri"})
+
+    assert answered(held) == answered(never), (held.text[:300], never.text[:300])
+
+
+def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A person who administers namespace B and holds no role on A confirms a finding of
+    A, naming B: the answer is, byte for byte, the one a finding that does not exist
+    gets, and no confirmation is written. The control: A's admin confirms it. Fails when
+    the confirmation reads a finding outside the namespace it names, or when its answer
+    tells the two apart."""
+    org, tag = unique_org("leak-finding"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"found-a-{tag}", f"found-b-{tag}"
+
+    def token(ns: str, role: str, subject: str, *, person: bool = False) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=[role],
+                subject=subject,
+                is_service_account=not person,
+            )
+        )
+
+    def call(tok: str, op: str, ns: str, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": ns, **body}
+        return past_rate_limit_sync(lambda: _post(control_plane_url, tok, op, payload))
+
+    owner = token(ns_a, "admin", f"owner-{tag}")
+    relation = {"kind": "relation_verb", "name": "suspected_cause", "to_types": ["item:record"]}
+    assert call(owner, "namespace.register_ontology", ns_a, **relation).status_code == 200
+    fields = [
+        {"name": "item", "type": "string", "required": True, "identity": True},
+        {"name": "summary", "type": "string", "required": True},
+    ]
+    link = {"relation": "suspected_cause", "address_field": "item"}
+    schema = {"name": "finding", "fields": fields, "link": link}
+    assert call(owner, "memory_schema.register", ns_a, **schema).status_code == 200
+    values = {"item": {"value": "issue://example/app/2"}, "summary": {"value": "A cause."}}
+    written = call(
+        token(ns_a, "writer", f"bot-{tag}"),
+        "memory.record.write",
+        ns_a,
+        schema_name="finding",
+        fields=values,
+    )
+    assert written.status_code == 200, written.text[:300]
+    finding = written.json()["finding"]
+    real, missing = finding["to_address"], f"record:{ns_a}/finding/absent-{tag}"
+
+    admin_b = token(ns_b, "admin", f"dana-{tag}@example.com", person=True)
+    at = {"from_address": finding["from_address"]}
+    theirs = call(admin_b, "knowledge.links.confirm", ns_b, finding=real, **at)
+    absent = call(admin_b, "knowledge.links.confirm", ns_b, finding=missing, **at)
+    assert theirs.status_code == absent.status_code == 404, theirs.text[:300]
+    assert theirs.text.replace(real, "<id>") == absent.text.replace(missing, "<id>")
+    # B's admin naming A is refused by role, as any op of A's would be.
+    named = call(admin_b, "knowledge.links.confirm", ns_a, finding=real, **at)
+    assert named.status_code == 403, named.text[:300]
+
+    admin_a = token(ns_a, "admin", f"ada-{tag}@example.com", person=True)
+    confirmed = call(admin_a, "knowledge.links.confirm", ns_a, finding=real, **at)
+    assert confirmed.status_code == 200, confirmed.text[:300]
+    assert [a for a in confirmed.json()["asserters"] if a.startswith("person:")] == [
+        f"person:human:ada-{tag}@example.com"
+    ]
+
+
+async def test_person_grouping_denied_where_the_caller_cannot_read_is_never_named(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a namespace the caller cannot read takes part in its person-grouping
+    check. A namespace of the org denies grouping by person facets; a reader of another
+    namespace counts its own items by a person field and is answered the counts, the
+    denying namespace named nowhere in the answer. Naming the denying namespace in
+    `namespaces` is answered as naming one that does not exist, with no refusal row
+    written there. The control: a caller who reads both and names the denying one is
+    refused with `person_grouping_denied`, `denied_in` naming it alone, and that refusal
+    is the denying namespace's one row."""
+    from tests.integration._consolidation import process_stores
+    from tests.integration._facet_app import facet, synced
+    from tests.integration._resources import seed_namespaces
+
+    org, tag = unique_org("leak-person-grouping"), uuid.uuid4().hex[:6]
+    pub, restricted = f"pub-{tag}", f"restricted-{tag}"
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": org,
+                "namespace": restricted,
+                "owner_email": "owner@example.com",
+                "active": 1,
+                "facet_person_grouping": "deny",
+            }
+        ],
+    )
+    at = datetime.now(UTC).replace(microsecond=0)
+    items = {
+        f"{pub}/{n}": {"assignee": who, "modified": (at - timedelta(minutes=n)).isoformat()}
+        for n, who in enumerate(("u-ana", "u-bo", "u-ana"), start=1)
+    }
+    async with process_stores(control_plane_url):
+        await synced(ch_client, org, pub, [facet("assignee", "person")], items)
+    count = {"facet_counts": ["assignee"]}
+
+    def reader_of(*namespaces: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=list(namespaces),
+            roles=["viewer"],
+            subject=f"reader-{len(namespaces)}-{tag}",
+        )
+
+    outsider, asked = reader_of(pub), {"org": org, "namespace": pub, "query": "checkout", **count}
+    answer = _past_own_pace(control_plane_url, outsider, "knowledge.search", {**asked, "top_k": 10})
+    assert answer.status_code == 200, answer.text[:300]
+    assert [v["count"] for v in answer.json()["facet_counts"]["assignee"]["values"]] == [2, 1]
+    assert restricted not in answer.text
+
+    def naming(namespace: str) -> tuple[int, Any]:
+        """The outsider's answer for a search that names `namespace`: status and code."""
+        r = _past_own_pace(
+            control_plane_url, outsider, "knowledge.search", {**asked, "namespaces": [namespace]}
+        )
+        assert "person_grouping_denied" not in r.text, r.text[:300]
+        return r.status_code, r.json().get("detail", {}).get("code")
+
+    assert naming(restricted) == naming(f"absent-{tag}")
+
+    insider = _past_own_pace(
+        control_plane_url,
+        reader_of(pub, restricted),
+        "knowledge.search",
+        {**asked, "namespaces": [restricted]},
+    )
+    assert insider.status_code == 422, insider.text[:300]
+    detail = insider.json()["detail"]
+    assert (detail["reason"], detail["denied_in"]) == ("person_grouping_denied", [restricted])
+    admin = mint_test_token(
+        org=org, namespaces=[restricted], roles=["admin"], subject=f"admin-{tag}@example.com"
+    )
+    # The refusal awaits its audit row's insert before it answers, so the row is listed.
+    rows = _past_own_pace(
+        control_plane_url,
+        admin,
+        "audit.list",
+        {"org": org, "namespace": restricted, "event_type": "knowledge.person_grouping_refused"},
+    )
+    assert rows.status_code == 200, rows.text[:300]
+    [row] = rows.json()["rows"]
+    assert row["actor"].endswith(f":reader-2-{tag}"), rows.text[:300]
+
+
+# The label fields a found document hit or fetch carries.
+_LABEL_FIELDS = ("audience_label", "machine_authored", "source_class", "_meta")
+
+
+def test_a_label_reads_the_same_whatever_a_namespace_the_caller_cannot_read_holds(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A viewer of `team` alone fetches its document: the answer, label included, is the
+    same before `other` holds anything, once it holds a document and once it is registered
+    restricted. Fails when a namespace the caller cannot read moves a field."""
+    org, tag = unique_org("leak-label-same"), uuid.uuid4().hex[:6]
+    team, other = f"team-{tag}", f"other-{tag}"
+    writer = mint_test_token(
+        org=org, namespaces=[team, other], roles=["writer"], subject="sa:label-writer"
+    )
+    viewer = mint_test_token(org=org, namespaces=[team], roles=["viewer"], subject="sa:viewer")
+    doc = {"org": org, "namespace": team, "source_uri": "notes/rota.md"}
+    wrote = _post(control_plane_url, writer, "knowledge.upsert", {**doc, "content": "Rota."})
+    assert wrote.status_code == 200, wrote.text[:300]
+
+    def fetched() -> dict[str, Any]:
+        r = _post(control_plane_url, viewer, "knowledge.get", doc)
+        assert r.status_code == 200, r.text[:300]
+        return {k: v for k, v in r.json().items() if k != "request_id"}
+
+    before = fetched()
+    assert before["found"] is True and before["audience_label"] == "members", before
+    elsewhere = {"org": org, "namespace": other, "source_uri": "notes/vault.md"}
+    wrote = _post(control_plane_url, writer, "knowledge.upsert", {**elsewhere, "content": "V."})
+    assert wrote.status_code == 200, wrote.text[:300]
+    assert fetched() == before
+    _register(_restricted_row(org, other, "sa:label-writer", "restricted"))
+    assert fetched() == before
+
+
+async def test_a_mirrored_copy_is_labelled_item_access_and_names_no_reader(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The reader a copy's list names is served it labelled `item_access`, on a fetch and on
+    a hit, a label that names no person, list or mirror; a person of the namespace the list
+    leaves out is answered as for a missing document, with no label field. Fails when an
+    answer tells of the list."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-label-copy"), f"team-{uuid.uuid4().hex[:6]}"
+    domain, nonce = f"{uuid.uuid4().hex[:8]}.example.com", _canary()
+    listed = f"yui@{domain}"
+    async with process_stores(control_plane_url) as ch:
+        await _alias_accounts(ch, org, {"xan": f"xan@{domain}", "yui": listed})
+        copy = await _mirrored_copy.install(
+            org, ns, f"{nonce} minutes of the harbour board", AccessList(emails=(listed,))
+        )
+    body = {"org": org, "namespace": ns, "source_uri": copy.public_uri}
+    yui = _signed_in(mint_test_token, org, [ns], "yui")
+    got = _post(control_plane_url, yui, "knowledge.get", body)
+    assert got.status_code == 200, got.text[:300]
+    served = got.json()
+    assert served["found"] is True and nonce in served["content"], served
+    searched = _post(
+        control_plane_url,
+        yui,
+        "knowledge.search",
+        {"org": org, "namespace": ns, "query": f"{nonce} harbour board minutes"},
+    )
+    assert searched.status_code == 200, searched.text[:300]
+    hits = [h for h in searched.json()["results"] if nonce in h["content"]]
+    assert hits, searched.text[:400]
+    for item in (served, *hits):
+        assert item["namespace"] == ns and item["audience_label"] == "item_access", item
+        assert item["_meta"]["ifc"]["audience_label"] == "item_access"
+        label = json.dumps({k: item[k] for k in _LABEL_FIELDS})
+        for trace in (listed, "yui", domain, copy.mirror, copy.source):
+            assert trace not in label, trace
+    xan = _signed_in(mint_test_token, org, [ns], "xan")
+    refused = _post(control_plane_url, xan, "knowledge.get", body)
+    assert refused.status_code == 200, refused.text[:300]
+    missing = refused.json()
+    assert missing["found"] is False and nonce not in refused.text
+    assert not set(_LABEL_FIELDS) & missing.keys(), missing
+
+
+def _delegation_token(org: str, person: str, bot: str, ns_roles: dict[str, str]) -> str:
+    """A token that reads as `person` for bot `bot` under a consent, as the token exchange
+    mints it: the person's subject and creator, the bot as `act`, the consent its parent."""
+    from server.auth.jwt import mint_token
+
+    consent_id, now = uuid.uuid4().hex, int(time.time())
+    return mint_token(
+        person,
+        org,
+        list(ns_roles),
+        [],
+        ns_roles=ns_roles,
+        ttl_seconds=300,
+        is_service_account=False,
+        issued_at=now,
+        parents=[consent_id],
+        parent_subjects=[f"sa:{bot}"],
+        parent_iats=[now],
+        creator=person,
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act=f"sa:{bot}",
+        delegation_id=consent_id,
+    )
+
+
+def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A bot reading as a person under a consent is served the person's document with the
+    label the person's own session reads: the label is the namespace's, never the reader's.
+    Skipped where the server under test has delegation off, which refuses every such
+    token."""
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    org, tag = unique_org("leak-label-deleg"), uuid.uuid4().hex[:6]
+    ns, bot, person = f"team-{tag}", f"lbl{tag}x", f"p-{tag}@example.com"
+    body = {"name": bot, "org": org, "namespace_roles": [f"{ns}=viewer"]}
+    created = _post(control_plane_url, operator, "admin/bots.create", body)
+    assert created.status_code == 200, created.text[:300]
+    _grant(org, ns, person, "viewer", by="ops")
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="sa:writer")
+    nonce = _canary()
+    doc = {"org": org, "namespace": ns, "source_uri": "notes/rota.md"}
+    wrote = _post(
+        control_plane_url, writer, "knowledge.upsert", {**doc, "content": f"{nonce} rota plan"}
+    )
+    assert wrote.status_code == 200, wrote.text[:300]
+    delegated = _delegation_token(org, person, bot, {ns: "viewer"})
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {delegated}"})
+    if who.json().get("act") != f"sa:{bot}":
+        pytest.skip("the server under test has delegation off")
+    labels = []
+    for token in (_signed_in(mint_test_token, org, [ns], person), delegated):
+        query = {"org": org, "namespace": ns, "query": f"{nonce} rota"}
+        r = _post(control_plane_url, token, "knowledge.search", query)
+        assert r.status_code == 200, r.text[:300]
+        hit = next(h for h in r.json()["results"] if nonce in h["content"])
+        labels.append({k: hit[k] for k in _LABEL_FIELDS})
+    assert labels[0]["audience_label"] == "members", labels
+    assert labels[1] == labels[0]

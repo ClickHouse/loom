@@ -35,6 +35,7 @@ async def _write_inline_record_projection(
     from server.memory.app.records import (
         handle_memory_record_write,
         handle_memory_schema_register,
+        schema_row,
     )
 
     schema_name = str(input.memory_key or "inline_record")
@@ -51,21 +52,25 @@ async def _write_inline_record_projection(
         )
         for name, spec in schema.items()
     ]
-    try:
-        await handle_memory_schema_register(
-            MemorySchemaRegisterInput(
-                org=input.org,
-                namespace=input.namespace,
-                name=schema_name,
-                description="inline record_schema from memory.set_from_messages",
-                fields=fields,
-                created_by=input.agent,
+    stored = await schema_row(input.org, input.namespace, schema_name)
+    # A schema that declares a link is an admin's: registering inferred fields over it
+    # would drop the link, so the write below uses it as stored.
+    if not (stored and stored.get("link_json")):
+        try:
+            await handle_memory_schema_register(
+                MemorySchemaRegisterInput(
+                    org=input.org,
+                    namespace=input.namespace,
+                    name=schema_name,
+                    description="inline record_schema from memory.set_from_messages",
+                    fields=fields,
+                    created_by=input.agent,
+                )
             )
-        )
-    except Exception:  # noqa: BLE001 — an existing schema is fine; the write uses the latest
-        # Pre-existing schema for this key is fine; the write below uses the
-        # latest active schema.
-        pass
+        except Exception:  # noqa: BLE001 — an existing schema is fine; the write uses the latest
+            # Pre-existing schema for this key is fine; the write below uses the
+            # latest active schema.
+            pass
     evidence_id = evidence_ids[0] if evidence_ids else None
     await handle_memory_record_write(
         MemoryRecordWriteInput(

@@ -14,7 +14,11 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_search import MemorySearchOutput
+from tests.unit import test_dispute_mark as mark_tests
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+from tests.unit.test_definition_disputes import NINETY, THIRTY
+
+namespace = mark_tests.namespace  # the fixture: a namespace's definitions
 
 
 def _no_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -591,3 +595,35 @@ def test_a_startup_search_serves_no_refuted_or_set_aside_hit(
     for key in ("hyp_refuted", "dec_aside"):
         assert key not in printed, key
     assert "(refuted by" not in printed and "(set aside:" not in printed
+
+
+async def test_a_pack_with_no_query_reads_a_disputed_definition_as_a_search_does(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rows a pack lists with no query read another dispute for a
+    definition saved for the whole namespace than `memory.search` reads for the same
+    revision, or the pack's receipt items leave out the other claim it carries."""
+    from server.memory import store as memory_repo
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(namespace, (a, THIRTY))
+    mark_tests._put(namespace, (b, NINETY), version=3)
+    searched = await mark_tests.searched(namespace, a)
+    assert searched.dispute == "unresolved" and searched.definition_dispute is not None
+
+    async def _list(ident: Any, *, pinned_only: bool = False, **kw: Any) -> list[Any]:
+        assert (ident.org, ident.namespace) == ("o", "n")
+        return [] if pinned_only else [namespace["heads"][a]]
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
+    _no_clickhouse(monkeypatch)
+    out = await handle_context_pack(
+        ContextPackInput(org="o", namespace="n", agent="a", query="", mode="startup", top_k=5)
+    )
+    [listed] = [g for g in out.use_guidance if g.citation == f"memory:n/{a}"]
+    assert listed.section == "memories"
+    assert mark_tests.dispute_fields(listed.use_guidance) == mark_tests.dispute_fields(searched)
+    items = [(i.namespace, i.key, i.version) for i in out._served_items]
+    assert ("n", b, 3) in items, "the other claim the guidance carries is an item of the pack"

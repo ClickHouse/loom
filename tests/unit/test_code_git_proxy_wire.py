@@ -129,7 +129,7 @@ async def test_git_authenticates_to_the_proxy_on_its_first_request(
         started.append(argv)
         return await spawn(*argv, **kw)
 
-    monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _recorded)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _recorded)
     async with _Proxy(status) as proxy:
         _set_proxy(monkeypatch, tmp_path, proxy.url)
         with pytest.raises(gitrepo.GitError) as failed:
@@ -287,7 +287,7 @@ async def test_git_verifies_an_https_proxy_by_a_bundle_of_its_own(
         started.append(argv)
         return await spawn(*argv, **kw)
 
-    monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _recorded)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _recorded)
     listener, _authority, _other = _terminating_as("127.0.0.1", tmp_path)
     async with _Proxy(403, listener=listener) as proxy:
         assert proxy.url.startswith("https://")
@@ -461,15 +461,18 @@ async def test_git_asks_for_the_host_and_port_read_from_an_https_remote(
 @pytest.mark.parametrize(
     "remote", ["HTTPS://ci@git.example/acme/api.git", " https://ci@git.example/acme/api.git"]
 )
-async def test_git_reads_no_https_url_from_a_scheme_in_upper_case_or_after_white_space(
-    remote: str, tmp_path: Path
+async def test_a_job_refuses_user_info_with_an_upper_case_scheme_or_leading_space(
+    remote: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a job starts for a remote with user info whose `https://` is written in
-    upper case or stands after white space, or when git, given that remote, asks the
-    proxy for a host: git names its transport by the scheme as written, so the refusal
-    stops no clone or fetch that would connect."""
     assert _refusal(remote) == UNREAD_REMOTE_REFUSAL
-    assert await _asked_of_the_proxy(remote, tmp_path) == set()
+
+    # Git looks up the helper by the scheme as written. On a case-insensitive
+    # filesystem git-remote-HTTPS can name the installed git-remote-https.
+    monkeypatch.delenv("GIT_EXEC_PATH", raising=False)  # ls-remote runs without this override
+    helpers = os.pathsep.join((git(tmp_path, "--exec-path").strip(), os.environ.get("PATH", "")))
+    connects = remote.startswith("HTTPS://") and shutil.which("git-remote-HTTPS", path=helpers)
+    expected = {"CONNECT git.example:443 HTTP/1.1"} if connects else set()
+    assert await _asked_of_the_proxy(remote, tmp_path) == expected
 
 
 @pytest.mark.parametrize(

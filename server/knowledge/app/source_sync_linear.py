@@ -46,7 +46,6 @@ from server.knowledge.domain.sources import (
     json_object,
     reads_issues,
 )
-from server.knowledge.store import documents
 from server.knowledge.store import sources as store
 from server.settings import settings
 
@@ -237,23 +236,20 @@ async def _refresh_permissions(
     `copies` is the turn's read of every copy, with its permission list."""
     from server.knowledge.app import source_sync_mirror
 
-    held = {copy["source_uri"]: copy["access_json"] for copy in copies}
-    with sequential_reads():
-        held.update(await documents.committed_lists(src.org, src.mirror, list(held)))
     listed = {f["uri"]: f for f in files.values()}
-    changed = {}
-    for copy in copies:
-        uri = copy["source_uri"]
-        f = listed.get(uri)
-        if f is None and not whole:
-            continue
-        previous = access_list.from_json(held[uri])
-        current = f["access"] if f is not None else access_list.UNREAD
-        if f is not None and copy["source_revision"] != f["modifiedTime"]:
-            current = access_list.common(previous, current)
-        if current != previous:
-            changed[uri] = current
-    if unwritten := await source_sync_mirror.write_lists(src, changed):
+
+    def list_of(copy: dict[str, str]) -> access_list.AccessList | None:
+        f = listed.get(copy["source_uri"])
+        if f is None:
+            return access_list.UNREAD if whole else None
+        access: access_list.AccessList = f["access"]
+        return access
+
+    def behind(copy: dict[str, str]) -> bool:
+        f = listed.get(copy["source_uri"])
+        return f is not None and copy["source_revision"] != f["modifiedTime"]
+
+    if unwritten := await source_sync_mirror.refresh_lists(src, copies, list_of, behind):
         raise ValidationError(source_sync_mirror.unwritten_note(unwritten))
 
 

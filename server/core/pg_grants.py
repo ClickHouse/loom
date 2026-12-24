@@ -51,6 +51,7 @@ NAMES = (
     "status",
     "pending_role",
     "pending_since",
+    "field_classes",
 )
 # The columns a writer sets; Postgres sets `version` but for a versioned write.
 _WRITTEN = tuple(c for c in NAMES if c != "version")
@@ -64,6 +65,7 @@ _DEFAULTS: dict[str, Any] = {
     "status": "active",
     "pending_role": None,
     "pending_since": None,
+    "field_classes": (),
 }
 _VERSION_MAX = 2**63 - 1  # not a setting: the largest version a bigint column stores
 # Nanoseconds since the epoch on the Postgres clock, as the writers' `time.time_ns()`.
@@ -107,6 +109,7 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
         out[column] = _time(column, out[column])
     for column in ("role", "granted_by", "status"):
         out[column] = str(out[column] or _DEFAULTS[column])
+    out["field_classes"] = [str(c) for c in out["field_classes"] or ()]
     if not all(out.get(c) for c in _KEY):
         raise ValidationError("a grant row names its org, namespace and subject")
     return {c: out[c] for c in _WRITTEN}

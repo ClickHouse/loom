@@ -15,6 +15,8 @@ from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Envelope
 from server.knowledge.domain import composites as dom
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX
+from server.operations.reply_shape import ReplyResume
+from server.settings.catalog import COMPOSITE_PARTS_CEILING
 
 CompositeName = Annotated[str, Field(min_length=2, max_length=64, pattern=dom.NAME_PATTERN)]
 PartId = Annotated[str, Field(min_length=1, max_length=32, pattern=dom.PART_ID_PATTERN)]
@@ -80,7 +82,8 @@ class PartIn(ClosedModel):
     # named operation of live.query).
     kind: dom.PartKind
     # The op's request, less the fields each call supplies (org, agent, user_id,
-    # session_id, read_scope, audience, run_id, deadline_ms, reply_chars).
+    # session_id, read_scope, audience, run_id, deadline_ms, reply_chars,
+    # include_per_item).
     request: dict[str, Any] = Field(default_factory=dict)
     # The request fields filled at run from a parameter or an earlier part.
     bindings: list[BindingIn] = Field(
@@ -88,7 +91,7 @@ class PartIn(ClosedModel):
     )
 
 
-class CompositeSetInput(ClosedModel):
+class CompositeSetInput(BaseModel):
     """Declare a composite read of the namespace, or check one with `dry_run`. Each part's
     request is checked against its op's input; a declaration stored is pending until a
     person approves its digest."""
@@ -102,7 +105,7 @@ class CompositeSetInput(ClosedModel):
     # The parameters a call sends.
     params: list[ParamIn] = Field(default_factory=list, max_length=dom.PARAMS_MAX, fail_fast=True)
     # The reads, in order; at most knowledge_composite_max_parts.
-    parts: list[PartIn] = Field(min_length=1, max_length=dom.PARTS_WIRE_MAX, fail_fast=True)
+    parts: list[PartIn] = Field(min_length=1, max_length=COMPOSITE_PARTS_CEILING, fail_fast=True)
     # Check each part and answer its errors, storing nothing; default false.
     dry_run: bool = False
 
@@ -121,10 +124,16 @@ class CompositeSetInput(ClosedModel):
 
 
 class FieldError(BaseModel):
-    # Where the op's input refuses the part's request: `request.top_k`, or a live part's
-    # `request.params.days`.
+    # Where the part's request is refused: `request.top_k`, or a live part's
+    # `request.params.days`; `kind` when this server does not serve the part's op. It
+    # stops at the parent of a key whose name an answer cannot repeat, such as an empty one.
     loc: str
-    # Why, in the input model's words; never the value sent.
+    # Why, never the value sent: the input model's words, `<op> has no such field` for a
+    # key the op would drop, or `<op> is not served by this server` at `kind`. The input
+    # model's words end with " (at a key whose name is not shown)" when the error's own
+    # place runs through such a key and `loc` stops at its parent. Keys the op has no
+    # field for that cannot all be listed are one error at `request`, whose `msg` says
+    # their names are not shown.
     msg: str
 
 
@@ -168,7 +177,7 @@ class CompositeSetOutput(BaseModel):
     lint: list[LintView]
 
 
-class CompositeApproveInput(ClosedModel):
+class CompositeApproveInput(BaseModel):
     """Approve a pending composite read by its digest: it serves to every reader of the
     namespace and its catalogue card is published. Only a person approves, over HTTP."""
 
@@ -189,7 +198,7 @@ class CompositeApproveOutput(BaseModel):
     superseded: str | None = None
 
 
-class CompositeListInput(ClosedModel):
+class CompositeListInput(ReplyResume):
     """List the namespace's approved composite reads with their parameters and parts.
 
     A namespace admin's answer also carries each part's request and bindings, the lint and
@@ -253,7 +262,7 @@ class CompositeListOutput(Envelope):
     composites: list[CompositeEntry] = Field(default_factory=list)
 
 
-class CompositeRemoveInput(ClosedModel):
+class CompositeRemoveInput(BaseModel):
     """Discard a pending version of a composite read by its digest, which leaves the
     approved one serving; or, without a digest, retire the name and its card."""
 

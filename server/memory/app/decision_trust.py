@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
+from server.core.ifc import copied_class
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
@@ -757,9 +758,12 @@ async def _apply_reviews(
         )
         ns = str(_field(r, "namespace"))
         if with_reviews:
-            texts = await review_versions(org, r, _correction_hashes(records))
+            found = await review_versions(org, r, _correction_hashes(records))
             writer = ns in reviews.writable
-            t.reviews = [ReviewEntry.of(rec, writer=writer, texts=texts) for rec in records]
+            t.reviews = [
+                ReviewEntry.of(rec, writer=writer, texts=found.texts, copied=found.copied)
+                for rec in records
+            ]
         if (
             row_docs is not None
             and reviews.roles_read
@@ -810,14 +814,25 @@ def _correction_hashes(records: Sequence[ReviewRecord]) -> list[str]:
     )
 
 
-async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> dict[str, str | None]:
+class ReviewTexts(NamedTuple):
+    """What a decision's review records name by content hash: the decision's statement
+    text at each (`texts`), and the class of each version copied from outside Loom
+    (`copied`, `ifc.copied_class`), which a record of a decision rewritten in Loom since
+    names, so its texts are fenced as that version's."""
+
+    texts: dict[str, str | None]
+    copied: dict[str, str]
+
+
+async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> ReviewTexts:
     """content hash -> the decision's statement text at that hash, as memory.history
     serves that version: None for a version no longer there or that the history guards
-    hide, and every text None when the row or any of the versions reads `high`. A failed
-    read answers every text None, named in `degraded`."""
+    hide, and every text None when the row or any of the versions reads `high`; and the
+    class of each served version that was copied. A failed read answers every text None,
+    named in `degraded`."""
     if not hashes:
-        return {}
-    unread: dict[str, str | None] = dict.fromkeys(hashes)
+        return ReviewTexts({}, {})
+    unread = ReviewTexts(dict.fromkeys(hashes), {})
     if _field(row, "sensitivity") == "high":
         return unread
     from server.memory.app.curation import history_row
@@ -835,13 +850,15 @@ async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> dict[str
         return unread
     if any(v.sensitivity == "high" for v in found.values()):
         return unread
-    texts = dict(unread)
+    texts, copied = dict(unread.texts), {}
     for sha, version in found.items():
         if guard.hides(version):
             continue
         value = history_row(version, guard).value
         texts[sha] = value if isinstance(value, str) or value is None else json.dumps(value)
-    return texts
+        if cls := copied_class(version.source_class):
+            copied[sha] = cls
+    return ReviewTexts(texts, copied)
 
 
 async def _read_round(
@@ -1152,6 +1169,7 @@ __all__ = [
     "CitedDocs",
     "ReviewChoice",
     "ReviewOffer",
+    "ReviewTexts",
     "RowTrust",
     "TrustFields",
     "apply_head_trust",

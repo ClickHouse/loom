@@ -149,6 +149,7 @@ pub enum RequestLabel {
     Ready,
 }
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum RequestUnion {
     Variant0(String),

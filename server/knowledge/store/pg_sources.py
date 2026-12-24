@@ -308,19 +308,36 @@ async def configs(org: str, namespace: str) -> list[str]:
     return [str(r["config_json"]) for r in found]
 
 
+# Every active source of the kind bound as $2, `LIMIT $3`: each source's head of
+# `loom.cursors` (consumer $1) by its name and source id, so a head written for an earlier
+# registration of the name is left out, as the sync worker leaves it.
+_ACTIVE_HEADS = (
+    f" FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
+    " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
+    " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = $2 LIMIT $3"
+)
+# A page store id pass's `due_by` as the writer's `json.dumps` spells it in `detail`; no
+# other key of the sync state has the name.
+_DUE_BY = '"due_by": "([^"]*)"'
+
+
 async def slack_follow_details(consumer: str, *, limit: int) -> list[str]:
-    """The sync state `detail` of every active Slack source, `limit` at most: each
-    source's head of `loom.cursors` by its name and source id, so a head written for an
-    earlier registration of the name is left out, as the sync worker leaves it."""
+    """The sync state `detail` of every active Slack source, `limit` at most."""
+    found = await pg.fetch(f"SELECT c.detail{_ACTIVE_HEADS}", consumer, "slack", limit)
+    return [str(r["detail"]) for r in found]
+
+
+async def unshare_due_bys(consumer: str, *, limit: int) -> list[str]:
+    """When each active `notion` source passes its unshare bound, `limit` at most; '' for
+    one whose sync state holds no id pass. Only the time is read: a workspace source's
+    `detail` runs to megabytes, and jsonb may refuse it whole (`_notice_waiting`)."""
     found = await pg.fetch(
-        f"SELECT c.detail FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
-        " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
-        " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = 'slack'"
-        " LIMIT $2",
+        f"SELECT substring(c.detail FROM '{_DUE_BY}') AS due_by{_ACTIVE_HEADS}",
         consumer,
+        "notion",
         limit,
     )
-    return [str(r["detail"]) for r in found]
+    return [str(r["due_by"] or "") for r in found]
 
 
 async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
@@ -616,8 +633,8 @@ async def assigned_across(org: str, subject: str, *, limit: int) -> list[dict[st
     if not _held(org, subject):
         return []
     found = await pg.fetch(
-        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access "
-        f"FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
+        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access, "
+        f"options_json FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
         "ORDER BY namespace, name LIMIT $3",
         org,
         subject,
@@ -826,14 +843,20 @@ _RECHECK_AFTER = (
     "AND pg_input_is_valid(options_json::json ->> 'recheck_after_s', 'bigint') "
     "THEN (options_json::json ->> 'recheck_after_s')::bigint END END, 0) AS recheck_after_s"
 )
+# The stored value of a row's `group_evidence` option as JSON text, '' for none.
+_EVIDENCE = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN (options_json::jsonb -> 'group_evidence')::text END, '') AS group_evidence"
+)
 
 
 async def mirrored_registrations(
     org: str, namespaces: Sequence[str], *, mappings: bool = False
 ) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its kinds, config, worker subject, `discover_org_wide` and `recheck_after_s`, which
-    the caller filters (`source_access`), and with `mappings` its stored options."""
+    its kinds, config, worker subject, `discover_org_wide`, `recheck_after_s` and
+    `group_evidence`, which the caller filters (`source_access`), and with `mappings` its
+    stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
@@ -841,7 +864,7 @@ async def mirrored_registrations(
         "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
         "source_id, owner_subject, worker_subject, config_json, "
         f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
-        f"{_RECHECK_AFTER} FROM {TABLE} WHERE org = $1 "
+        f"{_RECHECK_AFTER}, {_EVIDENCE} FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,

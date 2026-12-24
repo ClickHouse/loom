@@ -96,6 +96,9 @@ OPERATIONS: list[Operation] = [
     ),
     # The handler decides who may revoke: the consent's person, an org admin whose view
     # reaches it, or an admin of a namespace it names; anyone else is told it is missing.
+    # No stored answer: the answer is a read under the caller's access now, and the
+    # handler notes no single namespace a repeat could be checked on. A repeat runs and is
+    # decided again; a consent already revoked answers `revoked: false`.
     Operation(
         name="delegation.revoke",
         input_model=DelegationRevokeInput,
@@ -109,6 +112,7 @@ OPERATIONS: list[Operation] = [
         audit=True,
         destructive=True,
         audit_subject=h.revoke_audit_subject,
+        replays=False,
     ),
     _admin_op(
         "delegation.admin_consent.set",

@@ -180,6 +180,7 @@ export const PAGE_OP_MIN_ROLE = {
   "profile_schema.clear": "admin",
   "namespace.register_ontology": "admin",
   "namespace.confirm_ontology": "admin",
+  "namespace.set_inherited_ontology": "admin",
   "namespace.register_category": "writer",
   // Settings → Structure's Entity identity panel, the Graph view's Identity section and the
   // memory drawer's entity chip: anyone who reads the namespace reads identity, and a
@@ -236,6 +237,12 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.save": "writer",
   "skill.fork": "writer",
   "skill.delete": "admin",
+  // A skill's page offers Publish and Send back on a draft to this role.
+  "skill.decide": "admin",
+  "skill.review": "writer",
+  // The Library's draft review and the queue's Document drafts tab offer the decision to a
+  // role that publishes drafts.
+  "knowledge.draft_decide": "writer",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
   // an admin assigns from it; the review dialog records a writer's review, and files a
   // correction request's words as a report first.
@@ -303,6 +310,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.composite.set": "admin",
   "knowledge.composite.approve": "admin",
   "knowledge.composite.remove": "admin",
+  // A finding's Confirm in the document view's Links section: admins of the record's namespace.
+  "knowledge.links.confirm": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

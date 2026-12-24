@@ -18,7 +18,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "Agent.methods": {
     "call": [
@@ -126,7 +127,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -148,7 +150,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "clients": {
     "account": {
@@ -161,7 +164,8 @@
           "ttl_days",
           "saves_to",
           "toolset",
-          "personal"
+          "personal",
+          "live_accounts"
         ],
         "default_namespace": [],
         "revoke_token": [
@@ -211,6 +215,7 @@
       "methods": {
         "list": [
           "event_type",
+          "resolver_memory_ids",
           "actor",
           "since",
           "until",
@@ -1405,6 +1410,10 @@
               "body",
               "options"
             ],
+            "links_confirm": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -1610,6 +1619,10 @@
               "options"
             ],
             "source_worker_put": [
+              "body",
+              "options"
+            ],
+            "source_worker_put_identities": [
               "body",
               "options"
             ],
@@ -2279,6 +2292,10 @@
               "body",
               "options"
             ],
+            "ontology_verbs": [
+              "body",
+              "options"
+            ],
             "register": [
               "body",
               "options"
@@ -2300,6 +2317,10 @@
               "options"
             ],
             "search_categories": [
+              "body",
+              "options"
+            ],
+            "set_inherited_ontology": [
               "body",
               "options"
             ],
@@ -2418,6 +2439,10 @@
               "body",
               "options"
             ],
+            "identity_source": [
+              "body",
+              "options"
+            ],
             "issuers_delete": [
               "body",
               "options"
@@ -2447,6 +2472,10 @@
               "options"
             ],
             "scim_revoke": [
+              "body",
+              "options"
+            ],
+            "set_identity_source": [
               "body",
               "options"
             ],
@@ -2742,6 +2771,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "review": [
               "body",
               "options"
             ],
@@ -3927,7 +3960,8 @@
           "subject",
           "role",
           "granted_by",
-          "replace"
+          "replace",
+          "field_classes"
         ],
         "list": [
           "limit",
@@ -4509,7 +4543,9 @@
           "citations",
           "private",
           "labels",
-          "derived_from_run"
+          "derived_from_run",
+          "stage",
+          "only_for"
         ],
         "promote": [
           "memory_key",
@@ -4661,7 +4697,9 @@
           "citations",
           "private",
           "labels",
-          "derived_from_run"
+          "derived_from_run",
+          "stage",
+          "only_for"
         ],
         "set_from_messages": [
           "messages",
@@ -4807,6 +4845,7 @@
               "description",
               "status",
               "created_by",
+              "link",
               "namespace"
             ]
           }
@@ -4858,7 +4897,8 @@
           "user_corrections",
           "link_suggestions",
           "coverage_sweep",
-          "document_review"
+          "document_review",
+          "facet_person_grouping"
         ],
         "register_category": [
           "name",

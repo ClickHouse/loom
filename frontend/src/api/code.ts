@@ -619,10 +619,23 @@ export interface CodeEdge {
   line?: number;
 }
 
+/** One place that puts a function in a table, an event emitter or a list: `text` says it. */
+export interface CodeRegistration {
+  text: string;
+  path: string;
+  line: number;
+}
+
 export interface CodeEdgesResult {
   edges: CodeEdge[];
   seed_symbols: string[];
   truncated: boolean;
+  /** Why the lists can be incomplete or empty, as for a name too many definitions hold. */
+  note?: string;
+  /** Callers only: where the function is registered, so what can call it without an edge. */
+  registrations?: CodeRegistration[];
+  /** How many registrations the server read and did not list. */
+  registrations_more?: number;
 }
 
 export async function codeCallers(id: CodeId, name: string, depth = 1): Promise<CodeEdgesResult> {

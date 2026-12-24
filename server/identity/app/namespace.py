@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import fail_closed, identity_index, machines, namespace_rows
+from server.auth import fail_closed, identity_index, machines, namespace_labels, namespace_rows
 from server.auth.aliases import lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -75,6 +75,7 @@ from server.identity.api.models import (
 from server.identity.app import (
     attribution_settings,
     capture_switches,
+    facet_grouping,
     namespace_classification,
     namespace_kinds,
     namespace_lifecycle,
@@ -415,6 +416,10 @@ def registry_row(
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
+        # Preserved unless the form set it, a value this build does not know included.
+        "facet_person_grouping": _set_or_stored(
+            input.facet_person_grouping, existing, "facet_person_grouping", "allow"
+        ),
         # Not on the form: a re-register keeps the namespace's own override and birth date.
         "duplicate_threshold": (existing or {}).get("duplicate_threshold"),
         "created_at": (existing or {}).get("created_at") or now,
@@ -1107,6 +1112,60 @@ async def _with_owner(
     return input.model_copy(update={"owner_email": held})
 
 
+async def _record_rule_changes(
+    input: NamespaceRegisterInput,
+    existing: dict[str, Any] | None,
+    row: dict[str, Any],
+    *,
+    restricted_by: str,
+    rules_by: dict[str, tuple[str, str]],
+    clean_up_was: str | None,
+    regrouped: bool,
+    actor: str,
+) -> None:
+    """The audit rows of the rules a register stored: the restriction, which this process
+    also enforces at once, each person rule with its stored value before and the person
+    who changed it (`rules_by`), then the automatic clean-up (None when kept) and the
+    person grouping, which `actor` changed."""
+    if restricted_by:
+        # This process enforces at once; every other within the classification's TTL.
+        namespace_classification.note_restricted(input.org, input.namespace)
+        await audit.emit(
+            "namespace.classification",
+            org=input.org,
+            namespace=input.namespace,
+            actor=restricted_by,
+            subject={"from": "standard", "to": "restricted", "join_policy": row["join_policy"]},
+        )
+    for column, (was, rule_by) in rules_by.items():
+        await audit.emit(
+            f"namespace.{column}",
+            org=input.org,
+            namespace=input.namespace,
+            actor=rule_by,
+            subject={
+                "from": review_policy.served(was),
+                "to": review_policy.served(row[column]),
+            },
+        )
+    if clean_up_was is not None:
+        await audit.emit(
+            "namespace.clean_up_auto",
+            org=input.org,
+            namespace=input.namespace,
+            actor=actor,
+            subject={"from": clean_up_was, "to": row["clean_up_auto"]},
+        )
+    if regrouped:
+        await facet_grouping.record_change(
+            input.org,
+            input.namespace,
+            facet_grouping.policy_of(existing),
+            facet_grouping.policy_of(row),
+            actor=actor,
+        )
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -1125,14 +1184,16 @@ async def handle_namespace_register(
 
         if existing is not None:
             # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-            # an admin changes it: the owner completing the registration may not.
+            # an admin changes it, or whether people's writes here are labelled: the owner
+            # completing the registration may not.
             await require_admin_of_existing(
                 existing,
                 input.org,
                 input.namespace,
                 caller,
                 visibility=input.visibility,
-                owner_may_complete=not attribution_settings.changes(input),
+                owner_may_complete=not attribution_settings.changes(input)
+                and input.label_person_writes is None,
             )
             # The check admitted the caller on this namespace: its history rules judge the
             # update before a row is written, and the call's ledger row is filed there. A
@@ -1186,6 +1247,7 @@ async def handle_namespace_register(
             if row[rule.column] != (was := str((existing or {}).get(rule.column) or ""))
         }
         clean_up_was = await _clean_up_before(input.org, row, existing, ch)
+        regrouped = await facet_grouping.admit(input.facet_person_grouping, existing, ch)
         # A row already restricted changes nothing and writes no audit row.
         restricted_by = (
             await admit_restrict(input, existing)
@@ -1214,45 +1276,36 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            # A changed rule, clean-up or opt-out list is in the table before the call answers.
+            # A changed rule, clean-up, opt-out list or person grouping is in the table
+            # before the call answers.
             await _write_registered(
                 ch,
                 input.org,
                 row,
                 types,
-                rule_changed=bool(rules_by or restricted_by)
+                rule_changed=bool(rules_by or restricted_by or regrouped)
                 or clean_up_was is not None
                 or opt_out is not None,
             )
-        if restricted_by:
-            # This process enforces at once; every other within the classification's TTL.
-            namespace_classification.note_restricted(input.org, input.namespace)
-            await audit.emit(
-                "namespace.classification",
-                org=input.org,
-                namespace=input.namespace,
-                actor=restricted_by,
-                subject={"from": "standard", "to": "restricted", "join_policy": row["join_policy"]},
+        if input.label_person_writes is not None:
+            # Its stored label settings with this one changed, every other kept; under the
+            # account lock, so two setting changes never drop each other's.
+            await namespace_labels.put_settings(
+                input.org,
+                input.namespace,
+                set_by=writer_actor(caller) or "",
+                label_person_writes=input.label_person_writes,
             )
-        for column, (was, rule_by) in rules_by.items():
-            await audit.emit(
-                f"namespace.{column}",
-                org=input.org,
-                namespace=input.namespace,
-                actor=rule_by,
-                subject={
-                    "from": review_policy.served(was),
-                    "to": review_policy.served(row[column]),
-                },
-            )
-        if clean_up_was is not None:
-            await audit.emit(
-                "namespace.clean_up_auto",
-                org=input.org,
-                namespace=input.namespace,
-                actor=writer_actor(caller),
-                subject={"from": clean_up_was, "to": row["clean_up_auto"]},
-            )
+        await _record_rule_changes(
+            input,
+            existing,
+            row,
+            restricted_by=restricted_by,
+            rules_by=rules_by,
+            clean_up_was=clean_up_was,
+            regrouped=regrouped,
+            actor=writer_actor(caller),
+        )
     if opt_out is not None:
         await attribution_settings.after_write(
             input.org, input.namespace, opt_out, actor=writer_actor(caller)
@@ -1277,6 +1330,7 @@ async def handle_namespace_register(
         clean_up_auto=clean_up_auto_of(row["clean_up_auto"]),
         document_rules=await _document_rules_set(input, change, setter),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
 
 
@@ -1294,6 +1348,10 @@ async def _after_registered(
     if not pg.enabled():
         # The claim cap reads which accounts tie a person's spellings from this table.
         await grant_cache.changed(input.org)
+        if existing is not None and bool(existing.get("active")) != bool(row["active"]):
+            # Brought back or soft-deleted: an op by memory id here counts it a holder of
+            # its ids, or no longer one, at once.
+            namespace_kinds.forget(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # Drop this process's class for the name; `note_registered` says when it keeps the row's.
@@ -1337,6 +1395,7 @@ def _dry_run(
         memory_protection=review_policy.served(stored.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(stored.get("clean_up_auto")),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
 
 
@@ -1563,6 +1622,7 @@ _GET_COLUMNS = (
     "preferred_namespaces",
     "archived_down_rank_factor",
     "attribution_opt_out",
+    "facet_person_grouping",
     "created_at",
     "updated_at",
 )
@@ -1605,6 +1665,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                toString(classification) AS classification,
                archived_on, preferred_namespaces, archived_down_rank_factor,
                attribution_opt_out,
+               facet_person_grouping,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1722,6 +1783,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
         attribution_opt_out=attribution_settings.read_back(row) if admin else None,
+        # A policy, not data: every viewer reads it.
+        facet_person_grouping=facet_grouping.policy_of(row),
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
@@ -2297,7 +2360,8 @@ async def handle_namespace_browse(
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
     caller with a grant or request there (a delegated token's own or its creator's), a flat
-    admin or a caller with auth off, as `code.repos` lists one; a restricted
+    admin (a delegated token only where its creator holds an admin grant in the org) or a
+    caller with auth off, as `code.repos` lists one; a restricted
     namespace (by its directory row or its repository config) is not listed (its existence
     is part of what is kept), except a restricted repository (a `code` directory row) whose
     rule resolves to approval, which a person may find and ask for. Each row carries the
@@ -2309,6 +2373,7 @@ async def handle_namespace_browse(
     come from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
     rather than omitting the row.
     """
+    from server.auth.authz import lists_as_flat_admin
     from server.auth.context import current_auth
     from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
@@ -2336,9 +2401,10 @@ async def handle_namespace_browse(
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
-    # and so does a caller with auth off, as `code.repos` lists every entry to one.
+    # a delegated token only where its creator would (`lists_as_flat_admin`), and so does a
+    # caller with auth off, as `code.repos` lists every entry to one.
     closed_shown = None
-    if not (input.include_closed and (auth is None or auth.has_role(Role.ADMIN))):
+    if not (input.include_closed and (auth is None or await lists_as_flat_admin(auth, input.org))):
         closed_shown = (
             sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
         )

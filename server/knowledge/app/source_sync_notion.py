@@ -53,6 +53,7 @@ from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_text
 from server.knowledge.app import native_write
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import source_sync_notion_unshare as unshare
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert, failures, kinds
 from server.knowledge.domain.kinds import notion as kind
@@ -130,9 +131,18 @@ class _Turn:
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """List, fetch, convert and write one source's changed pages; retire those a
     complete full listing no longer has. A source with a workspace item takes the
-    workspace's traversal (`source_sync_notion_workspace.walk`), which is never full."""
+    workspace's traversal (`source_sync_notion_workspace.walk`), which is never full.
+    Either goes on with the source's id pass after its listing (`unshare.id_pass`), and a
+    turn that stops before it still measures the source against its unshare bound."""
     detail = json_object(state.get("detail", ""))
-    stamp = state.get("state_value", "")
+    result = await _turn(src, detail, state.get("state_value", ""), run)
+    unshare.measure(src, detail, result)
+    return result
+
+
+async def _turn(
+    src: KnowledgeSource, detail: dict[str, Any], stamp: str, run: sync.Pass
+) -> sync.TurnResult:
     result = sync.TurnResult()
     # What this turn's written pages left out, by block type: replaced each turn.
     result.kind_state[SKIPPED_BLOCKS] = {}
@@ -191,6 +201,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         if not await _sync_page(t, f, stored.get(f["id"]), run):
             break
     result.documents_seen = len(t.items)
+    # Before the full listing's retirement, which leaves the pages the pass retired.
+    await unshare.id_pass(src, token, detail, run, result)
     if trusted and result.complete:
         addresses = {f["id"]: sync.bound_source_uri(src, sync.source_uri_of(f)) for f in t.items}
         listed = {k: v for k, v in addresses.items() if v.startswith("https://")}
@@ -252,11 +264,6 @@ def page_item(page: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def ends_turn(e: notion.VendorError) -> bool:
-    """A rate limit or a refused token: the turn's, not one page's."""
-    return isinstance(e, notion.RateLimited) or e.status == 401
-
-
 # The wait reason of a known child the store refuses (403).
 _CHILD_REFUSED = "child_http_403"
 
@@ -291,7 +298,7 @@ def _container_failed(result: sync.TurnResult, e: notion.VendorError) -> None:
     """A listed page, database or data source, or a known child, that could not be
     read: the turn fails and retires nothing, but goes on with the others. A rate
     limit or a 401 stops it."""
-    if ends_turn(e):
+    if notion.ends_turn(e):
         raise TurnStop(e)
     result.fail("failed", sync.client_error(e))
 
@@ -400,7 +407,7 @@ async def _lookup(t: _Turn, page_id: str) -> bool | None:
     try:
         page = await notion.page(t.token, page_id)
     except notion.VendorError as e:
-        if ends_turn(e):
+        if notion.ends_turn(e):
             fail_turn(t.result, e)
             return None
         # Only a 404 says the page is gone; a refusal (403) or a failure keeps it.
@@ -446,7 +453,7 @@ async def block_page(token: Credential, block_id: str) -> str | None:
         except notion.NotFound:
             return ""
         except notion.VendorError as e:
-            if ends_turn(e):
+            if notion.ends_turn(e):
                 raise
             return None
         parent = block.get("parent") or {}
@@ -567,7 +574,7 @@ async def read_page(
     except notion.TooLarge:
         return sync.give_up(f, result, "too_large")
     except notion.VendorError as e:
-        if ends_turn(e):
+        if notion.ends_turn(e):
             fail_turn(result, e)
             return "stop"
         if e.refused:
@@ -679,7 +686,7 @@ async def _add_new_children(t: _Turn, children: list[str]) -> None:
         try:
             page = await notion.page(t.token, child)
         except notion.VendorError as e:
-            if ends_turn(e):
+            if notion.ends_turn(e):
                 fail_turn(t.result, e)
                 return
             if isinstance(e, notion.NotFound):
@@ -701,7 +708,6 @@ __all__ = [
     "SETTLE_S",
     "TurnStop",
     "block_page",
-    "ends_turn",
     "fail_turn",
     "page_item",
     "read_page",

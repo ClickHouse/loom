@@ -197,7 +197,8 @@ Each server process caches a namespace's accepted entries for `LOOM_NAMESPACE_ON
 by default), so an accepted type reaches another process's extraction and reads within that time. While a namespace has
 accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its
 description, in its extraction prompt (not in a session capture's), beside the first 20 of the namespace's accepted
-verbs as preferred relation words for a relation the text states, read subject first. A relation the text denies, or
+verbs (a seed relation only while memory facts use it) as preferred relation words for a relation the text states,
+read subject first. A relation the text denies, or
 says has ended without a date, keeps its own words; one that ended on a date keeps the listed word, with that date as
 the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first reading left with two or more
 entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type, by its
@@ -271,7 +272,9 @@ a live row states the fact now. An observation with a recorded end counts while 
 of its values, is not deleted, not rejected and not a proposal nobody accepted; for a triple, also while that row is
 not `high` and the version that stated it is not redacted. A deleted row's facts are served at no time. A fact that
 only a value written before rows were linked to facts stated is not served at a past time when that value was
-replaced before the `graph_relink` worker linked its row.
+replaced before the `graph_relink` worker linked its row. An answer read with `as_of` carries a coverage statement
+that names the graph at level `today_only` and is never complete; `known_as_of` is refused
+([past-time reads](./memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).
 
 **Single-valued relations.** A `one` relation (employer, location) has one current value. Where a deleted or
 rejected row's value was the current one, the newest value a live row still states is stated again shortly after the

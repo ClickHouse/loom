@@ -6,6 +6,7 @@ the texts the card lint reads, and the parameter schema a card shows."""
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 
 import jsonschema
@@ -70,7 +71,7 @@ def test_a_parameter_name_twice_is_refused() -> None:
     assert (got["reason"], got["field"]) == ("invalid_part", "params.1.name")
 
 
-@pytest.mark.parametrize("key", ["org", "deadline_ms"])
+@pytest.mark.parametrize("key", ["org", "deadline_ms", "include_per_item"])
 def test_a_request_key_each_call_supplies_is_refused(key: str) -> None:
     raw = composite_decl()
     _part(raw, "branches")["request"][key] = "x"
@@ -170,6 +171,25 @@ def test_a_live_part_takes_no_ad_hoc_statement() -> None:
     _part(raw, "status")["request"]["sql"] = "SELECT 1"
     got = _refused(raw)
     assert (got["reason"], got["part"], got["field"]) == ("invalid_part", "status", "request.sql")
+    assert got["message"].startswith("Part status sets 'request.sql'; a live part takes only ")
+
+
+@pytest.mark.parametrize(
+    ("key", "written", "field"),
+    [
+        ("sq\u202el", "'request.sq\\u202el'", "request.sq\u202el"),
+        ("\ud800", "(name not shown)", "request"),
+    ],
+)
+def test_a_live_parts_key_is_written_escaped(key: str, written: str, field: str) -> None:
+    """Fails when the refusal of a live part's key outside its call fields writes the key
+    raw, such as a bidirectional override that reorders the sentence, or names in `field`
+    a key no answer can show."""
+    raw = composite_decl(live=True)
+    _part(raw, "status")["request"][key] = 1
+    got = _refused(raw)
+    assert got["message"].startswith(f"Part status sets {written}; ")
+    assert key not in got["message"] and got["field"] == field
 
 
 @pytest.mark.parametrize("op", ["eng/docs", "eng//recent", "", None])
@@ -236,10 +256,16 @@ def test_a_path_maps_at_most_one_list() -> None:
     assert (got["reason"], got["field"]) == ("invalid_part", "bindings.0.path")
 
 
-def test_a_path_never_binds_a_field_each_call_supplies() -> None:
+@pytest.mark.parametrize("path", ["audience", "include_per_item"])
+def test_a_path_never_binds_a_field_each_call_supplies(path: str) -> None:
     raw = composite_decl()
-    _part(raw, "fixes")["bindings"][0]["path"] = "audience"
-    assert _refused(raw)["field"] == "bindings.0.path"
+    _part(raw, "fixes")["bindings"][0]["path"] = path
+    got = _refused(raw)
+    assert (got["reason"], got["part"], got["field"]) == (
+        "invalid_part",
+        "fixes",
+        "bindings.0.path",
+    )
 
 
 def test_a_bound_path_the_request_sets_or_another_binding_binds_is_refused() -> None:
@@ -279,6 +305,9 @@ def test_a_stored_declaration_reads_back_as_set() -> None:
     assert back == decl and dom.digest(back) == dom.digest(decl)
     assert dom.from_json(decl.name, decl.description, "{not json") is None
     assert dom.from_json(decl.name, decl.description, '{"params": [], "parts": [{}]}') is None
+    stored = json.loads(dom.declaration_json(decl))
+    _part(stored, "blockers")["request"]["include_per_item"] = True
+    assert dom.from_json(decl.name, decl.description, json.dumps(stored)) is None
 
 
 def test_the_fixtures_waves() -> None:

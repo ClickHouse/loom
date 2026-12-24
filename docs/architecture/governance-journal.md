@@ -171,7 +171,7 @@ erasure's documents once their legal hold is released (`hold_waits.run_released`
 So do the steps of an erasure `loom reconcile` runs again (`replay._run_steps`), the
 checks `loom erasure-re-verify --completed-since` makes of a completed erasure
 (`hygiene._re_verify_completed`) and the deletes of the cached answers a speaker erasure
-drops (`speaker_saga._drop_answer_caches`). The
+drops (`speaker_saga.drop_answer_caches`). The
 check a `memory.delete_version` owes after its tombstone runs inside
 `journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
 runs it, outside the delete's own removal: the tombstone it writes again, the copy it
@@ -292,8 +292,13 @@ source rule, a speaker suppression) has a rule for the row, which a created or r
 row records alone. A person erasure's keep-out entry carries its write-once columns and
 the hashes of the documents it holds back (`added_sha256`) in its row record; a later
 version of the entry without one of those hashes lets that document back, a widening of
-that hash alone. A limit with no value is the unlimited end, and so is 0 where the limit
-reads it as none (a namespace's cost caps and retention, a memories or documents quota);
+that hash alone. A row whose key marks it as another kind of row takes that kind's rules
+(`ROW_KINDS`): a source's over-cap row in `loom.knowledge_group_members`, group `''`,
+names the readers its group entries no longer admit, so the row and a reader it adds
+restrict, with the readers in a new row's record, and a reader it drops or its tombstone
+widens, the reverse of a group's row ([access lists](access-lists.md#identity-stream)).
+A limit with no value is the unlimited end, and so is 0 where the limit reads it as
+none (a namespace's cost caps and retention, a memories or documents quota);
 a repository quota's 0 holds the org to no index, the tightest end. Two values a rule
 cannot compare (a value of the wrong type, an override with no value in force to compare
 with) record both effects, as does a value a `per_value` rule lists as `both` (a namespace's

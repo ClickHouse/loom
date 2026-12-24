@@ -1244,6 +1244,18 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
             "PROFILEX identified by 'S3cret\\'pw' SETTINGS PROFILE 'r'",
             "PROFILEX identified by '…' SETTINGS PROFILE 'r'",
         ),
+        (
+            "IDENTIFIED BY 'first''second' SETTINGS PROFILE 'r'",
+            "IDENTIFIED BY '…' SETTINGS PROFILE 'r'",
+        ),
+        (
+            "sha256_password BY 'first''second', bcrypt_password BY 'other'",
+            "sha256_password BY '…', bcrypt_password BY '…'",
+        ),
+        (
+            "AS password = 'first''second', user = 'role'",
+            "AS password = '…', user = 'role'",
+        ),
         # ClickHouse's cut ends inside the literal: the rest of the line goes with it.
         (
             "PROFILEX IDENTIFIED BY 'S3cret-p... Expected one of: token",

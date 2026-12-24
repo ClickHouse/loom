@@ -15,7 +15,6 @@ so no build that runs a namespace erasure misses a row."""
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import functools
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -48,7 +47,7 @@ from server.knowledge.domain.card_tag_state import OwnerState, source_state_key,
 from server.knowledge.domain.catalog_card import CardFields, LintFinding
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.source_links import KIND_HOSTS
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import LINEAR_LIFECYCLE_MIGRATION, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CARD_DEFAULTS, CardRow
@@ -95,6 +94,9 @@ class CardUpdate:
     # The column changes for the sent fields of this entry, from `ctx.stored`; raises the
     # entry's 422 refusals and writes nothing.
     changes: Callable[[CardContext, Mapping[str, Any]], Mapping[str, Any]]
+    # A check of the sent fields of this entry that reads, run before `changes` under the
+    # sources lease; raises the entry's 422 refusals.
+    check: Callable[[CardContext, Mapping[str, Any]], Awaitable[None]] | None = None
     # What runs once a write changed one of the entry's columns, after the sources lease.
     after: Callable[[KnowledgeSource], None] | None = None
     # The card columns whose change runs `after`; empty for the columns its fields name.
@@ -160,26 +162,39 @@ def _text_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     return {name: columns[name] for name in sent}
 
 
-def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> None:
-    """Each expected call as the probe sends it (`catalog_probe.call_input`) and as its
-    handler checks it before any read (`catalog_probe.check_before_read`): the first one
-    refused answers 422 `BAD_CONFIG` with reason `example_call_arguments` and the
-    example's field, naming the first problem and no value sent."""
+async def _call_problem(src: KnowledgeSource, example: card.CardExample) -> str | None:
+    """The first problem of the example's expected call as the probe sends it
+    (`catalog_probe.call_input`), as its handler checks it before any read
+    (`catalog_probe.check_before_read`) and as that handler refuses it once it reads, as
+    the probe's viewer, the card its address names (`catalog_probe.check_shown`); None
+    when it fits. An error of the card's read is not the call's: it raises."""
     from server.knowledge.app import catalog_probe  # catalog_probe imports this module
 
-    for i, example in enumerate(examples):
-        if example.expected_call is None:
+    try:
+        _op, payload = catalog_probe.call_input(src, example)
+        catalog_probe.check_before_read(payload)
+    except ValidationError as e:
+        return e.message
+    except ModelError as e:
+        first = e.errors(include_input=False)[0]
+        said = first["msg"] if first["type"] in _RULE_ERRORS else "holds a value the op refuses"
+        return f"{'.'.join(map(str, first['loc']))} {said}"
+    try:
+        await catalog_probe.check_shown(src, payload)
+    except ValidationError as e:
+        return e.message
+    return None
+
+
+async def _check_examples(ctx: CardContext, sent: Mapping[str, Any]) -> None:
+    """Each sent example's expected call checked (`_call_problem`): the first one refused
+    answers 422 `BAD_CONFIG` with reason `example_call_arguments` and the example's field,
+    naming the first problem and no value sent."""
+    src = ctx.src
+    assert src is not None  # a repository set writes through _place_card, which takes none
+    for i, example in enumerate(sent["examples"]):
+        if example.expected_call is None or (problem := await _call_problem(src, example)) is None:
             continue
-        try:
-            _op, payload = catalog_probe.call_input(src, example)
-            catalog_probe.check_before_read(payload)
-            continue
-        except ValidationError as e:
-            problem = e.message
-        except ModelError as e:
-            first = e.errors(include_input=False)[0]
-            said = first["msg"] if first["type"] in _RULE_ERRORS else "holds a value the op refuses"
-            problem = f"{'.'.join(map(str, first['loc']))} {said}"
         field = f"examples[{i}].expected_call.arguments"
         raise BadConfigError(
             f"{field} do not fit {example.expected_call.op}: {problem}",
@@ -189,10 +204,8 @@ def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> 
 
 
 def _example_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
-    """The sent examples, which replace the stored ones whole, once each expected call
-    fits its op."""
-    assert ctx.src is not None  # a repository set writes through _place_card, which takes none
-    _check_calls(ctx.src, sent["examples"])
+    """The sent examples, which replace the stored ones whole, once their check passed
+    (`_check_examples`)."""
     return {"examples": card.examples_json(sent["examples"])}
 
 
@@ -272,7 +285,7 @@ CARD_UPDATES: tuple[CardUpdate, ...] = (
         _lifecycle_changes,
         needs_names=("preferred_sources",),
     ),
-    CardUpdate(("examples",), _example_changes, after=_start_probe),
+    CardUpdate(("examples",), _example_changes, check=_check_examples, after=_start_probe),
     # A contract change moves the mode and tier the card's index line shows.
     CardUpdate(
         contract_admin.CONTRACT_FIELDS,
@@ -319,10 +332,16 @@ def require_card_alone(input: KnowledgeSourceUpdateInput) -> None:
         )
 
 
-async def require_cards_fleet() -> None:
+async def require_cards_fleet(sent: Mapping[str, Any] | None = None) -> None:
     """A card write waits for every live replica to run the card table's migration, so
-    every build that erases a namespace deletes its cards."""
-    if not await machines.fleet_at(ch.get_client(), CATALOG_CARDS_MIGRATION):
+    every build that erases a namespace deletes its cards. One whose `sent` fields give a
+    tracker team's item tags waits for every replica to key a tracker copy by its team
+    (`LINEAR_LIFECYCLE_MIGRATION`): an older one would stamp the team's copies without
+    them under the card's digest, which a newer one then takes as applied."""
+    item_tags = (sent or {}).get("item_tags") or {}
+    teams = any(tags and key.startswith(card.TEAM_ITEM) for key, tags in item_tags.items())
+    at = LINEAR_LIFECYCLE_MIGRATION if teams else CATALOG_CARDS_MIGRATION
+    if not await machines.fleet_at(ch.get_client(), at):
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
@@ -696,11 +715,14 @@ async def write_changes(
     return await _write_card(src.org, src.namespace, src.name, src.source_id, stored, changes)
 
 
-def _changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
-    """The column changes of every entry with a sent field; the first refusal wins."""
+async def _changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """The column changes of every entry with a sent field, each entry's check first; the
+    first refusal wins."""
     changes: dict[str, Any] = {}
     for u in CARD_UPDATES:
         if asked := {f: sent[f] for f in u.fields if f in sent}:
+            if u.check is not None:
+                await u.check(ctx, asked)
             changes |= u.changes(ctx, asked)
     return changes
 
@@ -754,8 +776,8 @@ async def update_card(
 
     require_card_alone(input)
     await _require_card_admin(input.org, input.namespace)
-    await require_cards_fleet()
     sent = card_fields_sent(input)
+    await require_cards_fleet(sent)
     advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():
@@ -767,7 +789,7 @@ async def update_card(
             )
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
         ctx = await _context(live, stored, sent)
-        row = await write_changes(live, stored, _changes(ctx, sent))
+        row = await write_changes(live, stored, await _changes(ctx, sent))
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
     if modes := sent.get("modes"):
@@ -813,7 +835,7 @@ async def check_add_card(
     names = await _source_names(org, namespace) if _needs_names(sent) else frozenset()
     archive = lifecycle_columns(namespace, name, sent, names)
     if not dry_run:
-        await require_cards_fleet()
+        await require_cards_fleet(sent)
     fields = card.merge_card(CardFields(), **{f: sent[f] for f in _TEXT_FIELDS if f in sent})
     summary = summary_for(fields, admin=True, items=True, advice=advice)
     summary.lifecycle = await lifecycle.card_lifecycle(namespace, archive, reach_of(org))
@@ -823,7 +845,7 @@ async def check_add_card(
 async def add_card_changes(src: KnowledgeSource, sent: Mapping[str, Any]) -> dict[str, Any]:
     """An add's card columns, checked again under the add's sources lease before it writes
     anything, so a refusal leaves no row."""
-    return _changes(await _context(src, None, sent), sent)
+    return await _changes(await _context(src, None, sent), sent)
 
 
 async def insert_add_card(src: KnowledgeSource, changes: Mapping[str, Any]) -> None:
@@ -874,14 +896,11 @@ async def _place_card(
     not blank, `to_ns` first takes every registered column of it, a later change's
     included, and the `from_ns` card is written back blank; a blank one moves nothing, so
     a move sent again after it ended keeps the card it moved. The merge refuses before
-    either write. Under both namespaces' sources leases, taken in name order so two moves
-    that cross never each hold one and wait for the other."""
-    from server.knowledge.app.sources import sources_lease  # it imports this module
+    either write. Under both namespaces' sources leases (`sources_leases`)."""
+    from server.knowledge.app.sources import sources_leases  # it imports this module
 
     here, there = (from_ns, key, ""), (to_ns, key, "")  # a set holds no source id
-    async with contextlib.AsyncExitStack() as leases:
-        for namespace in sorted({from_ns, to_ns}):
-            await leases.enter_async_context(sources_lease(org, namespace))
+    async with sources_leases(org, from_ns, to_ns):
         with sequential_reads():
             held = await catalog_store.read_cards(org, list(dict.fromkeys((here, there))))
         stored = held.get(there)

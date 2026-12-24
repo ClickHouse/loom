@@ -185,10 +185,11 @@ batch of one origin's records of one kind:
 1. It waits until every live replica runs migration 325 and writes links (503
    `rollout_incomplete`), and loads the entity hash key.
 2. It refuses a mirror's or code store's namespace (`namespace_kind`), a kind with no spec
-   (`kind_unknown`), a person kind until a person erasure reaches its records
-   (`kind_needs_person_erasure`), an origin of another form (`origin_invalid`), an actor that is
-   no pipeline's own (`actor_invalid`: no user erasure reaches a record, so a principal stored on
-   one would outlive its person's erasure) and more than 50,000 records (`limit`).
+   (`kind_unknown`), an origin of another form (`origin_invalid`), an actor that is no
+   pipeline's own (`actor_invalid`: an erasure finds a record by its person keys, never by its
+   actor, so a principal stored on one would outlive its person's erasure) and more than 50,000
+   records (`limit`). A person kind's records wait until every live replica runs migration 391,
+   which [erases](#erasure) them (503 `rollout_incomplete`).
 3. It holds the cluster lease of the kind in the namespace from here to its last insert, so two
    writes of one kind never interleave: of two origins writing the same new key, the second
    reads the first's row. A write that finds the lease held past 30 seconds answers 503 with a
@@ -199,7 +200,11 @@ batch of one origin's records of one kind:
    retired key keeps its first sighting.
 5. Each chunk of 5,000 records asserts its alias rows first, through the link writer, owned by the
    record's address: each declared alias as `external_key` and each lookup alias as
-   `lookup_form`. The record rows follow.
+   `lookup_form`. The record rows follow. When the batch holds a person's contact, each chunk
+   first reads the namespace's keep-out entries again and compares them with those the
+   records were refused by: when they changed (an erasure started meanwhile) the write answers
+   503 with a 30-second retry hint, and when they cannot be read, 503 with a 60-second one. The
+   chunks stored before the stop stay written.
 
 Before the lease, each record is checked against the spec the write read, which may not be the
 one the record was built from, and against the form `record_input` builds, whatever built it: a
@@ -207,9 +212,12 @@ key not in the form its address holds or that the key pattern does not match, a 
 of `record_input`'s bounds, an attribute or match key of a name the spec does not declare, a match
 key that is no keyed hash, a person key that is not the hash of one of its contact match keys, an
 alias not in canonical form or of another kind, or a contact in any value stored in clear is
-counted as `spec_mismatch` and not written. A key given twice in one batch is counted as
-`duplicate_key`. The answer counts what was written, what was unchanged, what was refused by
-reason (`foreign_origin` included) and what was dropped.
+counted as `spec_mismatch` and not written. A record holding a contact of a person a speaker erasure
+keeps out of the namespace (an active keep-out entry names its email hash) is counted as
+`person_excluded` and not written; a write that cannot read the namespace's keep-out entries before
+its lease answers 503 with a 60-second retry hint and writes nothing. A key given twice in one batch
+is counted as `duplicate_key`. The answer counts what was written, what was unchanged, what was
+refused by reason (`foreign_origin` included) and what was dropped.
 
 ## The entity hash key
 
@@ -231,6 +239,81 @@ stored hash. `loom secrets reseal` reseals the row under the seal target, under 
 never changes the key. A leaked key exposes only what an unkeyed hash would: each stored hash
 becomes as strong as an org-salted hash of its value, the strength of the person keep-out entries,
 so a reader of the tables can test a guessed value but still reads none.
+
+## Person identities
+
+A turn map's participant can hold a person identity: the sorted person keys of its own
+verified identifiers (`Participant.person_keys`), never one found by a name. The map's
+participant list holds each participant's keys, and the row's `person_keys` column, with
+its index `idx_person_keys`, their union, which only a speaker preview reads. A key is
+drawn from an email's person hash, as a record's contact key is
+(`server/memory/domain/person_identity.py`, `email_keys`), so a participant and a person
+record that hold one verified email share its key, and the email hashes a stored speaker
+scope holds give the keys of the clear emails (`saga_steps.scope_entity_keys`).
+
+A sync write identifies each participant by its own identifiers alone
+(`server/memory/app/person_identity.py`, `identify`):
+
+- Its email, when the composer marks it verified (`Participant.email_verified`): a chat
+  member's email that the workspace's member directory says the member confirmed, or the
+  email of a meeting store's participant row that carries the store's user id. An
+  unconfirmed directory email is only what a profile shows, an uploaded transcript's email
+  is its uploader's claim, a meeting export names no account, and a mail header's address
+  is unattested, so none of them is verified.
+- Its upstream account id, for a participant the speaker erasure matches by that id (an
+  upstream author id, such as a chat member id): the contact keys of the person record the
+  writing source's own identity stream keyed by it, under origin `stream:<source>` in the
+  source's registration namespace (a mirrored source's too), live or retired within
+  `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS`. A store id names an account only inside its
+  store, so no other origin's record is read, and a record with names and no contact key
+  links nothing: a display name never identifies anyone. A sync turn does not read again
+  a store id's record it has read, however many of its items the member is in. A link
+  needs a source that both syncs through `write_item` and has records written under its
+  own name by an identity stream, and no source kind does both yet: only a source
+  assigned to a worker runs an identity stream, and its maps arrive through
+  `record_turn_map`, which stamps nothing. Until one does, the read finds no record and
+  `upstream_id` counts no participant.
+
+A participant keeps at most 16 keys, its email's first, and stores them sorted. A name, a
+turn label, an unverified email and a directory alias are never read, so a participant
+with no verified email and no linked record keeps its quoted name and no key.
+
+Only the writes that hold their source stamp identities, after the speaker suppression
+and the attribution opt-out: `discussion_writes.write_item`, before the document write,
+and the turn backfill, before its insert. The backfill never changes a stored text, so a
+map whose text the opt-out list would change keeps its listed participants for the
+stored-map rewrite to relabel, and stamps none of them. A move's copy, a carried rewrite
+of the same text and an upload store the keys their map holds, so a moved copy never
+links through its new namespace's identity streams. Nothing is stamped until
+every live replica runs migration 395 (`person_identity.identities_open`), so every
+replica that may answer a speaker preview finds the keys. A map written before then holds
+no keys until its item is written again: nothing stamps stored maps afresh. A map is never
+refused or deferred for its identities: when the entity hash key cannot load, it is stored
+without keys, and when the record read fails, its participants keep their emails' keys
+(`loom.person.identified` counts each case).
+
+An account's keys come from the directory (`identify_principal`): the keys of every
+email-shaped spelling and verified alias `aliases.verified_tie` ties to it, or none when
+no account holds the subject verified, so a sent email alone is only a claim. A
+deactivated account is read only when the caller asks for it. A verified alias keys an
+account and never a participant: a participant holds only its own identifiers' keys,
+which the speaker erasure, its keep-out entries and a hold's release match it by.
+
+A person's erasure removes a participant with its keys. The speaker preview finds every
+participant whose stored identity holds one of the person's keys by its own upstream id:
+a Slack thread's or channel-day's member id, or the store id of a code-host, tracker or
+wiki author (`discussion.UID_KINDS`). The confirmation adds each id it found to its stored
+scope, the member ids beside the request's member ids and the others beside its upstream
+ids ([speaker erasure](speaker-erasure.md#upstream-ids-and-how-they-were-found)), so the
+keep-out entries and a hold's release match that participant as they match any other, and
+no later sync stores it again.
+
+A participant with neither, such as a meeting store's attendee, is not found by its keys.
+Its keys must come from its own email, which it also stores: an erasure by that email
+matches it and removes its keys with it. So a writer stamps such a participant's keys
+only from its own email; keys linked through an upstream id go only on a participant the
+preview finds by that id, else no erasure path would find it and its turns would outlive
+the person's erasure.
 
 ## Resolving a mention
 
@@ -467,20 +550,116 @@ left, so a pair has one key whichever end the pass started from. A suggestion ro
 `idx_right`, never an `OR` across the two columns. Every list a statement binds is cut where it
 outgrows one form field.
 
-## Erasure and upgrades
+## Erasure
 
 Decisions are namespace policy, like the ontology. A user erasure keeps every decision the user made
 or revoked in force: it sets `actor` and `revoked_by` to `<erased>` and empties the reasons
 (`entity_decisions.scrub`), and the dashboard shows that actor as "a removed account". A namespace
 erasure deletes the namespace's decisions (`entity_decisions.delete`), the records of its entity
 kinds (`entity_records.delete`) and its entity pairs (`entity_pairs.delete`). Record-owned alias
-rows are link rows, which the namespace's link step deletes. A user erasure leaves records: they
-are catalogue rows, `user_id` is `-` on every one, and no person kind's record is written yet. It
-writes each entity pair row the user wrote or revoked once more with `<erased>` in their place and
-their words emptied, then deletes the older versions (`entity.erase_person`); a decision stays in
-force or revoked as it was. The suggestion rows carry the pass's own actor, or the decision
-writer's once a decision settles them, and a decision's alias carries the decision writer's, so
-neither names a person.
+rows are link rows, which the namespace's link step deletes.
+
+A person's erasure removes what the entity plane holds of them. A user erasure finds the person
+by the person keys of the user's verified emails (`aliases.verified_spellings`: an address the
+account only claims reaches no one's rows, since it may be another person's) and by their user
+id; a speaker erasure by the person keys of the emails its confirmed scope stores, already as
+`person_hash` values. A user saga pins the `person_hash` values of the verified emails before
+its first step, while the directory still ties them: in its ledger row (`detail`), and under
+Postgres in its Postgres ledger row (`person_hashes`) too. `personal.retire` unties them later
+in the saga, and the census, a resume, `loom erasure-re-verify` and a replay after a ClickHouse
+restore key the pinned ones. The plan (`server/memory/app/entity_person_erasure.py`) is read
+again on every run:
+
+- the person's records: every record a version of which held one of the person keys, or that was
+  written under the user id, read without `FINAL` so an older version counts;
+- one hop from those: the other holders of one of their match keys in the same namespace and kind
+  when the key names one identity (two to eight holders, each from its own origin, with no
+  `different` decision between two of them) and one of the person's records is among them,
+  judged over the holders the reads judge it over, those live or retired within the history
+  window, and the other end of an unrevoked `same` decision between one of the person's records
+  and another. Each key's holders are read to one past eight, enough to tell a shared key. No hop
+  starts from a joined record, so a chain of decisions stops after one;
+- the addresses a mention of the person names: each record's address and declared aliases, every
+  alias address the planned records and the decisions naming them own in
+  `loom.address_alias_owners`, retracted ones too (the only place a lookup value is held in clear),
+  and the mention end of each `same` decision between a mention and a planned record, revoked or
+  not. A mention only suggested is no one's yet. A `same` decision that ties a mention to a record
+  outside the plan is someone else's, though a planned record has since taken the mention's address:
+  its pair rows, its pair's suggestion row and its alias stay, and while the alias is live, the
+  address is someone else's. Each address is the person's in the namespace of the record, owner or
+  decision it came from: an entity address names no namespace, and the same value in another
+  namespace may name someone else. Nor is an address the person's where a record outside the plan
+  holds it too, by its key or by a live alias that resolves the address to that record, or where
+  more than eight records hold it: a mention of it may name someone else, so the alias rows of other
+  owners keyed by it and the pair rows naming it stay, and only the rows that tie it to the person
+  go. A planned record's own address still names the pair rows of the record where someone else's
+  alias holds it. The plan reads the live aliases of each address in every namespace the erasure
+  reaches, by `alias_key`, the record under its kind and key in its own namespace, by the sort key,
+  and the records under that kind and key in the other namespaces that hold the kind, the only ones
+  a mention resolves through, on the sort key's prefix, up to one more namespace than the plan holds
+  a key in. A record counts only as a mention resolves it, live or retired within the history
+  window. The namespaces that hold the kind are read from the ontology as the plan runs rather than
+  from a process's cache, every one of them, 100 at a time by name, and under a namespace admin's
+  confirmation only among the confirmation's namespaces. A mention link names no namespace and
+  resolves through every namespace its reader can read that holds its kind, so the mention links of
+  an address that is someone else's in any such namespace the erasure reaches stay, wherever they
+  are. Under a namespace admin's confirmation these reads stay in its reach too: an address that
+  only a record outside the scope also holds counts as the person's, so its mention links in the
+  scope go, though a reader of both namespaces would resolve them to that record.
+
+The step (`entity.erase_person` in a user saga, `speaker.entities` in a speaker saga, right after
+`speaker.decisions`) then deletes, in order: the mention links naming one of the addresses, both end
+rows, the link row and its target check (`loom.link_target_checks`, keyed as the link is), each
+batch's checks after its links, since the check pass's erasure fence reads the link gone first; the
+entity alias rows the planned records and decisions own or that are keyed by one of the addresses in
+the namespace where it is the person's, by whole key from both alias tables, each predicate's keys
+read from the table whose sort key serves it and deleted there last, so a cut run leaves rows where
+the read finds them: by owner from `loom.address_alias_owners`, deleted last as the link step does,
+where the plan's read by owner finds them too, and by alias key from `loom.address_aliases`, since
+the owner-keyed copy's sort key serves an alias key only within a whole namespace; every pair row
+naming one of the addresses in the namespace where it is the person's, except those of someone
+else's decision the plan keeps and its pair's suggestion row, so a revoke of that decision still
+reopens the suggestion, and every one holding one of the person keys; in a user saga, the user as
+the principal of the pair rows left; and the records last, the joined ones by key, then the person's
+by key, every version, then any record still holding a person key or written under the user id. The
+check pass's erasure fence counts a user erasure in every namespace and a speaker erasure in every
+namespace its entity step reaches (`scopes.may_cover_links`), so the check row of a page that read
+before the delete and inserted after it is withdrawn. A mention link goes by its address alone, in
+any namespace the erasure reaches, when no one else holds the address there. Before the records go,
+the step counts what the earlier deletes left, each row once in each table, an alias row in the
+table its statement reads; a row left fails the step with the records in place, and the saga runs it
+again. No statement ORs two columns, which neither the sort key nor a skip index serves: each
+predicate is a statement of its own. A count leaves out the rows an earlier count of its table
+matched. A delete leaves out none, since what an earlier delete reached is gone, so the alias-key
+delete also takes an alias row of the person's whose owner-keyed copy is missing, which the delete
+by owner cannot read. Each delete binds at most 1,000 values per list, and every read and delete
+fits each list in one form field. A plan past 10,000 records, 10,000 joined records (by a key or a
+decision), 100,000 pair rows or 200,000 addresses, or whose rows of decisions of others it keeps
+pass 1,000 or one form field, fails the step and deletes nothing. The step binds no legal hold: a
+held document's mention links of the person go with the rest. The plan is read from the records the
+step deletes last, so a release leg would have nothing left to find the held links by; the held
+document itself, and its text, stay.
+
+A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
+speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
+only the person's records included, and the namespaces of its stored scope under a namespace
+admin's; there, a mention link in a namespace outside the scope, and a record outside it, stay
+until an org-wide confirmation, and the receipt neither counts nor names them. The user census
+counts the records (`user_id` or a person key) and the pair rows (a person key, or the user as a
+principal). The census and the step read the two record columns apart, through `idx_user` and
+`idx_person_keys`: the census in two counts, the second without the first's rows, and the plan's
+first read in two branches of one statement. The step's own count
+is the residue check of the links and alias rows, which carry `user_id` `-` and so match no user
+predicate. A speaker erasure's census plans again in the same reach and counts the seven tables
+the step deletes from: records, pairs, links, end rows, target checks and both alias tables.
+
+The keep-out entries a speaker erasure writes refuse a later record of the person in its stored
+scope's namespaces (`person_excluded`). A user erasure writes no keep-out entry, and an org-wide
+confirmation writes none in the namespaces outside its scope where it erased the person's
+records: there, a later catalogue or identity-stream write that still returns the person stores
+their record again, until the source drops them.
+
+## Upgrades
 
 A build that predates identity decisions ignores `loom.entity_decisions` and answers both ops with
 `UNKNOWN_OP`, which the dashboard reads as the rollout. A build that predates entity kinds ignores
@@ -488,12 +667,18 @@ A build that predates identity decisions ignores `loom.entity_decisions` and ans
 runs migration 325 ([rule 605](rolling-upgrades.md#the-rules)). A build that predates entity pairs
 answers links without `entity` and never reads `loom.entity_pairs`; no suggestion or decision on
 entity addresses is written until every live replica runs migration 379
-([rule 745](rolling-upgrades.md#the-rules)). A build without the entity suggestions list answers
-`entity.suggestions` as an unknown op, which the dashboard reads as the rollout. One that refuses
-entity addresses answers `entity.decide` and `entity.history` on an `entity:` address with 422
-`entity_address_unsupported`, `detail.field` naming the field, and writes nothing; the call
-succeeds on a replica of this build. What an older build does with decisions, and what an erasure
-it runs leaves, while it serves beside this one is in [rolling upgrades](rolling-upgrades.md).
+([rule 745](rolling-upgrades.md#the-rules)). A build that predates the person erasure's entity step
+leaves a person's entity rows behind; no person kind's record is written until every live replica
+runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build that predates person
+identities ignores a participant's `person_keys` and `email_verified`; no participant's keys are
+written until every live replica runs migration 395, and a map such a build writes again loses them
+until the item's next write here ([rule 779](rolling-upgrades.md#the-rules)). A build without the
+entity suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as
+the rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
+`entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and writes
+nothing; the call succeeds on a replica of this build. What an older build does with decisions, and
+what an erasure it runs leaves, while it serves beside this one is in
+[rolling upgrades](rolling-upgrades.md).
 
 ## Related
 

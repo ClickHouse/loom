@@ -42,6 +42,7 @@ const info: NamespaceInfo = {
   review_policy: "off",
   archived_on: null,
   preferred_namespaces: [],
+  facet_person_grouping: "allow",
   attribution_opt_out: [],
   created_at: "",
   updated_at: "",

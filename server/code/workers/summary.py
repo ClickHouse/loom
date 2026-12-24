@@ -289,6 +289,29 @@ async def _drop_excluded_cards(
         await repo.insert_rows("code_summaries", stale[start : start + _BATCH])
 
 
+async def _current_cards(
+    repo: Any,
+    embedder: Any,
+    org: str,
+    ns: str,
+    result: CodeSummaryResult,
+    excluded: Callable[[str], bool],
+) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    """The repository's live file hashes and file cards by path, after the upkeep that
+    calls no LLM: cards under another embedder are carried over, and an excluded file's
+    outdated card is dropped."""
+    model = embedder.model_name
+    file_hashes = await repo.live_file_hashes(org, ns)
+    summaries = {
+        str(r["scope_path"]): r
+        for r in await repo.live_summary_rows(org, ns, model, with_embedding=False)
+        if str(r["scope_type"]) == "file"
+    }
+    await _dedupe_models(repo, embedder, org, ns, model, summaries, file_hashes, result, excluded)
+    await _drop_excluded_cards(repo, summaries, file_hashes, excluded)
+    return file_hashes, summaries
+
+
 async def _summarize_repo(
     org: str,
     ns: str,
@@ -303,6 +326,7 @@ async def _summarize_repo(
     from server.code.store.index import CodeRepo, build_row
     from server.embedding.embedder import get_embedder
     from server.llm.client import get_llm_client_for_model
+    from server.llm.fake import KeylessLLMClient
     from server.observability import cost_accumulator
     from server.observability.budget import namespace_over_cap
     from server.workers.cost_event import emit_worker_cost_event_for
@@ -317,14 +341,11 @@ async def _summarize_repo(
     llm = get_llm_client_for_model(settings.code_summary_model or None)
     model = embedder.model_name
 
-    file_hashes = await repo.live_file_hashes(org, ns)
-    summaries = {
-        str(r["scope_path"]): r
-        for r in await repo.live_summary_rows(org, ns, model, with_embedding=False)
-        if str(r["scope_type"]) == "file"
-    }
-    await _dedupe_models(repo, embedder, org, ns, model, summaries, file_hashes, result, excluded)
-    await _drop_excluded_cards(repo, summaries, file_hashes, excluded)
+    file_hashes, summaries = await _current_cards(repo, embedder, org, ns, result, excluded)
+    if isinstance(llm, KeylessLLMClient):
+        # The cap counts written cards, so the loop would read and fail every file.
+        result.errors.append(f"{ns}: {llm.refusal()}")
+        return
 
     candidates = [
         path

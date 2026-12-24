@@ -140,6 +140,25 @@ draft sent again is refused again. A revoke that lands after the read of the fou
 check, or that the answering server process has not yet taken, is not seen by this
 delivery: see [Limits](#limits).
 
+## 5. Check each result's audience label before posting
+
+Every document hit and every `knowledge.get` answer names the audience its namespace
+declares in `audience_label`, and whether a program wrote its text in
+`machine_authored` ([result labels](../architecture/security.md#result-labels)). Over MCP
+the tool result's `_meta.ifc.items` lists both for each item the reply serves
+([result `_meta`](../reference/mcp.md#result-_meta)). Before a reply leaves, the host
+checks the items it drew on against the destination:
+
+- `public` may be posted anywhere, and `internal` to any audience inside the org;
+- `members`, `restricted:<namespace>` and `personal` only where every reader of the
+  destination reads that namespace;
+- `item_access`, `labelled` and `unknown` only to the person who asked;
+- an item with no label, from a server that does not label, as `unknown`.
+
+A reply that draws on an item the destination may not see is dropped, or drafted again
+without it. `machine_authored: true` marks text a program wrote: a host that quotes it says
+so.
+
 ## A bot before and after the person consents
 
 A bot registered to read as people with their consent reads for a person who has not
@@ -170,11 +189,13 @@ per person and audience (`token_for(person, audience="group:support")`).
 | It leaves out the person's own collection, a user's rows, mirrored documents and live reads | Loom                                                         |
 | A revoked grant or a removed group member stops reading within the grant poll               | Loom ([consistency](../architecture/sharing.md#consistency)) |
 | Each answer echoes the audience it was served for                                           | Loom                                                         |
+| Each document hit and fetch names its namespace's audience label                            | Loom                                                         |
 | Which audience a destination's readers are                                                  | Host                                                         |
 | Every read of a request carries that audience                                               | Host                                                         |
 | The agent's tool arguments cannot name a collection, a user, an audience or a search scope  | Host                                                         |
 | Retrieved text stays in the conversation it was retrieved for                               | Host                                                         |
 | A reply goes to the destination its audience was chosen for                                 | Host                                                         |
+| A reply draws only on items whose audience label fits its destination                       | Host                                                         |
 | A reply is dropped when its destination gained a reader or an answer lacks the echo         | Host                                                         |
 
 Loom knows the audience a read names, never who is in a conversation. The second half of

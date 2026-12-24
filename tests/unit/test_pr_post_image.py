@@ -1787,10 +1787,10 @@ class _Index:
         self.reads.append("live_symbols_for_paths")
         return self._in(self.symbols, paths, tier)
 
-    async def ids_defined_outside(self, org: str, ns: str, keys: list[Any], paths: Any) -> Any:
+    async def ids_defined_outside(self, org: str, ns: str, keys: list[Any], excluded: Any) -> Any:
         self.reads.append("ids_defined_outside")
         ids = {symbol_id for _, symbol_id in keys}
-        return {r["symbol_id"] for r in self.symbols if r["path"] not in paths} & ids
+        return {r["symbol_id"] for r in self.symbols if r["path"] not in excluded} & ids
 
     async def live_call_misses_for_names(
         self, org: str, ns: str, names: list[str], *, limit: int = 0, paths: Any = None
@@ -2747,8 +2747,8 @@ def test_a_hop_hands_the_sent_files_whose_registrations_it_could_not_read_to_the
     lookup, which notes them (`overlay_registrations_unread`): the index's registrations
     of such a file answer for a text the overlay replaced, and nothing in `degraded` says
     so."""
+    from server.code.app import registrations
     from server.code.app.registrations import SeedRegistrations
-    from server.code.app.symbol import graph
 
     def read(pf: Any, path: str) -> list[Any]:
         if path == APP:
@@ -2762,7 +2762,7 @@ def test_a_hop_hands_the_sent_files_whose_registrations_it_could_not_read_to_the
         return SeedRegistrations()
 
     monkeypatch.setattr(po, "registrations", read)
-    monkeypatch.setattr(graph, "seed_registrations", lookup)
+    monkeypatch.setattr(registrations, "seed_registrations", lookup)
     for direction in ("callers", "callees"):
         _hop(monkeypatch, _index(), direction, "pkg.util::store", pr_number=7, pr_files={OTHER: ""})
         _hop(monkeypatch, _index(), direction, "pkg.util::store", pr_number=7, pr_files={APP: ""})

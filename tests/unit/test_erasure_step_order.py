@@ -480,7 +480,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom._migration_lock"),
         ),
     ),
-    ("skills.delete", ((D, "loom.skills"),)),
+    ("skills.delete", ((D, "loom.skill_reviews"), (D, "loom.skills"))),
     (
         "knowledge_suites.delete",
         (
@@ -537,7 +537,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("authority_copy.forget", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
-    ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
+    ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
     (
         "copy_rules.delete",
@@ -726,6 +726,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     # The user's name blanked on the evidence pack exports they made: no live row names
     # them here, so no older version is deleted.
     ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
+    # The user's addresses held out of the org identity source's turns, then the org's
+    # memberships that name them rewritten without them and the older versions deleted.
+    ("org_identity_members.rewrite", ((L, "loom.knowledge_group_members"),)),
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.
     (
@@ -768,7 +771,11 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
-    ("entity.erase_person", (("OTHER", "INSERT"), (D, "loom.entity_pairs"))),
+    # the user's principal off the pair rows, then the records written under their id
+    (
+        "entity.erase_person",
+        (("OTHER", "INSERT"), (D, "loom.entity_pairs"), (D, "loom.entity_records")),
+    ),
     (
         "tasks.person_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
@@ -961,6 +968,7 @@ async def test_a_user_saga_rewrites_the_users_name_on_documents_after_every_step
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(saga, "_do_step", recorded)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", noop)
+    monkeypatch.setattr(saga, "pin_person_hashes", noop)  # no directory to read
     names = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
     copy = [] if postgres else [COPY]
     assert names[names.index(PEOPLE) :] == [PEOPLE, *copy] and names.count(PEOPLE) == 1

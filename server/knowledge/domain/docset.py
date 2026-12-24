@@ -87,6 +87,11 @@ class FacetPredicate:
     hi_strict: bool = False
     negate: bool = False
 
+    @property
+    def by_value(self) -> bool:
+        """Whether it keeps items by the value they hold, not only by holding one."""
+        return bool(self.values or self.column)
+
 
 @dataclass(frozen=True)
 class DocSetFilter:

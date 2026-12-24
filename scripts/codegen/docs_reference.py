@@ -190,7 +190,8 @@ def render_operations() -> str:
         f"`write` or `{WRITE_NO_REPLAY_KIND}` (the server stores no answer of it); an "
         "`idempotent` or `write` op answers a call repeated with one "
         "[idempotency key](http-api.md#idempotency) from its stored answer (a dry run of "
-        "`knowledge.source.update` runs again), and an op of "
+        "`knowledge.source.update` and a call whose answer was checked against a mirrored "
+        "document run again), and an op of "
         "any other kind runs again; **Listed under `all`** says whether an MCP "
         "connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with "
         "`LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or "
@@ -885,8 +886,9 @@ def render_journalled_removals() -> str:
     rows = []
     for path, rule in sorted(REMOVAL_PATHS.items(), key=lambda kv: (kv[1].cls, kv[0])):
         kind = _code(rule.kind) or (f"through `{rule.through}`" if rule.through else "")
+        run_by = rule.via if isinstance(rule.via, str) else ", ".join(rule.via)
         rows.append(
-            f"| `{path}` | {rule.cls} | {rule.via} | {kind} | {_cell(tables(rule))} "
+            f"| `{path}` | {rule.cls} | {run_by} | {kind} | {_cell(tables(rule))} "
             f"| {_cell(rule.reason)} |"
         )
     return "\n".join(
@@ -900,11 +902,11 @@ def render_journalled_removals() -> str:
 
 
 def render_journalled_fields() -> str:
-    """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `OVERRIDE_LIMITS`,
-    `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS` (less the settings this build does not
-    define, `PENDING_SETTINGS`): the rule that gives a change its effect, where its record
-    is filed, the op or route that makes a widening change again (or why none does), and
-    the migration from which it is journalled."""
+    """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `ROW_KINDS`,
+    `OVERRIDE_LIMITS`, `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS` (less the settings this
+    build does not define, `PENDING_SETTINGS`): the rule that gives a change its effect,
+    where its record is filed, the op or route that makes a widening change again (or why
+    none does), and the migration from which it is journalled."""
     from server.core.governance_fields import (
         GOVERNANCE_TABLES,
         GOVERNED_FIELDS,
@@ -913,6 +915,7 @@ def render_journalled_fields() -> str:
         OVERRIDE_LIMITS,
         PENDING_SETTINGS,
         QUOTA_UNIT_RULES,
+        ROW_KINDS,
         FieldRule,
     )
 
@@ -970,10 +973,26 @@ def render_journalled_fields() -> str:
             f"| {_cell(redo)} | {rule.since} |"
         )
 
-    rows = [
-        row(f"`{table}`", "the row" if not field else f"`{field}`", rule)
-        for (table, field), rule in sorted(GOVERNED_FIELDS.items())
+    # (table, field, the rows it applies to) -> rule: '' every row but a `ROW_KINDS` one.
+    fields = {
+        (table, field, ""): rule
+        for (table, field), rule in GOVERNED_FIELDS.items()
         if table != "loom.runtime_overrides"  # by kind and setting, below
+    }
+    fields |= {
+        (table, field, f"a row whose `{column}` is `{stored(value)}`"): rule
+        for (table, column, value), rules in ROW_KINDS.items()
+        for field, rule in rules.items()
+    }
+
+    def field_name(field: str, which: str) -> str:
+        if not field:
+            return which or "the row"
+        return f"`{field}`" + (f" of {which}" if which else "")
+
+    rows = [
+        row(f"`{table}`", field_name(field, kind), rule)
+        for (table, field, kind), rule in sorted(fields.items())
     ]
     for kind, (parts, rule) in sorted(OVERRIDE_LIMITS.items()):
         value = ", ".join(f"`value.{p}`" for p in parts) or "`value`"

@@ -103,6 +103,7 @@ from server.memory.domain.search_types import RecentNote
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.read_projection import wire_names
 from server.operations.reply_shape import ReplyChars
 
 # The corpora `search.query` searches; the live sources are asked for by `live`.
@@ -307,9 +308,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
-    # `ref`, `next` and `source_class`. An unknown name is refused (reason
-    # `unknown_field`). Unset = every field but a knowledge hit's `facets`, which are read
-    # only when named.
+    # `ref`, `next` and `source_class`, and a knowledge hit its label (`audience_label`,
+    # `machine_authored`, `_meta`). An unknown name is refused (reason `unknown_field`).
+    # Unset = every field but a knowledge hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: each section's `results` as `columns`, `rows` (one array per hit, null where
     # a hit lacks the field) and `constants` (the columns equal on every hit). Default
@@ -398,7 +399,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # time field; unset adds nothing.
     expand: ExpandRequest | None = None
     # Facet conditions, as on knowledge.search: only the knowledge section reads them,
-    # every other section answers `skipped: "filtered_out"`. Refused with a time field.
+    # every other section answers `skipped: "filtered_out"`. Refused with a time field, and
+    # one on a field whose class your access does not include with 403
+    # `field_class_not_granted`, naming it in `field`.
     facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
     # Facet fields to count over every readable knowledge item that passes the filters,
     # answered under the top-level `facet_counts`; as on knowledge.search.
@@ -773,7 +776,8 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # memory section abstains and whose other sections are empty says it too.
     searched: str = Field(default="", exclude_if=operator.not_)
     # With `facet_counts`: the knowledge section's counts, as knowledge.search answers
-    # them; absent otherwise, or when the counts could not be read or ran past the section's
+    # them, a field whose class your access does not include counted under `masked`;
+    # absent otherwise, or when the counts could not be read or ran past the section's
     # deadline (coverage says why).
     facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
     # Request options served differently from how they were asked, such as a
@@ -830,14 +834,21 @@ TRACKER_HIT_FIELDS: tuple[str, ...] = (
     "fixed_in_source",
     "backported_to",
 )
-# The hit fields `fields` may name: those of a hit of any section but the profile's, and
-# not those only the live section's `op_results` carry, which `fields` leaves whole.
+# The hits `fields` projects on `search.query`: a hit of any section but the profile's and
+# the tracker's, whose records `TRACKER_HIT_FIELDS` names. A memory or knowledge hit also
+# carries `SearchSectionHit`'s keys.
+SEARCH_HIT_MODELS: tuple[type[BaseModel], ...] = (
+    _SearchHit,
+    _MemorySearchHit,
+    _ConversationHit,
+    LiveSearchHit,
+    CatalogSearchHit,
+)
+# The hit fields `fields` may name, as they are served (`_meta`): those of a hit of any
+# section but the profile's, and not those only the live section's `op_results` carry,
+# which `fields` leaves whole.
 SEARCH_HIT_FIELDS: frozenset[str] = frozenset().union(
-    _SearchHit.model_fields,
-    _MemorySearchHit.model_fields,
-    _ConversationHit.model_fields,
-    LiveSearchHit.model_fields,
-    CatalogSearchHit.model_fields,
+    *(wire_names(m) for m in SEARCH_HIT_MODELS),
     SearchSectionHit.__annotations__,
     TRACKER_HIT_FIELDS,
 )

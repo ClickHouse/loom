@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -56,6 +57,12 @@ public final class LoomClient {
 
   /** The {@link LoomException#code()} of an answer for another time that carries no coverage. */
   public static final String PAST_TIME_NOT_ANSWERED = "PAST_TIME_NOT_ANSWERED";
+
+  /**
+   * The {@link LoomException#code()} of a private save that the server stored for everyone who
+   * reads the namespace. The exception's {@link LoomException#detail()} is the server's answer.
+   */
+  public static final String PRIVATE_NOT_KEPT = "PRIVATE_NOT_KEPT";
 
   /**
    * The reads whose {@code agent} defaults to every agent's rows ({@code OpFacts.every_agent} on
@@ -99,6 +106,13 @@ public final class LoomClient {
           Map.entry("facts.related", List.of("as_of")),
           Map.entry("facts.traverse", List.of("as_of")),
           Map.entry("facts.path", List.of("as_of")));
+
+  /**
+   * What the server reads as true in a boolean field, in any case: a caller's value can be the
+   * text of a setting or of a model's tool call, and 1 is sent as a number too. {@code asBoolean}
+   * reads {@code "true"} alone of the texts.
+   */
+  private static final Set<String> TRUE_TEXTS = Set.of("true", "1", "on", "t", "y", "yes");
 
   /** The longest op name the op-name refusal repeats: a line of a log holds it whole. */
   private static final int MAX_OP_NAME_SHOWN = 64;
@@ -281,7 +295,9 @@ public final class LoomClient {
 
   /**
    * {@code memory.set} with more input fields ({@code tags}, {@code memory_type}, {@code
-   * user_id}, …), named as docs/reference/operations/memory.md names them.
+   * user_id}, …), named as docs/reference/operations/memory.md names them. A save with {@code
+   * private} true whose answer does not say it is private throws {@link LoomException} with code
+   * {@link #PRIVATE_NOT_KEPT}: that server stored the text for everyone.
    */
   public SetResult set(String memoryKey, Object value, Map<String, ?> extra) {
     ObjectNode body = body("memory.set", extra);
@@ -556,6 +572,7 @@ public final class LoomClient {
           "internal", false, null, echoed, null, null);
     }
     requireCoverage(op, body, parsed, echoed);
+    requirePrivate(op, body, parsed, echoed);
     return parsed;
   }
 
@@ -677,6 +694,39 @@ public final class LoomClient {
             + " answers this way.";
     throw new LoomException(
         op, 200, PAST_TIME_NOT_ANSWERED, message, "dependency", true, null, requestId, null, null);
+  }
+
+  /**
+   * Throws when the request asked for a private note and the answer does not say it is one: a
+   * server that did not read {@code private} stored the text for everyone who reads the
+   * namespace. Not retryable, since the write stands; the answer is the exception's detail, so
+   * the caller can find the memory and delete it.
+   */
+  private static void requirePrivate(String op, ObjectNode body, JsonNode answer, String requestId) {
+    boolean asked =
+        ("memory.set".equals(op) || "memory.pin".equals(op))
+            && isTrue(body.path("private"))
+            && !isTrue(body.path("dry_run"));
+    if (!asked || answer.path("private").asBoolean()) {
+      return;
+    }
+    String namespace = answer.path("namespace").asText("");
+    if (namespace.isEmpty()) {
+      namespace = body.path("namespace").asText("");
+    }
+    String key = answer.path("merged_into_key").asText("");
+    if (key.isEmpty()) {
+      key = body.path("memory_key").asText("");
+    }
+    String message =
+        op + ": not kept private: the text is in the namespace '" + namespace + "' under '" + key
+            + "', for everyone who reads it. Delete it there or tell the person";
+    throw new LoomException(
+        op, 200, PRIVATE_NOT_KEPT, message, "dependency", false, null, requestId, answer, null);
+  }
+
+  private static boolean isTrue(JsonNode field) {
+    return TRUE_TEXTS.contains(field.asText().toLowerCase(Locale.ROOT));
   }
 
   private static LoomException noAnswer(

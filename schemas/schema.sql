@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 317 tables + 8 views + 29 materialized views.
+-- Counts: 320 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (317)
+-- Tables (320)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2520,7 +2520,9 @@ CREATE TABLE IF NOT EXISTS loom.discussion_turns
         Float32,
         Int64)),
     `version` UInt64,
-    INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4
+    `person_keys` Array(String) DEFAULT [],
+    INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, revision)
@@ -3072,6 +3074,8 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
+    `host_document_id` String MATERIALIZED JSONExtractString(metadata, 'source_document_id'),
+    `host_created_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_created_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_created_at'), 0, 'UTC') < toDateTime64('1971-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_created_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_created_at'), 0, 'UTC'))),
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     CONSTRAINT access_list_in_mirror_only CHECK (access_json = '') OR match(namespace, '^acl-[0-9a-f]{24}$')
@@ -3364,7 +3368,8 @@ CREATE TABLE IF NOT EXISTS loom.entity_records
     INDEX idx_name_keys name_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_match_keys match_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX idx_version version TYPE minmax GRANULARITY 1
+    INDEX idx_version version TYPE minmax GRANULARITY 1,
+    INDEX idx_user user_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, kind, key)
@@ -5773,7 +5778,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_schemas
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `created_at` DateTime DEFAULT now(),
     `created_by` String DEFAULT '',
-    `tombstoned_at` Nullable(DateTime) DEFAULT NULL
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `link_json` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)
@@ -6298,7 +6304,8 @@ CREATE TABLE IF NOT EXISTS loom.namespace_grants
     `version` UInt64,
     `status` LowCardinality(String) DEFAULT 'active',
     `pending_role` LowCardinality(Nullable(String)) DEFAULT NULL,
-    `pending_since` Nullable(DateTime) DEFAULT NULL
+    `pending_since` Nullable(DateTime) DEFAULT NULL,
+    `field_classes` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
@@ -6397,7 +6404,8 @@ CREATE TABLE IF NOT EXISTS loom.namespace_ontology
     `code_refs` Array(String) DEFAULT [],
     `transitive` UInt8 DEFAULT 0,
     `ever_accepted` UInt8 DEFAULT 1,
-    `entity_spec` String DEFAULT ''
+    `entity_spec` String DEFAULT '',
+    `derived_json` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
@@ -6558,7 +6566,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `archived_down_rank_factor` Nullable(Float32),
     `attribution_opt_out` String DEFAULT '[]',
     `memory_protection` LowCardinality(String) DEFAULT '',
-    `clean_up_auto` LowCardinality(String) DEFAULT ''
+    `clean_up_auto` LowCardinality(String) DEFAULT '',
+    `facet_person_grouping` LowCardinality(String) DEFAULT 'allow'
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -6759,6 +6768,36 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_identity_groups
+CREATE TABLE IF NOT EXISTS loom.org_identity_groups
+(
+    `org` LowCardinality(String),
+    `group_id` String,
+    `display_name` String,
+    `emails` Array(String),
+    `member_groups` Array(String),
+    `complete` UInt8,
+    `synced_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, group_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_identity_people
+CREATE TABLE IF NOT EXISTS loom.org_identity_people
+(
+    `org` LowCardinality(String),
+    `address_sha256` String,
+    `state` LowCardinality(String),
+    `has_account` UInt8,
+    `synced_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, address_sha256)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.org_model_calls
@@ -7016,7 +7055,9 @@ CREATE TABLE IF NOT EXISTS loom.qa_sources
     `created_at` DateTime DEFAULT now(),
     `updated_at` DateTime DEFAULT now(),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
-    `mapping_json` String DEFAULT ''
+    `mapping_json` String DEFAULT '',
+    `store` LowCardinality(String) DEFAULT 'external',
+    `store_spec` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, name)
@@ -7754,6 +7795,26 @@ CREATE TABLE IF NOT EXISTS loom.signing_keys
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY kid
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.skill_reviews
+CREATE TABLE IF NOT EXISTS loom.skill_reviews
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `name` String,
+    `revision` UInt32,
+    `content_sha256` String,
+    `actor` String,
+    `admin` UInt8,
+    `at` DateTime64(3, 'UTC'),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `source_class` LowCardinality(String) DEFAULT 'asserted'
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, name, revision, content_sha256, actor)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.skills

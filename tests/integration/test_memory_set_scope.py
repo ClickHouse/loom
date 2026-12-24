@@ -105,6 +105,16 @@ async def test_a_branch_save_is_recalled_there_and_labelled_elsewhere(client, me
     assert hit["fact_scope_label"] == "(branch feat/x only)"
 
 
+async def test_a_save_that_tags_its_branch_and_repository_is_recalled_there(client, me) -> None:
+    """An MCP client without a plugin sends neither header."""
+    tags = ["branch:feat/x", REPO]
+    note = _body(me, memory_key=KEY, value=VALUE, only_for="branch", tags=tags)
+    await mcp(client, me["token"], "loom_memory_set", note, "?toolset=coding")
+    await _recalled(client, me, ON_X)
+    for line in (ON_Y, {**ON_X, "X-Loom-Repo": "repo:9999999999"}, {}):
+        assert VALUE not in await _startup(client, me, line), line
+
+
 async def test_a_session_save_follows_its_lineage(client, me) -> None:
     here, later = {"X-Loom-Lineage": "sess-a1"}, {"X-Loom-Lineage": "sess-b2"}
     await _set(client, me, here, only_for="session")

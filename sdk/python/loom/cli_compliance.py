@@ -214,7 +214,7 @@ async def _export(args: argparse.Namespace, base_url: str | None) -> int:
         print(f"loom compliance export: {e}", file=sys.stderr)
         return EXIT_CUT
     except LoomError as e:
-        cli_output.report("compliance export", e)
+        cli_output.report("compliance export", e, args)
         return EXIT_REFUSED
     except OSError as e:  # the local file: a full disk, a directory not writable
         print(f"loom compliance export: {e}", file=sys.stderr)

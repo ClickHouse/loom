@@ -168,6 +168,7 @@ async def test_user_saga_runs_the_cache_steps_after_the_tombstone_with_no_commun
     monkeypatch.setattr(h, "_do_step", fake_do_step)
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _noop)  # no directory to read
     await h._saga_user_id("o", "alice", completed=set(), row={})
     for step in ("graph_links.delete", "llm_response_cache.delete", "ask_precedents.delete"):
         assert step in calls, step
@@ -271,7 +272,9 @@ def test_communities_leave_when_only_the_users_memories_linked_the_entity() -> N
 def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() -> None:
     ch = _RecCH(count=0)
     out = asyncio.run(
-        erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])
+        erasure_census.residue_census(
+            "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+        )
     )
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.queries}
     assert out["loom.llm_response_cache"] == 0
@@ -432,6 +435,12 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", _prec)
     monkeypatch.setattr(memory_repo, "delete_code_answers_by_key", _code)
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
+    purged: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
+
+    async def _purge_requests(org, namespace, keys, *, ch=None):
+        purged.append((org, namespace, list(keys)))
+
+    monkeypatch.setattr("server.memory.store.change_requests.purge_keys", _purge_requests)
     inp = SimpleNamespace(
         org="o",
         memory_id=_MEMORY,
@@ -460,6 +469,8 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         ("code", "o", "user_employer"),
         ("prec", "o", "user_employer"),
     ]
+    # The requests agents made to change the key go too: one may quote the redacted text.
+    assert purged == [("o", "n", [("a", "u", "s", "user_employer")])]
 
 
 # ---------------------------------------------------------------------------

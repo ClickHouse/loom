@@ -17,6 +17,7 @@ from server.core.errors import (
     RunLabelUnavailableError,
 )
 from server.memory.app import labels
+from server.memory.domain.labels import Refusal
 from server.operations.applied_fields import APPLIED_FIELDS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.mcp_refusals import refusal_body
@@ -44,7 +45,7 @@ MIRROR = "acl-0123456789abcdef01234567"
             [MIRROR],
         ),
         (
-            LabelTooWideError("m", namespaces=("r1", "r2"), limit=0, cause="unstored"),
+            LabelTooWideError("m", namespaces=("r1", "r2"), limit=16, cause="width"),
             422,
             "VALIDATION_FAILED",
             "label_too_wide",
@@ -65,15 +66,20 @@ def test_each_refusal_is_an_existing_code_with_its_reason(
 
 def test_only_an_unread_record_is_retryable() -> None:
     assert DerivationPendingError("m").headers() == {"Retry-After": "5"}
+    assert "retryable" not in DerivationPendingError("m").to_detail()
+    # A run that lost reads passes only from a new run: no wait, and no SDK resends it.
+    lost = DerivationPendingError("m", run_incomplete=True)
+    assert lost.headers() is None
+    assert (lost.extra["retryable"], lost.extra["category"]) == (False, "configuration")
     unread = RunLabelUnavailableError("m", cause="label_state")
     assert unread.headers() == {"Retry-After": "5"}
     assert (unread.extra["reason"], unread.extra["cause"]) == (
         "run_label_unavailable",
         "label_state",
     )
-    unstored = LabelTooWideError("m", namespaces=("r1",), limit=0, cause="unstored")
-    assert unstored.headers() is None
-    assert (unstored.extra["limit"], unstored.extra["cause"]) == (0, "unstored")
+    wide = LabelTooWideError("m", namespaces=("r1",), limit=16, cause="width")
+    assert wide.headers() is None
+    assert (wide.extra["limit"], wide.extra["cause"]) == (16, "width")
 
 
 def test_the_mcp_refusal_names_only_the_fields_mcp_lists() -> None:
@@ -93,6 +99,17 @@ def test_the_mcp_refusal_names_only_the_fields_mcp_lists() -> None:
     )
     unknown = refusal_body(DerivationUnknownError("why"))
     assert unknown is not None and unknown["message"] == "why"
+
+
+def test_a_personal_agents_mcp_refusal_names_labels_alone() -> None:
+    refused = labels._refused(Refusal("derivation_required", setting="label_person_writes"), 16)
+    assert refused.to_detail()["message"] == labels.PERSONAL_AGENT_TEXT
+    body = refusal_body(refused)
+    assert body is not None
+    assert body["message"] == labels.PERSONAL_AGENT_MCP_TEXT
+    said = body["message"]
+    assert "labels" in said and "derived_from" not in said and "X-Loom-Run-Id" not in said
+    assert (body["reason"], body["setting"]) == ("derivation_required", "label_person_writes")
 
 
 @pytest.mark.parametrize("op", ["memory.set", "memory.pin", "knowledge.upsert"])
@@ -129,3 +146,4 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
         "memory.pin": "handle_memory_pin_op",
         "knowledge.upsert": "handle_knowledge_upsert_op",
     }
+    assert set(labelled) == {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content}

@@ -917,10 +917,12 @@ def _startup_listing(
     return ident, shape
 
 
-async def _listed_guidance(org: str, rows: list[Any]) -> RecallGuidance:
+async def _listed_guidance(org: str, rows: list[Any], namespace: str = "") -> RecallGuidance:
     """The use guidance of each listed row, built on the revision the listing read, the
     event flag of each row that is out of date, the newest change of each row a memory
-    it rests on changed, and each decision's trust fields."""
+    it rests on changed, and each decision's trust fields. `namespace`: the pack's own,
+    for the listing of its rows, whose definitions read their dispute; none for rows
+    listed from another namespace, which read `unknown`."""
     return await recall_guidance_with_events(
         org,
         [
@@ -929,6 +931,7 @@ async def _listed_guidance(org: str, rows: list[Any]) -> RecallGuidance:
             else {}
             for row in rows
         ],
+        namespace=namespace,
     )
 
 
@@ -983,7 +986,9 @@ async def _pack_startup_recall(st: _PackState) -> None:
     for h in hits:
         note_row(h.row)  # the revision this recall read
 
-    guidance, flags, upstream, trust = await _listed_guidance(input.org, [h.row for h in hits])
+    guidance, flags, upstream, trust = await _listed_guidance(
+        input.org, [h.row for h in hits], input.namespace
+    )
     labels = [
         # No undecided row is listed: a pinned idea prints the option alone, and only an
         # event, an upstream change, the row's scope or an unconfirmed meeting or chat
@@ -3141,7 +3146,7 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     legs = [
         audience_marked(
             _pack_leg(st, name),
-            st.tally.audience_uncounted if name == "knowledge" else cut,
+            coverage_tally.uncounted(st.tally) if name == "knowledge" else cut,
         )
         for name in _PACK_SECTIONS
         if _listed(st.wanted, st.input, name)

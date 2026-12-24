@@ -121,10 +121,18 @@ def _bearer(request: Request) -> str:
     return routing.bearer(request.headers.get("authorization", ""))
 
 
+# The digits of the longest Content-Length read as a number: one of more is past any limit.
+_SIZE_DIGITS = 19
+
+
 async def _bounded(request: Request, limit: int = MAX_BODY_BYTES) -> bytes | None:
-    """The request body, or None past `limit` bytes (refused without reading it all)."""
+    """The request body, or None past `limit` bytes (refused without reading it all). A
+    Content-Length that is not ASCII digits, or has more of them than a size holds, is
+    past it."""
     size = request.headers.get("content-length")
-    if size is not None and (not size.isdigit() or int(size) > limit):
+    if size is not None and (
+        not (size.isascii() and size.isdigit()) or len(size) > _SIZE_DIGITS or int(size) > limit
+    ):
         return None
     raw = b""
     async for chunk in request.stream():

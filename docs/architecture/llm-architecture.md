@@ -2,8 +2,9 @@
 
 Loom uses pluggable embedders and model clients configured through server settings.
 The embedder (`server/embedding/`) turns text into vectors. The one-shot synthesis
-client (`server/llm/client.py`) can use a deterministic fake when an API key is missing;
-configured workload-token credentials still apply. An embedder without its key never
+client (`server/llm/client.py`) uses a deterministic fake when the main model's API key is
+missing, and refuses the calls of any other model without its key; configured
+workload-token credentials still apply. An embedder without its key never
 falls back: the server and workers refuse to start. Native Bedrock uses deployment AWS
 credentials and Vertex AI uses Google Application Default Credentials. Both propagate
 credential failures. The native assistant uses a separate
@@ -872,10 +873,22 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   attempt, and the second model is still asked, with no time left for its retries. Each
   hand-over is logged and counted (`loom.llm.fallback`), and the result names the model
   that answered and counts that model's tokens alone; replies the primary was billed for
-  before it failed are in the cost ledger. Fallbacks do not chain.
-- **Missing API key.** An OpenAI or Anthropic client without its key uses the fake
-  (`_build_llm_client`), logged at WARNING, unless configured workload-token
-  authentication supplies credentials. Native Bedrock credential failures propagate instead.
+  before it failed are in the cost ledger. Fallbacks do not chain. A model that has its
+  key gets no fallback whose provider has no key, or a fake one: the fallback is left out
+  with a WARNING, and calls fail as with none set.
+- **Missing API key.** Without its key, unless configured workload-token authentication
+  supplies credentials, an OpenAI or Anthropic main model runs on the fake
+  (`_build_llm_client`), and so does every other model without its key. While the main
+  model is real, the client of another model without its key is `KeylessLLMClient`: each
+  call raises `LLMKeyMissing`, answered 503 `PROVIDER_REFUSED` with the variable to set,
+  and is never handed to the fallback model. Both are logged at WARNING. A job that skips
+  the fake skips such a model too, and `memory.ask` runs without a cheap or mid tier whose
+  model has no key, so the strong tier answers. Native Bedrock credential failures
+  propagate instead. The reason: the fake echoes its prompt, and on a server with a real
+  model that echo would be stored beside real answers as an extracted memory, a merged
+  memory, a title or a cached answer, and the captured session behind it marked done. A
+  refused call stores nothing: the work waits for the key, or the caller reads its name.
+  The cost is that a job whose model has no key stops, which health lists.
 - **One identity refused.** With identity headers set, an answer from a gateway host that
   `LOOM_INFERENCE_IDENTITY_REFUSALS_JSON` lists is the gateway refusing the call's identity or
   asking it to wait ([identity headers](#identity-headers)): never retried, never handed to the
@@ -1093,15 +1106,19 @@ identity rather than read as the provider down.
 The fakes let tests run offline and CI stay deterministic; the fake LLM also lets a
 keyless install boot. Do not serve from them. Every fake is visible:
 
-- An LLM that falls back for a missing key logs a WARNING; the embedder never falls back.
+- A main model that runs on the fake for a missing key logs a WARNING. While it has its
+  key, the fake answers for no other model, unless a setting names the fake for a job. The
+  embedder never falls back.
 - `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`, `fake_llm`,
-  `llm_key_missing`, `embedder_key_missing` (an error: nothing embeds; a warn while the
-  gateway check refuses the saved configuration or a server holds it sealed, without the
-  sealing root it is sealed under, or holds one that opens under no root, and in
-  `loom doctor`, which grades the environment's settings, while a saved configuration
-  serves whose embedder has its key, or one it cannot open, or when it cannot read which
-  serves), or `provider_failing:<name>` when a real provider's last call failed
-  (`server/observability/problems.py`).
+  `llm_key_missing`, `job_model_key_missing:<setting>` (a job whose own model has no key
+  while the main model has its own: a warn, or info for a ranking, whatever
+  `LOOM_REQUIRE_REAL_PROVIDERS` says), `embedder_key_missing` (an error: nothing embeds;
+  a warn while the gateway check refuses the saved configuration or a server holds it
+  sealed, without the sealing root it is sealed under, or holds one that opens under no
+  root, and in `loom doctor`, which grades the environment's settings, while a saved
+  configuration serves whose embedder has its key, or one it cannot open, or when it
+  cannot read which serves), or `provider_failing:<name>` when a real provider's last
+  call failed (`server/observability/problems.py`).
 - With `LOOM_REQUIRE_REAL_PROVIDERS=true` the fake entries are errors and health reads
   `degraded`. The HTTP status stays 200; only a ClickHouse outage is 503. `loom doctor`
   grades the environment's `fake_embedder` a warn while a saved configuration serves
@@ -1331,19 +1348,23 @@ Under `none` the conflict resolver's switch resolves off, and a load that also s
 sets `none`, the switch follows the LLM a Models & keys configuration applies
 (`Settings.follow_llm_configuration`) and goes back with a reset to the environment or a
 save that keeps the environment's LLM (**No LLM (server environment)**), which leaves
-`none` in force; over any other environment it keeps the answer it had at load. It follows
-by the load's rule, which reads the providers of the LLM and of
-`LOOM_CONFLICT_RESOLVER_MODEL` and no key, and the judge stays that model, which a
+`none` in force; over any other environment it keeps the answer it had at load. Over `fake`
+that is off, where health lists it once a hosted LLM is saved
+(`Settings.conflict_resolver_left_off`): a save does not turn it on, since billed calls
+and automatic retirement would start unasked. The
+switch over `none` follows by the load's rule, which reads the providers of the LLM and
+of `LOOM_CONFLICT_RESOLVER_MODEL` and no key, and the judge stays that model, which a
 configuration does not set: once a saved LLM is in force over `none`, writes are marked
 for the resolver, and they wait, unjudged, for that model's provider key as they would
-after a start with the same LLM. A save is in force once it is applied, and one that also
-queues an embedding rebuild is applied only when the rebuild commits: until then `none`
-holds, the switch stays off and no write is marked. The supervisor reads the switches only
-when it starts, so it starts the `conflict_resolver` worker also while its unset switch
-waits for an LLM (the row's `starts_while`, `Settings.conflict_resolver_waits_for_llm`);
-`needs_llm` holds its passes until the saved LLM is in force, and they run within a minute
-of that, with no restart. Each pass reads the switch, so a saved LLM that leaves it off (a
-fake `LOOM_CONFLICT_RESOLVER_MODEL`) leaves the started worker idle: it reads no row and
+after a start with the same LLM. A save is in force once it is applied, and one that
+also queues an embedding rebuild is applied only when the rebuild commits: until then
+`none` holds, the switch stays off and no write is marked. The supervisor reads the
+switches only when it starts, so it starts the `conflict_resolver` worker also while its
+unset switch waits for an LLM (the row's `starts_while`,
+`Settings.conflict_resolver_waits_for_llm`); `needs_llm` holds its passes until the
+saved LLM is in force, and they run within a minute of that, with no restart. Each pass
+reads the switch, so a saved LLM that leaves it off (a fake
+`LOOM_CONFLICT_RESOLVER_MODEL`) leaves the started worker idle: it reads no row and
 reports no model unavailable.
 
 `/v1/health` reports `llm_jobs_enabled: false` and no `fake_llm` or `llm_key_missing`

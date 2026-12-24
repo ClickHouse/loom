@@ -129,7 +129,7 @@
         ]
       },
       {
-        "matcher": "mcp__(?:[a-z0-9]+[_-])*loom(?:[_-][a-z0-9]+)*__loom_code_.*",
+        "matcher": "mcp__(?:[a-z0-9]+[_-])*loom(?:[_-][a-z0-9]+)*__(?:loom_code_.*|loom_op)",
         "hooks": [
           {
             "type": "command",

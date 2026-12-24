@@ -383,6 +383,20 @@ def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | N
     )
 
 
+def _register_unshare_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """How far past its unshare bound the furthest page store source is. No probe, no
+    gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.unshare_pass_overdue_seconds",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "unshare_overdue_s")],
+        description="Seconds the page store source furthest past its unshare bound is past "
+        "it; 0 when every one is inside its bound",
+        unit="s",
+    )
+
+
 def _register_requalify_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """The worker sources whose qualification lost a word. No probe, no gauge. Cached
     five minutes."""
@@ -1663,14 +1677,17 @@ def _register_success_gauges(meter: Any) -> None:
 
 
 def health_problem_series(problems: list[dict[str, Any]]) -> list[tuple[int, dict[str, str]]]:
-    """One point per open `/v1/health` problem. `provider_failing:<name>`
-    splits into its code and a `provider` label, so every label stays bounded."""
+    """One point per open `/v1/health` problem, a code's `:<detail>` split into a label of
+    its own so every label stays bounded: `job`, a setting name, for
+    `job_model_key_missing`, and `provider`, cut, for any other."""
     out: list[tuple[int, dict[str, str]]] = []
     for p in problems:
-        code, _, provider = str(p.get("code", "")).partition(":")
+        code, _, detail = str(p.get("code", "")).partition(":")
         attrs = {"code": code, "severity": str(p.get("severity", ""))}
-        if provider:
-            attrs["provider"] = provider[:32]
+        if detail and code == "job_model_key_missing":
+            attrs["job"] = detail
+        elif detail:
+            attrs["provider"] = detail[:32]
         out.append((1, attrs))
     return out
 
@@ -2110,6 +2127,7 @@ def register_state_gauges(
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
+    unshare_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
@@ -2158,6 +2176,7 @@ def register_state_gauges(
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
+        _register_unshare_gauge(meter, unshare_probe)
         _register_requalify_gauge(meter, requalify_probe)
         _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_permission_recheck_gauge(meter, permission_recheck_probe)
