@@ -1365,16 +1365,17 @@ named a `degraded` reason, and the statements a request sent with how many of th
 after another. With the harness ClickHouse on port 18471, load it once:
 
 ```bash
-# migrate, load and measure read the harness ClickHouse, whose loom database load writes;
-# where a checkout's .env names another ClickHouse, export the harness's LOOM_CH_USER and
-# LOOM_CH_PASSWORD too
+# migrate, load and measure read the harness ClickHouse; load writes its loom database,
+# which the export pins. Where a checkout's .env names another ClickHouse, export the
+# harness's LOOM_CH_USER and LOOM_CH_PASSWORD too
 export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471 LOOM_CH_SECURE=false LOOM_CH_DATABASE=loom
 # both servers read this checkout's .env, so they run on the same settings
 export LOOM_ENV_FILE="$PWD/.env"
 # the schema and both servers take the loaded vectors' width
 export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
 make migrate
-# load returns once no merge has run on the loom tables for 5 seconds
+# load returns once no merge has run on the loom tables for 5 seconds; after 10 minutes of
+# merges it fails: then run measure only once system.merges is empty
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
 ```
 

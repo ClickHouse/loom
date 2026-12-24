@@ -224,7 +224,7 @@ async def own_pg_stores(pg: Any) -> None:
 # copies what it names once per element. Two columns drawn by the same expression are drawn
 # once, so a second random vector of the key names a salt of its own.
 def random_vector(salt: str = "") -> str:
-    """The SQL of a random vector of each key; vectors of different `salt`s are drawn apart."""
+    """The SQL of a random vector of each key, drawn apart for each `salt`."""
     named = f"n, j, '{salt}'" if salt else "n, j"
     return f"arrayMap(j -> toBFloat16(randNormal(0, 1, ({named}))), range({EMBED_DIM}))"
 

@@ -120,7 +120,8 @@ def load(args: argparse.Namespace, ch: Any = None, sleep: Any = time.sleep) -> N
     """Load the namespaces of `args.sizes`, then wait for the `loom` tables to stop merging
     (`_wait_for_merges`): every namespace's keys share the same monthly partitions, so a
     measurement taken while the load's parts merge finds fewer parts at each request. `ch`:
-    the client of a ClickHouse the caller started, in place of the one the env file names."""
+    the client of a ClickHouse the caller started, in place of the one the env file
+    names."""
     ch = ch or ch_client(harness_env(args.env))
     own_stores(ch)
     for size in (int(s) for s in args.sizes.split(",")):
@@ -132,25 +133,27 @@ def load(args: argparse.Namespace, ch: Any = None, sleep: Any = time.sleep) -> N
                 key_vector=KEY_VECTOR,
             )
         print(f"loaded {namespace}", flush=True)
-    if _wait_for_merges(ch, sleep):
-        print("merges done", flush=True)
-    else:
-        print("the loom tables still merge after 10 minutes", flush=True)
+    if not _wait_for_merges(ch, sleep):
+        raise SystemExit(
+            "the loom tables still merge after 10 minutes: measure once system.merges is empty"
+        )
+    print("merges done", flush=True)
 
 
-def _wait_for_merges(ch: Any, sleep: Any, timeout_s: float = 600.0) -> bool:
-    """Wait until no merge has run on the `loom` tables for 5 seconds, at most `timeout_s`
-    of polls; whether they went idle. The end of a merge step postpones the next one, so a
-    single reading of no merge can fall between two steps."""
-    idle, waited = 0, 0.0
-    while idle < 5 and waited < timeout_s:
+def _wait_for_merges(ch: Any, sleep: Any) -> bool:
+    """Whether the `loom` tables went 5 readings, a second apart, without a merge, within
+    600 readings. The end of a merge step postpones the next one, so a single reading of no
+    merge can fall between two steps."""
+    idle = 0
+    for _ in range(600):
         rows = ch.query(
             "SELECT count() FROM system.merges WHERE database = 'loom' AND NOT is_mutation"
         ).result_rows
         idle = idle + 1 if int(rows[0][0]) == 0 else 0
         sleep(1.0)
-        waited += 1.0
-    return idle >= 5
+        if idle == 5:
+            return True
+    return False
 
 
 # --- proxy --------------------------------------------------------------------------

@@ -58,7 +58,7 @@ def _rows(ch: KeptLocalCH, sql: str) -> list[dict[str, Any]]:
 def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: Path) -> None:
     ch = KeptLocalCH(tmp_path / "ch")
 
-    load(argparse.Namespace(sizes="4,6", batch=4), ch=ch)
+    load(argparse.Namespace(sizes="4,6", batch=4), ch=ch, sleep=lambda s: None)
 
     keys = _rows(
         ch,
@@ -119,8 +119,8 @@ def test_load_refuses_a_store_that_holds_another_org_s_memory(tmp_path: Path) ->
 
 
 def _merging(running: list[int]) -> SimpleNamespace:
-    """A client whose `system.merges` reads give `running` in turn; any other read finds
-    no row of another org, and every write is taken."""
+    """A client whose `system.merges` reads give `running` in turn; any other read finds no
+    row of another org, and every write is taken."""
 
     def query(sql: str, parameters: dict[str, Any] | None = None) -> SimpleNamespace:
         return SimpleNamespace(result_rows=[[running.pop(0) if "system.merges" in sql else 0]])
@@ -135,13 +135,17 @@ def test_load_returns_once_no_merge_ran_for_five_seconds() -> None:
 
     load(argparse.Namespace(sizes="4", batch=4), ch=_merging(running), sleep=slept.append)
 
-    assert len(slept) == 8 and running == [3]
+    assert slept == [1.0] * 8 and running == [3]
 
 
-def test_load_stops_waiting_after_ten_minutes_of_merges(capsys: pytest.CaptureFixture[str]) -> None:
-    load(argparse.Namespace(sizes="4", batch=4), ch=_merging([1] * 600), sleep=lambda s: None)
+def test_load_fails_after_ten_minutes_of_merges() -> None:
+    running = [1] * 601
+    slept: list[float] = []
 
-    assert "still merge after 10 minutes" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="still merge after 10 minutes"):
+        load(argparse.Namespace(sizes="4", batch=4), ch=_merging(running), sleep=slept.append)
+
+    assert slept == [1.0] * 600 and running == [1]
 
 
 class _QueryLog(KeptLocalCH):
