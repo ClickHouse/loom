@@ -12,8 +12,9 @@ refuted it or set it aside (the version ladder), a hypothesis's assessments (its
 edges from experiments that count for it, and its writer's stated statuses), the seed's
 decision record and the pending suggestions about the nodes, which stay apart from the
 path. Each edge between two shown nodes is served as a sentence (`chain_text`). A row
-copied from outside Loom names its class, so the MCP fence fences its excerpt, and a
-sentence leaves a copied from node's text out.
+copied from outside Loom names its class, so the MCP fence fences its excerpt and type, and
+a sentence leaves a copied from node's text out and names a copied node of no kind
+`memory` (`chain_text.COPIED_TYPE`), not by the type its writer chose.
 """
 
 from __future__ import annotations

@@ -5,11 +5,13 @@ take `fields: [...]` name the output fields to keep. The handler resolves the na
 the fields the op serves once, before any read (`resolve_names`; an unknown name is a 422
 with reason `unknown_field`, never a silent drop), stores the set on the response model's
 private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
-every reader relies on (`found` / `unchanged`, and `resolved_from`, `next`, `searched`,
-`audience` and what marks a private note when set, on a get row; `memory_key`,
-`sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs`, `protected`, the scope
-fields, what marks a private note and the code state on a list entry; the address, what says
-which answer it is, the span, the class and `audience` on a document read). Unset,
+every reader relies on (`found` / `unchanged`, the memory's `source_class`, and
+`resolved_from`, `next`, `searched`, `audience` and what marks a private note when set, on
+a get row; `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`,
+`instruction_refs`, `protected`, the scope fields, what marks a private note, the code state
+and a copied row's `source_class` on a list entry; the address, what says which answer it
+is, the span, the class and `audience` on a document read). The class is what the prompt
+fence reads to tell copied text (`prompt_fence.fence_untrusted`). Unset,
 `_projection` is None and the payload is byte-identical to what every existing client sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
 the whole hits are committed (`server.transport.reply_shaping`).

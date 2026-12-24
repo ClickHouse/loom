@@ -61,6 +61,8 @@ def _columns(key: str, n: int, **over: Any) -> dict[str, Any]:
         "expires_at": None,
         "on_expire": "",
         "tombstoned_at": None,
+        # Selected too: an entry serves a copied row's class.
+        "source_class": "asserted",
         "status": "active",
         "pinned": False,
         "run_id": "-",
@@ -374,7 +376,7 @@ async def test_memory_get_alone_names_the_changed_code_the_linked_code_relies_on
     assert await got(fields=["dependencies_note"]) == {
         "found": True,
         "unchanged": False,
-        "source_class": "",
+        "source_class": "asserted",
         "dependencies_note": relied["dependencies_note"],
     }
     for entry in others:

@@ -1,6 +1,6 @@
 """memory.bulk_get answers a row the way memory.get does: its sensitivity, usage counters
 and lock, and an audit row for each 'high' row it serves by key. memory.list serves the
-usage counters too, and each row's class."""
+usage counters too, and the class of a row copied from outside Loom."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import pytest
 import server.memory.store as memory_repo
 from server.core import usage_counters
 from server.core.ch_writes import batched_insert_settings
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.app import query
@@ -148,7 +149,7 @@ def _fence(label: str, text: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_list_names_each_row_s_class_so_a_copied_entry_is_fenced(
+async def test_list_names_a_copied_row_s_class_so_its_entry_is_fenced(
     served, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A live memory.list entry of a copied row names its class under any projection, so
@@ -188,6 +189,50 @@ async def test_list_names_each_row_s_class_so_a_copied_entry_is_fenced(
     )
     entry = projected.model_dump(mode="json")["entries"][0]
     assert entry["source_class"] == "imported" and "memory_type" not in entry
+
+
+class _SelectedColumns:
+    """ClickHouse holding one stored row, which each statement reads back with the columns
+    it selects alone, as the server would."""
+
+    def __init__(self, stored: dict[str, Any]) -> None:
+        self.stored = stored
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        selected = sql.split("FROM", 1)[0]
+        return [{c: v for c, v in self.stored.items() if re.search(rf"\b{c}\b", selected)}]
+
+
+@pytest.mark.asyncio
+async def test_the_newest_first_list_reads_a_stored_row_s_class() -> None:
+    """The newest-first page's statements select a row's class: a row built from them
+    defaults a column they leave out to '', which the prompt fence reads as trusted."""
+    stored = {
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "copied",
+        "memory_type": "semantic",
+        "version": 1,
+        "confidence": 1.0,
+        "pinned": False,
+        "char_limit": None,
+        "created_at": datetime(2026, 9, 19),
+        "status": "active",
+        "tags": [],
+        "entities": [],
+        "value_truncated": 0,
+        "value_preview": json.dumps(_SAID),
+        "source_class": "imported",
+    }
+    ident = memory_repo.Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
+    (row,) = await memory_repo.list_by_namespace(
+        ident, preview=True, ch=_SelectedColumns(stored), scope=WHOLE_NAMESPACE
+    )
+    assert (row.memory_key, row.source_class) == ("copied", "imported")
 
 
 @pytest.mark.asyncio

@@ -121,9 +121,9 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` (and `resolved_from`, `next`,
-    # `searched` and what marks a private note when set); an unknown name is a 422.
-    # Empty (the default) = every field.
+    # carries only those plus `found` / `unchanged` and `source_class` (and
+    # `resolved_from`, `next`, `searched` and what marks a private note when set); an
+    # unknown name is a 422. Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
     # points to (its `duplicate_of`, same org and namespace, up to three
@@ -238,8 +238,8 @@ class MemoryGetOutput(
     PrivateNoteOptional,
     AudienceEcho,
 ):
-    # `_projection` (a ProjectedRow) is the requested field
-    # whitelist (plus `found` / `unchanged`, and `resolved_from` and `next` when set), or None =
+    # `_projection` (a ProjectedRow) is the requested field whitelist (plus `found` /
+    # `unchanged` and `source_class`, and `resolved_from` and `next` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(
@@ -1370,7 +1370,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     deleted_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only those plus `memory_key`,
     # `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope
-    # fields and the code state. Empty = every field. See MemoryGetInput.fields.
+    # fields, the code state and a copied row's `source_class`. Empty = every field. See
+    # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the

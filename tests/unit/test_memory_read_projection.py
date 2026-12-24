@@ -387,6 +387,7 @@ async def test_handle_memory_get_projects_and_validates_before_the_read(monkeypa
     assert dumped == {
         "found": True,
         "unchanged": False,
+        "source_class": "",
         "value": {"v": "finding_1"},
         "tags": ["plane:finding", "subsystem:Types"],
         "status": "active",
