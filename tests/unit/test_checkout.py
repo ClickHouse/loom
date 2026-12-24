@@ -1068,20 +1068,24 @@ def test_differs_counts_edits_and_local_commits(tmp_path: Path) -> None:
 
 def test_differing_names_each_file_that_differs_and_no_other(tmp_path: Path) -> None:
     work = _repo(tmp_path)
-    for name in ("[id].py", "i.py", "gone.py"):
-        (work / "src" / name).write_text("one\n")
+    for name in ("src/[id].py", "src/i.py", "src/gone.py", ":(x)y.py"):
+        (work / name).write_text("one\n")
     git(work, "add", ".")
     git(work, "commit", "-m", "more")
     found = _checkout.find(str(work))
     assert found is not None
     at = found.head_sha
-    paths = ["src/gone.py", "src/[id].py", "src/a.py", "lib/none.py"]
+    paths = ["src/gone.py", "src/[id].py", "src/a.py", "lib/none.py", ":(x)y.py"]
     assert _checkout.differing(found, paths, at) == []
     # `[id]` in a path is no pattern: a change of `i.py` is not one of `[id].py`
     (work / "src" / "i.py").write_text("two\n")
     (work / "src" / "gone.py").unlink()
     (work / "src" / "a.py").write_text("one\nTWO\n")
     assert _checkout.differing(found, paths, at) == ["src/gone.py", "src/a.py"]
+    (work / "src" / "[id].py").write_text("two\n")
+    (work / ":(x)y.py").write_text("two\n")
+    changed = ["src/gone.py", "src/[id].py", "src/a.py", ":(x)y.py"]
+    assert _checkout.differing(found, paths, at) == changed
     assert _checkout.differing(found, [], at) == []
     assert _checkout.differing(found, paths, "f" * 40) == []
     assert _checkout.differing(found, paths, "--output=x") == []

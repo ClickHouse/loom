@@ -21,13 +21,14 @@ current directory, as is the path of a `path:line` that is a file there. `--name
 names the repository by its code namespace instead, and a path is then the file's path in
 it. Outside a checkout, and in one without an origin, the server reads its default
 repository, and refuses the request when it has none. In a checkout whose repository the
-server does not index, or could not look up, the default answers too, and standard error
-says so.
+server does not index, or could not look up, the default answers too, a path is then the
+file's path in it, and standard error says so.
 
-Every line is of the commit the server indexed. In a checkout that holds that commit,
-standard error names the printed files that have another version there and, for
-`callers`, the changed source files that are not printed, since a call in them may be
-missing. Git compares them on this machine, and nothing of a file is sent.
+Every line is of the commit the server indexed, the line of a `path:line` too. In a
+checkout that holds that commit, standard error names the printed files, and the file of
+a `path:line`, that have another version there and, for `callers`, the other changed
+source files, since a call in them may be missing. Git compares them on this machine,
+after the answer is printed, and nothing of a file is sent.
 
 `--json` prints the server's answer in place of the lines; what is said of the checkout
 is on standard error with it too. Without it, what the server did not apply or could not
@@ -83,12 +84,12 @@ if TYPE_CHECKING:
 
 AMBIGUOUS, NOTHING = 3, 4
 # A `path:line` target, as the server reads one (`resolve._parse_location`; a test holds
-# `_at_line` to it): the path ends in a file extension.
+# `_file_at_line` to it): the path ends in a file extension.
 _AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
 _NAME_HELP = "a bare or qualified name, or the path:line of a line inside the definition"
 _PATH_HELP = (
-    "the file: from the current directory in a checkout, from the repository's root elsewhere "
-    "and with --namespace"
+    "the file: from the current directory in a checkout whose repository is indexed, from the "
+    "repository's root elsewhere and with --namespace"
 )
 _DEFAULT_ANSWERED = (
     "answered from the server's default repository: this checkout's is not indexed here, or "
@@ -196,7 +197,7 @@ def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], lis
         one = answer.get("resolved_by") == "registration"
         several = len(_distinct([str(d.get("symbol")) for d in found])) > 1 and not one
         return lines, [], AMBIGUOUS if answer.get("ambiguous") and several else 0
-    where = "at that line" if _at_line(target) else "of that name"
+    where = "at that line" if _file_at_line(target) else "of that name"
     notes = [f"no definition {where} in the index"]
     summary = answer.get("summary")
     present = summary.get("present") if isinstance(summary, Mapping) else None
@@ -205,13 +206,15 @@ def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], lis
     return [], notes, NOTHING
 
 
-def _at_line(target: str) -> bool:
-    """Whether the server reads `target` as a `path:line`, which it does after it trims
-    the target and turns each backslash into a slash."""
+def _file_at_line(target: str) -> str:
+    """The file of a `target` the server reads as a `path:line`, spelled as the index has
+    it: the server trims the target, turns each backslash into a slash and drops a leading
+    `./` or `/`. '' for a name."""
     path = target.strip().replace("\\", "/")
     while path.startswith("./"):
         path = path[2:]
-    return bool(_AT_LINE.fullmatch(path.lstrip("/")))
+    path = path.lstrip("/")
+    return path.rpartition(":")[0] if _AT_LINE.fullmatch(path) else ""
 
 
 def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
@@ -222,7 +225,7 @@ def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
     seeds = list(dict.fromkeys(str(s) for s in answer.get("seed_symbols") or []))
     # A name bound through a registration seeds the methods of the one class behind it,
     # and a `path:line` seeds the innermost definition and the one around it.
-    one = answer.get("resolved_by") == "registration" or _at_line(target)
+    one = answer.get("resolved_by") == "registration" or _file_at_line(target)
     several = len(_distinct(seeds)) > 1 and not one
     lines = [
         f"{e.get('path')}:{e.get('line')}  {e.get('from_symbol') or '-'}"
@@ -314,19 +317,20 @@ def _from_root(checkout: _checkout.Checkout, lookup: str, target: str) -> str:
     if lookup == "outline":
         return _checkout.relative_path(checkout, target)
     path, _, line = target.rpartition(":")
-    if _at_line(target) and os.path.isfile(path):
+    if _file_at_line(target) and os.path.isfile(path):
         with contextlib.suppress(ValueError):
             return f"{_checkout.relative_path(checkout, path)}:{line}"
     return target
 
 
-def _printed_paths(lookup: str, answer: Mapping[str, Any]) -> list[str]:
-    """The files whose lines the answer prints, each once."""
+def _cited_paths(lookup: str, target: str, answer: Mapping[str, Any]) -> list[str]:
+    """The file of a `path:line` target and those whose lines the answer prints, each once."""
     if lookup == "outline":
         return [str(answer.get("path"))] if answer.get("entries") else []
     blocks = ("definitions",) if lookup == "def" else ("edges", "registrations")
     rows = [row for block in blocks for row in _mappings(answer.get(block))]
-    return list(dict.fromkeys(str(row.get("path")) for row in rows))
+    asked = [path] if (path := _file_at_line(target)) else []
+    return list(dict.fromkeys([*asked, *(str(row.get("path")) for row in rows)]))
 
 
 def _listed(paths: Sequence[str]) -> str:
@@ -334,7 +338,7 @@ def _listed(paths: Sequence[str]) -> str:
     return f"{shown} and {more} more" if more > 0 else shown
 
 
-def _of_checkout(source: _Source, lookup: str, answer: Mapping[str, Any]) -> list[str]:
+def _of_checkout(source: _Source, lookup: str, target: str, answer: Mapping[str, Any]) -> list[str]:
     """What the checkout the command runs in says of the answer: that another repository
     gave it, else the files whose lines moved since the indexed commit and those whose
     calls a list of callers may lack."""
@@ -343,9 +347,9 @@ def _of_checkout(source: _Source, lookup: str, answer: Mapping[str, Any]) -> lis
     # git would read a served commit that starts with '-' as an option
     if source.checkout is None or not _checkout.COMMIT.fullmatch(source.commit):
         return []
-    printed = _printed_paths(lookup, answer)
+    cited = _cited_paths(lookup, target, answer)
     notes = []
-    if moved := _checkout.differing(source.checkout, printed, source.commit):
+    if moved := _checkout.differing(source.checkout, cited, source.commit):
         notes.append(
             f"the lines for {_listed(moved)} are from the indexed commit {source.commit[:10]}; "
             "this checkout has another version"
@@ -353,7 +357,7 @@ def _of_checkout(source: _Source, lookup: str, answer: Mapping[str, Any]) -> lis
     if lookup != "callers" or answer.get("ambiguous"):  # a name to choose: no calls were read
         return notes
     changed = _checkout.changed_files(source.checkout.root, source.commit) or []
-    unread = [p for p in changed if p.lower().endswith(SOURCE_EXTENSIONS) and p not in printed]
+    unread = [p for p in changed if p.lower().endswith(SOURCE_EXTENSIONS) and p not in cited]
     if unread:
         files = "1 file" if len(unread) == 1 else f"{len(unread)} files"
         notes.append(
@@ -390,19 +394,21 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             # an address that serves no op) is a refusal.
             if args.lookup != "callers" or e.detail.get("code") != "RESOURCE_NOT_FOUND":
                 raise
-            cli_output.print_note_lines(map(_line, _of_checkout(source, args.lookup, {})))
+            cli_output.print_note_lines(map(_line, _of_checkout(source, args.lookup, target, {})))
             cli_output.report("lookup", e, args)
             return NOTHING
     lines, notes, code = render(answer, target)
-    of_checkout = _of_checkout(source, args.lookup, answer)
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
-        cli_output.print_note_lines(map(_line, of_checkout))
-        return code
-    for text in lines:
-        print(_line(text))
-    cli_output.print_note_lines(_line(n) for n in (*of_checkout, *notes))
-    cli_output.print_notes(answer)
+    else:
+        for text in lines:
+            print(_line(text))
+    # Git can take a minute to compare a large checkout: a pipe has the answer before it.
+    sys.stdout.flush()
+    cli_output.print_note_lines(map(_line, _of_checkout(source, args.lookup, target, answer)))
+    if not args.json:
+        cli_output.print_note_lines(map(_line, notes))
+        cli_output.print_notes(answer)
     return code
 
 

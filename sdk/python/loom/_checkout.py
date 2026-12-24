@@ -21,7 +21,8 @@ from loom._section_split import hashed_sections, text_sha256
 GIT_TIMEOUT_S = 1.0  # one read of local refs or config; a hung git never holds a command
 LIST_TIMEOUT_S = 30.0  # a listing of a large checkout's files or changes, or a walk of its history
 # One walk of the history near HEAD (the remote branches holding it, a merge base) or a
-# diff of one file: a command that reads where its lines are waits no longer.
+# diff of the files an answer names: a command that reads where its lines are waits no
+# longer.
 NEAR_TIMEOUT_S = 5.0
 # A larger file is not read, so its sections are not compared.
 LOCAL_FILE_MAX_BYTES = 1024 * 1024
@@ -440,8 +441,9 @@ def differing(checkout: Checkout, paths: Sequence[str], commit: str) -> list[str
     many they are. [] when git cannot tell, or `commit` is not 7 to 40 hex characters."""
     if not paths or not COMMIT.fullmatch(commit):
         return []
-    args = ["diff", "--name-only", "--no-renames", "-z", commit, "--", *paths]
-    changed = set(_paths(git(args, checkout.root, NEAR_TIMEOUT_S)) or ())
+    # a path is no pattern, and one that starts with ':' no pathspec magic
+    args = ["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", commit]
+    changed = set(_paths(git([*args, "--", *paths], checkout.root, NEAR_TIMEOUT_S)) or ())
     return [p for p in paths if p in changed]
 
 

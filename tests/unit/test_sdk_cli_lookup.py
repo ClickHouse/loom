@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_lookup
+from loom import _checkout, cli, cli_lookup
 
 from server.cli.login import SDK_COMMANDS
 from server.code.api.models_navigation import CodeOutlineOutput
@@ -338,7 +338,8 @@ def test_several_definitions_with_no_recorded_caller_exit_4(wired, capsys) -> No
     ],
 )
 def test_a_path_and_line_is_what_the_server_reads_as_one(target: str) -> None:
-    assert cli_lookup._at_line(target) == bool(_parse_location(target))
+    path, _ = _parse_location(target) or ("", 0)
+    assert cli_lookup._file_at_line(target) == path
 
 
 def test_a_path_with_backslashes_is_a_path_and_line(wired, capsys) -> None:
@@ -491,9 +492,10 @@ def test_the_default_repository_answers_a_checkout_not_indexed_and_says_so(
     server = wired(_edges([], ["Parser::parse"]))
     server.repos = repos
     none = "no caller recorded in the index\n"
-    assert _here(capsys, "callers", "src/parser.py:4") == (4, "", DEFAULT + none)
+    # A path is one of the default repository: a file of this checkout does not resolve it.
+    assert _here(capsys, "callers", "parser.py:4") == (4, "", DEFAULT + none)
     body = server.sent[-1][1]
-    assert "namespace" not in body and body["name"] == "src/parser.py:4"
+    assert "namespace" not in body and body["name"] == "parser.py:4"
     # The answer names no repository, so a script that reads it is told too.
     code, out, err = _here(capsys, "callers", "parse", "--json")
     assert (code, json.loads(out), err) == (4, server.reply, DEFAULT)
@@ -595,6 +597,45 @@ def test_a_checkout_names_the_files_whose_lines_moved(wired, capsys, checkout) -
     # The other lookups name the files they print alone.
     server.reply = _symbols(PARSE)
     assert _here(capsys, "def", "parse")[2] == ""
+
+
+def test_a_checkout_names_the_changed_file_of_the_line_typed(wired, capsys, checkout) -> None:
+    head = _head(checkout)
+    (checkout / "src" / "parser.py").write_text("two\n")
+    server = wired(_symbols())
+    server.repos = {"repos": [_row(head)]}
+    moved = (
+        f"the lines for src/parser.py are from the indexed commit {head[:10]}; this checkout "
+        "has another version\n"
+    )
+    none = "no definition at that line in the index\n"
+    # `./src/parser.py` is no file from `src`: the server reads it from the root.
+    for typed in ("parser.py:44", "./src/parser.py:44"):
+        assert _here(capsys, "def", typed) == (4, "", moved + none)
+    # The callers of the function the indexed commit has at that line.
+    server.reply = CALLED
+    assert _here(capsys, "callers", "parser.py:44") == (0, "src/main.py:12  main\n", moved)
+    server.reply = (404, {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "not found"}})
+    refusal = "loom lookup: [RESOURCE_NOT_FOUND] not found\n"
+    assert _here(capsys, "callers", "parser.py:44") == (4, "", moved + refusal)
+
+
+@pytest.mark.parametrize("options", [(), ("--json",)])
+def test_the_answer_is_printed_before_git_compares_the_checkout(
+    wired, capsys, checkout, monkeypatch, options
+) -> None:
+    server = wired(CALLED)
+    server.repos = {"repos": [_row(_head(checkout))]}
+    printed: list[str] = []
+
+    def differing(*_: object) -> list[str]:
+        printed.append(capsys.readouterr().out)
+        return []
+
+    monkeypatch.setattr(_checkout, "differing", differing)
+    assert _here(capsys, "callers", "parse", *options) == (0, "", "")
+    answer = json.dumps(CALLED, indent=2) if options else "src/main.py:12  main"
+    assert printed == [answer + "\n"]
 
 
 def test_callers_with_no_line_name_the_changed_source_files(wired, capsys, checkout) -> None:

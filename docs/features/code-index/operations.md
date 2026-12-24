@@ -103,12 +103,14 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 the index holds nothing to print ([CLI reference](../../reference/cli.md#commands)). In a
 checkout they read the repository its origin names, and `<path>` from the current directory;
 `--namespace` names another. When the server does not index the checkout's repository, its
-default one answers and standard error says so. A function that a table, an event or a list
-registers can be called indirectly: `callers` names those places on standard error, and
-exits 4 when no direct call is recorded. The places are those of the indexed commit:
-standard error names the printed files that differ in the checkout and, for `callers`, the
-other changed source files. `loom lookup` sends no edited files. To include your edits, call
-the op [with your edited files](freshness.md#ask-with-your-edited-files).
+default one answers, `<path>` is then a path in that one, and standard error says so. A
+function that a table, an event or a list registers can be called indirectly: `callers`
+names those places on standard error, and exits 4 when no direct call is recorded. The
+places are those of the indexed commit, and so is the line of a `path:line` given as
+`<name>`: standard error names the printed files, and the file of that `path:line`, that
+differ in the checkout and, for `callers`, the other changed source files. `loom lookup`
+sends no edited files. To include your edits, call the op
+[with your edited files](freshness.md#ask-with-your-edited-files).
 `loom call <op>` reaches every search and read op and prints its answer as JSON.
 `loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
