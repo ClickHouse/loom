@@ -17803,12 +17803,13 @@ in ClickHouse as before.
      checkpoints of that saga and reads only for a speaker saga, and under Postgres in its
      Postgres ledger row (`person_hashes`, `157_erasure_ledger_person_hashes.sql`), a column
      N-1 never names, so the rows it inserts leave it NULL. The index is metadata N-1 never
-     reads, and no person-kind row exists before the gate opens, so no older part needs it
-     materialized. A rollback below 384 after person records were written leaves them: an
-     erasure N-1 completes reports no residue for them, so request it again once N serves
-     alone. `tests/unit/test_entity_records_store.py` checks the gate. The mixed-version
-     gate does not check this rule: it drives each build over HTTP, and no op writes entity
-     records yet, so it has no person-kind write to send.
+     reads, added without `MATERIALIZE INDEX`, which would be a mutation: the parts written
+     or merged after the migration carry it, and a count reads an older part whole until a
+     merge rewrites it. A rollback below 384 after person records were written leaves them:
+     an erasure N-1 completes reports no residue for them, so request it again once N
+     serves alone. `tests/unit/test_entity_records_store.py` checks the gate. The
+     mixed-version gate does not check this rule: it drives each build over HTTP, and no op
+     writes entity records yet, so it has no person-kind write to send.
 
 ## What checks them
 

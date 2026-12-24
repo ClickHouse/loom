@@ -8,10 +8,9 @@ decision the user made as an admin on other records in force under `<erased>`, a
 reaches no one through an address the account only claims. A rerun after a cut records
 delete finishes the erasure. A speaker erasure a namespace admin confirms erases in its
 scope alone, and its step's count and census are byte-equal whether or not the person
-has rows elsewhere; an
-org-wide confirmation of the same scope erases them everywhere, a namespace that holds
-only the person's records included. A record of a person a keep-out entry names is not
-written again.
+has rows elsewhere; an org-wide confirmation of the same scope erases them everywhere, a
+namespace that holds only the person's records included. A record of a person a
+keep-out entry names is not written again.
 
 A defect these fail on: a bind the server refuses (the address keys, the owner and end
 tuples), an alias row left in one table, a mention link's end row left, a record deleted

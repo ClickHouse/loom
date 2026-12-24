@@ -30,7 +30,7 @@ from server.erasure.app import saga_steps
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import census
 from server.erasure.store import steps_entities as steps
-from server.erasure.store.predicates import ENTITY_PAIR_PERSON, ENTITY_PERSON
+from server.erasure.store.predicates import ENTITY_PAIR_PERSON, ENTITY_PERSON, NS_EQ
 from server.knowledge.domain.item_links import (
     ALIAS_OWNERS_TABLE,
     ALIAS_TABLE,
@@ -432,6 +432,12 @@ def test_the_census_counts_the_records_and_pairs_by_the_persons_keys() -> None:
     rows = {s.table: s for s in census._CENSUS}
     records, pairs = rows["loom.entity_records"], rows["loom.entity_pairs"]
     assert records.user_pred == ENTITY_PERSON and pairs.user_pred == ENTITY_PAIR_PERSON
+    assert records.counted("user_id") == (
+        ek.PERSON_KEYS_SQL,
+        f"{ek.USER_RECORD_SQL} AND NOT ({ek.PERSON_KEYS_SQL})",
+    )
+    assert records.counted("namespace") == (NS_EQ,)
+    assert pairs.counted("user_id") == (ENTITY_PAIR_PERSON,)
     assert {records.user_step, pairs.user_step} == {"entity.erase_person"}
     assert {s.speaker_step for t, s in rows.items() if t in steps.DEPENDENT_TABLES} == {
         "speaker.entities"
@@ -446,12 +452,27 @@ async def test_a_user_census_binds_the_contact_keys_and_cannot_leave_them_out(
 
     monkeypatch.setattr(census, "copy_residue", no_copies)
     ch = RecordingCH(strict=False)
+    ch.on("FROM loom.entity_records", [{"n": 2}], times=1).on(
+        "FROM loom.entity_records", [{"n": 3}]
+    )
     with pytest.raises(TypeError, match="contact keys"):
         await census.table_residue(ORG, "user_id", "ada", ch=ch, spellings=["ada"])  # type: ignore[arg-type]
-    await census.table_residue(ORG, "user_id", "ada", ch=ch, spellings=["ada"], contact_keys=["k1"])  # type: ignore[arg-type]
-    (records,) = ch.statements("FROM loom.entity_records")
-    assert ENTITY_PERSON in records.sql
-    assert records.params["contact_keys"] == ["k1"] and records.params["uid"] == "ada"
+    out = await census.table_residue(
+        ORG,
+        "user_id",
+        "ada",
+        ch=ch,  # type: ignore[arg-type]
+        spellings=["ada"],
+        contact_keys=["k1"],
+    )
+    assert out["loom.entity_records"] == 5
+    keys, user = ch.statements("FROM loom.entity_records")
+    # each column through its own index: no statement ORs the two
+    assert keys.sql.endswith(f"AND {ek.PERSON_KEYS_SQL}") and ek.USER_RECORD_SQL not in keys.sql
+    assert user.sql.endswith(f"AND {ek.USER_RECORD_SQL} AND NOT ({ek.PERSON_KEYS_SQL})")
+    assert all(
+        s.params["contact_keys"] == ["k1"] and s.params["uid"] == "ada" for s in (keys, user)
+    )
 
 
 # ---- the keys ----

@@ -191,9 +191,7 @@ async def put_records(
     return result
 
 
-_KEEP_OUT_UNREAD: Final = (
-    "the namespace's erasure keep-out list could not be read; nothing more was written, retry"
-)
+_KEEP_OUT_UNREAD: Final = "the namespace's erasure keep-out list could not be read"
 
 
 async def _kept_out(org: str, namespace: str) -> suppression.Suppressor:
@@ -203,7 +201,9 @@ async def _kept_out(org: str, namespace: str) -> suppression.Suppressor:
     try:
         return await suppression.suppressor(org, namespace)
     except suppression.SuppressionUnreadable:
-        raise OverloadedError(_KEEP_OUT_UNREAD, retry_after_s=60) from None
+        raise OverloadedError(
+            f"{_KEEP_OUT_UNREAD}; nothing was written, retry", retry_after_s=60
+        ) from None
 
 
 async def _keep_out_unchanged(org: str, namespace: str, applied: frozenset[str]) -> None:
@@ -214,7 +214,9 @@ async def _keep_out_unchanged(org: str, namespace: str, applied: frozenset[str])
     try:
         now = await suppression.entry_ids(org, namespace)
     except suppression.SuppressionUnreadable:
-        raise OverloadedError(_KEEP_OUT_UNREAD, retry_after_s=60) from None
+        raise OverloadedError(
+            f"{_KEEP_OUT_UNREAD}; nothing more was written, retry", retry_after_s=60
+        ) from None
     if now != applied:
         raise OverloadedError(
             "a person erasure started in this namespace while these records were written; "

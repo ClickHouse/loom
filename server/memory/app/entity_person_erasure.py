@@ -193,15 +193,18 @@ async def _differents(
     org: str, groups: dict[tuple[str, str, str], list[EntityRecord]]
 ) -> dict[tuple[str, str], set[tuple[str, str]]]:
     """(namespace, kind) -> the ends of each `different` decision in force between two
-    holders of a group that could be one identity: one read per namespace and kind."""
-    ends: dict[tuple[str, str], set[str]] = defaultdict(set)
+    holders of a group that could be one identity: per kind, one read per form field's
+    worth of its namespaces' holders."""
+    ends: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for (ns, kind, _), held in groups.items():
         if 2 <= len(held) <= VERIFIED_HOLDERS_MAX:
-            ends[(ns, kind)].update(h.address for h in held)
-    out: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    for (ns, kind), addresses in ends.items():
-        rows = await pairs_store.decisions_among(org, kind, [(ns, sorted(addresses))])
-        out[(ns, kind)] = {r.ends for r in rows if r.state == "different"}
+            ends[kind][ns].update(h.address for h in held)
+    out: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    for kind, by_ns in sorted(ends.items()):
+        wanted = [(ns, sorted(addresses)) for ns, addresses in sorted(by_ns.items())]
+        for r in await pairs_store.decisions_among(org, kind, wanted):
+            if r.state == "different":
+                out[(r.namespace, kind)].add(r.ends)
     return out
 
 

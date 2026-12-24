@@ -425,6 +425,7 @@ async def test_a_chunk_is_stored_only_while_the_keep_out_list_is_the_one_applied
             kind="person",
         )
     assert stopped.value.extra == {"retry_after_s": 30 if now else 60}
+    assert "nothing more was written" in str(stopped.value)
     assert [e for e in records.events if e[0] in ("entry_ids", "insert")] == [
         ("entry_ids", frozenset({"e1"})),
         ("insert", ["ada"]),
@@ -442,6 +443,7 @@ async def test_an_unreadable_keep_out_list_writes_nothing(records: Records) -> N
     with pytest.raises(OverloadedError) as unread:
         await records.put([_person("ada", "ada@example.com")], kind="person")
     assert unread.value.extra == {"retry_after_s": 60}
+    assert "nothing was written" in str(unread.value)
     assert records.events == []
     # a write with no contact in it reads no keep-out list
     reads = records.keep_out_reads

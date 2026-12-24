@@ -5,7 +5,8 @@ step's re-centre reads, its centroid generation reads and deletes, a user's dele
 trained document centroids, and its delete of the rows a namespace and model at a time;
 the census (the Substrate registry), the exports, the request ledger reads; under a legal
 hold, the reads of what it keeps, the document steps and counts under each filter mode,
-and the hold-wait rows."""
+and the hold-wait rows; a person's entity rows, the plan's reads and the step's deletes
+and counts."""
 
 from __future__ import annotations
 
@@ -863,6 +864,56 @@ async def _speaker_code_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.count_code_rows(ORG, ["n", "n2"], ["octo"], ch=ch)
 
 
+# A person erasure's entity rows: one record of a person kind and its address.
+_RECORD = ("n", "employee", "ada")
+_ADDRESS = "entity:employee/ada"
+
+
+def _entity_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """One alias row of the person's, so each alias table's whole-key delete renders."""
+    if " AS k FROM loom.address_alias" in sql:
+        return [{"k": [1, "n", _ADDRESS, _ADDRESS]}]
+    return _ROWS(sql, params)
+
+
+async def _entity_person(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A person erasure's entity rows: the plan's reads of the person's records, by their
+    person keys and (`user`) their user id, of the records sharing a key, the pair rows
+    naming them and the alias rows owned by or keyed by them; then the deletes and counts
+    of the mention links, alias rows and pair rows, (`kept`) keeping someone else's
+    decision, and of the records; in every namespace of the org or (`reach`) some."""
+    from server.erasure.store import steps_entities as steps
+    from server.knowledge.store import item_links as links_store
+    from server.memory.store import entity_pairs as pairs_store
+    from server.memory.store import entity_records as records_store
+
+    reach = ["n", "n2"] if c["reach"] else None
+    user = "alice" if c["user"] else None
+    await records_store.person_refs(ORG, ["k1"], user, reach, limit=10, ch=ch)
+    for history_days in (None, 30):
+        await records_store.rows_of_refs(ORG, [_RECORD], history_days=history_days, ch=ch)
+    await records_store.refs_holding(
+        ORG, ["n"], "employee", ["ada"], per_key=2, history_days=30, ch=ch
+    )
+    await pairs_store.pairs_naming(ORG, ["n"], ["employee"], [_ADDRESS], limit=10, ch=ch)
+    await links_store.entity_aliases_owned(ORG, [("n", _ADDRESS)], limit=10, ch=ch)
+    await links_store.entity_alias_targets(ORG, [1], reach, per_key=2, ch=ch)
+    kept = [("n", _ADDRESS, "entity:employee/bo", "d1")] if c["kept"] else []
+    rows = steps.Dependents(
+        address_keys=[1],
+        owners=[("n", _ADDRESS), ("n", "decision:d2")],
+        keyed=[("n", 1)],
+        ends=[("n", _ADDRESS)],
+        kept_rows=kept,
+        contact_keys=["k1"],
+        reach=reach,
+    )
+    await steps.delete_entity_dependents(ORG, rows, ch=ch)
+    await steps.entity_dependents_left(ORG, rows, ch=ch)
+    await steps.delete_entity_records_of(ORG, [_RECORD], [_RECORD], ["k1"], user, reach, ch=ch)
+    await steps.entity_records_left(ORG, [_RECORD], [_RECORD], ["k1"], user, reach, ch=ch)
+
+
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if "SELECT erasure_id, source_uri, version FROM loom.erasure_hold_waits" in sql:
         return [{"erasure_id": _ID, "source_uri": "doc://a", "version": 1}]
@@ -999,5 +1050,12 @@ def cases() -> list[Case]:
             _speaker_code_rows,
             {},
             rows=_code_rows(),
+        ),
+        Case(
+            "erasure.entity_person",
+            "server.erasure.store.steps_entities",
+            _entity_person,
+            {"reach": (False, True), "user": (False, True), "kept": (False, True)},
+            rows=_entity_rows,
         ),
     ]

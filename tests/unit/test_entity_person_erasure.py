@@ -454,6 +454,23 @@ async def test_a_key_many_records_hold_is_read_no_further_and_joins_none(
     assert plane.per_key == [ek.VERIFIED_HOLDERS_MAX + 1]
 
 
+async def test_the_different_decisions_are_read_once_per_kind_and_kept_in_their_namespace(
+    plane: Plane,
+) -> None:
+    """`ada` shares the handle `h` with `al` from another origin in both `eng` and `ops`,
+    and a `different` keeps the two apart in `ops` alone: one read of the kind's decisions
+    serves both namespaces, and `al` joins her in `eng` only."""
+    for ns in ("eng", "ops"):
+        plane.record("ada", ns=ns, email="ada@example.com", handle="h")
+        plane.record("al", ns=ns, origin=CHAT, handle="h")
+    plane.decision(_addr("ada"), _addr("al"), "d1", ns="ops", state="different")
+    p = await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
+    assert p.joined == (("eng", KIND, "al"),)
+    assert [b for b in plane.bound if b[0] == "decisions_among"] == [
+        ("decisions_among", ["eng", "ops"])
+    ]
+
+
 async def test_a_same_decision_joins_one_hop_and_no_second(plane: Plane) -> None:
     for key in ("ada", "ada-old", "ada-older", "bea"):
         plane.record(key, email="ada@example.com" if key == "ada" else "")

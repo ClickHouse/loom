@@ -69,13 +69,12 @@ DECISION_OWNER: Final = "decision:"
 RecordRef = tuple[str, str, str]
 # What a person erasure finds the person's entity rows by, in SQL; its plan, its deletes and
 # the user census bind these texts alone, so the three never drift. A record or pair row
-# holding a person key of one of `{contact_keys}`; a record written under `{uid}`; a record
-# of the person, either of the two; and the namespaces a confirmation reaches. The user id
-# branch keeps the records table under the rule every user census follows, a row filed
-# under the user's id is theirs, though `put_records` files a record under none.
+# holding a person key of one of `{contact_keys}`; a record written under `{uid}`; and the
+# namespaces a confirmation reaches. The user id branch keeps the records table under the
+# rule every user census follows, a row filed under the user's id is theirs, though
+# `put_records` files a record under none.
 PERSON_KEYS_SQL: Final = "hasAny(person_keys, {contact_keys:Array(String)})"
 USER_RECORD_SQL: Final = "user_id = {uid:String}"
-PERSON_RECORD_SQL: Final = f"({USER_RECORD_SQL} OR {PERSON_KEYS_SQL})"
 REACH_SQL: Final = "namespace IN {reach:Array(String)}"
 FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _FIELD: Final = f"^{FIELD_NAME.pattern}$"

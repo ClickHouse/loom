@@ -24,7 +24,7 @@ from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK
-from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, PERSON_RECORD_SQL
+from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
@@ -559,8 +559,10 @@ DECISION_PERSON = (
 )
 # An entity record of the user: one holding a person key of one of their verified emails
 # (`saga_steps.verified_contact_keys`), or written under their user id. Every version
-# counts: an older version that held the email is theirs too.
-ENTITY_PERSON = PERSON_RECORD_SQL
+# counts: an older version that held the email is theirs too. No one skip index serves the
+# OR of the two columns, so the census counts each branch apart (`Substrate.user_branches`).
+ENTITY_PERSON_BRANCHES = (PERSON_KEYS_SQL, USER_RECORD_SQL)
+ENTITY_PERSON = f"({' OR '.join(ENTITY_PERSON_BRANCHES)})"
 # An entity pair of the user: one naming a record of theirs (a pair copies its records'
 # person keys), or one the user decided or revoked.
 ENTITY_PAIR_PERSON = f"({PERSON_KEYS_SQL} OR {DECISION_PERSON})"

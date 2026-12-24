@@ -571,8 +571,9 @@ only the person's records included, and the namespaces of its stored scope under
 admin's; there, a mention link in a namespace outside the scope, and a record outside it, stay
 until an org-wide confirmation, and the receipt neither counts nor names them. The user census
 counts the records (`user_id` or a person key) and the pair rows (a person key, or the user as a
-principal); the step reads the two record columns apart, through `idx_user` and
-`idx_person_keys`, the plan's first read in two branches of one statement. The step's own count
+principal). The census and the step read the two record columns apart, through `idx_user` and
+`idx_person_keys`: the census in two counts, the second without the first's rows, and the plan's
+first read in two branches of one statement. The step's own count
 is the residue check of the links and alias rows, which carry `user_id` `-` and so match no user
 predicate. A speaker erasure's census plans again in the same reach and counts the seven tables
 the step deletes from: records, pairs, links, end rows, target checks and both alias tables.
