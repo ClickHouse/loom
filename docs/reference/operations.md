@@ -295,7 +295,7 @@ Fields for every `collection` op: [operations/collection.md](operations/collecti
 | [`collection.document_rules_set`](operations/collection.md#collectiondocument_rules_set) | Set a collection's rules for its documents: Agent drafts, protected prefixes, automatic anchors and the repository its documents describe. | admin | idempotent | hidden | yes |
 | [`collection.list`](operations/collection.md#collectionlist) | List the collections the caller can read, by name. | viewer | read | no |  |
 | [`collection.move`](operations/collection.md#collectionmove) | Put a collection under another one, or detach it. | admin | idempotent | no | yes |
-| [`collection.settings_set`](operations/collection.md#collectionsettings_set) | Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by) and its… | admin | idempotent | no | yes |
+| [`collection.settings_set`](operations/collection.md#collectionsettings_set) | Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by), its attribution… | admin | idempotent | no | yes |
 
 ### compliance
 
@@ -856,7 +856,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.list_accessible`](operations/namespace.md#namespacelist_accessible) | List namespaces the current token can read and its highest role in each. | viewer | read | no |  |
 | [`namespace.list_categories`](operations/namespace.md#namespacelist_categories) | Enumerate registered categories with item counts. | viewer | read | no |  |
 | [`namespace.list_mine`](operations/namespace.md#namespacelist_mine) | List namespaces the caller is a member of (own + granted). | viewer | read | yes |  |
-| [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself; with `names`, those with one of the names or aliases… | viewer | read | no |  |
+| [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself, and each decision relation's seed entry in place of the… | viewer | read | no |  |
 | [`namespace.mark_seen`](operations/namespace.md#namespacemark_seen) | Record a visit to a namespace, clearing its new mark. | viewer | idempotent | no |  |
 | [`namespace.register`](operations/namespace.md#namespaceregister) | Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin. | viewer | idempotent | yes | yes |
 | [`namespace.register_category`](operations/namespace.md#namespaceregister_category) | Register a category in a namespace. | writer | write | no | yes |

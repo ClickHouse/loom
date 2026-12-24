@@ -24,6 +24,7 @@ import pytest
 from server.core import governance_journal, org_registry
 from server.core.ch import quorum_writes_var, sequential_reads_active
 from server.core.errors import BackendUnavailableError
+from server.erasure.app import ledger_reads
 from server.knowledge.app import gaps, item_links_read, item_links_write, source_profile
 from server.knowledge.app import link_checks as lc
 from server.knowledge.domain import link_checks as domain
@@ -34,6 +35,8 @@ from server.knowledge.store import link_checks as store
 from server.knowledge.store import sources as source_store
 from server.workers import pass_context, status
 
+# The fence as the pass asks it, before the fixture stands in for it.
+ERASURE_SINCE = gaps.erasure_since
 ORG, NS = "acme", "eng"
 CURSOR, FENCE = domain.cursor_key(ORG, NS), domain.fence_key(ORG, NS)
 NOW = 1_800_000_000.0
@@ -157,7 +160,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             for name in w.sources
         ]
 
-    async def erasure_since(org: str, ns: str, since_s: int, askers: Any) -> bool:
+    async def erasure_since(
+        org: str, ns: str, since_s: int, askers: Any, *, links: bool = False
+    ) -> bool:
+        assert links  # a speaker erasure's entity step deletes mention links and checks too
         return w.erasing
 
     async def for_sources(org: str, keys: Any, *, ids: Any = None) -> dict[Any, StoredProfile]:
@@ -374,6 +380,55 @@ def _legacy_links(w: World, n: int) -> None:
     """`n` links of the tracker's item kb://t/1 to legacy tickets, an hour old."""
     w.owners = {"kb://t/1": "tracker"}
     w.links = [_link("kb://t/1", f"legacy://app/{i}") for i in range(n)]
+
+
+def _speaker_erasure(
+    w: World, monkeypatch: pytest.MonkeyPatch, *, namespaces: list[str], reach: str
+) -> None:
+    """The ledger answers an open speaker erasure of `namespaces` while `w.erasing`, in the
+    form its fence read builds, and the pass's fence reads it."""
+    value = json.dumps(
+        {"v": "speaker:fence", "namespaces": namespaces, "decisions_reach": reach, "mirrors": {}}
+    )
+
+    async def unfinished_reaching(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return [{"scope_type": "speaker", "scope_value": value}] if w.erasing else []
+
+    monkeypatch.setattr(gaps, "erasure_since", ERASURE_SINCE)
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", unfinished_reaching)
+
+
+async def test_a_speaker_erasures_entity_step_fences_the_check_of_a_link_it_deleted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page reads the mention link of a person's entity address, and the entity step of a
+    speaker erasure confirmed org-wide deletes the link before the page's insert, though
+    the erasure's scope names another namespace: the fence withdraws the row, which would
+    otherwise keep the address in the unresolved references report."""
+    _seed(world)
+    ada = "entity:employee/ada"
+    world.links.append(_link("kb://t/1", ada))
+    _speaker_erasure(world, monkeypatch, namespaces=["sales"], reach="org")
+    world.before_insert = _erase(world, ada)
+    await lc.run_pass()
+    assert ada not in {c["to_address"] for c in world.current()}
+    assert _outcome()["fenced"] == 1
+
+
+async def test_a_speaker_erasure_holds_only_the_namespaces_its_entity_step_reaches(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed(world)
+    world.erasing = True
+    _speaker_erasure(world, monkeypatch, namespaces=["sales"], reach="scope")
+    await lc.run_pass()
+    assert {c["to_address"] for c in world.current()} == {DOC, LEGACY, ISSUE}
+    _later(world, 60)
+    written = len(world.checks)
+    _speaker_erasure(world, monkeypatch, namespaces=[NS], reach="scope")
+    out = await lc.run_pass()
+    assert world.reads == [] and len(world.checks) == written and out["namespaces"] == 0
+    assert _outcome()["erasure_waits"] == 1
 
 
 async def test_a_closed_fleet_gate_reads_nothing(

@@ -863,8 +863,8 @@ REFUSALS: dict[str, str] = {
     ),
     # The same, confirming an agent's finding (knowledge.links.confirm).
     "link_confirm_person_only": (
-        "Only a person confirms an agent's finding, with `loom call knowledge.links.confirm`. "
-        "Tell the user."
+        "Only a person confirms an agent's finding, in the document's Links section or with "
+        "`loom call knowledge.links.confirm`. Tell the user."
     ),
     # A record write whose record is stored while another write of its finding holds the
     # finding's lease (503).

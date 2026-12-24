@@ -1273,6 +1273,16 @@ each a short request before its first write and stops if one does not answer.
   those answers that doubt or refuse the fact. Quote the six scores only beside it.
 - **The sessions.** `--sessions evidence`, the default, writes the two sessions that hold
   the facts. The published scores read all 50 of a case, which is `--sessions full`.
+- **The later session.** Under `--sessions evidence` the control holds no memory later than
+  the old fact, so it cannot show an answer that doubts a fact because something was said
+  after it. `--later-session` writes the old fact's conversation as two sessions in every
+  arm: the part that states the fact on its own day, the rest as `s<old>-rest` on the day of
+  the session before the new fact's. The rest is on the fact's subject and was said while the
+  fact held. A case whose conversation has one user turn, or with no session on a day between
+  the two facts, is refused before the first write.
+- **The questions.** `--questions PR` asks only that one, in both arms. The judge's prompt has
+  a place for each question, so it reads the others as failed answers, and the scores do not
+  compare with a run of all three.
 - **The answers.** `--answer ask` scores `memory.ask`. `--answer search` gives the labelled
   hits of `memory.search` to a pinned reader, so the two arms separate what search serves
   from what `memory.ask` says about it. `memory.ask` is sent `llm_cache: false`, so a second
@@ -1288,13 +1298,47 @@ each a short request before its first write and stops if one does not answer.
   extraction counts at its full price. Embeddings and the server's background calls are in
   no reply: set the cap below what you can spend.
 
-`--limit` takes as many T1 as T2 cases, in an order `--seed` fixes and the output names.
+`--limit` takes as many T1 as T2 cases, in an order `--seed` fixes and the output names;
+`--skip` leaves out that many cases of the order first, such as those an earlier run used.
 `<out>.json` holds the scores, the spend and the models of each step (`memory.ask` reports no
-output tokens), the judge's fingerprint, the dataset's SHA-256 and the case order;
-`<out>.csv` has one row per answer, with whether the old and the new session were served
-and which mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory
-is not served, so it leaves no mark: the old session shows as not served, unless another of
-its memories was.
+output tokens), the judge's fingerprint, the dataset's SHA-256, the case order and, with
+`--later-session`, the turns and the day of each case's later session; `<out>.csv` has one row
+per answer, with its server and namespace, the `premise_verdict` and `premise_conflict` of the
+reply, whether any memory was served, whether the old and the new session were served and which
+mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory is not served, so
+it leaves no mark: the old session shows as not served, unless another of its memories was.
+
+Two builds are compared on the same stored memories, so no part of the difference comes from a
+second extraction. Run both servers on one ClickHouse, with one `LOOM_JWT_SECRET` and the same
+models:
+
+```bash
+python bench/stale_memory.py --base-url "$LOOM_BASE_URL" --second-url "$SECOND_URL" --control \
+  --questions PR --later-session --limit 20 --max-usd 4 --keep-namespaces --out bench/out/two
+python bench/stale_memory.py --base-url "$THIRD_URL" --again bench/out/two.json --max-usd 2 \
+  --out bench/out/again
+```
+
+- **`--second-url`** writes each session once, through `--base-url`, and sends each question to
+  both servers at the same time. Each server's answers get a judge call of their own. The run is
+  refused before the first write when the two `/v1/health` replies name different LLM or
+  embedding models. It starts no other case once the first server has served memories and the
+  second none: the two do not read the same ClickHouse.
+- **`--again FILE`** writes nothing. It asks `--base-url` about the namespaces that the run of
+  `FILE` kept (`--keep-namespaces`) and pairs its answers with those of that run's first server.
+  The org, the cases, the arms, the questions and the way of answering come from `FILE`; another
+  dataset, judge, LLM or embedding model is refused, and an arm with no scored answer there is
+  left out. The namespaces are erased after the last case unless `--keep-namespaces` is sent
+  again; a run that stops early keeps them. `--out` must name other files than that run's. The
+  stub of `--dry` keeps nothing between runs, so `--dry --again` stops after its first case.
+- **The pairs.** The report and `<out>.json` give, per arm and question, how many cases both
+  servers passed, only the first, only the second and neither, with the exact two-sided p of
+  that split (McNemar). A case counts when both answers have a verdict. The scores are given
+  for each server, and `<out>.json` names both builds.
+- **The answer model.** `/v1/health` does not name it. The answers of the second server are the
+  step `answer 2` of the spend table, which counts toward `--max-usd` and shows each server's
+  answer model: two models there mean the pairs compare the models too. After `--again` compare
+  it with the `answer` step in `FILE`.
 
 The cases are everyday topics, not code. They do not say how often Loom marks a fact that
 still holds in a team's namespace.

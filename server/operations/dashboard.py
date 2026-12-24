@@ -330,9 +330,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.import_archive": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
         ),
-        "knowledge.links.confirm": (
-            f"{NOT_YET_IN_DASHBOARD}: the Library document view's Links section → Confirm"
-        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),

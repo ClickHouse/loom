@@ -47,6 +47,7 @@ const base: NamespaceInfo = {
   clean_up_auto: "",
   archived_on: null,
   preferred_namespaces: [],
+  facet_person_grouping: "allow",
   attribution_opt_out: [],
   created_at: "",
   updated_at: "",

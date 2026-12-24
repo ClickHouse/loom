@@ -7533,6 +7533,9 @@ class ProviderSettings(ModelSettings):
     # A dashboard embedder can be in force while the LLM still follows the environment.
     _dashboard_embedding: bool = PrivateAttr(default=False)
     _dashboard_local_llm_root: str = PrivateAttr(default="")
+    # The fields a configuration saved in Models & keys with an LLM sets; empty under the
+    # environment's LLM.
+    _dashboard_llm_fields: frozenset[str] = PrivateAttr(default=frozenset())
     # Fields the env left unset and load filled in (the LLM pair, a local
     # model's width): assigning them marks them set, but they are not the env's.
     _inferred_fields: frozenset[str] = PrivateAttr(default=frozenset())
@@ -7794,6 +7797,11 @@ class ProviderSettings(ModelSettings):
         settings (`provider_runtime.apply_configuration`), with an LLM or without one: an
         embedding-only save keeps the environment's LLM and its source."""
         return self._dashboard_embedding
+
+    def dashboard_sets(self, name: str) -> bool:
+        """True while a configuration saved in Settings → Models & keys sets the model field
+        `name`, so its LOOM_* variable has no effect."""
+        return name in self._dashboard_llm_fields
 
     # Reasoning effort sent to OpenAI models. "" = the lowest the model accepts
     # (learned from its refusals, see server/llm/traits.py); set to pin one value
@@ -11172,10 +11180,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "namespace.list_mine": {"review_counts": 180},
     # "document_rules": a call that sets the namespace's document rules, which takes the
     # rules lease, reads the stored rules, waits for its insert to be committed and
-    # queues a reconcile focus item. "review_policy": a call that changes the namespace's
-    # review rule, which reads the fleet's schema versions and waits for its insert to be
-    # committed. Neither is measured.
-    "namespace.register": {"document_rules": 150, "review_policy": 150},
+    # queues a reconcile focus item. "review_policy" and "person_grouping": a call that
+    # changes the namespace's review rule or its person grouping, which reads the fleet's
+    # schema versions and waits for its insert to be committed. None is measured.
+    "namespace.register": {"document_rules": 150, "person_grouping": 150, "review_policy": 150},
     # "model": `draft_entity_types` waited for the model, up to
     # `namespace_tune_types_timeout_s` (default 20 s), on top of the op's 8 s.
     "namespace.tune": {"model": 28000},

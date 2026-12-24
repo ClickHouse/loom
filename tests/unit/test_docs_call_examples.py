@@ -13,7 +13,11 @@ from loom.cli_fields import FieldError, build_body
 from server.core.paths import REPO_ROOT
 from server.operations.registry import OPERATIONS_BY_NAME
 
-PAGES = ("docs/features/knowledge.md", "docs/features/unified-search.md")
+PAGES = (
+    "docs/features/knowledge.md",
+    "docs/features/namespaces-and-sharing.md",
+    "docs/features/unified-search.md",
+)
 # The `loom call` options that take a value, and those that take none.
 VALUED = frozenset(
     {"--data", "--org", "--namespace", "--profile", "--server", "--method", "--run-id"}
@@ -43,8 +47,9 @@ def examples(page: str) -> list[str]:
 
 
 def body(line: str) -> tuple[str, dict[str, Any]]:
-    """The op a line calls and the body it sends, with the org and namespace filled."""
-    words = shlex.split(line)[2:]
+    """The op a line calls and the body it sends, with the org and namespace filled; a
+    trailing `# comment` is the shell's, not an argument."""
+    words = shlex.split(line, comments=True)[2:]
     op, tokens, options = words[0], [], {}
     rest = iter(words[1:])
     for word in rest:

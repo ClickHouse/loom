@@ -164,7 +164,7 @@ export function SchemaChecksPanel() {
         icon="database"
         title="No schema check is attached in this namespace."
         actions={!detachReason && <ReviewItemLinks />}
-        description="A namespace admin attaches one to a document on the Documents page or to a shared memory, under Schema check."
+        description="Open a document preview or a shared memory and expand Schema check. A namespace admin can attach a check to a registered ClickHouse source. A writer can then run it."
       />
     );
 

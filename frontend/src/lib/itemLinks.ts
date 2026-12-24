@@ -12,6 +12,7 @@ import type {
   LinksRequest,
 } from "../api/knowledge";
 import { type DocsTextKey, docsText, linkedName } from "./docsText";
+import { isRecordNode } from "./findings";
 import { fmtInt } from "./format";
 
 export interface LinksControls {
@@ -99,9 +100,10 @@ export function derivedWarningWords(w: DerivedWarning): string | null {
 export const nodeName = (n: LinkNode, pageNs: string) =>
   linkedName({ namespace: n.namespace, source_uri: n.address, title: n.title }, pageNs);
 
-/** Whether a node opens in the Library: an entity has no namespace to open it in, and a
- *  deleted item is not there. */
-export const opensInLibrary = (n: LinkNode) => !!n.namespace && (n.state === "live" || n.state === "revised");
+/** Whether a node opens in the Library: an entity has no namespace to open it in, a deleted
+ *  item is not there, and a finding's record is read as a record, not a document. */
+export const opensInLibrary = (n: LinkNode) =>
+  !!n.namespace && !isRecordNode(n) && (n.state === "live" || n.state === "revised");
 
 /** A derived link as its row draws it: the node at its far end and the name the row shows
  *  for it, the names of the items its path passed, and a key that adds the link's place in

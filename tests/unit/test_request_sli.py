@@ -154,16 +154,21 @@ def test_verify_token_tags_each_refusal_with_its_reason(monkeypatch: pytest.Monk
     assert auth_refusal_reason(header.value) == "malformed"
 
 
-def test_health_problem_series_splits_the_provider_out_of_the_code() -> None:
+def test_health_problem_series_splits_the_provider_and_the_job_out_of_the_code() -> None:
+    job = "code_search_concept_expand_model"  # whole: the longest of the setting names
     series = health_problem_series(
         [
             {"code": "fake_llm", "severity": "warn"},
+            {"code": "conflict_resolver_off", "severity": "warn"},
             {"code": "provider_failing:embedder", "severity": "error"},
+            {"code": f"job_model_key_missing:{job}", "severity": "warn"},
         ]
     )
     assert series == [
         (1, {"code": "fake_llm", "severity": "warn"}),
+        (1, {"code": "conflict_resolver_off", "severity": "warn"}),
         (1, {"code": "provider_failing", "severity": "error", "provider": "embedder"}),
+        (1, {"code": "job_model_key_missing", "severity": "warn", "job": job}),
     ]
 
 
@@ -1394,8 +1399,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
         # An id's holder, an in-use name or a soft-deleted namespace a caller registers
         # again: an unverified verdict marks.
-        ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
-        ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        ("server/memory/app/id_namespace.py", "_one_reached", cond),
         # (a polled question's settled answer, whose label is the decision's alone; the
         # verdict is also named in `degraded`: `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
@@ -1852,14 +1856,14 @@ def test_an_org_rollup_is_marked_only_when_emptied_whole_for_want_of_a_read(
     assert asyncio.run(_member_scope(["n"], read_fails=True)) == (True, False)
 
 
-def test_http_s_ledger_note_of_a_handler_error_keeps_its_cause() -> None:
-    from server.transport import http
+def test_the_ledger_note_of_a_handler_error_keeps_its_cause() -> None:
+    from server.transport import _common
 
     marked = PermissionError("no grant could be read")
     marked.unverified = True  # type: ignore[attr-defined]
     raised = HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT"})
     raised.__cause__ = marked
-    note = http._http_exception_note(raised)
+    note = _common.http_exception_note(raised)
     assert sli.status_class(False, "HANDLER_HTTP_ERROR", note) == "server"
 
 

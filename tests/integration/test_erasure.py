@@ -17,6 +17,8 @@ Verifies:
   - an erasure drops the index table's partitions of the namespaces in scope and its
     census counts none left; another namespace's index stays
   - a user or namespace erasure revokes the consents of its scope, then deletes them
+  - a user erasure deletes the entity record that holds the user's verified email and the
+    mention links naming it (in this process, over HTTP)
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from server.erasure.app import saga_steps
+from tests.integration.test_entity_person_erasure_ch import writable as writable  # the fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -951,3 +954,86 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
     assert [s["step"] for s in out["steps"]] == [*ran, "verify.residue"]
     assert _session_rows(ch_client, ns) == {"conversations:s2": 1, "memory_evidence:s2": 1}
     assert (await admin_agent.memory.get("fact"))["value"] == {"likes": "tea"}
+
+
+# ============================================================
+# a person's entity rows
+# ============================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("writable")
+async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_mentions(
+    mint_test_token, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person kind's record in `eng` holds the user's email, and a document in `pub`
+    mentions it. Over HTTP the user's erasure completes with a zero census, and its entity
+    step deletes the record and both rows of the mention link: the resolution a fetch of
+    the document makes of the mention finds no record, and no link names the person's
+    address. Another person's record stays."""
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.memory.app import entity_read
+    from server.memory.domain.entity_kinds import address_of
+    from server.operations.base import Role
+    from tests.integration import _in_process
+    from tests.integration._resources import unique_org
+    from tests.integration.test_entity_person_erasure_ch import DOC, KIND, _mention, _put, _register
+
+    org = unique_org("erase-entity-person")
+    ada = f"ada-{uuid.uuid4().hex[:6]}@example.com"
+    record = address_of(KIND, "ada")
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    reader = AuthInfo(
+        subject="ana", org=org, namespaces=("*",), roles=(Role.VIEWER,), is_service_account=False
+    )
+
+    async def resolved() -> entity_read.Resolution:
+        held = current_auth_var.set(reader)
+        try:
+            (got,) = await entity_read.resolve_links(
+                org, [entity_read.MentionRef(record, "pub", DOC)]
+            )
+        finally:
+            current_auth_var.reset(held)
+        return got
+
+    def named(table: str, column: str) -> int:
+        return int(
+            ch_client.query(
+                f"SELECT count() FROM {table} WHERE org = {{org:String}} AND {column} = {{a:String}}",
+                parameters={"org": org, "a": record},
+            ).result_rows[0][0]
+        )
+
+    _register(ch_client, org, "eng")
+    async with _in_process.served(monkeypatch) as client:
+        await _put(org, "eng", "catalog:hr/list", "ada", email=[ada])
+        await _put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"])
+        await _mention(org, "pub", "ada")
+        assert (await resolved()).targets == (record,)
+        r = await client.post(
+            "/v1/erasure.request",
+            json={
+                "org": org,
+                "scope_type": "user_id",
+                "scope_value": ada,
+                "requester": "ops@example.com",
+            },
+            headers={"Authorization": f"Bearer {admin}"},
+            timeout=300.0,
+        )
+        assert r.status_code == 200, r.text[:500]
+        result = r.json()
+        assert result["status"] == "completed", result
+        assert {t: n for t, n in result["census"].items() if n} == {}
+        steps = {s["step"]: s for s in result["steps"]}
+        assert steps["entity.erase_person"]["rows_affected"] >= 3
+        assert await resolved() == entity_read.UNRESOLVED
+    assert named("loom.item_links", "to_address") == 0
+    assert named("loom.item_link_ends", "end_address") == 0
+    keys = ch_client.query(
+        "SELECT DISTINCT key FROM loom.entity_records WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows
+    assert [k for (k,) in keys] == ["bea"]

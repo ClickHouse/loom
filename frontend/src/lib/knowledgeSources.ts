@@ -3135,17 +3135,21 @@ export const PRIVATE_TEAMS_WORDS = {
   namespace: "Every reader of the namespace",
   namespaceHint: "Includes people who are not members of the team.",
   fixed: "Who reads the private teams is set when the source is added and cannot be changed later.",
-  change: "To change it, remove the source, which retires its copies, then add a new one.",
+  /** Edit items' stored state of a source that leaves private teams out. */
+  leftOut: "Left out, so their issues are not read",
+  /** Edit items' note under the stored state, by whether the source holds the statement. */
+  change:
+    "Set when the source was added; to change it, remove the source, which retires its copies, then add a new one.",
   withdraw:
-    "To withdraw the statement, remove the source, which retires its copies, then add a new one that leaves private teams out or keeps them for their members.",
+    "Set when the source was added, with the statement that every reader of the namespace may read the private teams' issues; to withdraw the statement, remove the source, which retires its copies, then add a new one that leaves private teams out or keeps them for their members.",
 };
 
-/** A tracker source's private teams in words, by who reads them; "" or absent leaves them
+/** A stored tracker source's private teams in words, by who reads them; "" leaves them
  *  out. */
-export function privateTeamsWords(access: PrivateAccess | "" | undefined): string {
+export function privateTeamsWords(access: PrivateAccess | ""): string {
   if (access === "members") return PRIVATE_TEAMS_WORDS.members;
   if (access === "namespace") return PRIVATE_TEAMS_WORDS.namespace;
-  return PRIVATE_TEAMS_WORDS.leaveOut;
+  return PRIVATE_TEAMS_WORDS.leftOut;
 }
 
 /** What the Archived issues choice of a tracker source of teams says. */

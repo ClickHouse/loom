@@ -60,8 +60,13 @@ test("an admin sees each card's spend, rate and lint", async ({ page }) => {
 
 test("a namespace with no source says how one is added", async ({ page }) => {
   await openCatalogue(page, { catalog: [] });
-  await expect(page.getByText("No source in this namespace yet")).toBeVisible();
-  await expect(page.locator("code", { hasText: "knowledge.source.add" })).toBeVisible();
+  await expect(page.getByText("No source in this namespace", { exact: true })).toBeVisible();
+  await expect(page.getByText("Add a source from the Sources tab.")).toBeVisible();
+  await expect(page.getByText(/knowledge\.source\.add/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Show Sources" }).click();
+  const sources = page.getByRole("tab", { name: "Sources", exact: true });
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  await expect(sources).toBeFocused();
 });
 
 test("a failed read shows its request id", async ({ page }) => {
