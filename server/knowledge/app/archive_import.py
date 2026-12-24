@@ -54,6 +54,7 @@ from server.knowledge.domain.archive_jobs import (
     ARCHIVE_IMPORT_MIGRATION,
     ENDED,
     SOURCE_REMOVED,
+    STOPPABLE,
     UNDOING,
     DecisionRow,
     JobRow,
@@ -62,6 +63,7 @@ from server.knowledge.domain.archive_jobs import (
     effective_state,
     is_active,
     is_open,
+    last_change,
     new_job_id,
     undo_documents,
     undo_values,
@@ -125,10 +127,8 @@ BUSY_RETRY_S: Final = 60  # not a setting: a hint, and an import job runs for mi
 # Jobs of a source read to find its open one: a source holds one open job at a time, and
 # an older one is history.
 JOBS_READ: Final = 20
-# Jobs `knowledge.source.inspect` lists.
+# Jobs `knowledge.source.inspect` lists, of the JOBS_READ newest.
 INSPECT_JOBS: Final = 5
-# The states a cancel stops; any other is answered as it is.
-STOPPABLE: Final = frozenset({"previewing", "previewed", "queued", "running"})
 # The failed imports of an org read for `ops.incidents`, newest first, and how long one
 # read, or one that failed, serves the org's callers; the admin filter runs per caller.
 FAILING_READ: Final = 100  # not a setting: an org fails few imports within a week
@@ -802,9 +802,17 @@ async def end_jobs(src: KnowledgeSource) -> None:
 
 
 async def jobs_for_inspect(src: KnowledgeSource) -> list[KnowledgeSourceArchiveImport]:
-    """The source's newest jobs as inspect lists them, newest first."""
+    """The source's jobs as inspect lists them, newest first. Of the JOBS_READ newest, which
+    `_refuse_open` reads too, the open one and those that moved last (`last_change`),
+    INSPECT_JOBS in all: an older job an undo moves stays listed while the undo blocks a new
+    import and once it ends, so whoever follows it reads how it ended."""
     now = utc_now()
-    return [view(v, now) for v in await jobs_of(src, INSPECT_JOBS)]
+    found = await jobs_of(src)
+    moved = heapq.nlargest(
+        INSPECT_JOBS, found, key=lambda v: (is_open(effective_state(v, now)), last_change(v))
+    )
+    listed = {v.job.job_id for v in moved}
+    return [view(v, now) for v in found if v.job.job_id in listed]
 
 
 def view(found: JobView, now: datetime) -> KnowledgeSourceArchiveImport:

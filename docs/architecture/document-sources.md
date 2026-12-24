@@ -4254,13 +4254,17 @@ principal and the hash, asks the source for a turn and audits
 `knowledge.source.archive_import.confirm` with the preview's documents and messages. The
 job reads `queued`, and the answer carries `confirmed_by` and `confirmed_at`. A confirm of
 a hash already confirmed, two sent at once included, answers the job again with no row,
-turn or audit. `knowledge.source.inspect` lists a chat source's newest five jobs in
-`archive_imports` to the namespace's admins, and `[]` to anyone else. A source's removal
-writes a `cancel` with reason `source_removed` on each of its open and previewed jobs
-under the sources lease. A job in a state this build knows then reads ended at once and
-frees its parts (a job whose undo waits or runs reads the ended state under the undo); a
-job in a later build's state is ended by that build. A failure there is logged and the
-removal goes on, and a job it left open stalls after seven days.
+turn or audit. `knowledge.source.inspect` lists up to five of a chat source's jobs in
+`archive_imports`, newest first, to the namespace's admins, and `[]` to anyone else: of
+the 20 newest, which the open-job check reads too, its open job and those that last moved
+(their row, a confirm or an undo). An older job an undo moves stays listed while the undo
+runs and once it ends, so whoever follows it, and an import that checks for an open job
+before it uploads, finds it. A source's removal writes a `cancel` with reason
+`source_removed` on each of its open and previewed jobs under the sources lease. A job in
+a state this build knows then reads ended at once and frees its parts (a job whose undo
+waits or runs reads the ended state under the undo); a job in a later build's state is
+ended by that build. A failure there is logged and the removal goes on, and a job it left
+open stalls after seven days.
 
 **The preview.** After its live legs, a source's turn runs the archive leg
 (`server/knowledge/app/archive_leg.py`) on the source's oldest `previewing` job, with the

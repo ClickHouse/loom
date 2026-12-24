@@ -814,9 +814,9 @@ deletion has begun, a rotation stops it and lets Loom read the source again, and
 A source reads each channel back to its read floor. Older history, such as what Slack no
 longer returns, comes from the workspace's export: `loom knowledge source import-archive`
 uploads it, previews what it would write and, once you confirm, writes it at the
-addresses live sync writes. Only a namespace admin imports, and only into the public
-channels the source reads live: the export's direct messages, group messages and private
-channels are never read.
+addresses live sync writes. Only a namespace admin imports, and only the public channels
+the source reads live: the export's direct messages, group messages and private channels
+are never read.
 
 A workspace owner or admin exports the workspace from its settings (**Import/Export
 Data → Export**) and downloads the ZIP file. Then preview the import:
@@ -866,8 +866,9 @@ loom knowledge source import-archive --namespace eng --name eng-slack \
 
 The source's sync turns then write the documents, as the `imported` source class, and
 `--wait` follows the import to its end. Library → Sources shows the job in the source's
-**Jobs** section with the same counts, and `loom knowledge source inspect` lists the
-source's newest five jobs. `--cancel <job>` stops a job, and what it wrote stays.
+**Jobs** section with the same counts, and `loom knowledge source inspect` lists up to
+five of the source's jobs: the open one and those that changed last. `--cancel <job>` stops
+a job, and what it wrote stays.
 `--undo <job>` counts the documents the job wrote that nothing has rewritten since, asks for
 the source's name and removes them, restorably, at most 2,000 documents per sync turn of
 the source; a document live sync rewrote stays, and so does one a legal hold covers.

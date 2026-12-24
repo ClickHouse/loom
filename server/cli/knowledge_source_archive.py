@@ -62,9 +62,6 @@ UPLOAD_TIMEOUT_S: Final = 300.0  # not a setting: one part's send over a slow li
 # A channel id as the export and the op hold it; any other `--channel` value is a name.
 CHANNEL_ID: Final = re.compile(r"[CG][A-Z0-9]{8,}")
 NAMES_SHOWN: Final = 10  # the export's channel names a `--channel` refusal lists
-# The states a cancel stops: `STOPPABLE` of `server.knowledge.app.archive_import`. A test
-# holds the two equal: importing the handler here would load the server.
-STOPPABLE: Final = frozenset({"previewing", "previewed", "queued", "running"})
 # The states whose counts rise while the job is followed; a queued job still holds its
 # preview's.
 RISING: Final = frozenset({"previewing", "running", "cancelling", "undo_queued", "undoing"})
@@ -82,7 +79,7 @@ _HELP = (
     "Import a chat source's older history from a workspace export: split it into upload "
     "parts, upload them, preview the import and confirm it; --job picks up a job started "
     "earlier (waits for its preview, shows its counts, confirms it), --cancel stops a job, "
-    "--undo removes the documents a job wrote (knowledge.upload, "
+    "--undo removes the documents a job wrote (/v1/knowledge.upload, "
     "knowledge.source.import_archive, knowledge.source.inspect). --channel takes a channel "
     "id or its name in the export. Progress and prompts go to standard error; --json prints "
     "one JSON document on standard output, keyed by op name. Exit 0 done, 1 refused or not "
@@ -234,7 +231,7 @@ def _run(args: argparse.Namespace, form: str, export: _Export | None) -> int:
     principal = _principal(args)
     if principal is None:
         return 2
-    run = _Run(args, *principal)
+    run = _Run(args, *principal, job_id=args.job or args.cancel or args.undo or "")
     try:
         if form == "cancel":
             return run.cancel()
@@ -243,6 +240,9 @@ def _run(args: argparse.Namespace, form: str, export: _Export | None) -> int:
         if export is None:
             return run.pick_up()
         return run.import_archive(export)
+    except KeyboardInterrupt:  # the upload and a wait print their own line
+        print(f"\n{run.stopped()}", file=sys.stderr)
+        return 130
     finally:
         if args.json:
             print(json.dumps(run.doc, indent=2, sort_keys=True))
@@ -313,6 +313,8 @@ class _Run:
     doc: dict[str, Any] = field(default_factory=dict)
     # The answers whose notes the text form prints at the end (`print_notes`).
     noted: list[dict[str, Any]] = field(default_factory=list)
+    # The job the flags or the dry run named; '' until one does.
+    job_id: str = ""
 
     @property
     def name(self) -> str:
@@ -386,6 +388,32 @@ class _Run:
         for line in _count_lines(job):
             self.say(line)
 
+    def stopped(self) -> str:
+        """What a Ctrl-C between two requests leaves: the job named so far goes on in the
+        server as the last request left it, and `--job` shows where it stands. Before the
+        dry run answers, it may have recorded a job, which a run again names before it
+        uploads anything."""
+        if not self.job_id:
+            return (
+                "Stopped before the server named a job. Run the command again: it names the "
+                "source's open job, one the dry run may have recorded, before it uploads "
+                "anything."
+            )
+        again = self.command("--job", self.job_id)
+        return (
+            f"Stopped. Job {self.job_id} goes on in the server; see where it stands with: {again}"
+        )
+
+    def unlisted(self, job_id: str, lead: str) -> int:
+        """`job_id` missing from inspect's jobs, which are the source's open one and those
+        that changed last: `lead`, then the command that lists them, on standard error; 1."""
+        listed = self.command(verb="inspect")
+        print(
+            f"{lead} among the jobs inspect lists on {self.name}; list them with: {listed}",
+            file=sys.stderr,
+        )
+        return 1
+
     def typed_name(self, prompt: str) -> str | None:
         """The name that confirms: `--confirm`'s, else the one typed at the terminal on
         standard error ('' at the end of input or on Ctrl-C). None off a terminal with no
@@ -422,7 +450,7 @@ class _Run:
         job = None if ids is None else self.dry_run(export, ids)
         if job is None:
             return 1
-        waited = self.wait_for(_text(job, "job_id"))
+        waited = self.wait_for(self.job_id)
         return waited if isinstance(waited, int) else self.after_preview(waited)
 
     def source(self) -> list[dict[str, Any]] | None:
@@ -465,7 +493,7 @@ class _Run:
         line, with the commands that follow it and stop it, is printed. A preview waiting
         for its confirm is named with the command that confirms it before the upload
         replaces it."""
-        from server.knowledge.domain.archive_jobs import is_open
+        from server.knowledge.domain.archive_jobs import STOPPABLE, is_open
 
         for job in jobs:
             state, job_id = _text(job, "state"), _text(job, "job_id")
@@ -593,6 +621,7 @@ class _Run:
         if not self.applied(out, body):
             return None
         job = _job_of(out)
+        self.job_id = _text(job, "job_id")
         # A preview with zero counts for a while is the turn not started yet, not a hang.
         self.say(
             f"Preview job {_text(job, 'job_id')} recorded; it runs in the source's sync "
@@ -600,25 +629,29 @@ class _Run:
         )
         return job
 
-    def wait_for(self, job_id: str, *, following: bool = False) -> dict[str, Any] | int:
-        """The job read every POLL_S until it is no longer open, the rule the server's one
-        job a source applies, with no time limit of its own: a job that waits too long
-        stalls on the server. Each change of its state or pause is printed, and each rise
-        of its counts. The job as last read, or the exit status once the reason is printed;
-        on Ctrl-C the job goes on, and the command that picks it up is printed (130)."""
+    def wait_for(
+        self, job_id: str, *, following: bool = False, first: dict[str, Any] | None = None
+    ) -> dict[str, Any] | int:
+        """The job read every POLL_S until it is no longer open (`archive_jobs.is_open`, the
+        rule the server applies to a source's one open job), with no time limit of its own:
+        a job that waits too long stalls on the server. `first` is the job as the caller
+        just read it, which stands for the first read. Each change of its state or pause is
+        printed, and each rise of its counts. The job as last read, or the exit status once
+        the reason is printed; on Ctrl-C the job goes on, and the command that picks it up
+        is printed (130)."""
         from server.knowledge.domain.archive_jobs import is_open
 
         shown = ""
         risen = (0, 0, 0)
+        job = first
         try:
             while True:
-                status, out = self.read()
-                if status != 200:
-                    return self.refused(INSPECT, status, out)
-                job = _job_in(out, job_id)
                 if job is None:
-                    print(f"Job {job_id} is no longer listed on {self.name}.", file=sys.stderr)
-                    return 1
+                    status, out = self.read()
+                    if status != 200:
+                        return self.refused(INSPECT, status, out)
+                    if (job := _job_in(out, job_id)) is None:
+                        return self.unlisted(job_id, f"Job {job_id} is no longer")
                 if (line := _state_line(job)) != shown:
                     print(line, file=sys.stderr)
                     shown = line
@@ -629,6 +662,7 @@ class _Run:
                 if not is_open(_text(job, "state")):
                     return job
                 sleep(POLL_S)
+                job = None
         except KeyboardInterrupt:
             lead = "follow it with" if following else "see its counts and confirm it with"
             again = self.command("--job", job_id, *(["--wait"] if following else []))
@@ -681,31 +715,36 @@ class _Run:
         the dry run again for a preview that is gone; for a server too busy, an undo under
         way or no answer, the preview kept ready (a confirm that landed unanswered is shown
         by the same command, and a second one records nothing). 1."""
-        detail = answered_detail(out)
-        detail = detail if isinstance(detail, dict) else {}
+        detail = _object(answered_detail(out))
+        if status == 409 and detail.get("reason") == "preview_stale":
+            # The server's words ask for a hash this command never shows: the way back is
+            # the newer preview's command, or the dry run again.
+            newer = _object(detail.get("job"))
+            if _text(newer, "state") == "previewed":
+                newer_id = _text(newer, "job_id")
+                print(
+                    f"Nothing was imported: job {newer_id} holds a newer preview of {self.name}.",
+                    file=sys.stderr,
+                )
+                self.show_counts(newer)
+                print(f"Confirm it with: {self.confirm_command(newer_id)}", file=sys.stderr)
+            else:
+                lead = _state_line(newer) if newer else "The preview expired or no longer matches."
+                print(f"{lead} Run the dry run again.", file=sys.stderr)
+            return 1
         if status == 0:
             print("No answer from the server.", file=sys.stderr)
         else:
             self.refused(OP, status, out)
-        if status == 409 and detail.get("reason") == "preview_stale":
-            newer = _counts(detail.get("job"))
-            if _text(newer, "state") == "previewed":
-                self.show_counts(newer)
-                print(
-                    f"Confirm it with: {self.confirm_command(_text(newer, 'job_id'))}",
-                    file=sys.stderr,
-                )
-            else:
-                lead = f"{_state_line(newer)} " if newer else ""
-                print(f"{lead}Run the dry run again.", file=sys.stderr)
-        elif status in (0, 503) or detail.get("code") == "IMPORT_IN_PROGRESS":
+        if status in (0, 503) or detail.get("code") == "IMPORT_IN_PROGRESS":
             print(f"The preview stays ready until {by}; confirm it with: {again}", file=sys.stderr)
         return 1
 
-    def follow(self, job_id: str, *, undo: bool) -> int:
-        """A confirmed import or undo followed to its end, its last state printed by the
-        wait, then its figures: 0 when it ends `done`, or `undone` for an undo."""
-        job = self.wait_for(job_id, following=True)
+    def follow(self, job_id: str, *, undo: bool, first: dict[str, Any] | None = None) -> int:
+        """A confirmed import or undo followed to its end, from `first` when the caller just
+        read it, its states printed by the wait, then its figures: 0 when it ends `done`, or
+        `undone` for an undo."""
+        job = self.wait_for(job_id, following=True, first=first)
         if isinstance(job, int):
             return job
         if undo:
@@ -728,22 +767,18 @@ class _Run:
         job_id = str(self.args.job)
         job = next((j for j in jobs if _text(j, "job_id") == job_id), None)
         if job is None:
-            listed = self.command(verb="inspect")
-            print(
-                f"No job {job_id} on {self.name}; list the source's jobs with: {listed}",
-                file=sys.stderr,
-            )
-            return 1
+            return self.unlisted(job_id, f"Job {job_id} is not")
         state = _text(job, "state")
         if state == "previewing":
-            waited = self.wait_for(job_id)
+            waited = self.wait_for(job_id, first=job)
             return waited if isinstance(waited, int) else self.after_preview(waited)
+        if self.args.wait and state in OPEN:
+            # The wait prints the state it starts from, and the figures once the job ends.
+            return self.follow(job_id, undo=state in UNDOING, first=job)
         self.say(_state_line(job))
         if state == "previewed":
             return self.after_preview(job)
         self.show_counts(job)
-        if self.args.wait and state in OPEN:
-            return self.follow(job_id, undo=state in UNDOING)
         return 0 if state in OPEN or state in ("done", "undone") else 1
 
     def cancel(self) -> int:
@@ -768,7 +803,7 @@ class _Run:
             return self.refused(OP, status, out)
         if not self.applied(out, body):
             return 1
-        counted = _counts(_job_of(out).get("undo"))
+        counted = _object(_job_of(out).get("undo"))
         documents = _whole(counted.get("documents"))
         if not documents:
             self.say(
@@ -833,7 +868,7 @@ def _count_lines(job: Mapping[str, Any]) -> list[str]:
     from server.knowledge.domain.archive_jobs import ARCHIVE_SETTINGS
 
     planned = _text(job, "state") in PLANNED and isinstance(job.get("preview"), dict)
-    held = _counts(job.get("preview") if planned else job.get("counts"))
+    held = _object(job.get("preview") if planned else job.get("counts"))
     n = {key: _whole(value) for key, value in held.items()}
     if not (n.get("channels_found") or n.get("messages") or n.get("days_total")):
         return []
@@ -892,12 +927,12 @@ def _progress(job: Mapping[str, Any]) -> tuple[tuple[int, int, int], str]:
     if state not in RISING:
         return (0, 0, 0), ""
     if state in UNDOING:
-        undo = _counts(job.get("undo"))
+        undo = _object(job.get("undo"))
         removed, held = _whole(undo.get("removed")), _whole(undo.get("held"))
         of = _whole(undo.get("confirmed")) or _whole(undo.get("documents"))
         line = f"removed {removed:,} of {of:,} documents; {held:,} kept by a legal hold"
         return (removed, held, _whole(undo.get("rewritten"))), line
-    counts = _counts(job.get("counts"))
+    counts = _object(job.get("counts"))
     read, total = _whole(counts.get("days_read")), _whole(counts.get("days_total"))
     messages, documents = _whole(counts.get("messages")), _whole(counts.get("documents"))
     line = (
@@ -924,14 +959,14 @@ def _state_line(job: Mapping[str, Any]) -> str:
         sentences.append(f"{what} ({', '.join(c for c in (error, reason) if c)})")
     if paused := _text(job, "paused_reason"):
         sentences.append(f"{_words('paused', paused)} ({paused})")
-    outcome = _text(_counts(job.get("undo")), "outcome")
+    outcome = _text(_object(job.get("undo")), "outcome")
     if outcome in ("failed", "stalled") and state in ENDED and state != "undone":
         sentences.append(_words("undo_outcomes", outcome))
     return ". ".join(sentences) + "."
 
 
 def _undo_line(job: Mapping[str, Any]) -> str:
-    undo = _counts(job.get("undo"))
+    undo = _object(job.get("undo"))
     removed, held, rewritten = (_whole(undo.get(k)) for k in ("removed", "held", "rewritten"))
     return (
         f"Removed {removed:,} documents; {held:,} kept by a legal hold; {rewritten:,} "
@@ -956,8 +991,10 @@ def _on_terminal() -> bool:
 
 
 def _same_name(typed: str, name: str) -> bool:
-    """Whether `typed` names the source as the server compares names: trimmed, any case."""
-    return typed.strip().lower() == name.strip().lower()
+    """Whether `typed` names the source by the rule the server checks a confirm's name with."""
+    from server.knowledge.domain.sources import normalize_name
+
+    return normalize_name(typed) == normalize_name(name)
 
 
 def _text(held: Mapping[str, Any], key: str) -> str:
@@ -971,12 +1008,13 @@ def _whole(value: Any) -> int:
     return value if type(value) is int else 0
 
 
-def _counts(value: Any) -> dict[str, Any]:
+def _object(value: Any) -> dict[str, Any]:
+    """An answer's JSON object; {} for a value that is none."""
     return value if isinstance(value, dict) else {}
 
 
 def _job_of(out: Mapping[str, Any]) -> dict[str, Any]:
-    return _counts(out.get("job"))
+    return _object(out.get("job"))
 
 
 def _job_in(out: Mapping[str, Any], job_id: str) -> dict[str, Any] | None:
@@ -988,7 +1026,7 @@ def _job_in(out: Mapping[str, Any], job_id: str) -> dict[str, Any] | None:
 
 def _planned(job: Mapping[str, Any]) -> int:
     """The documents a job's preview would write."""
-    return _whole(_counts(job.get("preview")).get("documents"))
+    return _whole(_object(job.get("preview")).get("documents"))
 
 
 def _kept(status: int, out: dict[str, Any]) -> dict[str, Any]:

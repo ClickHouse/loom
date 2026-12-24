@@ -217,6 +217,11 @@ def command(*after: str) -> str:
     return " ".join([*words, "--server-url", SERVER, "--org", "acme", *after])
 
 
+INSPECT_CMD = (
+    f"loom knowledge source inspect --namespace eng --name chat --server-url {SERVER} --org acme"
+)
+
+
 # ---- before anything is uploaded --------------------------------------------------------
 
 
@@ -606,6 +611,8 @@ def test_the_dry_run_polls_until_previewed_and_prints_counts_per_reason(
 def test_state_and_pause_changes_are_printed(
     server: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when `--job --wait` prints a state twice, once as the job it picks up and once
+    as the wait's first read, or reads inspect twice with no wait between."""
     paused = job("running", paused_reason="screen_unavailable")
     server.inspects = [
         listing(job("running")),
@@ -616,7 +623,10 @@ def test_state_and_pause_changes_are_printed(
         listing(job("done")),
     ]
     assert run("--job", JOB, "--wait") == 0
-    err = [line for line in capsys.readouterr().err.splitlines() if line]
+    assert len(server.waits) == server.ops().count("inspect") - 1
+    printed = capsys.readouterr()
+    assert printed.out == ""  # a done job with no counts adds no line
+    err = [line for line in printed.err.splitlines() if line]
     running, waiting = (
         ARCHIVE_WORDS["states"]["running"],
         ARCHIVE_WORDS["paused"]["screen_unavailable"],
@@ -663,6 +673,46 @@ def test_ctrl_c_names_the_job_and_exits_130(
     assert capsys.readouterr().err.splitlines()[-1] == (
         f"Job {JOB} goes on in the server; follow it with: {command('--job', JOB, '--wait')}"
     )
+
+
+@pytest.mark.parametrize(
+    ("mode", "said"),
+    [
+        (
+            "dry_run",
+            "Stopped before the server named a job. Run the command again: it names the "
+            "source's open job, one the dry run may have recorded, before it uploads anything.",
+        ),
+        (
+            "confirm",
+            f"Stopped. Job {JOB} goes on in the server; see where it stands with: "
+            + command("--job", JOB),
+        ),
+    ],
+)
+def test_ctrl_c_during_a_request_names_the_way_back(
+    monkeypatch: pytest.MonkeyPatch,
+    server: Server,
+    export: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    said: str,
+) -> None:
+    """Fails when Ctrl-C while the dry run or the confirm is on the wire ends in a
+    traceback, or leaves the person without the job the server may already hold."""
+    importing(server, listing(previewed()))
+    answers = server.post_op
+
+    def interrupt(
+        base: str, op: str, body: dict[str, Any], token: str, timeout: float = 90.0
+    ) -> Any:
+        if op == archive_cli.OP and _mode(body) == mode:
+            raise KeyboardInterrupt
+        return answers(base, op, body, token, timeout)
+
+    monkeypatch.setattr(archive_cli, "post_op", interrupt)
+    assert run(str(export), "--confirm", "chat") == 130
+    assert capsys.readouterr().err.splitlines()[-1] == said
 
 
 def test_a_refused_preview_exits_1_with_its_words(
@@ -790,28 +840,38 @@ def test_a_wrong_name_sends_nothing(
 def test_a_stale_confirm_prints_the_new_counts(
     server: Server, export: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def stale(found: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Fails when the server's words, which ask for a hash the command never shows, are
+    printed beside the command's own way back."""
+
+    def stale(found: dict[str, Any] | None) -> tuple[int, dict[str, Any]]:
         detail = {
             "code": "PRECONDITION_FAILED",
-            "message": "the preview expired",
+            "message": "the archive import preview expired or no longer matches; run the dry "
+            "run again and confirm its preview_sha256",
             "reason": "preview_stale",
         }
-        return 409, {"detail": detail | {"job": found}}
+        return 409, {"detail": detail | ({"job": found} if found else {})}
 
     importing(server, listing(previewed()))
     server.replies["confirm"] = [stale(previewed(NEWER, preview=COUNTS | {"documents": 61}))]
     assert run(str(export), "--confirm", "chat") == 1
     printed = capsys.readouterr()
     assert "documents: 61 to write, 5 already held by live sync" in printed.out
-    assert printed.err.splitlines()[-1] == (
-        f"Confirm it with: {command('--job', NEWER, '--confirm', 'chat')}"
-    )
-    importing(server, listing(previewed()))
-    server.replies["confirm"] = [stale(job("superseded"))]
-    assert run(str(export), "--confirm", "chat") == 1
-    assert capsys.readouterr().err.splitlines()[-1] == (
-        "Replaced by a newer preview (superseded). Run the dry run again."
-    )
+    err = printed.err.splitlines()
+    assert err[-2:] == [
+        f"Nothing was imported: job {NEWER} holds a newer preview of chat.",
+        f"Confirm it with: {command('--job', NEWER, '--confirm', 'chat')}",
+    ]
+    for found, said in [
+        (job("superseded"), "Replaced by a newer preview (superseded)."),
+        (None, "The preview expired or no longer matches."),
+    ]:
+        importing(server, listing(previewed()))
+        server.replies["confirm"] = [stale(found)]
+        assert run(str(export), "--confirm", "chat") == 1
+        err += capsys.readouterr().err.splitlines()
+        assert err[-1] == f"{said} Run the dry run again."
+    assert not [line for line in err if "preview_sha256" in line]
 
 
 @pytest.mark.parametrize(
@@ -889,8 +949,20 @@ def test_job_picks_up_a_preview(server: Server, capsys: pytest.CaptureFixture[st
     server.inspects = [listing(job("running", job_id=NEWER))]
     assert run("--job", JOB) == 1
     assert capsys.readouterr().err.strip() == (
-        f"No job {JOB} on chat; list the source's jobs with: loom knowledge source inspect "
-        f"--namespace eng --name chat --server-url {SERVER} --org acme"
+        f"Job {JOB} is not among the jobs inspect lists on chat; list them with: {INSPECT_CMD}"
+    )
+
+
+def test_a_followed_job_inspect_stops_listing_is_not_called_gone(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a job that drops out of inspect's list mid-wait reads as one that ended
+    or no longer exists: inspect lists only some of a source's jobs."""
+    server.inspects = [listing(job("running")), listing(job("done", job_id=NEWER))]
+    assert run("--job", JOB, "--wait") == 1
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"Job {JOB} is no longer among the jobs inspect lists on chat; list them with: "
+        + INSPECT_CMD
     )
 
 
@@ -1126,9 +1198,7 @@ def test_a_cli_import_is_the_job_the_library_row_shows(
 
 def test_the_part_bound_is_the_wire_bound() -> None:
     from server.knowledge.api.models_archive_import import KnowledgeSourceImportArchiveInput
-    from server.knowledge.app.archive_import import STOPPABLE
     from server.knowledge.domain.slack_archive import MAX_ARCHIVE_PARTS
 
     bound = KnowledgeSourceImportArchiveInput.model_fields["upload_ids"].metadata
     assert any(getattr(m, "max_length", None) == MAX_ARCHIVE_PARTS for m in bound)
-    assert archive_cli.STOPPABLE == STOPPABLE
