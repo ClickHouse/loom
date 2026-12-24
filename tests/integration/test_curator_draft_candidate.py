@@ -322,19 +322,21 @@ def test_a_human_admin_promotes_by_hash_and_the_fact_is_served(
     again = space.ok(space.alice, "learnings.review", **review, approved_sha256=sha)
     assert again["new_status"] == "promoted" and len(space.facts(ch_client)) == 1
 
-    # No `memory.set` body reaches the two columns the review set. A `memory.bulk_set`
-    # entry sets both, so neither column proves that a review accepted a row.
-    space.ok(
-        space.writer,
-        "memory.set",
+    # A direct write cannot supply the review's evidence. Check the refusal and
+    # what a successful write stores separately.
+    direct = dict(
         agent="support-bot",
         memory_key="forged",
         value="A fact a writer states.",
         grounding="verbatim",
-        evidence="forged",
         _grounding="verbatim",
-        _evidence="forged",
     )
+    for field in ("evidence", "_evidence"):
+        refused = space.post(space.writer, "memory.set", **direct, **{field: "forged"})
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["code"] == "UNKNOWN_ARGUMENT"
+        assert space.facts(ch_client, "forged") == []
+    space.ok(space.writer, "memory.set", **direct)
     assert [(f[9], f[10]) for f in space.facts(ch_client, "forged")] == [("", "")]
 
 
