@@ -83,6 +83,12 @@ CLASS_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
 EXTRACTORS_CLASS: Final = "extractors"
 KEYS_CLASS: Final = "keys"
 FACETS_CLASS: Final = "facets"
+# The part of a derivation record that names the text its derive read: SERVED_TEXT, the
+# text a read serves (`item_links_write.served_text`). No profile field drives it, so it
+# is no class of `class_digests`; a record an earlier build wrote holds none
+# (`with_text`).
+TEXT_CLASS: Final = "text"
+SERVED_TEXT: Final = "served"
 _CLASS_DIGEST_CHARS: Final = 16
 
 RuleId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
@@ -394,6 +400,14 @@ def key_kinds(p: SourceProfile) -> list[str]:
     sorted, each once: what the profile row holds for a search that names one in `kinds`."""
     specs = extractor_specs(p.extractors, reference_rules.default_rules())
     return sorted({o.kind for s in specs for o in s.rule.output if o.type == "key"})
+
+
+def with_text(digests: Mapping[str, str], served: bool) -> dict[str, str]:
+    """`digests` with the `text` part at SERVED_TEXT when `served`: what a derive stamps
+    and what a record must hold to be current once every live replica derives from the
+    text a read serves. Before that the part is neither stamped nor compared: no record
+    holds it while a build that derives from the stored text may still derive one."""
+    return {**digests, TEXT_CLASS: SERVED_TEXT} if served else dict(digests)
 
 
 def digest_text(classes: Mapping[str, str]) -> str:

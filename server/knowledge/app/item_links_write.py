@@ -53,6 +53,7 @@ from server.knowledge.domain.item_links import (
     DERIVE_ALIAS_REASONS,
     FAILED_ALONE,
     LINK_WRITE_MIGRATION,
+    SERVED_TEXT_MIGRATION,
     STATEMENT_BYTES_MAX,
     STATEMENT_ROWS_MAX,
     AliasAssertion,
@@ -94,6 +95,7 @@ from server.knowledge.domain.source_profile import (
     digest_current,
     digest_parts,
     digest_text,
+    with_text,
 )
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -222,6 +224,15 @@ async def may_hold_rows() -> bool:
     if await links_open():
         return True
     return await fleet_state(get_client(), LINK_WRITE_MIGRATION) is not False
+
+
+async def served_open() -> bool:
+    """True once every live replica derives from the text a read serves
+    (SERVED_TEXT_MIGRATION), read at most once per `machines.FLEET_CACHE_S` per process;
+    False on any read error (`fleet_at` fails closed). From then on a derive stamps the
+    `text` part and a record without it reads behind (`with_text`), so the sync's
+    catch-up and a catch-up lap derive again every item an earlier build derived."""
+    return await fleet_at_cached(SERVED_TEXT_MIGRATION)
 
 
 def not_ready() -> OverloadedError:
@@ -1080,8 +1091,10 @@ async def _derive(
     profiles = {
         s: _WORKER_COPY_PROFILE if s in workers else stored.get(s, _DEFAULT_PROFILE) for s in named
     }
-    # each source's class digests once, however many of its items the wave derives
-    digests = {s: class_digests(p.profile, classes) for s, p in profiles.items()}
+    # each source's class digests once, however many of its items the wave derives, with
+    # the `text` part once every replica derives from the text a read serves
+    served = bool(classes) and await served_open()
+    digests = {s: with_text(class_digests(p.profile, classes), served) for s, p in profiles.items()}
     tally = _TALLY.get()
     for ns, derived in _by_namespace(items).items():
         # each source's extractors (compiled in a worker thread) and known numbers once
@@ -1424,9 +1437,10 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
     """Mark `links_behind` "1" on each stored copy whose derivation record is missing or at
     another revision, or, unless it is set aside after a derive that failed alone
     (`_set_aside`), not `current` or not at the source profile's digest of a class this
-    build derives, so the sync derives it again from its stored text: a profile change
-    reaches every stored item at the next passes, with no fetch. No mark before the gate,
-    or when the records or the profile cannot be read (logged)."""
+    build derives, or, once every replica derives from the text a read serves
+    (`served_open`), without the `text` part, so the sync derives it again from its stored
+    row: a profile change reaches every stored item at the next passes, with no fetch. No
+    mark before the gate, or when the records or the profile cannot be read (logged)."""
     if not copies or not await links_open():
         return
     try:
@@ -1435,8 +1449,12 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
             src.org, namespace, [c["source_uri"] for c in copies]
         )
         classes = derive_classes()
-        # the profile a derive applies (`source_profile.for_sources`), as `_derive` reads it
-        wanted = class_digests((await source_profile.read(src)).profile, classes) if classes else {}
+        wanted: dict[str, str] = {}
+        if classes:
+            # the profile a derive applies (`source_profile.for_sources`), as `_derive`
+            # reads it, and the `text` part as `_derive` stamps it
+            profile = (await source_profile.read(src)).profile
+            wanted = with_text(class_digests(profile, classes), await served_open())
     except Exception as e:  # noqa: BLE001 — unread records mark nothing; the next pass reads them again
         log.warning(
             "derivation records or profile of a source in %s unread: %s", src.org, type(e).__name__

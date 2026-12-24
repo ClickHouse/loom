@@ -17372,26 +17372,37 @@ in ClickHouse as before.
      `tests/integration/test_names_replaced_reads.py` check N's side; the mixed-version gate
      does not check this rule.
 
-743. **A derive reads the text a read serves** (no migration): N derives an item's
-     links, mentions and facet values from the text a read serves of it, without the
-     hidden passages a read leaves out (`item_links_write.served_text`), and its key
-     outputs read that text with no passage shown (`key_outputs.key_text`); N-1 reads
-     the stored text, passages in. Both builds own the same asserters and digest a
-     profile alike, so neither reads the other's records as behind, and both store a
-     facet value's span and key a chunk at offsets into the stored text. While both
-     serve, a derive N-1 runs can link, mention or give a facet value from what such a
-     passage states, or from a match that reads into one, and a write N-1 serves keys
-     chunks the same way; N's next derive of the item retracts those links and values,
-     and N's next write of it keys its chunks again. Rows derived before N serve until
-     the item is derived again: its next write, a profile change's backfill or the
-     catch-up of a `pending` record. Until then `knowledge.get` with `links` or its
-     `facets`, and a search by key kind, can name what a passage states, though no read
-     serves its text; no read filters them, since a link row holds no offset that would
-     tell which text it came from. A rollback leaves the rows N wrote, which N-1 serves
-     and replaces at its next derive of each item. No wire field changes, and a dry run
-     on N lists what N's write gives. `tests/unit/test_source_profile_extractors.py`,
-     `tests/unit/test_source_profile_facets.py` and
-     `tests/unit/test_knowledge_writes_keys.py` check N's derive and keys; the
+743. **A derive reads the text a read serves, and every item is derived again once the
+     fleet does** (`379_served_text_derive_gate.sql`, no statement;
+     `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
+     values from the text a read serves of it, without the hidden passages a read leaves
+     out (`item_links_write.served_text`), and its key outputs read that text with no
+     passage shown (`key_outputs.key_text`); N-1 reads the stored text, passages in.
+     Both builds own the same asserters, and both store a facet value's span and key a
+     chunk at offsets into the stored text. While N-1 serves, a derive it runs can link,
+     mention or give a facet value from what a passage states, or from a match that
+     reads into one, and N's next derive of the item retracts it. N stamps the `text`
+     part of a derivation record (`text=served`), and reads a record without one as
+     behind, only once every live replica runs this version
+     (`item_links_write.served_open`, kept 30 seconds a process); until then both builds
+     digest a profile alike, so neither marks the other's records behind. Once it opens,
+     every item derived before is derived again by the paced catch-ups: a sync turn
+     derives up to 2,000 of the copies it lists, and `knowledge_item_derive` starts a
+     catch-up lap of each source, whose `derivation` answers `catch_up` with `done` and
+     `total` until it ends. A process whose answer still reads closed takes no page of a
+     lap that targets the part. Chunk keys are not keyed again: N-1's key step dropped
+     every match whose span overlaps a passage, so no key holds a passage's text; a key
+     whose match read into one beside it, or that N would read across a cut passage, is
+     replaced at the item's next write. Before the gate opens, `knowledge.get` with
+     `links` or `facets` can name what a passage states, though no read serves its text;
+     no read filters such rows, since a link row holds no offset that would tell which
+     text it came from. A rollback below the gate leaves the stamped parts, which N-1
+     does not compare; a record N-1 writes holds none, so its item is derived again once
+     the gate reopens. No wire field changes, and a dry run on N lists what N's write
+     gives. `tests/unit/test_source_profile_extractors.py`,
+     `tests/unit/test_source_profile_facets.py`,
+     `tests/unit/test_knowledge_writes_keys.py` and
+     `tests/unit/test_item_derive_pass.py` check N's derive, keys and re-derive; the
      mixed-version gate does not check this rule.
 
 ## What checks them

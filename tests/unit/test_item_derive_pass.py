@@ -58,6 +58,8 @@ from server.knowledge.domain.item_derive import REPAIR_EVERY_S, DeriveState, Pha
 from server.knowledge.domain.item_links import AliasReason
 from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
+    SERVED_TEXT,
+    TEXT_CLASS,
     SourceProfile,
     StoredProfile,
     digest_parts,
@@ -135,6 +137,7 @@ class _World:
     sequential: dict[str, set[bool]] = field(default_factory=dict)  # by statement name
     wave_orgs: list[str] = field(default_factory=list)  # each alias wave's attributed org
     links_on: bool = True
+    served_on: bool = False  # every replica derives from the text a read serves
     page_error: BaseException | None = None
     clock: ManualClock = field(default_factory=lambda: ManualClock(t=NOW))  # the pass's time
 
@@ -145,7 +148,7 @@ class _World:
         self.profiles[src.source_id] = StoredProfile(profile, version)
 
     def wanted(self, src: KnowledgeSource) -> dict[str, str]:
-        return item_derive._wanted(self.profiles[src.source_id])
+        return item_derive._wanted(self.profiles[src.source_id], self.served_on)
 
     def doc(
         self,
@@ -366,9 +369,10 @@ class _World:
     def _derive(
         self, src: KnowledgeSource, uri: str, keys_digest: str | None, ns: str = NS
     ) -> None:
-        """A derive's record: the derive classes at the profile, the `keys` part the
-        check stamps or the record's own."""
-        derives = item_links_write.derive_classes()
+        """A derive's record: the derive classes at the profile, the `text` part once the
+        served-text gate reads open, the `keys` part the check stamps or the record's
+        own."""
+        derives = (*item_links_write.derive_classes(), TEXT_CLASS)
         parts = {c: d for c, d in self.wanted(src).items() if c in derives}
         held = self.records.get((src.org, ns, uri))
         keys = keys_digest
@@ -522,6 +526,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(item_links_write, "catch_up_wave", w.catch_up_wave)
     monkeypatch.setattr(item_links_write, "pending_of", w.pending_of)
     monkeypatch.setattr(item_links_write, "links_open", lambda: _const(w.links_on))
+    monkeypatch.setattr(item_links_write, "served_open", lambda: _const(w.served_on))
     monkeypatch.setattr(writes, "handle_knowledge_upsert", w.handle_knowledge_upsert)
     monkeypatch.setattr(item_derive, "get_embedder", lambda: SimpleNamespace(model_name="fake"))
     monkeypatch.setattr(item_derive, "time", w.clock)
@@ -1173,6 +1178,60 @@ async def test_a_later_builds_lap_is_left_to_the_build_that_started_it(world: _W
     await _run()
     assert world.state(src) == lap and world.derived == []
     assert not {"page_keys", "behind_uris", "live_count", "read_keyed"} & set(world.names())
+
+
+async def test_every_item_is_derived_again_once_every_replica_derives_from_served_text(
+    world: _World,
+) -> None:
+    """A defect: an item an earlier build derived from the stored text, hidden passages
+    in, keeps what it took from a passage until it is written again. Before every replica
+    derives from the text a read serves, no lap starts and nothing is derived; once the
+    gate opens, a catch-up lap derives every item whose record holds no `text` part, and
+    the lap ends with each record holding it."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    for i in range(3):
+        world.doc(src, f"kb://{i}")
+    world.settled(src)
+    _no_alias_work(world)
+    await _run()
+    assert world.derived == [] and world.state(src).phase is Phase.IDLE
+    world.served_on = True
+    result, _ = await _run()
+    assert world.derived == [["kb://0", "kb://1", "kb://2"]]
+    assert result.counted.derived == 3 and result.counted.key_texts_read == 0
+    st = world.state(src)
+    assert (st.phase, st.done, st.total) == (Phase.IDLE, 3, 3)
+    assert digest_parts(st.target_digest)[TEXT_CLASS] == SERVED_TEXT
+    assert {digest_parts(r.profile_digest).get(TEXT_CLASS) for r in world.records.values()} == {
+        SERVED_TEXT
+    }
+    world.derived.clear()
+    await _run()
+    assert world.derived == []
+
+
+async def test_a_served_text_lap_is_left_to_a_process_that_reads_the_gate_open(
+    world: _World,
+) -> None:
+    """A process whose answer still reads the gate closed, for up to the fleet cache's
+    lag, compares no `text` part: it takes no page of a lap that targets one, so it passes
+    over no item behind on that part alone, and it starts no lap of its own."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    world.doc(src, "kb://a")
+    world.settled(src)
+    _no_alias_work(world)
+    world.served_on = True
+    lap = world.state(src)
+    lap.start(Phase.CATCH_UP, 1, world.wanted(src), 1.0)
+    key, _control = item_derive_keys(src)
+    world.states[(ORG, NS, key)] = lap.stored()
+    world.served_on = False
+    world.statements.clear()
+    await _run()
+    assert world.state(src) == lap and world.derived == []
+    assert not {"page_keys", "behind_uris", "live_count"} & set(world.names())
 
 
 async def test_a_cancel_answers_the_counts_only_of_a_source_shown_to_its_namespace(

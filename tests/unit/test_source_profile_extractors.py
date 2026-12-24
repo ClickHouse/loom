@@ -55,6 +55,7 @@ from tests.fixtures.links.relation_seed_world import world as relation_world
 from tests.unit.source_profile_world import SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
 from tests.unit.test_item_links_write import NS, Store, doc, stored
+from tests.unit.test_item_links_write import heads as heads  # the fixture
 from tests.unit.test_item_links_write import links as links  # the fixture
 from tests.unit.test_source_profile import _sampling, _ticket
 
@@ -1334,6 +1335,48 @@ async def test_a_derive_reads_a_match_across_a_cut_passage_as_a_read_serves_it(
     _store_profile(links, _profile(extractors=[TICKET]))
     await item_links_write.on_wave([stored(row)])
     assert {to for _, _, to in links.live(owner)} == {"https://tracker.example.com/ENG/12345"}
+
+
+async def test_an_item_an_earlier_build_derived_is_derived_again_once_the_gate_opens(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A defect: the extractor link and the URL an earlier build took from a passage stay
+    live until the item is written again, so `knowledge.get` with `links` serves the
+    passage's words. That build's record holds no `text` part: before every replica derives from
+    the text a read serves it reads current, and once the gate opens the sync marks the
+    copy behind and its catch-up derives it again, which retracts them."""
+    owner = "https://tracker.example.com/acme/41"
+    passage = "[small print: OPS-7 https://hidden.example.com/page]"
+    row = _hiding(doc(owner, content=f"Blocked by ENG-12 {passage}"), passage)
+    _store_profile(links, _profile(extractors=[TICKET]))
+    # The earlier build's derive: the stored text, the passage in, no `text` part.
+    await item_links_write.on_wave([stored(row.model_copy(update={"hidden_json": ""}))])
+    assert {"https://tracker.example.com/OPS/7", "https://hidden.example.com/page"} <= {
+        to for _, _, to in links.live(owner)
+    }
+    record = links.record(owner)
+    assert record is not None and profiles.TEXT_CLASS not in record["profile_digest"]
+    copies = [{"source_uri": owner, "revision": "1"}]
+    await item_links_write.behind(DOCS, copies)
+    assert "links_behind" not in copies[0]  # the gate reads closed: it reads current
+
+    async def opened() -> bool:
+        return True
+
+    monkeypatch.setattr(item_links_write, "served_open", opened)
+    await item_links_write.behind(DOCS, copies)
+    assert copies[0].get("links_behind") == "1"
+    heads[owner] = row
+    assert (await item_links_write.catch_up(DOCS, [owner], lambda: False)).derived == 1
+    assert {to for _, _, to in links.live(owner)} == {"https://tracker.example.com/ENG/12"}
+    record = links.record(owner)
+    assert record is not None and record["state"] == "current"
+    assert profiles.digest_parts(record["profile_digest"])[profiles.TEXT_CLASS] == (
+        profiles.SERVED_TEXT
+    )
+    again = [{"source_uri": owner, "revision": "1"}]
+    await item_links_write.behind(DOCS, again)
+    assert "links_behind" not in again[0]
 
 
 async def test_a_turn_keeps_no_counts_of_an_extractor_of_keys_alone(links: Store) -> None:

@@ -1431,7 +1431,8 @@ lap starts (`domain.item_derive.due`):
 - as a catch-up, while no lap runs, when the class digests this build applies
   (`applied_classes`: `links`, `extractors`, `facets` and `keys`) differ from those the last lap
   targeted: the first lap once the link writers run, a build that applies a new class,
-  or a new version of a shipped extractor.
+  a new version of a shipped extractor, or the `text` part once every replica derives
+  from the text a read serves ([rolling upgrade](#rolling-upgrade)).
 
 A lap counts the source's live copies (`total`) and walks them in address order. The
 pass takes one page a source a round, round-robin from the source the last pass stopped
@@ -1754,12 +1755,25 @@ census, the erasure steps and the purge already cover the tables, so a row a lat
 writes is erased by this one ([rule 602](rolling-upgrades.md#the-rules)). A build that
 predates `links` names the field in `ignored_args` and answers no graph.
 
-A build whose derive reads the text a read serves and one whose derive reads the stored
-text own the same asserters and digest a profile alike, so neither marks the other's
-records behind. A link, mention, facet value or key an earlier build took from a hidden
-passage stays until the item is derived or written again, and no read filters it, since
-a link row holds no offset that would tell which text it came from
-([rule 743](rolling-upgrades.md#the-rules)).
+A build whose derive reads the text a read serves stamps a `text` part on each
+derivation record it writes (`text=served`), and reads a record without one as behind,
+only once every live replica runs migration 379 (`SERVED_TEXT_MIGRATION`), which holds
+no statement (`item_links_write.served_open`, whose answer each process keeps 30
+seconds). Until then it digests a profile as an earlier build does, so neither marks the
+other's records behind, and a derive the earlier build runs can still link, mention or
+give a facet value from what a hidden passage states. Once the gate opens, every item
+derived before reads behind and is derived again by the paced catch-ups: a sync turn
+derives the copies it lists, up to 2,000 a turn, and the `knowledge_item_derive` pass
+starts a catch-up lap of every source
+([re-deriving after a profile change](#re-deriving-after-a-profile-change)). Each derive
+retracts what a passage gave, which no read filters, since a link row holds no offset
+that would tell which text it came from. A process whose answer still reads closed
+compares no `text` part and takes no page of a lap that targets one. Chunk keys are not
+keyed again: the earlier build's key step dropped every match whose span overlaps a
+passage, so no key holds a passage's text, and an item takes this build's keys at its
+next write. After a rollback below the gate the earlier build ignores the parts already
+stamped, and a record it writes holds none, so its item is derived again once the gate
+reopens ([rule 743](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every
