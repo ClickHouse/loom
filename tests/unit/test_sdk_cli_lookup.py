@@ -618,6 +618,14 @@ def test_a_checkout_names_the_changed_file_of_the_line_typed(wired, capsys, chec
     server.reply = (404, {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "not found"}})
     refusal = "loom lookup: [RESOURCE_NOT_FOUND] not found\n"
     assert _here(capsys, "callers", "parser.py:44") == (4, "", moved + refusal)
+    # The comparison lists no file git does not track: the line about calls names it.
+    (checkout / "src" / "parser.py").write_text("one\n")
+    (checkout / "src" / "new.py").write_text("one\n")
+    unread = (
+        "calls in 1 file changed since the indexed commit may be missing or listed at an old "
+        "line: src/new.py\n"
+    )
+    assert _here(capsys, "callers", "new.py:3") == (4, "", unread + refusal)
 
 
 @pytest.mark.parametrize("options", [(), ("--json",)])

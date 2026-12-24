@@ -437,8 +437,10 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
 
 
 def differing(checkout: Checkout, paths: Sequence[str], commit: str) -> list[str]:
-    """Those of `paths`, in their order, that `differs` names, from one git read however
-    many they are. [] when git cannot tell, or `commit` is not 7 to 40 hex characters."""
+    """Those of `paths`, in their order, whose file in the checkout differs from its copy in
+    `commit`, each path read as written, from one git read however many they are; a file git
+    does not track is not among them. [] when git cannot tell, or `commit` is not 7 to 40 hex
+    characters."""
     if not paths or not COMMIT.fullmatch(commit):
         return []
     # a path is no pattern, and one that starts with ':' no pathspec magic

@@ -349,7 +349,8 @@ def _of_checkout(source: _Source, lookup: str, target: str, answer: Mapping[str,
         return []
     cited = _cited_paths(lookup, target, answer)
     notes = []
-    if moved := _checkout.differing(source.checkout, cited, source.commit):
+    moved = _checkout.differing(source.checkout, cited, source.commit)
+    if moved:
         notes.append(
             f"the lines for {_listed(moved)} are from the indexed commit {source.commit[:10]}; "
             "this checkout has another version"
@@ -357,7 +358,8 @@ def _of_checkout(source: _Source, lookup: str, target: str, answer: Mapping[str,
     if lookup != "callers" or answer.get("ambiguous"):  # a name to choose: no calls were read
         return notes
     changed = _checkout.changed_files(source.checkout.root, source.commit) or []
-    unread = [p for p in changed if p.lower().endswith(SOURCE_EXTENSIONS) and p not in cited]
+    # not `cited`: the comparison names no untracked file, and none at all when it times out
+    unread = [p for p in changed if p.lower().endswith(SOURCE_EXTENSIONS) and p not in moved]
     if unread:
         files = "1 file" if len(unread) == 1 else f"{len(unread)} files"
         notes.append(
