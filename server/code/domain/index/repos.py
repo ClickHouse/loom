@@ -337,6 +337,8 @@ _AUDIENCE_ERRORS = ("audience_grants:", "audience_public_restricted:")
 # The keys of the errors that skip no entry: the loader narrowed what the entry asked
 # for, and reads it unless another check skips it.
 _READ_ENTRY_ERRORS = ("classification:", "restricted_org_readable:", *_AUDIENCE_ERRORS)
+# The key of the error for a `LOOM_CODE_REPOS_JSON` that is no JSON array.
+_UNREAD_ARRAY = "json"
 _config_evaluated = False
 
 
@@ -364,14 +366,16 @@ def _publish_config_errors(errors: dict[str, str]) -> None:
 
 def config_errors_for(namespace: str) -> list[str]:
     """Why this process could not use the entry for `namespace`, as of its last
-    `configured_repos()` call: the reasons the loader skipped it. An error that skips
-    no entry (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an
-    entry skipped for a name another org's entry holds is found too."""
+    `configured_repos()` call: the reasons the loader skipped it, and an array it could
+    not read, which holds every entry but the scalar one. An error that skips no entry
+    (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an entry
+    skipped for a name another org's entry holds is found too."""
     out = []
     for key, msg in _config_errors.items():
         if key.startswith(("entry:", *_READ_ENTRY_ERRORS)):  # `entry:<i>` is an index
             continue
-        if key.partition(":")[2] == namespace:  # per-entry keys end in the namespace
+        # Per-entry keys end in the namespace.
+        if key == _UNREAD_ARRAY or key.partition(":")[2] == namespace:
             out.append(msg)
     return out
 
@@ -890,9 +894,9 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         # come from the registry says exactly that. No error, no scalar entry either.
         return []
     if not isinstance(entries, list):
-        errors["json"] = (
+        errors[_UNREAD_ARRAY] = (
             "LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
-            "scalar single-repo config"
+            "scalar single-repo config; in .env, write the value between single quotes"
         )
         return _scalar_entries(config, errors)
     base = _scalar_repo(config)

@@ -1,9 +1,9 @@
 """CLI and op input guards.
 
-1. An explicitly addressed, unconfigured namespace fails hard. When a shell
-   `source` of .env mangles LOOM_CODE_REPOS_JSON, configured_repos() degrades
-   to the scalar entry, and `loom code backfill --namespace <ns>` would
-   otherwise index the default branch under that namespace.
+1. A `loom code` command for a namespace no entry holds, passed or the default,
+   fails hard. When a shell `source` of .env mangles LOOM_CODE_REPOS_JSON,
+   configured_repos() degrades to the scalar entry, and `loom code backfill
+   --namespace <ns>` would otherwise index the default branch under that namespace.
 2. `code.context_pack` with a negative pr_number is a validation error, not a
    UInt32 bind failure that surfaces as a 500.
 3. `otel.shutdown()` must detach the root-logger handler so records logged
@@ -53,7 +53,76 @@ def test_repo_cfg_names_why_an_entry_was_skipped(monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(SystemExit) as ex:
         code_run._repo_cfg(_args("code-typo"))
-    assert "code-a.python" not in str(ex.value) and "Check LOOM_CODE_REPOS_JSON" in str(ex.value)
+    assert str(ex.value) == (
+        "clickhouse/code-typo is not a configured code repo entry: pass --namespace "
+        "code-a, or configure clickhouse/code-typo"
+    )
+
+
+@pytest.mark.parametrize("namespace", [None, "code-clickhouse"], ids=["default", "passed"])
+def test_repo_cfg_takes_no_other_entry_of_the_org_for_a_namespace_it_has_none_for(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """Fails when a command for a namespace the org has no entry for, passed or the
+    default, runs the org's first entry: the command writes under the addressed name, so
+    that entry's checkout would be indexed as another repository."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    entries = [
+        {"namespace": "code-a", "repo": "acme/a"},
+        {"namespace": "code-b", "repo": "acme/b"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args(namespace))
+    assert str(ex.value) == (
+        "clickhouse/code-clickhouse is not a configured code repo entry: pass --namespace "
+        "code-a or code-b, or configure clickhouse/code-clickhouse"
+    )
+
+
+@pytest.mark.parametrize("namespace", [None, "code-clickhouse"], ids=["default", "passed"])
+def test_repo_cfg_names_the_org_whose_entry_holds_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """Fails when the exit for a namespace another org's entry holds, at any place in
+    the array, leaves out the org to pass: beside the org's own entries, that entry is
+    the other one the command can mean."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    entries = [
+        {"namespace": "code-a", "repo": "acme/a"},
+        {"org": "beta", "namespace": "code-clickhouse", "repo": "beta/widgets"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args(namespace))
+    assert str(ex.value) == (
+        "clickhouse/code-clickhouse is not a configured code repo entry: pass --namespace "
+        "code-a, or pass --org beta for beta/code-clickhouse, or configure "
+        "clickhouse/code-clickhouse"
+    )
+
+
+def test_repo_cfg_names_an_array_the_loader_could_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the exit for a namespace of an array that is no JSON array leaves out
+    that the array was not read: the scalar entry is then the only one configured."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    monkeypatch.setattr(settings, "code_repos_json", '[{"namespace": "code-a"')
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args("code-a"))
+    assert str(ex.value) == (
+        "namespace clickhouse/code-a is not a configured code repo entry (configured: "
+        "code-clickhouse). LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
+        "scalar single-repo config; in .env, write the value between single quotes."
+    )
+    assert code_run._repo_cfg(_args(None)).namespace == "code-clickhouse"
 
 
 # A value no service issued, standing where a token would.

@@ -751,6 +751,22 @@ returned, and printed by `loom code stats`, without the user info of its URL, wh
 build stored it
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 731).
 
+## The entry a `loom code` command runs
+
+A `loom code` command that reads an entry, as `init`, `backfill`, `scip-full` and
+`backfill-prs` do, runs the entry of the org and namespace it addresses, passed or the
+defaults `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and exits when no configured entry
+holds them. The exit names the flags of the entries there are. An older build ran the
+first configured entry, where it was the org's, for a default namespace the org had no
+entry for, and its `init`, `backfill` and `scip-full` wrote that repository's index under
+the default namespace.
+
+Where `LOOM_CODE_NAMESPACE` names a namespace the org has no entry for, a script that
+runs such a command with no `--namespace` exits 1 after the upgrade: pass `--namespace`
+with the entry's namespace, or set `LOOM_CODE_NAMESPACE` to it. `loom code stats`
+with no `--namespace` prints the rows stored under the default namespace, which are the
+first entry's repository where an older command wrote them.
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,

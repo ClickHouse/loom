@@ -63,15 +63,11 @@ def _identity(args: argparse.Namespace) -> tuple[str, str]:
 
 
 def _repo_cfg(args: argparse.Namespace) -> Any:
-    """Per-repo config for the addressed namespace (multi-repo aware).
-
-    An explicitly addressed namespace that is not configured is an error,
-    never a fallback to the first entry: when LOOM_CODE_REPOS_JSON fails to
-    parse, configured_repos() degrades to the scalar entry, and falling back
-    would index one branch's tree under another branch's namespace. So is a
-    namespace whose entry the configuration names and the loader skipped
-    (`config_errors_for`), passed or the default: the first entry is another
-    repository's."""
+    """The entry of the addressed `(org, namespace)`, passed or the default; a command
+    exits when no entry holds it. No other entry stands in: a command writes under the
+    name it addresses, and another entry's checkout under that name is another
+    repository's tree. The exit names why the loader holds no such entry
+    (`config_errors_for`), else the flags that address an entry there is."""
     from server.code.domain.index.repos import (
         config_errors_for,
         configured_repos,
@@ -102,26 +98,16 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
             "configured: set LOOM_CODE_REPO (with LOOM_CODE_ORG / LOOM_CODE_NAMESPACE) or "
             "LOOM_CODE_REPOS_JSON, or add the repository from the Repositories page."
         )
-    if getattr(args, "namespace", None) and ns != repos[0].namespace:
-        raise SystemExit(
-            f"namespace {org}/{ns} is not a configured code repo entry "
-            f"(configured: {', '.join(r.namespace for r in repos)}). Check "
-            "LOOM_CODE_REPOS_JSON — a JSON parse failure degrades it to the scalar entry; "
-            "quote the value with single quotes in .env."
-        )
-    if repos[0].org != org:
-        # The fallback entry is another org's: its checkout is never indexed under this
-        # org, and on a cell an org named only on the command line is never recorded.
-        own = [r.namespace for r in repos if r.org == org]
-        remedy = (
-            f"pass --namespace {' or '.join(own)}"
-            if own
-            else f"pass --org {repos[0].org} for {repos[0].org}/{repos[0].namespace}"
-        )
-        raise SystemExit(
-            f"{org}/{ns} is not a configured code repo entry: {remedy}, or configure {org}/{ns}"
-        )
-    return repos[0]
+    own = [r.namespace for r in repos if r.org == org]
+    ways = [f"pass --namespace {' or '.join(own)}"] if own else []
+    holders = sorted({r.org for r in repos if r.namespace == ns})
+    ways += [f"pass --org {holder} for {holder}/{ns}" for holder in holders]
+    if not ways:
+        ways = ["pass " + " or ".join(f"--org {r.org} --namespace {r.namespace}" for r in repos)]
+    raise SystemExit(
+        f"{org}/{ns} is not a configured code repo entry: "
+        f"{', or '.join([*ways, f'configure {org}/{ns}'])}"
+    )
 
 
 def _local_entry(cfg: Any) -> Any:
