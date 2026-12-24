@@ -536,9 +536,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A branch that shares its repository's store holds it as its claim, for the whole run,
     # its `--workers` processes included: they write by the route the claim read, which they
     # are handed (`backfill_route`).
-    held = await stack.enter_async_context(branch_claim(org, ns))
-    args.backfill_route = None if held is None else held.values
-    if held is None and not await _held_refresh_lease(stack, org, ns):
+    claim = await stack.enter_async_context(branch_claim(org, ns))
+    args.backfill_route = None if claim is None else claim.values
+    if claim is None and not await _held_refresh_lease(stack, org, ns):
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)

@@ -253,9 +253,12 @@ def fenced(*held: leases.Lease | None) -> Iterator[None]:
     try:
         yield
     finally:
-        for var, back in ((write_fence, fence), (_all, every), (_current, token)):
-            with contextlib.suppress(ValueError):  # reset from another context
-                var.reset(back)  # type: ignore[attr-defined]
+        with contextlib.suppress(ValueError):  # reset from another context
+            write_fence.reset(fence)
+        with contextlib.suppress(ValueError):
+            _all.reset(every)
+        with contextlib.suppress(ValueError):
+            _current.reset(token)
 
 
 # The entry leases the running pass holds, by (org, namespace), in each of its maps (`fencing`).

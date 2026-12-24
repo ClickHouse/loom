@@ -116,7 +116,7 @@ async def _claim[V](
                     org,
                     namespace,
                     name,
-                    read or nothing,  # type: ignore[arg-type]
+                    read or nothing,
                     refuse,
                     wait_s=wait_s,
                     **flags,
