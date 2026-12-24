@@ -63,6 +63,7 @@ class World:
     change_no: int = 0
     sync: dict[str, str] = field(default_factory=dict)
     unsettled: list[str] = field(default_factory=list)
+    counts: dict[str, int] = field(default_factory=dict)  # the governance row's counts
     candidates: list[tuple[str, list[str]]] = field(default_factory=list)
     cancelled: list[str] = field(default_factory=list)
     check_row: StoredCheck | None = None  # the source's store check row
@@ -207,6 +208,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.sent("insert governance row")
         delta = kw["delta"]
         w.unsettled += [i for i in delta.add_unsettled if i not in w.unsettled]
+        w.counts |= dict(delta.counts or {})
         return {}
 
     async def read_state(src: KnowledgeSource) -> dict[str, str]:
@@ -839,48 +841,24 @@ def test_a_check_started_over_a_removed_sources_row_cancels_its_candidates_first
     assert world.check().replaces == "" and world.check_row.source_id == SID
 
 
-def test_a_recording_source_that_reads_people_turns_following_off_but_never_on(
+def test_a_recording_source_that_reads_people_checks_and_follows_the_store(
     world: World,
 ) -> None:
-    """The store check lists the meetings a source names by id, so a source read by scope,
-    which names none, neither follows the store nor starts a check; following left on is
-    turned off as for any source."""
+    """Its check and its sync ask Zoom for each listed person's recordings, so it takes the
+    check and the switch as a source of meeting ids does."""
     world.src = replace(world.src, config=SCOPED)
-    for asked in ({"follow_store": True, "dry_run": True}, {"start_store_check": True}):
-        with pytest.raises(BadConfigError) as e:
-            call(**asked)
-        assert e.value.extra["reason"] == "store_check_scope"
-    assert world.writes() == 0 and world.check_row is None
-    _following(world)
-    out = call(follow_store=False)
-    assert out.changed and not out.follow_store
+    out = call(start_store_check=True)
+    assert out.changed and out.store_check.state == "running"
+    world.done_check()
+    out = call(follow_store=True)
+    assert out.changed and out.follow_store
 
 
-def test_a_source_is_not_moved_to_people_while_it_follows_the_store_or_is_about_to(
-    world: World,
-) -> None:
-    """A confirmed check's pending change turns following on when it applies, so it holds
-    a source to its meeting ids as following does."""
-    world.done_check("zoom://rec/1")
-    _follow_confirmed(world)
-    with pytest.raises(PreconditionFailedError) as e:
-        asyncio.run(source_controls.require_unfollowed(world.src, SCOPED))
-    assert e.value.extra["reason"] == "change_pending"
-    call(cancel_pending="pc_1")
-    asyncio.run(source_controls.require_unfollowed(world.src, SCOPED))
-    _following(world)
-    with pytest.raises(BadConfigError) as e:
-        asyncio.run(source_controls.require_unfollowed(world.src, SCOPED))
-    assert e.value.extra["reason"] == "follow_store_on"
-    # A move to other meeting ids reads no one, and is not held back.
-    asyncio.run(source_controls.require_unfollowed(world.src, {"provider": "zoom", "ids": []}))
-
-
-def test_a_move_to_people_meanwhile_refuses_following_under_the_lease(
+def test_a_move_to_people_meanwhile_still_turns_following_on_under_the_lease(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An update that moved the source to people's meetings after this call read it lands
-    first under the sources lease: following is refused there, and nothing is written."""
+    first under the sources lease, and following turns on all the same."""
     world.done_check()
     real = source_ops._source_or_404
     reads = 0
@@ -893,10 +871,8 @@ def test_a_move_to_people_meanwhile_refuses_following_under_the_lease(
         return await real(org, namespace, name)
 
     monkeypatch.setattr(source_ops, "_source_or_404", source_or_404)
-    with pytest.raises(BadConfigError) as e:
-        call(follow_store=True)
-    assert e.value.extra["reason"] == "store_check_scope"
-    assert world.writes() == 0 and world.leases == 1
+    out = call(follow_store=True)
+    assert out.changed and out.follow_store and reads == 2
 
 
 def test_follow_store_names_its_product_on_kinds_that_always_follow(world: World) -> None:
@@ -955,10 +931,13 @@ def test_turning_it_off_cancels_only_this_sources_follow_and_check_candidates(
     row = dict(world.newest(world.changes, "change_id")["pc_1"])
     world.changes.append(row | {"state": "applied", "version": row["version"] + 1})
     _following(world)
+    world.counts["store_deleted_held"] = 4
     out = call(follow_store=False)
     assert out.changed and not out.follow_store and out.previous.follow_store is True
     assert world.cancelled == [check.follow_change_id(SID), "sc_1"]
     assert world.unsettled == [check.follow_change_id(SID), "sc_1"]
+    # The deletions governance held go with the candidates it counted.
+    assert world.counts["store_deleted_held"] == 0
 
 
 # Fails when a turn-off whose cancel raised leaves nothing for governance: a retry finds

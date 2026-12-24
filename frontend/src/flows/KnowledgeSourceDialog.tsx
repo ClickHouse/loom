@@ -479,9 +479,9 @@ function SourceRegistration({
         : f,
     );
   }, [picked]);
-  // Once that Add has let go of the buttons, the person goes next to the tracker's statement
-  // it cleared, which keeps Check off while the form shows it, else to Check, else to the
-  // destination, whose line says why Check is off.
+  // Once an Add that could not confirm the audience has let go of the buttons, the person
+  // goes next to the tracker's statement it cleared, which keeps Check off while the form
+  // shows it, else to Check, else to the destination, whose line says why Check is off.
   const focusDestination = destination?.focus;
   useEffect(() => {
     if (unconfirmed === null || busy !== null) return;

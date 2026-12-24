@@ -1,7 +1,7 @@
 """The statements of a recording source's store check and follow-the-store sweeps
 (docs/architecture/source-governance.md, "Follow-the-store"): its state row, the
-deployment-wide read of every such row, and the page of stored cloud transcripts a slice
-asks the store about.
+deployment-wide read of every such row, and the page of stored transcripts a slice asks
+the store about.
 
 The state row is one `loom.code_index_state` row per source,
 `knowledge_source_store_check:<name>` (`domain.store_check`), its value the source id it
@@ -50,6 +50,10 @@ class Transcript(NamedTuple):
     uuid: str  # the meeting instance's uuid (`metadata.ingested_from`)
     meeting_id: str  # `metadata.source_meeting_id`, '' when the sync wrote none
     item_time: datetime | None
+    # `metadata.source_host_key`: the key of the user a scope by user listed it for; ''
+    # for a copy an id list wrote
+    host_key: str = ""
+    meeting: bool = False  # read from a meeting transcript: its revision ends MEETING_REVISION
 
 
 def _stored(r: Mapping[str, Any]) -> StoredCheck:
@@ -122,16 +126,15 @@ async def check_rows(*, ch: _CHClient | None = None) -> list[CheckRow]:
     ]
 
 
-# The copies the store is asked about: a cloud recording's transcript. A meeting
-# transcript (its revision ends MEETING_REVISION) has no cloud recording to ask for, and
-# a meeting's summary retires with its transcript.
-_ASKED = (
-    "AND JSONExtractString(metadata, 'ingested_format') != {summary:String} "
-    "AND NOT endsWith(JSONExtractString(metadata, 'source_revision'), {meeting:String}) "
-)
+# The copies the store is asked about: a meeting's transcript, cloud or read from its
+# meeting transcript (`meeting`), which is asked about as one. A meeting's summary retires
+# with its transcript.
+_ASKED = "AND JSONExtractString(metadata, 'ingested_format') != {summary:String} "
 _TRANSCRIPT_COLUMNS = (
     "SELECT source_uri, title, JSONExtractString(metadata, 'ingested_from') AS uuid, "
     "JSONExtractString(metadata, 'source_meeting_id') AS meeting_id, "
+    "JSONExtractString(metadata, 'source_host_key') AS host_key, "
+    "endsWith(JSONExtractString(metadata, 'source_revision'), {meeting:String}) AS meeting, "
     f"{ITEM_TIME_SQL} AS item_time {OWN_COPIES} {_ASKED}"
 )
 
@@ -148,6 +151,8 @@ def _transcripts(rows: Sequence[Mapping[str, Any]]) -> list[Transcript]:
             str(r.get("uuid") or ""),
             str(r.get("meeting_id") or ""),
             utc_instant(t) if isinstance(t := r.get("item_time"), datetime) else None,
+            str(r.get("host_key") or ""),
+            bool(r.get("meeting")),
         )
         for r in rows
     ]
@@ -161,8 +166,8 @@ async def transcripts_at(
     *,
     ch: _CHClient | None = None,
 ) -> list[Transcript]:
-    """The source's live cloud transcripts at `uris` (`_ASKED`), in address order: one
-    statement for each list of addresses a parameter carries."""
+    """The source's live transcripts at `uris` (`_ASKED`), in address order: one statement
+    for each list of addresses a parameter carries."""
     client = ch or _default_client()
     out: list[Transcript] = []
     for part in ch_params.chunks(sorted(set(uris))):
@@ -185,8 +190,8 @@ async def stored_transcripts(
     limit: int = PAGE,
     ch: _CHClient | None = None,
 ) -> list[Transcript]:
-    """The source's live cloud transcripts (`_ASKED`) after the address `after`, in
-    address order; with `recent_after`, only those whose item time is at or after it."""
+    """The source's live transcripts (`_ASKED`) after the address `after`, in address
+    order; with `recent_after`, only those whose item time is at or after it."""
     rows = await (ch or _default_client()).query_all(
         _TRANSCRIPT_COLUMNS + "AND source_uri > {after:String} "
         "AND ({recent_after:Nullable(DateTime64(3, 'UTC'))} IS NULL "

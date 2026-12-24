@@ -103,6 +103,7 @@ class RequestStatusRow(TypedDict):
     storage_clear_at: datetime | None
     reference: str
     detail: str
+    steps_completed: list[str]
 
 
 class OrphanGraphRow(TypedDict):

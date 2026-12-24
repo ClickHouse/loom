@@ -154,6 +154,15 @@ export interface KnowledgeSourceSync {
   /** A page store source that holds its own token: its id pass against its unshare bound;
    *  null or absent for any other source, before its first turn and from an older server. */
   unshare?: KnowledgeSourceUnshare | null;
+  /** A recording source that follows Zoom: meetings found deleted or in the trash at Zoom
+   *  since its last full listing began, whose copies Loom recorded for removal; those
+   *  `store_deleted_held` counts are not removed yet. Null or absent for every other source
+   *  and from an older server. */
+  store_deleted?: number | null;
+  /** A recording source that follows Zoom: copies Zoom deleted that Loom holds because
+   *  they are more than it removes at once; none was removed. Null or absent when none is
+   *  held, and from an older server. */
+  store_deleted_held?: number | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -2273,14 +2282,20 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
-  scoped: "A source that reads people's meetings does not follow Zoom's deletions.",
+  heldSteps:
+    "To remove them, turn off Delete transcripts Zoom has deleted, check Zoom, then turn it on again and confirm what the check found.",
+  heldAction: `Open ${PRIVACY_AND_RETENTION}`,
 } as const;
 
-/** Whether a recording source's config reads people's meetings rather than the meeting
- *  ids it lists: the Zoom check asks about meetings by id, so the server refuses such a
- *  source the check and following Zoom's deletions. */
-export function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
-  return (config?.scope ?? "ids") !== "ids";
+/** Copies Zoom deleted that Loom holds, more than it removes at once, as two lines: the
+ *  count, then the three steps out of the hold. [] when none is held. */
+export function storeHeldLines(held: number | null | undefined): string[] {
+  if (!held) return [];
+  const copies = held === 1 ? "1 copy" : `${count(held)} copies`;
+  return [
+    `Zoom deleted ${copies} at once, more than Loom removes on its own: none was removed.`,
+    STORE_WORDS.heldSteps,
+  ];
 }
 
 /** The words of the follow-the-store fields, for a write an older server did not apply. */

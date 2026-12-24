@@ -111,10 +111,48 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_and_pending_types(
     # A link read needs to know a derived rule, which it never reads links under.
     assert [r["derived_json"] for r in rows] == ["", "", "", "", "{}"]
     assert not {"usage_notes", "code_refs", "ever_accepted"} & set(rows[0])
-    accepted = await store.read_entries("acme", "eng", kind=None, status="accepted", ch=ch)  # type: ignore[arg-type]
-    assert [r["name"] for r in accepted] == ["service", "backport_of", "closes", "works_at"]
-    pending = await store.read_entries("acme", "eng", kind="entity_type", status="pending", ch=ch)  # type: ignore[arg-type]
-    assert [r["name"] for r in pending] == ["draft"]
+    # The list filters the merged view itself: unfiltered, it reads every row.
+    every = await store.read_entries("acme", "eng", kind=None, status=None, ch=ch)  # type: ignore[arg-type]
+    assert [(r["kind"], r["name"], r["status"]) for r in every] == [
+        ("attribute", "pet", "tombstoned"),
+        ("entity_type", "draft", "pending"),
+        ("entity_type", "service", "accepted"),
+        ("relation_verb", "backport_of", "tombstoned"),
+        ("relation_verb", "closes", "pending"),
+        ("relation_verb", "works_at", "accepted"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "names"),
+    [
+        # Relation verbs at every status (a seed relation's row serves a status it does
+        # not store), and the accepted entity types under any filter.
+        (None, "accepted", ["service", "backport_of", "closes", "works_at"]),
+        (None, "tombstoned", ["pet", "service", "backport_of", "closes", "works_at"]),
+        ("relation_verb", "accepted", ["service", "backport_of", "closes", "works_at"]),
+        ("entity_type", "pending", ["draft", "service"]),
+        ("attribute", None, ["pet", "service"]),
+    ],
+)
+async def test_a_filtered_list_reads_what_its_answer_needs(
+    tmp_path: Path, kind: str | None, status: str | None, names: list[str]
+) -> None:
+    """Fails when a filtered list reads a row no part of its answer needs (an own retired
+    term under `accepted`), or leaves out a relation verb of the kind or an accepted
+    entity type."""
+    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
+    for row in (
+        _row("entity_type", "service"),
+        _row("entity_type", "draft", status="pending"),
+        _row("relation_verb", "closes", status="pending"),
+        _row("relation_verb", "backport_of", status="tombstoned"),
+        _row("relation_verb", "works_at"),
+        _row("attribute", "pet", status="tombstoned"),
+    ):
+        await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
+    rows = await store.read_entries("acme", "eng", kind=kind, status=status, ch=ch)  # type: ignore[arg-type]
+    assert [r["name"] for r in rows] == names
 
 
 async def test_the_relation_verbs_of_many_namespaces_read_in_one_statement(

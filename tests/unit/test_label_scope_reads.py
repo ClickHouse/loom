@@ -799,6 +799,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.document_purge:purge_revisions",
+            "server.knowledge.store.document_purge:revision_plan",
             "server.knowledge.store.speaker_matches:discussion_namespaces_sql",
             "server.knowledge.store.speaker_matches:label_counts",
             "server.knowledge.store.speaker_matches:matching_by_hash",
@@ -816,6 +818,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.memory.store.history:_delivered_target",
             "server.memory.store.history:_delivered_traces",
+            "server.memory.store.pg_memory:text_left",
             "server.memory.store.redaction:_live_texts",
             "server.memory.store.redaction:key_derivative_scrubs",
             "server.memory.store.redaction:key_versions",

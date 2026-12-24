@@ -3849,10 +3849,12 @@ decisions mined from a document's versions (`_judged_decisions` in
 showed, read once a namespace and kept for the steps and the census that read it next
 (`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
 (`_record_decisions`: the documents it loads, the decisions mined late from a recorded
-document and those read back from the person's changes), the org deletion's residue count,
-the residue count of a released hold's documents and the whole speaker release runner, the
-reads of the legal holds an erasure works beside, which say what its steps keep, its
-record of held documents writes and a release erases
+document and those read back from the person's changes), every read of `speaker.derived`
+(`speaker_derived.step`), the read of whether a confirmed preview record holds a derived
+row (`speaker_derived.holds_derived`), and the release runners of held derived documents,
+the org deletion's residue count, the residue count of a released hold's documents and the
+whole speaker release runner, the reads of the legal holds an erasure works beside, which
+say what its steps keep, its record of held documents writes and a release erases
 (`server/erasure/store/steps_held.py`, where one function sends every ClickHouse statement
 of the module, which `tests/unit/test_ch_decision_settings.py` checks by the module's
 source), a document purge's read of the originals the stored versions of held documents

@@ -393,8 +393,9 @@ The last four are the decision relations, of authority class `strong`. Only deci
 lineage writes links under them, and a namespace cannot take their names over:
 
 - a registration that gives one of the names relation fields or a derived rule is refused
-  `relation_reserved`, unless it retires the row; a memory verb of the name registers as
-  any memory verb does, and links still read the seed entry;
+  `relation_reserved`, unless the row stays hidden; a memory verb of the name registers
+  as any memory verb does, and links still read the seed entry; a namespace never hides
+  one ([team vocabulary](team-vocabulary.md#seed-relations));
 - a link under any of their spellings, from a declaration, a profile field rule, an
   extractor output, a block field or a finding schema's `link`, is refused
   `relation_reserved`, and a source profile or a schema that names one is refused at its
@@ -1707,8 +1708,9 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   `unknown_relation` and `derived_of_derived`, and `unknown_facet` for a `project` that
   no source of the namespace declares, naming those that are. A rule takes none of the
   seven relation fields (`derived_relation_fields`). A live name keeps its kind: a
-  stored relation, a seed one included, becomes a rule only once it is tombstoned, and a
-  rule becomes a stored relation the same way (`relation_kind_change`). A rule's name is
+  stored relation becomes a rule only once it is tombstoned, and a rule becomes a stored
+  relation the same way (`relation_kind_change`); a seed relation, which a namespace
+  hides but never tombstones, never becomes a rule. A rule's name is
   a spelling no other relation may take, and a link stated under it is refused
   `derived_relation`, so no link is stored under a rule's name. Nor is it a memory verb:
   the memory extraction prompt, the triple writer and the typed facts reads leave rules
