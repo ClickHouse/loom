@@ -541,6 +541,8 @@ def test_a_card_names_the_class_of_the_memory_it_shows() -> None:
     the reviewer unfenced."""
     assert app._current(_head(source_class="imported")).source_class == "imported"
     assert app._current(_head(source_class="asserted")).source_class == "asserted"
+    # A row written before rows stored a class is fenced as copied.
+    assert app._current(_head(source_class="")).source_class == "imported"
 
 
 @pytest.mark.parametrize(

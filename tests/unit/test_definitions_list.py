@@ -350,6 +350,15 @@ async def test_each_definition_is_named_by_the_class_of_the_source_that_holds_it
     ]
 
 
+async def test_a_source_that_names_no_class_is_named_imported(namespace: dict[str, Any]) -> None:
+    """A definition whose source was written before rows stored a class names `imported`,
+    so its names are fenced as copied text. Fails when the entry names ""."""
+    namespace["rows"] = [_row(KEY, VALUE, NOW)]
+    namespace["heads"] = {KEY: _head(KEY, VALUE, source_class="")}
+    (entry,) = (await _list()).definitions
+    assert (entry.verdict, entry.source_class) == ("governed", "imported")
+
+
 async def test_a_copy_that_lapses_alone_reads_no_source(namespace: dict[str, Any]) -> None:
     namespace["rows"] = [
         _row(KEY, VALUE, NOW, promoted_from=["o/n/bot/-/-/definition/arr"]),

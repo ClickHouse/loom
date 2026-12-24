@@ -81,6 +81,7 @@ from server.memory.domain.change_requests import (
 from server.memory.domain.conflicts import refused_advice
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.protection import MemoryProtectedError, RefusedChange
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, value_reads_high
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.worklist import CHANGE_REQUEST, Caller, Entry
@@ -504,7 +505,7 @@ def _current(head: MemoryRow) -> CurrentMemory:
         version_text=str(int(head.version)),
         changed_by=str(head.actor or ""),
         changed_at=head.updated_at,
-        source_class=str(head.source_class or ""),
+        source_class=fenced_class(str(head.source_class or "")),
     )
 
 

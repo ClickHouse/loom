@@ -49,6 +49,7 @@ def _row(key: str, text: str, **over: Any) -> dict[str, Any]:
         "verified_sha256": "",
         "verified_at": None,
         "recall_count": 1,
+        "source_class": "asserted",
     } | over
 
 
@@ -124,16 +125,57 @@ async def test_a_pinned_and_a_recent_entry_name_the_class_of_their_row(
     none: a restored pin is then served unfenced."""
     pin = _row("auth", "Auth is moving to tokens.", pinned=1, source_class="imported")
     recent = _row("login", "Login takes a passkey.", source_class="asserted")
-    fill = await _fill(monkeypatch, _Mirror([pin], [recent]))
+    old = _row("deploys", "Deploys are Tue/Thu.", source_class="")
+    fill = await _fill(monkeypatch, _Mirror([pin], [recent, old]))
     assert [(e.memory_key, e.source_class) for e in fill.entries] == [
         ("auth", "imported"),
         ("login", "asserted"),
+        ("deploys", "imported"),  # a row written before rows stored a class
     ]
     hit = SimpleNamespace(
         content="Rotate keys yearly.", source_uri="kb://keys.md", source_class="external"
     )
     entries = stack._render(stack._StackFill(budget=1000), [hit]).entries
     assert [(e.section, e.source_class) for e in entries] == [("knowledge", "external")]
+
+
+@pytest.mark.asyncio
+async def test_a_procedure_entry_names_the_class_its_guidance_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A procedure entry names the class its guidance read from the procedure's row, so
+    the fence reaches a copied procedure's situation and steps, and `imported` for a row
+    that names none (`unknown` in its guidance). Fails when a procedure entry names no
+    class: a restored procedure is then served as steps to follow, unfenced."""
+    from server.memory.api.models_procedure import _ProcedureMatch
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    def match(key: str, stored: str) -> _ProcedureMatch:
+        return _ProcedureMatch(
+            use_guidance=guidance_for_row({"source_class": stored, "status": "active"}),
+            name=key,
+            situation="Ship a release.",
+            steps=["Tag the commit."],
+            similarity=0.9,
+            memory_key=key,
+            namespace="n",
+        )
+
+    matches = [match("copied", "imported"), match("ours", "asserted"), match("old", "")]
+    assert matches[2].use_guidance is not None
+    assert matches[2].use_guidance.source_class == "unknown"
+
+    async def handle(_inp: Any) -> Any:
+        return SimpleNamespace(matches=matches)
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", handle)
+    fill = stack._StackFill(budget=1000)
+    await stack._stack_procedures(_INPUT.model_copy(update={"seed_query": "release"}), fill)
+    assert [(e.memory_key, e.source_class) for e in fill.entries] == [
+        ("copied", "imported"),
+        ("ours", "asserted"),
+        ("old", "imported"),
+    ]
 
 
 @pytest.mark.asyncio

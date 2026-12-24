@@ -42,6 +42,7 @@ from server.memory.domain.definition_check import (
     source_lapse,
 )
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX, written_names
+from server.memory.domain.provenance import fenced_class
 from server.memory.store import past_time as past_time_store
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import MemoryRow
@@ -128,9 +129,11 @@ async def _list_at(
     classes: dict[str, str] = {}
     for d in passed:
         answer = None if sources is None else sources.answers.get(d.memory_key)
-        if answer is not None and answer.row is not None and not answer.refused:
-            _name_class(classes, d, answer.row)
-        reason = _reason_at(d, answer, at)
+        row = None if answer is None or answer.refused else answer.row
+        source = _source(row) if row is not None else None
+        if row is not None and source is not None:
+            _name_class(classes, d, source, row.source_class)
+        reason = _reason_at(d, answer, source, at)
         if reason is None and answer is not None and answer.row is not None:
             text = await decoded_text(answer.row.value)
             level = await detect_level(text, read_before=read_before)
@@ -157,12 +160,15 @@ async def _list_at(
     )
 
 
-def _reason_at(d: SharedDefinition, answer: KeyAnswer | None, at: datetime) -> LapseReason | None:
-    """Why `d` is not governed given what its source answers at the record bound, or
-    None. A source the guards withhold, or that held no version then, is `gone`."""
-    if answer is None or answer.row is None or answer.refused:
+def _reason_at(
+    d: SharedDefinition, answer: KeyAnswer | None, source: Source | None, at: datetime
+) -> LapseReason | None:
+    """Why `d` is not governed given what its source answers at the record bound
+    (`source`, as `answer` serves it), or None. A source the guards withhold, or that held
+    no version then, is `gone`."""
+    if answer is None or source is None:
         return "gone"
-    reason = source_lapse(d, _source(answer.row), now=at)
+    reason = source_lapse(d, source, now=at)
     if reason is None and answer.verdict != "value":
         return "ended" if answer.verdict == "ended" else "not_active"
     return reason
@@ -229,8 +235,8 @@ async def source_reasons(
         source = _source(head) if head is not None else None
         if reviewed is not None:
             reviewed[d.memory_key] = head is not None and served_reviewed(head)
-        if classes is not None and head is not None:
-            _name_class(classes, d, head)
+        if classes is not None and head is not None and source is not None:
+            _name_class(classes, d, source, head.source_class)
         reason = source_lapse(d, source, now=now)
         if reason is None and head is not None:  # a governed copy has a head
             # The value itself is graded, whatever its label: an import or a restore
@@ -263,11 +269,14 @@ def _source(head: MemoryRow) -> Source:
     )
 
 
-def _name_class(classes: dict[str, str], d: SharedDefinition, head: MemoryRow) -> None:
-    """Name `d` by `head`'s class when the head holds the text the copy holds: a copy
-    whose source changed since its promotion holds text the head no longer vouches for."""
-    if served_content_sha256(head.value) == served_content_sha256(d.value):
-        classes[d.memory_key] = head.source_class
+def _name_class(
+    classes: dict[str, str], d: SharedDefinition, source: Source, source_class: str
+) -> None:
+    """Name `d` by its source's class (`fenced_class`) when the source holds the text the
+    copy holds: a copy whose source changed since its promotion holds text the source no
+    longer vouches for."""
+    if source.served_sha256 == served_content_sha256(d.value):
+        classes[d.memory_key] = fenced_class(source_class)
 
 
 def _entry(

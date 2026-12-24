@@ -736,7 +736,6 @@ def test_a_brief_s_anchor_and_an_inspection_s_newest_row_fence_a_copied_memory_s
     memory's class and quote the start of its text (`excerpt`), which is fenced for a
     copied memory, under `evidence` and under each view's `newest`; the key, writer and
     class are Loom's, and a memory written in Loom is left as it is."""
-    from datetime import datetime
 
     from server.memory.api.models_brief import BriefEvidence, MemoryBriefOutput
     from server.memory.api.models_inspect import InspectRow, InspectView
@@ -1067,15 +1066,20 @@ def test_a_shared_definition_s_names_are_fenced_by_its_source_s_class() -> None:
 def test_a_copied_memory_s_text_is_fenced_on_a_change_request_a_proposal_a_move_and_the_stack() -> (
     None
 ):
-    """A change request's card, a row a proposal's keep replaces, a move's dry run and a
-    pinned entry of `memory.stack` each name the class of the memory whose text they show,
-    so a copied memory's text there is fenced, with the title of the pull request a stack
-    entry waits on, and a memory written in Loom is served as it is. Fails when any of
-    them names no class."""
+    """A change request's card, a pending proposal and a row its keep replaces, a move's
+    dry run and a pinned entry of `memory.stack` each name the class of the memory whose
+    text they show, so a copied memory's text there is fenced, with the title of the pull
+    request a stack entry waits on, and a memory written in Loom is served as it is. A
+    proposal's advice reasons, Loom's words, are not fenced. Fails when any of them names
+    no class, or when an advice reason's title is fenced."""
     from server.memory.api.models_change_requests import CurrentMemory
     from server.memory.api.models_lifecycle import _StackEntry
     from server.memory.api.models_move import MemoryMoveOutput
-    from server.memory.api.models_proposals import ReplacedMemory
+    from server.memory.api.models_proposals import (
+        MemoryProposal,
+        ProposalAdviceReason,
+        ReplacedMemory,
+    )
     from server.memory.domain.event_refs import EventFlag
 
     def records(source_class: str) -> dict[str, Any]:
@@ -1087,6 +1091,9 @@ def test_a_copied_memory_s_text_is_fenced_on_a_change_request_a_proposal_a_move_
             title=_SAID,
             cue="until",
         )
+        replaced = ReplacedMemory(
+            memory_id="m1", value_preview=_SAID, kept_tags=["team"], source_class=source_class
+        )
         return {
             "cards": [
                 {
@@ -1095,11 +1102,16 @@ def test_a_copied_memory_s_text_is_fenced_on_a_change_request_a_proposal_a_move_
                     ).model_dump(mode="json")
                 }
             ],
-            "replaces": [
-                ReplacedMemory(
-                    memory_id="m1",
+            "proposals": [
+                MemoryProposal(
+                    memory_key="deploy_day",
+                    memory_id="p1",
+                    memory_type="semantic",
                     value_preview=_SAID,
-                    kept_tags=["team"],
+                    tags=["ops"],
+                    kept_tags=["ops", "source_role:user"],
+                    advice_reasons=[ProposalAdviceReason(code="untested", title="Not tested")],
+                    replaces=[replaced],
                     source_class=source_class,
                 ).model_dump(mode="json")
             ],
@@ -1128,10 +1140,23 @@ def test_a_copied_memory_s_text_is_fenced_on_a_change_request_a_proposal_a_move_
     sent = records("imported")
     fenced, count = fence_untrusted(sent, NONCE)
     assert fenced["cards"][0]["current"]["value"] == _fenced("value", _SAID)
-    assert fenced["replaces"][0] == sent["replaces"][0] | {
-        "value_preview": _fenced("value_preview", _SAID),
-        "kept_tags": [_fenced("kept_tags", "team")],
-    }
+    (proposal,) = sent["proposals"]
+    assert fenced["proposals"] == [
+        proposal
+        | {
+            "memory_type": _fenced("memory_type", "semantic"),
+            "value_preview": _fenced("value_preview", _SAID),
+            "tags": [_fenced("tags", "ops")],
+            "kept_tags": [_fenced("kept_tags", t) for t in ("ops", "source_role:user")],
+            "replaces": [
+                proposal["replaces"][0]
+                | {
+                    "value_preview": _fenced("value_preview", _SAID),
+                    "kept_tags": [_fenced("kept_tags", "team")],
+                }
+            ],
+        }
+    ]
     assert fenced["move"] == sent["move"] | {
         "memory_type": _fenced("memory_type", "semantic"),
         "value_preview": _fenced("value_preview", _SAID),
@@ -1142,7 +1167,7 @@ def test_a_copied_memory_s_text_is_fenced_on_a_change_request_a_proposal_a_move_
         "value": _fenced("value", _SAID),
         "event": sent["entries"][0]["event"] | {"title": _fenced("title", _SAID)},
     }
-    assert count == 8
+    assert count == 13  # strings: the kept tags count one each
     ours = records("asserted")
     assert fence_untrusted(ours, NONCE) == (ours, 0)
 
@@ -1211,7 +1236,6 @@ def test_an_anonymized_copied_version_s_redaction_reason_is_fenced(source_class:
     fenced wherever a read serves it: on `memory.history`, on `memory.get` at a past time
     (`PastTimeItem.redaction_reason`) and on `run.reliance`. A version written in Loom
     serves it as stored."""
-    from datetime import datetime
 
     from server.memory.api.models_crud import MemoryGetOutput
     from server.memory.app import expiry
@@ -1687,7 +1711,7 @@ FENCE_EXEMPT: dict[str, str] = {
 def _fenced_path(names: list[str], held_under: str = "") -> bool:
     """Whether the fence wraps the field `names` reach from an item that names its class,
     held under the key `held_under`: a field on the way is fenced (`UNTRUSTED_TEXT_FIELDS`)
-    unless it is a heading on a record under the key before it (`HEADING_FIELDS_UNDER`) or
+    unless it is left on a record under the key before it (`UNFENCED_FIELDS_UNDER`) or
     holds the records the path goes on into (`RECORD_LIST_FIELDS`), or is fenced on a
     record under that key (`UNTRUSTED_FIELDS_UNDER`), or on a record of any class
     (`UNTRUSTED_ANY_CLASS_FIELDS`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`)."""
@@ -1696,7 +1720,7 @@ def _fenced_path(names: list[str], held_under: str = "") -> bool:
     return any(
         (
             name in prompt_fence.UNTRUSTED_TEXT_FIELDS
-            and name not in prompt_fence.HEADING_FIELDS_UNDER.get(key, ())
+            and name not in prompt_fence.UNFENCED_FIELDS_UNDER.get(key, ())
             and not (name in prompt_fence.RECORD_LIST_FIELDS and i < last)
         )
         or name in prompt_fence.UNTRUSTED_FIELDS_UNDER.get(key, ())
@@ -1969,10 +1993,11 @@ def test_every_content_field_of_a_copied_item_is_fenced_or_exempt() -> None:
     assert all(FENCE_EXEMPT.values())
 
 
-def test_only_an_outline_entry_s_title_is_a_heading_under_sections() -> None:
-    """`HEADING_FIELDS_UNDER` leaves a `title` under any `sections` key as it is, at any
-    depth. Fails when an answer of any op holds a `sections[].title` on a record that
-    names its class other than an outline entry's, whose title is its section's heading:
+def test_only_an_outline_heading_and_an_advice_title_are_left_under_their_keys() -> None:
+    """`UNFENCED_FIELDS_UNDER` leaves a `title` under any `sections` or `advice_reasons`
+    key as it is, at any depth. Fails when an answer of any op holds such a title on a
+    record that names its class, or is held by one, other than an outline entry's, whose
+    title is its section's heading, and a proposal's advice reason, whose title is Loom's:
     a copied document's title held so would reach the model unfenced."""
     from server.operations import content
     from server.operations.registry import ALL_OPERATIONS
@@ -1983,12 +2008,15 @@ def test_only_an_outline_entry_s_title_is_a_heading_under_sections() -> None:
         items = _classed(verdicts)
         for v in verdicts:
             *_, under, name = ["", *v.path.split(".")]
-            if under.rstrip("[]{}") in prompt_fence.HEADING_FIELDS_UNDER and (
-                name in prompt_fence.HEADING_FIELDS_UNDER[under.rstrip("[]{}")]
+            if under.rstrip("[]{}") in prompt_fence.UNFENCED_FIELDS_UNDER and (
+                name in prompt_fence.UNFENCED_FIELDS_UNDER[under.rstrip("[]{}")]
                 and _held(v.path, items)
             ):
                 headings.setdefault(v.key, f"{op.name}: {v.path}")
-    assert set(headings) == {f"{_KNOWLEDGE}:_OutlineEntry.title"}, headings
+    assert set(headings) == {
+        f"{_KNOWLEDGE}:_OutlineEntry.title",
+        "server.memory.api.models_proposals:ProposalAdviceReason.title",
+    }, headings
 
 
 _INSPECT = "server.knowledge.api.models_inspect"
@@ -2010,11 +2038,6 @@ CLASSED_READS = frozenset(
 )
 _M = "server.memory.api"
 _COVER = "server.knowledge.api.models_covering"
-_KEY_SENT_BACK = (
-    "definition names folded, which `memory.definitions.disputes` takes back as `term` to "
-    "address a dispute, as a read sends a key back; a claim's names as written are fenced by "
-    "its class"
-)
 _WRITE_NOTE = "Loom's note on the write the caller just made"
 _SENT_FILES = "a path or line of the files the caller sent, or a path Loom's index holds"
 # Each content field of a `CLASSED_READS` or `memory.*` answer that no record naming its
@@ -2098,10 +2121,6 @@ NO_CLASS: dict[str, str] = {
             f"{_M}.models_change_requests:ChangeSuggestion.reason",
         ),
         "what a `memory.suggest_change` caller wrote in Loom; no import writes a change request",
-    ),
-    f"{_M}.models_lifecycle:DefinitionDispute.names": _KEY_SENT_BACK,
-    f"{_M}.models_lifecycle:MemoryDefinitionsDisputesOutput.unread_names": (
-        f"{_KEY_SENT_BACK}, on the next call that reads the disputes this one left unread"
     ),
     **dict.fromkeys(
         (
@@ -2192,9 +2211,10 @@ _INSTRUCTION = (
     "a stored memory's value as a line the caller writes into the repository's instruction "
     "file, where a fence would land; served as written"
 )
-_PROPOSAL = (
-    "a pending proposal's text and tags: the proposal names its row's class only on its "
-    "`source`, which the fence reads for that record alone"
+_SENT_BACK = (
+    "a copied definition's term and aliases folded, which `memory.definitions.disputes` "
+    "takes back as `term` to address a dispute, so a fence would break the address; a "
+    "claim's names as written are fenced by its class"
 )
 _RECORD = "a record as its writer stored it; the record tables keep no class"
 _TWO_ENDS = (
@@ -2309,13 +2329,9 @@ UNFENCED_COPIED: dict[str, str] = {
     f"{_M}.models_temporal:_OutlineSession.headline": f"the first sentence of {_DIGEST}",
     f"{_M}.models_temporal:_OutlineHub.entity": _ENTITIES,
     f"{_M}.models_temporal:_OutlineCommunity.label": _ENTITIES,
-    **dict.fromkeys(
-        (
-            f"{_M}.models_proposals:MemoryProposal.value_preview",
-            f"{_M}.models_proposals:MemoryProposal.tags",
-            f"{_M}.models_proposals:MemoryProposal.kept_tags",
-        ),
-        _PROPOSAL,
+    f"{_M}.models_lifecycle:DefinitionDispute.names": _SENT_BACK,
+    f"{_M}.models_lifecycle:MemoryDefinitionsDisputesOutput.unread_names": (
+        f"{_SENT_BACK}, on the next call that reads the disputes this one left unread"
     ),
     f"{_M}.models_temporal:_RecallTurn.content": (
         "a turn a `memory.set_from_messages` request sent, which may declare `imported`; the "
@@ -2473,7 +2489,9 @@ def test_the_provenance_page_names_every_read_that_serves_copied_text_unfenced()
     provenance page's item that says what the memory reads leave unfenced."""
     from pathlib import Path
 
-    page = Path("docs/features/provenance.md").read_text()
+    page = (Path(__file__).resolve().parents[2] / "docs/features/provenance.md").read_text(
+        encoding="utf-8"
+    )
     (listed,) = [line for line in page.splitlines() if line.startswith(_UNFENCED_LINE)]
     unclassed = _unclassed_content()
     ops = {unclassed[key].partition(":")[0] for key in UNFENCED_COPIED if key in unclassed}

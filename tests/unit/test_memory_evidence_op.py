@@ -234,6 +234,40 @@ async def test_derived_links_resolve_to_the_source_memories(
 
 
 @pytest.mark.asyncio
+async def test_a_row_that_names_no_class_is_named_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory, or a derived item's source memory, written before rows stored a class
+    names `imported`, so the fence reads its text as copied. Fails when either names ""."""
+    ch = _FakeCH(
+        links=[{"eid": "m1", "support_type": "derived_from", "char_start": 0, "char_end": 0}],
+        evidence=[],
+        memories=[
+            {
+                "eid": "m1",
+                "memory_key": "user_dog_max",
+                "value": "User has a dog named Max.",
+                "observed_at": datetime(2026, 9, 1),
+                "source_class": "",
+            }
+        ],
+    )
+
+    class _Unclassed(_DerivedRow):
+        source_class = ""
+
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return _Unclassed()
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="consolidated:dogs")
+    )
+    assert (out.source_class, [it.source_class for it in out.items]) == ("imported", ["imported"])
+
+
+@pytest.mark.asyncio
 async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.observability import audit
 

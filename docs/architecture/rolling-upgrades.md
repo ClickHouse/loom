@@ -18990,9 +18990,11 @@ in ClickHouse as before.
 795. **What the memory reads fence of a copied record** (no migration, no stored form). N's
      answers name a `source_class` on `memory.evidence` (the answer and each item), on each
      entry of `memory.definitions.list`, on a `memory.change_requests` card's `current`, on
-     each `replaces[]` row of `memory.proposals`, on a `memory.move` dry run and on each
-     `memory.stack` entry; N-1's answers carry none, which a client reads as `""`. On a
-     record whose `source_class` is `imported` or `external`, N fences the start of a
+     each proposal of `memory.proposals` and its `replaces[]` rows, on a `memory.move` dry
+     run and on each `memory.stack` entry; N-1's answers carry none, which a client reads
+     as `""`. N names `imported` there for a row that names no class, and still `""` on a
+     capped definition entry, a turn of `memory.evidence` and the stack's profile entry. On
+     a record whose `source_class` is `imported` or `external`, N fences the start of a
      memory's text on `memory.brief`'s evidence anchors and `memory.inspect`'s newest rows
      (`excerpt`), a link's `evidence` and the words for the trace (`source_label`) on
      `memory.provenance`, a definition's term, aliases and scope on a claim of

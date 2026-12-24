@@ -27,7 +27,7 @@ from server.memory.app import evidence_turns
 from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
-from server.memory.domain.provenance import classify_trace
+from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -218,7 +218,7 @@ async def _source_memories(
             "observed_at": r.get("observed_at"),
             "content": f"[{r.get('memory_key', '')}] {text}",
             # Required: a statement that left the column out would read as trusted.
-            "source_class": str(r["source_class"]),
+            "source_class": fenced_class(str(r["source_class"])),
         }
     return out
 
@@ -313,7 +313,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         memory_key=input.memory_key,
         memory_id=memory_id,
         value=text[:2000],
-        source_class=source_class,
+        source_class=fenced_class(source_class),
         items=items,
         truncated=n_links > len(page),
         cited=counts["cited"],

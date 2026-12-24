@@ -455,7 +455,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
             if source.sensitivity == "high"
             else _value_text(set_input.value)[:_PREVIEW_CHARS],
             sensitivity=source.sensitivity,
-            source_class=str(set_input.source_class or ""),
+            source_class=_prov.fenced_class(str(source.source_class or "")),
         )
     if _carries_state(source):
         # The destination writes reserved tags, which wait until no build that drops them

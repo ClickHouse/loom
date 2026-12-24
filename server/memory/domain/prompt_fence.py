@@ -326,11 +326,13 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "definitions": frozenset({"term", "aliases"}),
     "lost": frozenset({"name"}),
 }
-# The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
-# the title of an outline's entry, which is the section's heading, held as written in its
-# `path` and `address` too, which a read of the section sends back.
-HEADING_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
+# The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
+UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
+    # the title of an outline's entry, which is the section's heading, held as written in
+    # its `path` and `address` too, which a read of the section sends back
     "sections": frozenset({"title"}),
+    # Loom's words for a proposal's advice reason (`proposal_advice.REASON_TITLES`)
+    "advice_reasons": frozenset({"title"}),
 }
 # Each part stops at the next delimiter, so a scan of text with no closing one is linear.
 _MD_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\(([^\s()]{1,2048})\)")
@@ -365,8 +367,8 @@ def fenced_line(label: str, text: str, chars: int) -> str:
 
 def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a key
-    of `UNTRUSTED_FIELDS_UNDER` its fields there, but not its headings under a key of
-    `HEADING_FIELDS_UNDER`) of every untrusted mapping, at any depth, fenced
+    of `UNTRUSTED_FIELDS_UNDER` its fields there, but not the fields under a key of
+    `UNFENCED_FIELDS_UNDER`) of every untrusted mapping, at any depth, fenced
     (`_fenced_text`); and how many strings were fenced. A mapping is untrusted when its
     `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a live result or a
     memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
@@ -407,7 +409,7 @@ def _fence(
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
         any_class = frozenset() if own else _any_class_under(under)
-        headings = HEADING_FIELDS_UNDER.get(under, frozenset())
+        headings = UNFENCED_FIELDS_UNDER.get(under, frozenset())
         columns = None if own else _table_columns(value)
         changed: dict[Any, Any] = {}
         count = 0

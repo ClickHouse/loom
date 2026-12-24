@@ -49,6 +49,7 @@ from server.memory.domain import (
 )
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.excerpt import readable_json
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.request_repo import current_request_repos
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.domain.use_guidance import (
@@ -345,7 +346,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
-            source_class=str(r.get("source_class") or ""),
+            # Required: a statement that left the column out would read as trusted.
+            source_class=fenced_class(str(r["source_class"])),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -445,7 +447,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
-            source_class=str(r.get("source_class") or ""),
+            # Required: a statement that left the column out would read as trusted.
+            source_class=fenced_class(str(r["source_class"])),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -513,8 +516,8 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
                     # a procedure can be matched in another of the caller's namespaces
                     namespace=m.namespace if m.namespace != input.namespace else "",
                     use_guidance=getattr(m, "use_guidance", None),
-                    source_class=str(
-                        getattr(getattr(m, "use_guidance", None), "source_class", "") or ""
+                    source_class=fenced_class(
+                        m.use_guidance.source_class if m.use_guidance else ""
                     ),
                 )
             )
@@ -571,7 +574,7 @@ def _render(
             value=value,
             tokens=cost,
             use_guidance=document_guidance(source_class, states.get(stored, "")),
-            source_class=source_class,
+            source_class=fenced_class(source_class),
         )
         # The stack's hits come from its own search, which notes nothing: the entry is
         # where a hit is known to be shown, so its receipt and its revision start here.
