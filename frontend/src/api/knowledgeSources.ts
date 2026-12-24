@@ -78,6 +78,11 @@ export interface KnowledgeSourceUpdateChanges {
   /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
    *  changed since is refused `notice_changed`, with the new one. */
   expected_notice_sha256?: string;
+  /** A recording source: its whole config, which replaces the stored one. A change that
+   *  reads more people or days, or shows them to more readers, than the source's notice
+   *  said needs `participants_notified: true` in it; without it the server answers
+   *  BAD_CONFIG `notice_required` with the notice in `detail.notice`, writing nothing. */
+  config?: Record<string, unknown>;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */

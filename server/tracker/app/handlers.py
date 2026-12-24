@@ -421,29 +421,39 @@ async def handle_tracker_links(input: TrackerLinksInput) -> TrackerLinksOutput:
         raise ValidationError("issue_number or pr_number is required")
     repo = TrackerLinksRepo()
     org, ns = input.org, input.namespace
-    if issue:
-        rows = await repo.candidates_for_issue(org, ns, issue, limit=int(input.limit))
-    else:
-        rows = await repo.candidates_for_pr(org, ns, pr, limit=int(input.limit))
+    src = tsource.tracker_source(org, ns)
+    # the links worker computes no candidates over Loom's store: it answers `not_computed`
+    computed = not await src.reads_loom()
+    rows: list[LinkCandidate] = []
+    if computed:
+        rows = await (
+            repo.candidates_for_issue(org, ns, issue, limit=int(input.limit))
+            if issue
+            else repo.candidates_for_pr(org, ns, pr, limit=int(input.limit))
+        )
     items = [lk.as_item(r) for r in rows]
     record: dict[str, Any] = {"status": "skipped", "numbers": []}
     if input.include_record:
-        record = await links_record(tsource.tracker_source(org, ns), org, ns, issue=issue, pr=pr)
+        record = await links_record(src, org, ns, issue=issue, pr=pr)
         confirmed = set(record["numbers"])
         for it in items:
             other = it["pr_number"] if issue else it["issue_number"]
             it["confirmed_by_record"] = other in confirmed
-    stats = await repo.namespace_stats(org, ns)
+    stats: LinkStats = (
+        await repo.namespace_stats(org, ns)
+        if computed
+        else {"issues": 0, "pairs": 0, "last_computed": None}
+    )
     last = stats.get("last_computed")
-    computed = items[0]["computed_at"] if items else (last.isoformat() if last else "")
-    covered = _covered(rows, stats, issue)
+    computed_at = items[0]["computed_at"] if items else (last.isoformat() if last else "")
+    covered = computed and _covered(rows, stats, issue)
     verdict = "candidates" if items else ("none" if covered else "not_computed")
     return TrackerLinksOutput(
         subject={"kind": "issue" if issue else "pr", "number": issue or pr},
         verdict=verdict,
         items=items,
         record=record,
-        computed_at=computed,
+        computed_at=computed_at,
         tracker_unavailable=record["status"] == "tracker_unavailable",
     )
 

@@ -761,11 +761,11 @@ describe("SourceDetailsDialog", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows a recording source's config, which answers no items", async () => {
+  it("shows a recording source's config, which answers no items, and who reads its copies", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       kind: "recording",
-      config: { provider: "zoom", ids: ["123456789"] },
+      config: { provider: "zoom", ids: ["123456789"], audience: "participants" },
       items: [],
       include: [],
     });
@@ -780,8 +780,10 @@ describe("SourceDetailsDialog", () => {
         onClose={() => {}}
       />,
     );
-    expect(await screen.findByText("123456789")).toBeInTheDocument();
-    expect(screen.getByText("zoom")).toBeInTheDocument();
+    expect(await screen.findByText("Listed meetings: 123456789")).toBeInTheDocument();
+    expect(screen.getByText("Who reads the copies", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "Only attendees",
+    );
   });
 
   const TOKEN =

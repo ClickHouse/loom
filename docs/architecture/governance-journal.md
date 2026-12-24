@@ -171,7 +171,7 @@ erasure's documents once their legal hold is released (`hold_waits.run_released`
 So do the steps of an erasure `loom reconcile` runs again (`replay._run_steps`), the
 checks `loom erasure-re-verify --completed-since` makes of a completed erasure
 (`hygiene._re_verify_completed`) and the deletes of the cached answers a speaker erasure
-drops (`speaker_saga._drop_answer_caches`). The
+drops (`speaker_saga.drop_answer_caches`). The
 check a `memory.delete_version` owes after its tombstone runs inside
 `journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
 runs it, outside the delete's own removal: the tombstone it writes again, the copy it

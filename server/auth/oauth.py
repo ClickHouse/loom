@@ -1816,6 +1816,7 @@ async def _dashboard_signed_in(
         first_party=True,
         issued_at=issued_at,
         sign_in_client=sign_in_client.DASHBOARD,
+        credential_kind="person",
     )
     await audit.emit(
         "auth.sso_signin",
@@ -1922,6 +1923,7 @@ async def issue_tokens(
         # A third-party MCP client's session mints nothing that outlives it.
         first_party=client_id == DEVICE_CLIENT_ID,
         issued_at=issued_at,
+        credential_kind="person",
     )
     body = {
         "access_token": access,
@@ -2839,6 +2841,8 @@ async def _machine_tokens(
         # unflagged bot's.
         bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
         cnf_jkt=jkt,
+        # An agent of a workload trust, or the bot itself.
+        credential_kind="workload" if agent else "registered_bot",
     )
     await audit.emit(
         "auth.machine_token",

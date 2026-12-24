@@ -60,6 +60,7 @@ from server.knowledge.app import (
     copy_freshness,
     discussion_hits,
     field_masking,
+    item_labels,
     lexical_leg,
     search,
     vector_index_read,
@@ -406,6 +407,8 @@ async def _identified(
     ]
     omitted = len(passages) - len(shown)
     newest = max(passages, key=lambda p: p.doc_version)
+    # The rows of the ingestion served: its write time and class, not the head row's.
+    ingestion = [r for r in rows if int(r["doc_version"]) == newest.doc_version]
     retired = (await store.retirements(org, ns, [uri], [newest.doc_version])).get(
         (uri, newest.doc_version)
     )
@@ -429,11 +432,10 @@ async def _identified(
         content=None,
         tags=None if deleted else head.tags,
         metadata=None if deleted else json_object(head.metadata),
-        ingested_at=max(
-            r["ingested_at"] for r in rows if int(r["doc_version"]) == newest.doc_version
-        ),
+        ingested_at=max(r["ingested_at"] for r in ingestion),
         superseded=retired is not None,
         doc_id=head.doc_id,
+        source_class=str(ingestion[0]["source_class"]),
         revision=newest.revision,
         as_recorded="identified",
         passages=shown,
@@ -625,6 +627,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             await discussion_hits.attach_discussion(
                 org, top, include_turns=input.include_turns, narrow=input.narrow_spans
             )
+            await item_labels.label_hits(org, top)
             for hit in top:
                 hit.next = hit_evidence.default_next(hit, input.known_as_of)
             # No place is known at a record time: a cut hit keeps the read of its document.

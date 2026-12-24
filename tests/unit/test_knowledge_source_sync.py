@@ -242,10 +242,18 @@ class _World:
     ) -> list[dict[str, str]]:
         return self._copies(ns, tag, searchable_only=False, pictures=pictures)
 
-    async def revisions_at(self, org: str, ns: str, tag: str, uris: Any) -> list[dict[str, str]]:
+    async def revisions_at(
+        self, org: str, ns: str, tag: str, uris: Any, *, access: bool = False
+    ) -> list[dict[str, str]]:
         wanted = set(uris)
         copies = await self.source_revisions(org, ns, tag, searchable_only=True)
-        return [d for d in copies if d["source_uri"] in wanted]
+        # Each copy's permission list only when asked, as the store reads it.
+        dropped = () if access else ("access_json",)
+        return [
+            {k: v for k, v in d.items() if k not in dropped}
+            for d in copies
+            if d["source_uri"] in wanted
+        ]
 
     async def summary_orphans(self, org: str, ns: str, tag: str, *, limit: int) -> list[str]:
         copies = self._copies(ns, tag, searchable_only=False, pictures=False)

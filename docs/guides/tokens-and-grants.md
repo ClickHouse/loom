@@ -406,7 +406,7 @@ token's claim goes no further than it.
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
 | `grants.resolve`        | admin              | For each login handle, email or service account sent, the live grant on the namespace that admits the person, or `null` ([reconcile with an external directory](#reconcile-grants-with-an-external-directory)).                                                                                                                                                                                |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
-| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                          |
+| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`), each only where the token passes the gate `grants.approve` checks.                                                                                                                                       |
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -845,7 +845,9 @@ A delegated token is admitted by the person's grant, so that is the grant that m
   collection only where its claim names it, which no token minted before the collection
   does.
 - The token's own grant counts on a restricted namespace, beside the person's grant and a
-  claim naming the namespace, and on a collection. Elsewhere a join or request of its own
+  claim naming the namespace, and on a collection. On a restricted namespace the token's
+  own role counts as `writer` at most, whatever its claim says, so a delegated token never
+  administers one, even where the person does. Elsewhere a join or request of its own
   admits nothing, so where the token cannot read, the Repositories page offers it none
   and says the account that created it joins.
 - `code.repo.add`, `code.repo.add_branch` and `tracker.source.add` register a
@@ -969,27 +971,44 @@ hold and a request that waits, with the admins who can approve it.
 
 A restricted namespace (by its directory row or, for a repository, its config) admits
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
-waits for an admin, as on `approval`, and to a caller with no grant or request there it
-answers as for an absent name, except a repository (a `code` directory row) whose rule
-resolves to `approval`, which takes their request.
+waits for an admin, as on `approval`. That admin decides it from a token the
+[restricted gate](#restricted-namespaces-classificationrestricted) admits at `admin`: one
+whose own role is `admin` or above and whose subject holds an admin grant there, which is
+the sign-in of an org or platform admin who administers it, or a token an operator mints
+in that admin's name
+(`loom mint-token --subject <admin> --org <org> --namespace-role <ns>=admin`).
+A `writer` sign-in cannot, and neither can a [delegated token](#delegated-tokens) (one
+with a creator: from `loom token create`, the dashboard or `admin/token.mint`, or a bot's
+under a consent or a [group consent](#group-consent-by-an-org-admin)), whose own role
+counts as `writer` at most there whatever its claim or the bot's roles say. So an admin of
+a restricted namespace who is no org admin asks an org admin who also administers it, or
+an operator, to decide its requests. The join's answer still names the namespace's admins
+by grant (`pending_admins`) and, when the server sends mail, emails them, saying that only
+a token whose own role there is admin decides the request. To a caller with no grant or
+request there the namespace answers as for an absent name, except a repository (a `code`
+directory row) whose rule resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
-them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
-first four are emailed. From a terminal, `loom namespace requests` lists the requests you
-may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
-role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
-many wait. A namespace can have no admin: one registered by its first write (a
-harness or bot writing to a new name), or one whose last admin's grants were revoked when
-their account was erased. A request there waits on the org's admins instead, who can adopt the
-namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
+them on a token `grants.approve` admits there (not on a token whose role map does not name
+the namespace at admin, on a service account's token whose creator is not an admin there,
+or, on a restricted namespace, on a token whose own role is below admin, such as a
+`writer` sign-in or any delegated token), the dashboard's pending-approvals bell shows it,
+and, when the server sends mail, the first four are emailed. From a terminal,
+`loom namespace requests` lists the requests you may decide,
+`loom namespace approve <ns> <subject>` approves one (`--role` gives another role) and
+`loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how many wait.
+A namespace can have no admin: one registered by its first write (a harness or bot writing
+to a new name), or one whose last admin's grants were revoked when their account was
+erased. A request there waits on the org's admins instead, who can adopt the namespace
+(`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
 `has_admin: false`, to a caller holding `admin` or above in the org (a flat `admin` token
 whose claim covers the namespace, `org_admin`, or `platform_admin`), on a token with no
 per-namespace roles, whom the gate admits as an admin of that namespace, and their
-`grants.approve` decides it. An org admin's own authority covers every namespace of
-its org but a repository, and a platform admin's every org's. Nobody is emailed: `org_admin` is a token's role, not an
-account with an address. No org authority reaches a restricted namespace, so a request
-there with no admin of its own is refused with 409 `PRECONDITION_FAILED` and
-`reason: "no_admin"`, rather than filed where no one can see it.
+`grants.approve` decides it. An org admin's own authority covers every namespace of its
+org but a repository, and a platform admin's every org's. Nobody is emailed: `org_admin`
+is a token's role, not an account with an address. No org authority reaches a restricted
+namespace, so a request there with no admin of its own is refused with 409
+`PRECONDITION_FAILED` and `reason: "no_admin"`, rather than filed where no one can see it.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
@@ -1028,7 +1047,10 @@ read or write passes only when **all** hold:
 1. the token belongs to the namespace's org (`org="*"` does not count);
 2. the token names the namespace literally, in `namespaces` or `ns_roles`
    (`namespaces=["*"]` does not count);
-3. the token's own role there reaches the op's role;
+3. the token's own role there reaches the op's role, a
+   [delegated token](#delegated-tokens)'s (one with a creator) counting as `writer` at
+   most, so only a token with no creator, such as an org or platform admin's sign-in or a
+   token an operator mints, administers a restricted namespace;
 4. a live **direct** grant for the token's own subject reaches it (a service account does
    not inherit its creator's grant).
 
@@ -1178,7 +1200,13 @@ loom namespace set research classification=restricted --apply  # asks you to typ
 - The row becomes `private`, and its join policy `approval` unless it is `closed` or
   `approval`. The change writes a `namespace.classification` audit row naming the person.
 - After it, grants that are not direct (a group's or one a service account inherits),
-  tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace.
+  tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace:
+  at once on the server process that made the change, and on the others within 30 s,
+  when they next read the org's classifications. A process that cannot read them keeps
+  the ones it last read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by
+  default). Past that, until a read succeeds, it refuses every call on a namespace of the
+  org that the restricted check decides (any but a collection), a direct grant's holder
+  included.
   The dry run counts the people who hold a direct grant there.
 - Nothing returns a namespace to standard. A person who loses access asks an admin of the
   namespace who holds a direct grant for a direct grant of their own, then uses a token
@@ -1823,6 +1851,13 @@ setting off and for a disabled bot, so an admin can always end one, and answers 
 false` when none was live. The listing pages by `limit` (100 by default, at most 500) and
 `next_cursor`, cuts each consent's namespaces to the admin's own view, and leaves out one
 the view reaches none of.
+
+A group consent's token reads as the member with the bot's role on each namespace. On a
+[restricted namespace](#restricted-namespaces-classificationrestricted) that role counts
+as `writer` at most, as for every delegated token, so a bot registered at `admin` there
+never administers it, though the member holds an admin grant: it does not approve
+requests or grant roles there. The same holds for a person's own consent recorded at
+`admin` while the namespace was standard, once the namespace is restricted.
 
 The bot asks for a token with a person assertion in place of a refresh grant: a JWT signed
 by one of its registered keys, with header `typ: loom-person+jwt` and claims `iss` the bot's

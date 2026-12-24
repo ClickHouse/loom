@@ -1,7 +1,7 @@
 """A meeting store with users and their cloud recordings, answered over an httpx mock
-transport: the account token, user lookups, dated recording listings in pages chained by
-page tokens, transcript downloads and participant pages. Every user, topic and transcript
-here is invented.
+transport: the account token, user lookups, the active users listing, dated recording
+listings in pages chained by page tokens, transcript downloads and participant pages.
+Every user, topic and transcript here is invented.
 
     store = RecordingStore(page_size=2)
     store.add_user("u-ada", "ada@example.com")
@@ -18,11 +18,13 @@ A test makes the store refuse: `gone` users answer 404 on their listing, `expire
 the page tokens a user's listing refuses with 400, `rate_limited` names the (user,
 first day) listings that answer 429 with `Retry-After`, and `broken` the meetings whose
 transcript download answers 500. `participants` are every meeting's, paged as listings
-are. `listings` reads the request log back as (user, from, to, page token) tuples, and
-`trash_listings` those of the trash."""
+are. The users listing answers `total_records` unless `answers_total` is off. `listings`
+reads the request log back as (user, from, to, page token) tuples, `trash_listings` those
+of the trash, and `user_listings` as the page token of each users listing request."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import itertools
 from collections.abc import Iterator
@@ -35,7 +37,8 @@ import httpx
 
 SCOPES = (
     "cloud_recording:read:list_user_recordings:admin "
-    "cloud_recording:read:list_recording_files:admin user:read:user:admin"
+    "cloud_recording:read:list_recording_files:admin user:read:user:admin "
+    "user:read:list_users:admin"
 )
 VTT = """WEBVTT
 
@@ -77,6 +80,10 @@ class RecordingStore:
     # answer, by meeting uuid.
     summary_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     summaries: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Whether the active users listing answers how many active users there are.
+    answers_total: bool = True
+    # Seconds each request takes, served by `answer_slowly`.
+    latency_s: float = 0.0
     # Every page token the store handed out, which no state or log may hold.
     tokens: list[str] = field(default_factory=list)
     _pages: dict[str, tuple[str, int]] = field(default_factory=dict)
@@ -84,8 +91,8 @@ class RecordingStore:
 
     # what the store holds
 
-    def add_user(self, user_id: str, email: str) -> None:
-        record = {"id": user_id, "email": email, "status": "active"}
+    def add_user(self, user_id: str, email: str, *, status: str = "active") -> None:
+        record = {"id": user_id, "email": email, "status": status}
         self.users[user_id] = self.users[email] = record
 
     def meeting(
@@ -201,6 +208,14 @@ class RecordingStore:
     def trash_listings(self) -> list[tuple[str, str, str, str]]:
         return self.listings(trash=True)
 
+    def user_listings(self) -> list[str]:
+        """Each active users listing request's page token, '' for a first page."""
+        return [
+            r.url.params.get("next_page_token", "")
+            for r in self.requests
+            if r.url.host == "api.zoom.us" and r.url.path == "/v2/users"
+        ]
+
     def downloads(self) -> list[str]:
         return [str(r.url) for r in self.requests if r.url.host == "files.zoom.us"]
 
@@ -237,6 +252,8 @@ class RecordingStore:
         if host != "api.zoom.us":
             return httpx.Response(404)
         parts = path.removeprefix("/v2/").split("/")
+        if parts == ["users"]:
+            return self._users(request)
         if parts[0] == "users" and len(parts) == 2:
             found = self.users.get(unquote(parts[1]))
             return httpx.Response(200, json=found) if found else httpx.Response(404, json={})
@@ -252,6 +269,30 @@ class RecordingStore:
         if parts[0] == "past_meetings" and parts[-1] == "participants":
             return self._participants(unquote(parts[1]), request)
         return httpx.Response(404)
+
+    async def answer_slowly(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(self.latency_s)
+        return self.answer(request)
+
+    def _users(self, request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        token = params.get("next_page_token", "")
+        if token and token not in self._pages:
+            return httpx.Response(400, json={"code": 300, "message": "invalid token"})
+        size = min(int(params.get("page_size", "30")), self.page_size)
+        status = params.get("status", "active")
+        records = {r["id"]: r for r in self.users.values()}.values()
+        found = [r for r in records if r["status"] == status]
+        at = self._pages[token][1] if token else 0
+        more = at + size < len(found)
+        body: dict[str, Any] = {
+            "users": found[at : at + size],
+            "page_size": size,
+            "next_page_token": self._token("users", at + size) if more else "",
+        }
+        if self.answers_total:
+            body["total_records"] = len(found)
+        return httpx.Response(200, json=body)
 
     def _participants(self, uuid: str, request: httpx.Request) -> httpx.Response:
         token = request.url.params.get("next_page_token", "")

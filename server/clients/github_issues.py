@@ -403,7 +403,8 @@ def _sized(url: str, size: int, path: re.Pattern[str], what: str) -> tuple[str, 
     link that pages by number starts after `(page - 1) * per_page` entries: it asks the
     page of `size` that holds the next one, whose entries before it are skipped. One that
     pages by cursor (no `page`) asks the same cursor. Only `per_page` and `page` change,
-    and a link that pages by number without naming its size is asked as it is."""
+    and a link that pages by number whose `page` or `per_page` is no count (`_count`),
+    one that names no size included, is asked as it is."""
     parsed = httpx.URL(_inside(url, path, what))
     params = parsed.params
     if "page" not in params:

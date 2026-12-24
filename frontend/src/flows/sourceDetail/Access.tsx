@@ -13,6 +13,9 @@ import {
   EXCLUDED_HEADING,
   EXCLUSIONS_UNREADABLE_LINE,
   exclusionsUnreadable,
+  groupEvidenceLine,
+  NO_IDENTITY_SOURCE_LINE,
+  noIdentitySource,
   NONE_EXCLUDED,
   OPEN_THE_RULE,
   OPEN_THE_SETTING,
@@ -34,7 +37,7 @@ import { cascadeLine } from "../../lib/deletedDocuments";
 import { waitingDeletions } from "../../lib/legalHolds";
 import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../lib/sourceRules";
 import { useStore } from "../../lib/state";
-import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
 import { ExplainAccess } from "./ExplainAccess";
 import { RecheckAge } from "./RecheckAge";
@@ -187,6 +190,25 @@ export function Access({
                 <span className="font-mono text-xs">{label}</span>: {targets.map(targetLine).join(", ")}
               </div>
             ))}
+          </MetaRow>
+        )}
+        {detail.group_evidence && (
+          <MetaRow label="Group evidence">
+            <div>{groupEvidenceLine(detail.group_evidence)}</div>
+            {noIdentitySource(detail.group_evidence, caller.admin) && (
+              <div className="text-text-muted">{NO_IDENTITY_SOURCE_LINE}</div>
+            )}
+            {detail.group_evidence.identity_source && (
+              <div className="text-text-muted">
+                {detail.group_evidence.identity_read_at ? (
+                  <>
+                    Last complete directory read <ListTime time={detail.group_evidence.identity_read_at} />
+                  </>
+                ) : (
+                  "No complete directory read since the identity source was designated."
+                )}
+              </div>
+            )}
           </MetaRow>
         )}
       </MetaList>
