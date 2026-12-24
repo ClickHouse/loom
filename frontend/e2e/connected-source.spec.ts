@@ -537,6 +537,8 @@ for (const width of [1400, 375]) {
       state.complete = true;
       await page.goto(`/documents?collection=${DESTINATION}`);
       await page.getByRole("button", { name: "Sources (1)", exact: true }).click();
+      // Opening the panel returns focus to the toggle before it announces the destination.
+      await expect(page.locator("#loom-nav-status")).toHaveText("Document sources");
       const actions = page.getByRole("button", { name: "Actions for selected-reading", exact: true });
       const manage = page.getByRole("menuitem", { name: "Manage connection", exact: true });
       await actions.press("Enter");
