@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import request_work
+from server.insights.app import mentor
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack
@@ -136,6 +137,143 @@ async def test_without_a_deadline_the_pack_waits_for_every_section(
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
     assert legs.stopped == []
+
+
+class _Advice:
+    """The pack's advisory sections, each putting its note when the test releases it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.release = {"namespace_health": asyncio.Event(), "mentor": asyncio.Event()}
+        self.stopped: list[str] = []
+        monkeypatch.setattr(context_pack, "_advisory_health", self._section("namespace_health"))
+        monkeypatch.setattr(context_pack, "_advisory_mentor", self._section("mentor"))
+
+    def _section(self, name: str) -> Any:
+        async def run(input: ContextPackInput, wanted: Any, put: Any) -> None:
+            try:
+                await self.release[name].wait()
+            except asyncio.CancelledError:
+                self.stopped.append(name)
+                raise
+            put(name, f"- {name} note", source_count=1)
+
+        return run
+
+
+def _advised(*sections: str, **kw: Any) -> ContextPackInput:
+    """A pack of `sections`, by default the advice beside the memories and procedures."""
+    asked = sections or ("namespace_health", "mentor", "memories", "decisions", "procedures")
+    return ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="the serializer writes the wrong value",
+        only_sections=list(asked),
+        **kw,
+    )
+
+
+def _legs(out: ContextPackOutput) -> list[tuple[str, str, str | None]]:
+    assert out.coverage is not None
+    return [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs]
+
+
+@pytest.mark.parametrize("deadline_ms", [0, 60000])
+async def test_the_pack_waits_for_an_advisory_section_only_while_its_other_sections_run(
+    monkeypatch: pytest.MonkeyPatch, deadline_ms: int
+) -> None:
+    """An advisory section still running when the others are done is left out and named
+    not ready, with or without a deadline; the pack is not partial."""
+    legs, advice = _Legs(monkeypatch), _Advice(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+
+    out = await handle_context_pack(_advised(deadline_ms=deadline_ms))
+
+    assert _sections(out) == ["memories", "procedures"]
+    assert (out.partial, out.partial_reason) == (False, "")
+    assert sorted(advice.stopped) == ["mentor", "namespace_health"]
+    assert _legs(out) == [
+        ("namespace_health", "cut_off", "not_ready"),
+        ("mentor", "cut_off", "not_ready"),
+        ("memories", "searched", None),
+        ("procedures", "searched", None),
+    ]
+
+
+async def test_an_advisory_section_that_finishes_while_the_others_run_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legs, advice = _Legs(monkeypatch), _Advice(monkeypatch)
+    for released in advice.release.values():
+        released.set()
+    legs.release["procedures"].set()
+    asyncio.get_running_loop().call_later(0.05, legs.release["memories"].set)
+
+    out = await handle_context_pack(_advised())
+
+    assert set(_sections(out)) == {"namespace_health", "mentor", "memories", "procedures"}
+    assert advice.stopped == []
+    assert all(state == "searched" for _, state, _ in _legs(out))
+
+
+async def test_a_pack_that_asks_for_the_advice_alone_waits_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    advice = _Advice(monkeypatch)
+    loop = asyncio.get_running_loop()
+    for released in advice.release.values():
+        loop.call_later(0.05, released.set)
+
+    out = await handle_context_pack(_advised("namespace_health", "mentor"))
+
+    assert sorted(_sections(out)) == ["mentor", "namespace_health"]
+    assert advice.stopped == []
+
+
+async def test_a_mentor_read_the_pack_stops_waiting_for_goes_on_as_a_warm_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent's read is shared and goes on by itself; the token's part of it would be
+    cancelled with the section."""
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    warmed: list[tuple[str, str, str]] = []
+
+    async def mentor_profile(*_: Any, **__: Any) -> None:
+        await asyncio.Event().wait()
+
+    def warm_profile(org: str, namespace: str, agent: str, *, auth: Any) -> None:
+        warmed.append((org, namespace, agent))
+
+    monkeypatch.setattr(mentor, "mentor_profile", mentor_profile)
+    monkeypatch.setattr(mentor, "warm_profile", warm_profile)
+
+    out = await handle_context_pack(_advised("mentor", "memories", "decisions", "procedures"))
+
+    assert _legs(out)[0] == ("mentor", "cut_off", "not_ready")
+    assert warmed == [("o", "ns", "a")]
+
+
+async def test_a_deadline_cuts_an_advisory_section_as_it_cuts_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legs, advice = _Legs(monkeypatch), _Advice(monkeypatch)
+    legs.release["procedures"].set()  # the memories and the advice never finish
+
+    out = await handle_context_pack(_advised(deadline_ms=200))
+
+    assert out.partial_reason == (
+        "deadline 200 ms: namespace_health, mentor, memories, decisions not finished"
+    )
+    assert sorted(advice.stopped) == ["mentor", "namespace_health"]
+    assert _legs(out) == [
+        ("namespace_health", "cut_off", "deadline"),
+        ("mentor", "cut_off", "deadline"),
+        ("memories", "cut_off", "deadline"),
+        ("procedures", "searched", None),
+    ]
 
 
 async def test_a_weekly_count_the_deadline_cuts_leaves_the_pack_whole(

@@ -15,7 +15,7 @@ import logging
 import math
 import string
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -357,9 +357,13 @@ async def _advisory_mentor(
 
     if not _runs(wanted, input, "mentor"):
         return
-    profile = await _mentor_svc.mentor_profile(
-        input.org, input.namespace, input.agent or "-", auth=current_auth()
-    )
+    agent, auth = input.agent or "-", current_auth()
+    try:
+        profile = await _mentor_svc.mentor_profile(input.org, input.namespace, agent, auth=auth)
+    except asyncio.CancelledError:
+        # The pack stopped waiting (`_ADVISORY`): the read goes on, for the next pack.
+        _mentor_svc.warm_profile(input.org, input.namespace, agent, auth=auth)
+        raise
     # The section's budget, as `_PackState.put` reads it: a hint the budget has no room
     # for is left out whole, so `shown` names the hints the pack's section holds.
     budget = _section_budget(
@@ -409,6 +413,8 @@ class _PackState:
     item_discussion: dict[str, list[ContextDiscussion | None]] = field(default_factory=dict)
     # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
     cut: list[str] = field(default_factory=list)
+    # The advisory sections still running when the others had finished (`_ADVISORY`).
+    unready: list[str] = field(default_factory=list)
     # The read behind `taken_up_others`, started by the first section that asks.
     taken_up: asyncio.Future[list[str]] | None = None
     # Whether the memories section's search is sent `namespace_scope: taken_up`.
@@ -2608,6 +2614,10 @@ async def _pack_runs(st: _PackState) -> None:
 # reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
 # knowledge layer) counts on the pack's claim.
 _SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
+# The sections that advise, read from a cache their namespace's packs share. A pack that
+# runs other sections waits for them only while those run: on a cold cache the read goes on
+# without it (`SingleFlight.run`, the mentor's `warm_profile`), for the packs after it.
+_ADVISORY = frozenset({"namespace_health", "mentor"})
 
 
 async def _as_listing[T](work: Awaitable[T]) -> T:
@@ -2647,22 +2657,28 @@ def _sections_until(input: ContextPackInput) -> float | None:
 
 
 async def _sections_by(
-    until: float, sections: dict[str, Awaitable[Any]], cut: list[str]
+    until: float | None,
+    sections: dict[str, Awaitable[Any]],
+    cut: list[str],
+    unready: list[str],
+    advisory: Collection[str] = (),
 ) -> list[Any]:
-    """Each section's result at loop time `until`, in the dict's order. A section still
-    running then yields None and is named in `cut`, and its task is cancelled; an inference
-    thread or a ClickHouse statement it started is not stopped with it. The sections are
-    started with that cut declared, a fixed one (`cut_deadline`): a search's wait for the
-    local reranker's slot ends before it, and no wait is taken for an inference that would
-    end past it."""
+    """Each section's result, in the dict's order, once every section but the `advisory`
+    ones has finished, or at loop time `until`. A section still running then yields None
+    and its task is cancelled; an inference thread or a ClickHouse statement it started is
+    not stopped with it. It is named in `cut` when `until` came first, else in `unready`.
+    With `until`, the sections are started with that cut declared, a fixed one
+    (`cut_deadline`): a search's wait for the local reranker's slot ends before it, and no
+    wait is taken for an inference that would end past it."""
     loop = asyncio.get_running_loop()
-    with cut_deadline.cut_at(until):
+    with cut_deadline.cut_at(until) if until is not None else nullcontext():
         tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
-        left = max(0.0, until - loop.time())
-        done, _ = await asyncio.wait(tasks.values(), timeout=left)
-        cut.extend(name for name, task in tasks.items() if task not in done)
-        return [task.result() if task in done else None for task in tasks.values()]
+        held = [task for name, task in tasks.items() if name not in advisory]
+        left = None if until is None else max(0.0, until - loop.time())
+        _, running = await asyncio.wait(held, timeout=left)
+        (cut if running else unready).extend(n for n, task in tasks.items() if not task.done())
+        return [task.result() if task.done() else None for task in tasks.values()]
     finally:
         for task in tasks.values():
             task.cancel()
@@ -2771,20 +2787,20 @@ async def _gather_sections(
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
-    if until is None:
-        answers = await gather_or_cancel(*sections.values())
-    else:
-        cut: list[str] = []
-        answers = await _sections_by(until, sections, cut)
-        # an unfinished count leaves no section out: the pack answers no count. Nor do the
-        # private notes, whose read runs, and is cut, for a caller who has none too.
-        st.cut.extend(name for name in cut if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
-        # the decisions section is written from the memories section's hits
-        if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
-            st.cut.append("decisions")
-        # and so is the taken-up section, for a request the scope applied to
-        if "memories" in st.cut and st.asked_taken_up:
-            st.cut.append("taken_up_memories")
+    cut: list[str] = []
+    # A pack that runs no other section waits for the advisory ones like any section.
+    runs_others = any(_runs(st.wanted, input, n) for n in _PACK_SECTIONS if n not in _ADVISORY)
+    advisory = _ADVISORY if runs_others else ()
+    answers = await _sections_by(until, sections, cut, st.unready, advisory)
+    # an unfinished count leaves no section out: the pack answers no count. Nor do the
+    # private notes, whose read runs, and is cut, for a caller who has none too.
+    st.cut.extend(name for name in cut if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
+    # the decisions section is written from the memories section's hits
+    if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
+        st.cut.append("decisions")
+    # and so is the taken-up section, for a request the scope applied to
+    if "memories" in st.cut and st.asked_taken_up:
+        st.cut.append("taken_up_memories")
     # A section that counts what the request's per-item scope leaves out and did not finish
     # leaves the count partial, which would read as exact: the pack answers none.
     if any(name in st.cut or name in st.failed for name in _COUNTING_SECTIONS):
@@ -2856,6 +2872,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
         item_discussion={name: list(items) for name, items in prefix.item_discussion.items()},
         cut=list(prefix.cut),
+        unready=list(prefix.unready),
         scoped_ended=prefix.scoped_ended,
         # the resolved value only: no render waits for the read
         out_of_date_slot=prefix.out_of_date_slot,
@@ -3175,6 +3192,8 @@ def _pack_leg(st: _PackState, name: str) -> LegCoverage:
         return LegCoverage(leg=name, state="skipped", reason=reason)
     if name in st.cut:
         return LegCoverage(leg=name, state="cut_off", reason="deadline")
+    if name in st.unready:
+        return LegCoverage(leg=name, state="cut_off", reason="not_ready")
     if name in st.failed:
         return LegCoverage(leg=name, state="unavailable", reason=st.failed[name])
     if name == "knowledge" and isinstance(st.sources, SourcesUnread):

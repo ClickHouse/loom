@@ -432,6 +432,7 @@ def _pack(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Any:
 
 def test_pack_renders_the_section_for_a_critical_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, _SICK)
+    asyncio.run(nh.namespace_health("o", "ns"))  # the audit a first pack started
     out = _pack(monkeypatch)
     body = out.sections["namespace_health"]
     assert body.startswith("Namespace ns: 2 critical, 2 warning")
@@ -448,6 +449,61 @@ def test_pack_renders_the_section_for_a_critical_namespace(monkeypatch: pytest.M
     assert "namespace_health" in only.sections
     without = _pack(monkeypatch, only_sections=["memories"])
     assert "namespace_health" not in without.sections
+
+
+def _legs(out: Any) -> dict[str, tuple[str, str | None]]:
+    return {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
+
+
+async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_is_served_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first pack of a namespace does not wait for its audit: the leg says the summary
+    is not ready, the pack is not partial, and the audit goes on for the packs after it."""
+    _wire(monkeypatch, _SICK)
+    _other_sections_off(monkeypatch)
+    release = asyncio.Event()
+    compute = nh._compute
+
+    async def held(*args: Any) -> Any:
+        await release.wait()
+        return await compute(*args)
+
+    monkeypatch.setattr(nh, "_compute", held)
+    inp = ContextPackInput(org="o", namespace="ns", agent="a", mode="startup")
+
+    first = await context_pack.handle_context_pack(inp)
+    assert "namespace_health" not in first.sections
+    assert _legs(first)["namespace_health"] == ("cut_off", "not_ready")
+    assert (first.partial, first.partial_reason) == (False, "")
+
+    release.set()
+    await nh.namespace_health("o", "ns")  # joins the audit the first pack started
+    second = await context_pack.handle_context_pack(inp)
+    assert second.sections["namespace_health"].startswith("Namespace ns: 2 critical")
+    assert _legs(second)["namespace_health"] == ("searched", None)
+
+
+async def test_a_pack_serves_the_audit_that_finishes_while_its_other_sections_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _wire(monkeypatch, _SICK)
+    _other_sections_off(monkeypatch)
+    release = asyncio.Event()
+
+    async def working_memory(st: Any) -> None:
+        await release.wait()  # a section that runs until the audit has ended
+
+    monkeypatch.setattr(context_pack, "_pack_working_memory", working_memory)
+    pack = asyncio.create_task(
+        context_pack.handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", mode="startup")
+        )
+    )
+    await nh.namespace_health("o", "ns")  # the one audit, which the pack waits on too
+    release.set()
+    out = await pack
+    assert out.sections["namespace_health"].startswith("Namespace ns: 2 critical")
 
 
 def test_pack_stays_silent_for_a_healthy_namespace(monkeypatch: pytest.MonkeyPatch) -> None:

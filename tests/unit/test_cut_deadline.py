@@ -87,7 +87,7 @@ async def test_context_pack_sections_run_under_the_pack_s_cut() -> None:
 
     until = asyncio.get_running_loop().time() + 3.0
     cut: list[str] = []
-    [(left, fixed)] = await _sections_by(until, {"memories": _left()}, cut)
+    [(left, fixed)] = await _sections_by(until, {"memories": _left()}, cut, [])
     assert 2.5 < left <= 3.0 and fixed == until and cut == []
 
 

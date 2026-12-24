@@ -1261,7 +1261,8 @@ working memory, profile, pins or a guide change.
   `include_conversations` or `include_runs` for the sections served under one), in pack order, except `skills`,
   `other_namespaces`, `namespace_health` and `mentor` under a request narrowed to one user or session, which does
   not run them, and `vocabulary`, which has none. A leg is `searched`; `partial` with `sources_unread` for knowledge when its sources' states could
-  not be read; `cut_off` with `deadline` for a section the deadline left out; `unavailable` with the error code for
+  not be read; `cut_off` with `deadline` for a section the deadline left out, or with `not_ready` for `mentor` or
+  `namespace_health` when its read had not finished as the other sections did; `unavailable` with the error code for
   one that failed; or `skipped`, with `filtered_out` for one `reviewed_only` leaves out, with `identity` for
   `conversations` and `runs` under a narrowed request, which runs neither, and with `no_query` for a section
   without the words it searches by: `memories` outside a startup pack and `knowledge` without a query,
@@ -1269,8 +1270,10 @@ working memory, profile, pins or a guide change.
   lists the sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search`
   does, in the summary view.
 - `mentor` and `namespace_health` render only when they have something to say
-  (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
-  `namespace_guide` only when the namespace has a
+  (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each reads a summary the
+  packs of its namespace share, and a pack that runs other sections waits for it only while those run: on a cold
+  cache the read goes on without the pack, for the packs after it. `namespace_guide` renders only when the
+  namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for
   a request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls
