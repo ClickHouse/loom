@@ -170,9 +170,11 @@ def _ontology(
     name: str, title: str, description: str = "", kind: str = "entity_type", **more: Any
 ) -> dict[str, Any]:
     """An ontology draft: its write registers `name` accepted, its reject tombstoned,
-    both with what was drafted (`more` adds `code_refs` or evidence)."""
+    both with what was drafted (`more` adds `code_refs` or evidence) and both refused
+    once the namespace stores the name."""
     refs = {"code_refs": more.pop("code_refs")} if "code_refs" in more else {}
     args = {**SUPPORT, "kind": kind, "name": name, "description": description, **refs}
+    args["if_match_sha256"] = "absent"
     reject = {
         "op": "namespace.register_ontology",
         "args": {**args, "status": "tombstoned"},
@@ -1703,6 +1705,8 @@ def test_ontology_drafts_are_registered_only_when_only_names_them(
         (REGISTER_ONTOLOGY, _args(ONTOLOGY)),
     ]
     assert server.calls[1][1]["code_refs"] == CUSTOMER_REFS
+    # The precondition the file holds is sent: the register refuses a name stored since.
+    assert [body["if_match_sha256"] for _, body in server.calls[1:]] == ["absent", "absent"]
     assert out.split("\n") == [
         "namespace.tune_apply for support: 1 applied",
         "  2  namespace.category  applied",
@@ -1747,6 +1751,7 @@ def test_reject_sends_each_chosen_drafts_reject(
         "One row per paying customer.",
     )
     assert customer["code_refs"] == CUSTOMER_REFS
+    assert [body["if_match_sha256"] for _, body in server.calls] == ["absent", "absent"]
     _refused(
         capsys,
         "tune",
@@ -1784,6 +1789,43 @@ def test_a_refused_register_is_said_and_exits_1(
         "tune_apply": None,
         "register_ontology": [
             {"name": "customer", "error": {"code": "VALIDATION_ERROR", "message": message}}
+        ],
+    }
+
+
+def test_a_register_the_server_stored_unchecked_says_so_and_exits_1(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a register that a server a release behind stored without the
+    precondition is printed as one that could not be registered: the entry is stored."""
+    file = _file(tmp_path, [ONTOLOGY, CUSTOMER])
+    server.extra[REGISTER_ONTOLOGY] = {"ignored_args": ["if_match_sha256"]}
+    unchecked = "not applied by this server: if_match_sha256; the server stored the call without it"
+    code, out, err = _run(capsys, "tune", "support", "--from", file, "--only", "2,1", "--apply")
+    assert (code, err) == (1, "")
+    assert server.ops() == [REGISTER_ONTOLOGY, REGISTER_ONTOLOGY]
+    assert out.split("\n") == [
+        f"registered customer (accepted); {unchecked}",
+        f"registered escalates_to (accepted); {unchecked}",
+        "",
+    ]
+    reject = ("--from", file, "--only", "2", "--reject", "--apply")
+    code, out, err = _run(capsys, "tune", "support", *reject)
+    assert (code, out, err) == (1, f"rejected customer; {unchecked}\n", "")
+    code, out, _ = _run(capsys, "tune", "support", *reject, "--json")
+    assert code == 1
+    message = (
+        "namespace.register_ontology: this server does not support if_match_sha256; it "
+        "stored the write without it"
+    )
+    assert json.loads(out) == {
+        "tune_apply": None,
+        "register_ontology": [
+            {
+                "name": "customer",
+                "stored": True,
+                "error": {"code": "NOT_APPLIED", "message": message},
+            }
         ],
     }
 
