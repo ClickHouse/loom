@@ -3581,7 +3581,7 @@ Before rolling back to a build without `loom instance absorb`, wait for every ab
 end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
 previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
 one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
-them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 801). Under
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 802). Under
 the ClickHouse memory authority:
 
 ```sql
@@ -3659,9 +3659,10 @@ Follow its lines:
 
 - `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
   at least the longest write a bot runs), each write's age read from ClickHouse's clock.
-  It reads the request ledger and the audit rows of the window, so it waits up to ten
-  minutes, and the newest 100 writers of each; a count past what it read says "at
-  least". Stop the named bots' writing jobs, wait, and run the check again.
+  It reads the request ledger and the audit rows of the window, so it waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds), and the newest 100 writers
+  of each; a count past what it read says "at least". Stop the named bots' writing jobs,
+  wait, and run the check again.
 - `rollback_registered_writers` warns with every registered bot that can write (a
   platform admin, or a bot with `writer` or `admin` on a namespace that is neither
   read-only nor grants-only), read from Postgres under the Postgres authority, and both
@@ -3677,8 +3678,8 @@ Follow its lines:
   the rollback is done. Both flags are refused without `--rollback-to`.
 - `rollback_label_state`, below the reading release, fails while a shadow row, a row with
   removal entries or a namespace default label exists. It reads every row of the labelled
-  tables, so it waits up to ten minutes. Declassify or erase that state first, or roll
-  forward instead.
+  tables, so it waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Declassify or erase
+  that state first, or roll forward instead.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.

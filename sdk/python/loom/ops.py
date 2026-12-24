@@ -28285,6 +28285,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     no_transcript: NotRequired[Optional[int]]
     store_deleted: NotRequired[Optional[int]]
     store_deleted_held: NotRequired[Optional[int]]
+    pending_transcription: NotRequired[Optional[int]]
+    transcription_codes: NotRequired[Optional[list[str]]]
     revocation: NotRequired[Optional["KnowledgeSourceRevocation"]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]

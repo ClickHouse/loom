@@ -3370,6 +3370,12 @@
           "type": "string",
           "description": "The operator's statement of where the deployment keeps its data, written first in every evidence pack's residency file; '' writes an empty statement."
         },
+        "doctor_rollback_scan_timeout_s": {
+          "default": 600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads of the request ledger and the audit rows, and the labelled state's read of every row of each labelled table. Past it the line fails; raise it where a scan runs longer."
+        },
         "document_blob_gc_enabled": {
           "default": true,
           "type": "boolean",

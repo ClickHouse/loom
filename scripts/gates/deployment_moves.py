@@ -28,9 +28,9 @@ of team deployments into a central one, with the same data read back after each.
 
 After each move this build serves the target, the scenario verifies, a sample of the
 bulk memories reads back and the event count matches; the stores moved away from
-refuse to serve. After each absorb every org reads back on the central deployment
-without a restart, and each source left empty refuses to serve. Steps 1 to 6 are the
-`ladder` stage, step 7 `lite`, step 8 `consolidate` and step 9 `consolidate-pg`.
+refuse to serve. After the absorbs, every org reads back on the unrestarted central
+deployment, and each source left empty refuses to serve. Steps 1 to 6 are the `ladder`
+stage, step 7 `lite`, step 8 `consolidate` and step 9 `consolidate-pg`.
 
     python scripts/gates/deployment_moves.py [--base v1.4.2] [--bulk 20000] [--require]
         [--stage ladder|lite|consolidate|consolidate-pg ...] [--work DIR]

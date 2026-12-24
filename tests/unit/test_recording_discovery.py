@@ -26,10 +26,15 @@ from server.knowledge.app import (
     source_sync,
     source_sync_recording,
 )
-from server.knowledge.domain import recording_scope
+from server.knowledge.domain import media, recording_scope
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
 from tests.fixtures.recording_store import RecordingStore
+from tests.unit.test_knowledge_source_recordings import (
+    MEETING_TRANSCRIPT_SCOPE,
+    _counted_fetches,
+    _transcribing,
+)
 from tests.unit.test_knowledge_source_sync import (  # noqa: F401
     NS,
     ORG,
@@ -869,6 +874,66 @@ def test_an_incremental_turn_cut_while_it_lists_writes_the_batches_listed_before
     asyncio.run(source_sync.run_sync())
     assert [user for user, *_ in store.listings()] == ORDER[2:]
     assert _written(world) == [f"m-new-{n}" for n in range(len(USERS))]
+
+
+@pytest.mark.parametrize("arrives", ["meeting_transcript", "transcript_file"])
+def test_an_incremental_walk_reads_a_machine_copy_again_only_once_its_listing_changes(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+    arrives: str,
+) -> None:
+    """A transcriber's copy of a meeting listed with no transcript file is unchanged to an
+    incremental walk, which reads no meeting transcript of it and charges none of the pass
+    bound. A transcript file listed since is read at once; a meeting transcript the store
+    made since, at the next full walk."""
+    jobs = _transcribing(monkeypatch)
+    fetched = _counted_fetches(monkeypatch)
+    store.scopes = f"{store.scopes} {MEETING_TRANSCRIPT_SCOPE}"
+    world.sources = [_scoped(transcribe=True)]
+    started = _days_ago(0.1)
+    store.add_meeting(ORDER[0], store.meeting("m-1", started, transcript=False))
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _days_ago(0.05))
+    asyncio.run(source_sync.run_sync())
+    uri = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    # The copy a transcription job wrote, which no store transcript has replaced.
+    world.docs[uri]["metadata"]["source_revision"] = media.machine_revision(started)
+    store.meeting_transcripts["m-1"] = {"can_download": False}
+
+    def walk(*, full: bool = False) -> None:
+        store.requests.clear()
+        fetched.clear()
+        world.upserts.clear()
+        asyncio.run(source_sync.run_sync(full=full))
+        assert _detail(world, NAME)["status"] == "ok"
+
+    walk()
+    assert store.asked("transcript") == [] and fetched == [] and world.upserts == []
+    if arrives == "transcript_file":
+        store.meetings[ORDER[0]] = [store.meeting("m-1", started)]
+        walk()
+        assert fetched == [uri] and world.docs[uri]["metadata"]["source_revision"] == started
+        return
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _days_ago(0.01))
+    walk()
+    assert store.asked("transcript") == [] and fetched == [] and world.upserts == []
+    walk(full=True)
+    assert store.asked("transcript") == ["m-1"] and fetched == [uri] and jobs == []
+    assert world.docs[uri]["metadata"]["source_revision"] == f"{started}#meeting"
+
+
+def test_a_meeting_queued_for_transcription_names_the_user_its_listing_named(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A settled meeting a user's listing names with no transcript is queued with that
+    user's key, which its copy names as a transcript's copy does."""
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_scoped(transcribe=True)]
+    store.add_meeting(ORDER[1], store.meeting("m-1", _days_ago(3), transcript=False))
+    asyncio.run(source_sync.run_sync())
+    assert [(r.item_id, r.file_id, r.host_key) for r in jobs] == [("m-1", "v-m-1", KEYS[1])]
 
 
 def test_checkpoints_are_saved_at_most_every_thirty_seconds_and_at_each_window_end(
