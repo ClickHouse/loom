@@ -74,9 +74,17 @@ export function useSkillSave(namespace: string, open = true) {
         let other = info?.visibility === "public";
         if (rule === "off" && info?.visibility === "private") {
           setChoice({ key, rule, other: false });
-          const { rows } = await allGrants(id, signal);
+          const { rows, cut } = await allGrants(id, signal);
           const me = mySpellings(subject, rows);
-          other = rows.some((r) => r.status === "active" && isPersonSubject(r.subject) && !namesMe(r, me));
+          other =
+            cut ||
+            rows.some(
+              (r) =>
+                r.status === "active" &&
+                (r.subject === "everyone" ||
+                  r.subject.startsWith("group:") ||
+                  (isPersonSubject(r.subject) && !namesMe(r, me))),
+            );
         }
         if (live()) setChoice({ key, rule, other });
       } catch {

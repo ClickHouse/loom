@@ -40,6 +40,7 @@ async def reviews_for(org: str, namespace: str, name: str, target: Revision) -> 
     contributors = target.row["contributors"]
     if not contributors:
         return Reviews(approvals)
+    prior = [r for r in approvals if subject_of(r.actor).casefold() in reviewer.subjects]
     if not reviewer.independent_of(contributors):
         # Even if two aliases were joined after the review, a person cannot use
         # their own approval to publish as a writer.
@@ -51,12 +52,9 @@ async def reviews_for(org: str, namespace: str, name: str, target: Revision) -> 
             ),
             "",
         )
-        return Reviews(approvals, approved_by=approved_by)
+        return Reviews(approvals, approved_by=approved_by, already_approved=bool(prior))
     admin = await gate.admits(namespace, Role.ADMIN)
-    already = any(
-        subject_of(r.actor).casefold() in reviewer.subjects and (r.admin or not admin)
-        for r in approvals
-    )
+    already = any(r.admin or not admin for r in prior)
     # A full page of peer reviews must still allow the approval that enables
     # publication. The reader puts administrators first.
     room = len(approvals) < 100 or (admin and not any(r.admin for r in approvals))

@@ -1434,7 +1434,7 @@ describe("Skills", () => {
     );
     expect(
       await within(own).findByText(
-        "You wrote this revision, and ns requires independent review. Another administrator must approve or publish it.",
+        "You wrote this revision, and ns requires independent review. Another administrator must publish it.",
       ),
     ).toBeInTheDocument();
     // The rule is named once, and the one control is the settings that hold it: no review
@@ -1557,7 +1557,7 @@ describe("Skills", () => {
       const own = await screen.findByRole("region", { name: "Decision" });
       await waitFor(() => expect(vi.mocked(getNamespace)).toHaveBeenCalled());
       expect(
-        await within(own).findByText("You wrote this revision. Another administrator can approve or publish it."),
+        await within(own).findByText("You wrote this revision. Another administrator can publish it."),
       ).toBeInTheDocument();
       expect(within(own).queryByRole("button")).toBeNull();
     });

@@ -79,9 +79,10 @@ function contributorReason(
   if (part === null || detail.self_publish || (adminPerson && rule === "off")) return null;
   const who =
     part === "author" ? "You wrote this revision" : "Written by a token you created, or on top of a draft you saved";
+  const action = detail.revision_state === "draft" ? "approve or publish" : "publish";
   return adminPerson && rule === "on"
-    ? `${who}, and ${namespace} requires independent review. Another administrator must approve or publish it.`
-    : `${who}. Another administrator can approve or publish it.`;
+    ? `${who}, and ${namespace} requires independent review. Another administrator must ${action} it.`
+    : `${who}. Another administrator can ${action} it.`;
 }
 
 /** The operations and tools of a report that the server does not serve, in the order answered. */

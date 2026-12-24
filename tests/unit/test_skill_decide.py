@@ -915,6 +915,9 @@ async def test_an_approval_requires_a_different_person_and_a_record(
     assert [r["act"] for r in store.rows] == ["save"]
     with acting_as(ADA), over_http():
         store.aliases[ADA.subject] = [BOB.subject.upper()]
+        # Joining the contributor's account keeps the review but cannot enable publication.
+        assert (await skill_decide.handle_skill_review(review)).admin_approved
+        assert len(rows) == 1
         with pytest.raises(AuthInsufficientError):
             await skill_decide.handle_skill_review(review.model_copy(update={"action": "publish"}))
 

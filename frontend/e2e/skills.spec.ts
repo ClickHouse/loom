@@ -230,10 +230,10 @@ async function installSkills(
   return server;
 }
 
-for (const shared of [false, true]) {
+for (const shared of ["", "writer@example.com", "group:team", "everyone"]) {
   test(
     shared
-      ? "a shared namespace with just one admin still offers review"
+      ? `a private namespace shared with ${shared} offers review`
       : "a sole private admin can publish from the editor",
     async ({ page }) => {
       await installApi(page);
@@ -253,7 +253,7 @@ for (const shared of [false, true]) {
       await page.route("**/v1/grants.list", (route) =>
         route.fulfill({
           json: {
-            rows: (shared ? [subject, "writer@example.com"] : [subject]).map((person) => ({
+            rows: (shared ? [subject, shared] : [subject]).map((person) => ({
               subject: person,
               role: person === subject ? "admin" : "writer",
               status: "active",

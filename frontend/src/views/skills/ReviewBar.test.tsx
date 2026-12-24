@@ -467,7 +467,7 @@ describe("The decision bar", () => {
     const decision = await bar();
     expect(
       await within(decision).findByText(
-        "You wrote this revision, and ns requires independent review. Another administrator must approve or publish it.",
+        "You wrote this revision, and ns requires independent review. Another administrator must publish it.",
       ),
     ).toBeVisible();
     // Named once: beside the reason, with no line of its own.
