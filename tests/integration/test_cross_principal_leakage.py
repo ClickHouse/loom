@@ -7610,6 +7610,86 @@ def test_a_namespace_or_source_naming_an_unreadable_repository_is_refused_as_an_
     assert [s["repo"] for s in listed if s["name"] == NAME] == [r.rid]
 
 
+def _served_codes(ch_client: Any, org: str, ns: str, uri: str) -> None:
+    """A dataset `ds_codes` of `uri`'s live document version, whose `code` and `name`
+    columns sit in text slots: what a dictionary facet rule reads."""
+    from server.knowledge.domain.datasets import DatasetColumn
+    from server.knowledge.store import datasets as repo
+
+    [[version]] = ch_client.query(
+        "SELECT version FROM loom.documents FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": org, "ns": ns, "uri": uri},
+    ).result_rows
+    columns = [
+        DatasetColumn("code", "string", "string", "s1"),
+        DatasetColumn("name", "string", "string", "s2"),
+    ]
+    catalog = repo.dataset_row(
+        None, org=org, namespace=ns, source_uri=uri, dataset_id="ds_codes",
+        doc_version=int(version), snapshot_id=7, revision=1, table_id="t1", position=0,
+        name="codes", sheet="", row_start=1, row_end=2,
+        schema=json.dumps([c.to_dict() for c in columns]), schema_state="inferred",
+        clarifications="[]", row_count=1, rejected_rows=0, rejected="[]", complete=True,
+        artifact_sha256="", agent="w", user_id="-", session_id="-", actor="",
+        source_class="asserted",
+    )  # fmt: skip
+    ch_client.insert("loom.datasets", [list(catalog.values())], column_names=list(catalog))
+
+
+def test_a_dictionary_rule_naming_another_namespaces_dataset_is_refused_as_a_missing_one(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A source profile's dictionary facet rule reads a dataset of the source's own
+    namespace alone: one that names a dataset an admin of both namespaces stored in
+    another namespace is refused with `dictionary_dataset_missing`, in the words a
+    dataset stored nowhere draws, and the same rule over the dataset's own namespace is
+    accepted, so the refusal is not vacuous. The dry run runs the check an apply runs."""
+    from tests.integration._sources import NAME, seed_source
+
+    base, org = control_plane_url, unique_org("dictionary")
+    own, other = "eng", "data"
+    admin = mint_test_token(org=org, namespaces=[own, other], roles=["admin"], subject="admin")
+    held, nowhere = "kb://acme/error-codes.csv", "kb://acme/no-such-codes.csv"
+    added = _post(
+        base,
+        admin,
+        "knowledge.add",
+        {"org": org, "namespace": other, "source_uri": held, "content": "code,name\nE1,Disk full"},
+    )
+    assert added.status_code == 200, added.text[:300]
+    _served_codes(ch_client, org, other, held)
+    for ns in (own, other):
+        seed_source(ch_client, org, ns)
+
+    def previewed(ns: str, uri: str) -> httpx.Response:
+        dictionary = {
+            "kind": "dictionary",
+            "input": "error_code",
+            "source_uri": uri,
+            "dataset_id": "ds_codes",
+            "key_column": "code",
+            "value_column": "name",
+        }
+        facets = [
+            {"id": "error_code", "field": "error_code", "type": "keyword",
+             "rule": {"kind": "field", "path": "error_code"}},
+            {"id": "error_name", "field": "error_name", "type": "keyword", "rule": dictionary},
+        ]  # fmt: skip
+        body = {"org": org, "namespace": ns, "name": NAME, "profile": {"facets": facets}}
+        return _post(base, admin, "knowledge.source.update", {**body, "dry_run": True})
+
+    accepted = previewed(other, held)
+    assert accepted.status_code == 200, accepted.text[:300]
+    details = []
+    for uri in (held, nowhere):
+        out = previewed(own, uri)
+        assert out.status_code == 422, out.text[:300]
+        details.append(json.loads(json.dumps(out.json()["detail"]).replace(uri, "<uri>")))
+    assert details[0] == details[1], details
+    assert details[0]["reason"] == "dictionary_dataset_missing", details[0]
+
+
 def test_a_member_who_cannot_read_the_default_repository_is_served_a_name_of_the_registry(
     control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
 ) -> None:
@@ -20232,3 +20312,118 @@ async def test_a_session_receipt_shows_no_other_persons_rows(
     receipt, *_ = await seen_by("ann")
     assert key in [i["memory_key"] for r in receipt["reads"] for i in r["items"]]
     assert receipt["cost"]["agent_model"]["usd"] > 0
+
+
+async def test_memory_sessions_follow_the_memory_namespace(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ann works on a repository in three sessions of the team: one with code, one on the
+    team's memory alone and one on the library's alone. The maintainer of the code, who reads
+    both, is told of the first alone, and not of what it was served. The admin of the team's
+    memory, who only reads the code, is told of the first two by their runs, and of no code
+    call. The admin of the library too is told of the third. Ann pages through all three."""
+    from server.auth.jwt import mint_token
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.repos import RepoConfig, set_registry_repos
+    from server.core import instances
+    from server.core.ch import get_client
+    from server.memory.app import read_batch
+    from server.observability.events import get_emitter
+    from server.settings import settings
+    from tests.integration._indexed_repo import registry_snapshot
+
+    # A read of the registry's table, which holds no entry of this test, would drop the one below.
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
+    code, library, tag = "code-widgets", "library", uuid.uuid4().hex[:8]
+    coded, recalled, consulted = (f"s-{name}-{tag}" for name in ("coded", "recalled", "consulted"))
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    entry = RepoConfig(
+        org=team.org,
+        namespace=code,
+        repo="acme/widgets",
+        git_dir="",
+        git_remote="https://github.com/acme/widgets.git",
+        git_branch="main",
+        path_prefixes=("",),
+        github_token="",
+        source="registry",
+    )
+    spaces = [code, TEAM, library]
+    for who, admin_of in {
+        "maintainer": [code],
+        "team-admin": [TEAM],
+        "memory-admin": [TEAM, library],
+        "reader": [],
+    }.items():
+        grants = dict.fromkeys(spaces, "viewer") | dict.fromkeys(admin_of, "admin")
+        team.tokens[who] = mint_token(
+            who, team.org, spaces, ["viewer"], ns_roles=grants, ttl_seconds=600
+        )
+
+    async def works(session: str, op: str, **body: Any) -> None:
+        """A call of Ann's client in the session."""
+        r = await team.http.post(
+            f"/v1/{op}",
+            json={"org": team.org, "namespace": TEAM, "agent": "helper", **body},
+            headers={
+                "Authorization": f"Bearer {team.tokens['ann']}",
+                "X-Loom-Conversation-Id": session,
+            },
+            timeout=60,
+        )
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+
+    async def page(who: str, **body: Any) -> dict[str, Any]:
+        out = await team.ok(who, "code.agent_sessions", namespace=code, **body)
+        assert "degraded" not in out, out
+        return out
+
+    async def seen_by(who: str) -> dict[str, tuple[list[str], int]]:
+        listed = (await page(who))["sessions"]
+        return {s["session_id"]: (s["namespaces"], s["memories_served"]) for s in listed}
+
+    async def listed_in_team(who: str) -> dict[str, int]:
+        listed = (await team.ok(who, "session.list"))["sessions"]
+        return {s["session_id"]: s["memories_served"] for s in listed}
+
+    set_registry_repos([entry], frozenset())
+    try:
+        fact = {"memory_key": "shared", "value": "The retry limit is five"}
+        for session, source in ((coded, TEAM), (recalled, TEAM), (consulted, library)):
+            await works(session, "memory.set", namespace=source, **fact)
+            run = {"run_id": f"r-{session}", "session_id": session, "goal": "g"}
+            await works(session, "run.begin", **run, repo="github.com/acme/widgets", branch="main")
+            await works(session, "memory.get", namespace=source, memory_key="shared")
+        # The code half's window ends at the last full minute.
+        ts_ms = int(time.time() * 1000) - 60_000
+        event = {
+            "event_id": f"{ts_ms:012x}{tag}",
+            "ts_ms": ts_ms,
+            "tool": "Read",
+            "path": "src/app.py",
+            "decision": "answered",
+        }
+        events = {"session_id": coded, "client": "claude-code", "events": [event]}
+        await works(coded, "code.hook_events", namespace=code, **events)
+        await team.landed(TEAM)
+        await team.landed(library)
+        await _in_process.drain()
+        await read_batch._send_queued()
+        await get_emitter().flush_now()
+        await get_client().execute("SYSTEM FLUSH ASYNC INSERT QUEUE")
+
+        assert await seen_by("maintainer") == {coded: ([code], 0)}
+        of_the_team = {coded: ([], 1), recalled: ([], 1)}
+        assert await seen_by("team-admin") == of_the_team
+        assert await seen_by("memory-admin") == of_the_team | {consulted: ([], 1)}
+        assert await listed_in_team("team-admin") == {coded: 1, recalled: 1, consulted: 0}
+        assert await listed_in_team("memory-admin") == {coded: 1, recalled: 1, consulted: 1}
+        assert await seen_by("reader") == {}
+        assert await seen_by("ann") == {coded: ([code], 1), recalled: ([], 1), consulted: ([], 1)}
+        first = await page("ann", limit=2)
+        second = await page("ann", limit=2, cursor=first["next_cursor"])
+        paged = [s["session_id"] for out in (first, second) for s in out["sessions"]]
+        assert sorted(paged) == sorted((coded, recalled, consulted)) and not second["next_cursor"]
+    finally:
+        set_registry_repos([], frozenset())

@@ -567,7 +567,7 @@ has not gone past, a walk follows every open pair and every open triple.
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
 a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
 of the value or of a row that held no pair (an expired one made live again), a touch that extends an expired row, a
-restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write over a live row that
+restore, a rollback, a confidence the expiry sweep lowered and an accepted proposal. A memory write over a live row that
 retires nothing and changes no value records none, so the remembered walks stay. A row that expires or whose
 validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends. A walk
 from a seed too long to be an entity name (more than 256 characters as written or once normalised) is not remembered:

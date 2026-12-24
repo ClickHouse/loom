@@ -465,7 +465,7 @@ shared memory waits for a person or is refused:
 
 - `memory.set` under a key that holds no accepted fact is stored as a proposal. The
   answer has `status: "proposed"` and its `advisories` begin with a line whose code is
-  `review_required`. The fact is recalled once an admin accepts it, and a second write
+  `review_required`. The fact is served once an admin accepts it, and a second write
   of the key revises the same proposal, so the agent does not write it again under
   another key.
 - `memory.set` under a key that holds an accepted fact answers 409 `KEY_HOLDS_FACT` and

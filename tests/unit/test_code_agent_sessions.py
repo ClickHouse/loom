@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,9 @@ from server.code.api.models_agent_use import (
     CodeAgentUseOutput,
 )
 from server.code.app import agent_use as app
+from server.code.app import memory_sessions
 from server.code.app.call_identity import OwnPrincipals
+from server.code.app.coding_session_reach import SessionReach
 from server.code.app.reach import CodeReach
 from server.code.domain import agent_use as au
 from server.code.domain.agent_use_cursor import MAX_CURSOR_CHARS
@@ -39,6 +42,7 @@ from server.core.errors import (
 )
 from server.observability import degradations
 from server.settings import settings
+from server.tasks.app.coding_sessions import RecentSession
 from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.test_code_agent_use_handler import _Repo as _ReportRepo
 from tests.unit.test_code_agent_use_sql import _Recorded, event, trace
@@ -46,11 +50,25 @@ from tests.unit.test_code_agent_use_sql import _Recorded, event, trace
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
 
 ORG = "o"
+
+
+def _entry(namespace: str, repo: str, git_branch: str = "main") -> SimpleNamespace:
+    remote = f"https://github.com/{repo}.git"
+    return SimpleNamespace(
+        org=ORG,
+        namespace=namespace,
+        git_dir=f"/m/{repo}",
+        repo=repo,
+        git_remote=remote,
+        git_branch=git_branch,
+    )
+
+
 # ns-a and ns-a-rel are branches of acme/api; ns-b is acme/web.
 CONFIGS = [
-    SimpleNamespace(org=ORG, namespace="ns-a", git_dir="/m/api", repo="acme/api"),
-    SimpleNamespace(org=ORG, namespace="ns-a-rel", git_dir="/m/api", repo="acme/api"),
-    SimpleNamespace(org=ORG, namespace="ns-b", git_dir="/m/web", repo="acme/web"),
+    _entry("ns-a", "acme/api"),
+    _entry("ns-a-rel", "acme/api", "release"),
+    _entry("ns-b", "acme/web"),
 ]
 READABLE = frozenset({"ns-a", "ns-a-rel", "ns-b"})
 # The handler's clock, taken from the wall clock: rows loaded at a fixed date would
@@ -85,10 +103,55 @@ class _Repo:
         return self.rows[: kw["limit"]]
 
 
+class Memory:
+    """The runs of `sessions` and the memories they were `served`, at `served_at` when it
+    names one, for a caller who reads `team`, the first of more namespaces when `cut`; every
+    read of the runs is kept."""
+
+    def __init__(self) -> None:
+        self.sessions: list[RecentSession] = []
+        self.served: dict[str, int] = {}
+        self.served_at: dict[str, datetime] = {}
+        self.cut = False
+        self.asked: list[dict[str, Any]] = []
+
+    async def repo_run_namespaces(self, *a: Any) -> tuple[list[str], bool]:
+        return ["team"], self.cut
+
+    async def session_reach(self, org: str, names: list[str]) -> SessionReach:
+        return SessionReach(readable=tuple(names), admin=())
+
+    async def recent_sessions(self, org: str, ns: Any, **kw: Any) -> list[RecentSession]:
+        self.asked.append(kw)
+        after, before = kw["after"], kw["before"]
+        rows = sorted(self.sessions, key=lambda s: (s.last_ts, s.session_id), reverse=True)
+        return [
+            s
+            for s in rows
+            if (before is None or (s.last_ts, s.session_id) < before)
+            and (after is None or (s.last_ts, s.session_id) > after)
+        ][: kw["limit"]]
+
+    async def memories_served(
+        self, org: str, sids: list[str], *a: Any, since: datetime
+    ) -> Counter[str]:
+        seen = [sid for sid in sids if self.served_at.get(sid, since) >= since]
+        return Counter({sid: self.served[sid] for sid in seen if sid in self.served})
+
+
 @pytest.fixture
-def wired(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Wires the handler to `repo`, the configs, `admin` reach, `own` spellings and the
-    clock `NOW`, and returns the setter."""
+def memory(monkeypatch: pytest.MonkeyPatch) -> Memory:
+    held = Memory()
+    monkeypatch.setattr(memory_sessions, "coding_sessions", held)
+    monkeypatch.setattr(memory_sessions, "session_reach", held.session_reach)
+    monkeypatch.setattr(memory_sessions, "memories_served", held.memories_served)
+    return held
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch, memory: Memory) -> Any:
+    """Wires the handler to `repo`, the configs, `admin` reach, `own` spellings, the clock
+    `NOW` and a `memory` with no session, and returns the setter."""
     monkeypatch.setattr(app, "configured_repos", lambda: CONFIGS)
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: CONFIGS)
     monkeypatch.setattr(app, "utc_now", lambda: NOW)
@@ -97,6 +160,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     def wire(repo: Any, *, admin: set[str], own: list[str] | Exception) -> Any:
         monkeypatch.setattr(app, "CodeRepo", lambda: repo)
+        monkeypatch.setattr(memory_sessions, "CodeRepo", lambda: repo)
 
         async def code_reach(org: str) -> CodeReach:
             return CodeReach(readable=READABLE, admin=frozenset(admin))
@@ -128,7 +192,7 @@ def test_the_visibility_predicate_is_bound_with_admin_namespaces_and_own_spellin
     wired: Any,
 ) -> None:
     repo = wired(
-        _Repo([_row("s1", T0, "bob"), _row("s2", T0, "alice")]), admin={"ns-b"}, own=["bob"]
+        _Repo([_row("s2", T0, "alice"), _row("s1", T0, "bob")]), admin={"ns-b"}, own=["bob"]
     )
     out = call()
     (asked,) = repo.asked
@@ -136,7 +200,7 @@ def test_the_visibility_predicate_is_bound_with_admin_namespaces_and_own_spellin
     assert sorted(asked["namespaces"]) == sorted(READABLE)
     assert asked["after"] is None and asked["limit"] == 51
     assert out.visible == "own" and out.empty_reason == "" and out.next_cursor == ""
-    assert [(s.session_id, s.own) for s in out.sessions] == [("s1", True), ("s2", False)]
+    assert [(s.session_id, s.own) for s in out.sessions] == [("s2", False), ("s1", True)]
 
 
 def test_a_maintainer_of_every_namespace_sees_all(wired: Any) -> None:
@@ -241,10 +305,7 @@ def test_an_unread_spelling_is_a_fault_not_an_empty_list(wired: Any) -> None:
 def test_every_active_repository_is_listed_past_the_reports_50(
     wired: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    many = [
-        SimpleNamespace(org=ORG, namespace=f"n{i:02d}", git_dir=f"/m/{i}", repo=f"acme/r{i:02d}")
-        for i in range(au.MAX_REPOSITORIES + 5)
-    ]
+    many = [_entry(f"n{i:02d}", f"acme/r{i:02d}") for i in range(au.MAX_REPOSITORIES + 5)]
     monkeypatch.setattr(app, "configured_repos", lambda: many)
     repo = wired(_Repo(), admin=set(), own=["bob"])
 
@@ -261,10 +322,7 @@ def test_past_the_reports_50_both_ops_say_own_unless_every_listed_one_is_maintai
     wired: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Admin on the 50 busiest repositories, the ones the report keeps, not on the 51st.
-    many = [
-        SimpleNamespace(org=ORG, namespace=f"n{i:02d}", git_dir=f"/m/{i}", repo=f"acme/r{i:02d}")
-        for i in range(au.MAX_REPOSITORIES + 1)
-    ]
+    many = [_entry(f"n{i:02d}", f"acme/r{i:02d}") for i in range(au.MAX_REPOSITORIES + 1)]
     monkeypatch.setattr(app, "configured_repos", lambda: many)
     readable = frozenset(c.namespace for c in many)
     quietest = many[-1].namespace
@@ -505,10 +563,11 @@ def test_the_statement_leaves_out_hooks_workers_benches_refused_calls_and_no_ses
             trace(T0, session_id="refused", route="validation_failed"),
             trace(T0, session_id="-"),
             trace(T0, session_id="dash", client="dashboard"),
+            trace(NOW, session_id="late"),
         ],
     )
-    # A hook event of no session is no session either.
-    ch.load("code_hook_events", [_session("-", T0)])
+    # A hook event of no session is no session either, and one past the window is not read.
+    ch.load("code_hook_events", [_session("-", T0), _session("late", NOW)])
     _on(wired, ch, admin={"ns-a", "ns-a-rel"}, own=[])
     assert [s.session_id for s in call(namespace="ns-a").sessions] == ["tool"]
     sql, used = ch.reads[-1]
@@ -517,3 +576,38 @@ def test_the_statement_leaves_out_hooks_workers_benches_refused_calls_and_no_ses
     assert used["optimize_move_to_prewhere_if_final"] == 1
     assert used["do_not_merge_across_partitions_select_final"] == 1
     assert "FINAL" in sql and "{admin_ns:Array(String)}" in sql
+    # A session counts as one with code by the rows the list reads, and by no other.
+    window = au.report_window(NOW, 28)
+    sids = ["tool", "hook", "worker", "bench", "refused", "dash", "late"]
+    seen = {"namespaces": ["ns-a"], "admin_ns": ["ns-a"], "own": []}
+    store = CodeRepo(ch)  # type: ignore[arg-type]
+    with_code = asyncio.run(store.sessions_with_code(ORG, window, sids, **seen))
+    assert with_code == {"tool", "dash"}
+    hidden = {**seen, "admin_ns": [], "own": ["bob"]}
+    assert asyncio.run(store.sessions_with_code(ORG, window, sids, **hidden)) == set()
+
+
+def test_the_check_for_code_rows_takes_more_namespaces_than_one_statement_carries() -> None:
+    names = [f"code/{'n' * 60}/{i:04d}" for i in range(2_000)]
+    reads: list[dict[str, Any]] = []
+
+    class _Slices:
+        async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
+            reads.append(params)
+            return [{"sid": f"s{len(reads)}"}]
+
+    found = asyncio.run(
+        CodeRepo(_Slices()).sessions_with_code(  # type: ignore[arg-type]
+            ORG,
+            au.report_window(NOW, 28),
+            ["s1", "s2", "s3"],
+            namespaces=names,
+            admin_ns=names[::2],
+            own=["bob"],
+        )
+    )
+    assert len(reads) > 1 and found == {f"s{i + 1}" for i in range(len(reads))}
+    assert [ns for read in reads for ns in read["ns"]] == names
+    # Each statement names the caller's admin namespaces among its own alone.
+    assert [ns for read in reads for ns in read["admin_ns"]] == names[::2]
+    assert all(set(read["admin_ns"]) <= set(read["ns"]) for read in reads)

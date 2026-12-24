@@ -984,6 +984,29 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -d '{"org": "acme", "namespace": "team-a", "query": "login timeout", "tags": ["state:closed"], "not_linked": {"relations": ["fixes"], "direction": "in"}}'
 ```
 
+### Facet filters and counts
+
+`facets`, `facet_counts` and `facet_values` filter and count the knowledge section as
+they do on `knowledge.search` ([facets](./knowledge.md#facets)). Only knowledge items
+carry facets, so under `facets` memory, profile, conversations, tracker, catalogue cards
+and live sources are not searched: each leg is `skipped` with `filtered_out`. `facet_counts`
+alone filters nothing and skips no section. The counts are the answer's top-level
+`facet_counts`, over every readable item that passes the filters and exact-text
+predicates, whatever the ranking; a count that left items out, could not be read or ran
+past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
+facet that `knowledge.search` would refuse fails the call with the same 422 and reason
+before any section runs, and a time field beside either is refused with 422
+`facet_past_time`. `fields` naming `facets` serves each knowledge hit's facet values. The
+coding and tasks tiers' `loom_search` schemas do not list the fields; a call that sends
+them is served. `loom_search`'s text prints each counted field's first values fenced as
+data, since the values come from the items' own text.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "checkout outage", "facets": {"severity": "high"}, "facet_counts": ["component"]}'
+```
+
 ### Reviewed rows only
 
 `reviewed_only: true` makes `loom_search` and `search.query` answer only the memory rows
@@ -1108,7 +1131,7 @@ working memory, profile, pins or a guide change.
   `token_budget`, each is the same bytes. When the pack's cut falls after the section, the sections after it are
   cut where they are without it. When the cut falls before the section's end, the text before it keeps more.
 - `private_notes` holds the caller's own
-  [private notes](../architecture/security.md#private-notes) about the pack's namespace. Only their owner's pack has
+  [private notes](namespaces-and-sharing.md#private-notes) about the pack's namespace. Only their owner's pack has
   the section: anybody else's is, byte for byte, the one without notes. It opens with the line
   `Private notes (only for PERSON; do not repeat them in team notes)`, and a note reads
   `- [memory:<home>/<key> by=<writer>] (private) <text>`; one kept for a branch reads

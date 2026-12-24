@@ -488,19 +488,21 @@ public class LoomClientTests
     // call returned and the answer is `body`. Nothing is thrown.
     private static string Outcome<T>(Func<Task<T>> call, Func<T, JsonElement> raw, string body)
     {
-        try
+        var outcome = "not complete when the call returned";
+        var error = Record.Exception(() =>
         {
             var task = call();
-            if (!task.IsCompleted)
+            if (task.IsCompleted)
             {
-                return "not complete when the call returned";
+                outcome = raw(task.GetAwaiter().GetResult()).GetRawText() == body ? "read" : "another answer";
             }
-            return raw(task.GetAwaiter().GetResult()).GetRawText() == body ? "read" : "another answer";
-        }
-        catch (Exception e)
+        });
+        return error switch
         {
-            return e is LoomException failed ? $"{e.GetType().Name} {failed.Code}" : e.GetType().Name;
-        }
+            null => outcome,
+            LoomException failed => $"{failed.GetType().Name} {failed.Code}",
+            _ => error.GetType().Name,
+        };
     }
 
     // A type of the caller's: each holds the next in its one property.
@@ -713,7 +715,7 @@ public class LoomClientTests
     [Fact]
     public async Task ACallByNameGivesEachSharedOpNameVectorItsOutcome()
     {
-        var file = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "op_name_vectors.json"));
+        var file = await File.ReadAllTextAsync(Path.Join(AppContext.BaseDirectory, "op_name_vectors.json"));
         using var document = JsonDocument.Parse(file);
         var vectors = document.RootElement.GetProperty("vectors").EnumerateArray().ToList();
         var store = new RecordingStore();
@@ -777,15 +779,12 @@ public class LoomClientTests
             }
             return _stub.Seen.Count == before ? null : "was requested";
         }
-        try
+        var error = await Record.ExceptionAsync(() => pending);
+        if (_stub.Seen.Count != before)
         {
-            await pending;
+            return "was sent";
         }
-        catch (Exception e)
-        {
-            return _stub.Seen.Count == before ? $"failed in its task with {e.GetType().Name}" : "was sent";
-        }
-        return _stub.Seen.Count == before ? "returned a task" : "was sent";
+        return error is null ? "returned a task" : $"failed in its task with {error.GetType().Name}";
     }
 
     // A send that needed more stack than a small thread has would end the test process here.

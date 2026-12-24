@@ -406,9 +406,12 @@ def test_a_probe_s_refusal_holds_nothing_of_a_level_of_another_shape(
     with pytest.raises(source_probes.CredentialRefused) as refused:
         asyncio.run(source_probes.probe("github", {}, credential(key[0]), items=[_repo(API)]))
     named = ["contents:unrecognised_level"]
-    assert refused.value.detail == {"reason": "permission_refused", "permissions": named}
+    detail = dict(refused.value.detail)
+    checks = detail.pop("checks")
+    assert detail == {"reason": "permission_refused", "permissions": named}
+    assert [c["name"] for c in checks] == ["credential", "permissions"]
     assert str(refused.value).endswith("and nothing more: contents:unrecognised_level")
-    assert "marker" not in str(refused.value)
+    assert "marker" not in str(refused.value) and "marker" not in json.dumps(checks)
 
 
 def test_an_add_and_a_check_name_a_level_of_another_shape_by_its_fixed_word(
@@ -481,7 +484,11 @@ def test_a_credential_s_refusal_is_the_form_s_text_and_none_of_the_parser_s_erro
     with pytest.raises(source_probes.CredentialRefused) as refused:
         asyncio.run(source_probes.probe("github", {}, "ghp_not-an-app", items=[]))
     assert str(refused.value) == github.CREDENTIAL_FORM
-    assert refused.value.detail == {"reason": "credential_form"}
+    line = "The credential is not a GitHub App's id, installation id and private key"
+    assert refused.value.detail == {
+        "reason": "credential_form",
+        "checks": [{"name": "credential", "outcome": "refused", "detail": line}],
+    }
 
 
 def test_a_repository_the_installation_cannot_read_is_named(

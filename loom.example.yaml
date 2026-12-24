@@ -2028,7 +2028,7 @@ settings:
 
   # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
   # = sized from the host's CPUs and free memory and the run's files. A
-  # LOOM_STORAGE=chdb run always uses one process. [restart]
+  # `LOOM_STORAGE=chdb` run always uses one process. [restart]
   # code_backfill_workers: 0
 
   # --- vector table compaction ---
@@ -4741,6 +4741,20 @@ settings:
   # listed in its skipped properties. [live]
   # knowledge_frontmatter_properties_max: 32
 
+  # The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with
+  # 422 `limit_exceeded` naming this setting. [live]
+  # knowledge_facet_count_max_fields: 8
+
+  # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
+  # the rest sum in `other_count`. A larger `facet_values` is served at this value.
+  # [live]
+  # knowledge_facet_count_max_values: 50
+
+  # The distinct access lists of mirrored items one facet count checks, 64 to 20,000;
+  # the items of the rest are left out, and coverage names leg `facet_counts` partial.
+  # [live]
+  # knowledge_facet_count_access_lists_max: 1000
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its
@@ -5044,10 +5058,10 @@ settings:
   # returned adds nothing. 0 = recorded, not reinforcing. [restart]
   # memory_used_reinforcement_weight: 2
 
-  # What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored
-  # at the write-time base: harm cancels earned reinforcement, never ranks below cosine
-  # and never deletes. None = the `used` weight; 0 = counted in memory.health, not
-  # charged. [restart]
+  # What one `harm` event (a used row in a run that ended badly) subtracts. Floored at
+  # the write-time base: harm cancels earned reinforcement, never ranks below cosine and
+  # never deletes. None = the `used` weight; 0 = counted in memory.health, not charged.
+  # [restart]
   # memory_harm_reinforcement_weight: null
 
   # What one `used_cited` event (memory.ask crediting the keys its answer cited) adds;

@@ -215,7 +215,7 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   `repositories_truncated` note counts the rest. The ceiling is what the report reads
   inside its budget: with the statements running at once, a scope of 10 million hook
   events and traces reports in about 2 seconds, and one of 15 million reaches 3.
-- `code.agent_sessions` names sessions and actors, so its statement carries the
+- `code.agent_sessions` names sessions and actors, so its code statement carries the
   visibility predicate `(namespace IN admin_ns OR actor IN own)`: every row on a
   namespace of the scope the caller is admin on, and elsewhere only rows whose actor is
   one of the caller's spellings. The predicate is SQL, never a filter applied to a wider
@@ -225,6 +225,36 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   narrows it to the subject, so a raise is a fault and answers 5xx. The list keeps every
   active repository of the scope (no 50-repository bound), within the same scan and
   namespace bounds, and an answer they cut notes `code_index/agent_use_rows_capped`.
+- The sessions that used only memory are the list's second half
+  (`server/code/app/memory_sessions.py`), read apart because their access is another: a
+  code maintainer is not an administrator of the memory. They are found by the runs in
+  `loom.run_state` that name a repository of the scope, in the memory namespaces the
+  caller reads that are not another person's own place (`session_reach` in
+  `server/code/app/coding_session_reach.py`, which `session.receipt` and `session.list`
+  use too): everyone's where the caller is admin, its own elsewhere. A session with a code
+  row in the window and the scope that the caller sees is not one of them
+  (`sessions_with_code`). That check reads the window of the first half: a session whose
+  first code row comes after it would otherwise be in neither. It reads every readable
+  namespace of the scope, not only those the first half lists: a session's code rows can be
+  another client's than the one asked for, or in a repository a bound left out. One that
+  was served no memory the caller may see is not listed either.
+- `memories_served` of every row is counted under the rule of the second half, applied to
+  each namespace the session was served from, one it ran nothing in too: everyone's reads
+  where the caller is admin, its own elsewhere. So a code maintainer reads 0 on a
+  colleague's session. It counts from the window's start, as the row's other counts do. For
+  the sessions that used only memory it goes back to an hour before the first of their runs
+  began, when that is earlier: a run active in the window can have begun before it, and a
+  session's first recall comes before its client begins a run.
+- The two halves are merged in one order, the latest activity and then the session id, under
+  one cursor. The code half is read first; a memory session past its last row waits for a
+  later page, so where every session has code rows one read of the runs is enough. A page
+  makes at most four such reads. When the fourth still leaves the page short, the cursor
+  goes on from the last run read, and the code rows past it wait for the next page:
+  otherwise a later page could find a session that belongs before them. That page notes
+  `code_index/memory_sessions_capped`, as does a scope whose runs lie in more than 512
+  namespaces, of which those the caller ran in are kept first. The memory half as a whole
+  gets what is left of the op's budget. Past it, or when it fails, the answer notes
+  `code_index/memory_sessions_unread` and is the code half with every count at 0.
 - Its cursor holds a position, the end of page 1's window and a SHA-256 of the filters,
   never a scope (`server/code/domain/agent_use_cursor.py`, in the envelope
   `server/core/cursor_envelope.py` that `knowledge.search` also uses): visibility is
@@ -331,7 +361,10 @@ when to file such an erasure again.
   `resolve_scope`, `report_reads`), `server/code/domain/agent_use.py` (`fold`,
   `net_saved_group`, `build_notes`), `server/code/domain/agent_use_cursor.py`
   (`encode_keyset`, `decode_keyset`), `server/code/store/index/agent_use.py`
-  (`AgentUseMixin`: the report's statements and `session_list`)
+  (`AgentUseMixin`: the report's statements, `session_list` and `sessions_with_code`)
+- `server/code/app/memory_sessions.py` (`with_memory`),
+  `server/code/app/coding_session_reach.py` (`session_reach`, `memories_served`),
+  `server/tasks/store/run_state.py` (`repo_namespaces`, `recent_sessions`)
 - `server/code/app/session_timeline.py` (`handle_code_session_timeline`),
   `server/code/domain/session_timeline.py` (`merge`, `compare`, `run_window`),
   `server/code/domain/agent_use_cursor.py` (`encode_offset`, `decode_offset`),

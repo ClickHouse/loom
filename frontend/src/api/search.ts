@@ -114,6 +114,8 @@ export interface SearchHit {
   /** On a hit of `taken_up_results`: the recorded writer of its row, "" when the row
    *  names none. */
   author?: string | null;
+  /** The caller's own private note, which `namespace` holds. */
+  private?: boolean;
 }
 
 /** POST /v1/memory.search. `explain: true` adds each hit's ranking terms. */

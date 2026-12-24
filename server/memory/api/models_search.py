@@ -108,11 +108,13 @@ class MemorySearchFields(BaseModel):
         max_length=64,
         description="Rows carrying any of these tags are left out of the results; default none.",
     )
-    # Which rows to read: "private" = the namespace's rows as their writers stored them,
-    # every writer's unless `agent` names one (the rows' stored scope, not a read limit);
-    # "shared" = rows promoted to the namespace's shared scope. Under either, a governed
-    # definition whose term or alias the query names is served first.
-    scope: Literal["private", "shared"] = "private"
+    # Under either, a governed definition whose term or alias the query names is served first.
+    scope: Literal["private", "shared"] = Field(
+        default="private",
+        description="`private` reads the namespace's own rows, whoever wrote them, and `shared` "
+        "the rows promoted to its shared layer; `private` is not about privacy. A private note "
+        "is one saved with `private: true`.",
+    )
     # "this" reads input.namespace only; "all_mine" also the caller's own
     # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
     # "taken_up" reads input.namespace as "this" does and answers up to three hits of
@@ -163,7 +165,7 @@ class MemorySearchFields(BaseModel):
     # lives in tags ("kind:lesson", "source:…") reads it from the hit instead
     # of one memory.get per hit.
     include_tags: bool = False
-    # Carry each hit's reliance counters on the response —
+    # Carry each hit's usage counters on the response —
     # `reinforcement_count` (the folded rank signal), `used_count` (an agent's
     # label: memory.outcome used / run.complete memories_used),
     # `used_cited_count` (memory.ask's own credit for citing the key),
@@ -187,7 +189,7 @@ class MemorySearchFields(BaseModel):
     include_superseded: bool = False
     # `status='proposed'` rows (facts on trial; a human
     # administrator accepts one, no policy does) are served only here, when
-    # asked. A run that opts in and relies on one names it in run.complete's
+    # asked. A run that opts in and uses one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
     # Carry per-hit `explanation` and `score_components`: only `true` does; unset and
@@ -688,7 +690,7 @@ class _MemorySearchHit(
         # Only a row the namespace's protection covers says so.
         if not self.protected:
             data.pop("protected", None)
-        # Same rule for the reliance counters (`include_usage`).
+        # Same rule for the usage counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
                 data.pop(name, None)
@@ -1155,7 +1157,7 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # The embedding model the query was embedded with.
     embedding_model: str
     # Protocol nudge, set only when the call carried a run_id: how to report
-    # which of these hits the agent relied on (run.complete memories_used).
+    # which of these hits the agent used (run.complete memories_used).
     # A description is read once; a field on the response is read every call.
     next: str = ""
     # The identity's working-memory blocks, rendered as markdown, when the

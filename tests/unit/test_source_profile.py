@@ -439,7 +439,14 @@ def test_read_profile_rows_bounds_the_sources_a_statement_takes(
     sql, params = sent[0]
     assert "(namespace, source_name) IN {pairs:Array(Tuple(String, String))}" in sql
     assert {ns for _sql, p in sent for ns, _name in p["pairs"]} == {"eng"}
-    assert params["kinds"] == ["profile", "trust", "reference", "facet"]
+    assert params["kinds"] == [
+        "profile",
+        "trust",
+        "reference",
+        "facet",
+        "machine_block",
+        "boilerplate",
+    ]
 
 
 # ---- an admin's change and a writer's preview ----

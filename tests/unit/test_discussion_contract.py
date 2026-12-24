@@ -24,6 +24,7 @@ from server.knowledge.domain.discussion import (
     speaker_key,
     speakers_of,
     strip_passcode,
+    turn_mapped_doc,
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, run
 
@@ -89,21 +90,29 @@ def test_overlapping_turns() -> None:
     assert tm.overlapping(5, 5) == ()
 
 
-# Document metadata as stored, each with the kind `discussion_kind` gives it.
+# Document metadata as stored, each with the kind `discussion_kind` gives it and whether
+# `turn_mapped_doc` holds: every page of a page store is turn-mapped, a meeting's or not.
 DOCUMENTS = [
-    ({"ingested_format": "transcript", "source_kind": "recording"}, "meeting"),
-    ({"source_kind": "slack", "source_item_type": "slack_thread"}, "chat"),
-    ({"source_kind": "github", "source_item_type": "issue_thread"}, "chat"),
-    ({"source_kind": "", "source_item_type": "email_thread"}, "chat"),
-    ({"source_item_type": ["email_thread"]}, ""),
-    ({"source_kind": "linear", "source_item_type": ""}, ""),
-    ({"source_kind": "notion", "source_item_type": "other_document"}, ""),
-    ({"ingested_format": "pdf"}, ""),
+    ({"ingested_format": "transcript", "source_kind": "recording"}, "meeting", True),
+    ({"source_kind": "slack", "source_item_type": "slack_thread"}, "chat", True),
+    ({"source_kind": "github", "source_item_type": "issue_thread"}, "chat", True),
+    ({"source_kind": "", "source_item_type": "email_thread"}, "chat", True),
+    ({"source_item_type": ["email_thread"]}, "", False),
+    ({"source_kind": "linear", "source_item_type": ""}, "", False),
+    ({"source_kind": "notion", "source_item_type": "meeting_transcript"}, "meeting", True),
+    ({"source_kind": "notion", "source_item_type": "other_document"}, "", True),
+    ({"source_kind": "notion", "source_item_type": ""}, "", True),
+    # A meeting item type names a meeting only from a page store or as a transcript.
+    ({"source_kind": "gdrive", "source_item_type": "meeting_transcript"}, "", False),
+    ({"source_kind": "gdrive", "ingested_format": "gdoc"}, "", False),
+    ({"source_kind": "sitemap", "ingested_format": "html"}, "", False),
+    ({"ingested_format": "pdf"}, "", False),
 ]
 
 
 def test_which_documents_are_discussions() -> None:
-    assert [discussion_kind(metadata) for metadata, _ in DOCUMENTS] == [k for _, k in DOCUMENTS]
+    assert [discussion_kind(m) for m, _, _ in DOCUMENTS] == [k for _, k, _ in DOCUMENTS]
+    assert [turn_mapped_doc(m) for m, _, _ in DOCUMENTS] == [t for _, _, t in DOCUMENTS]
     assert discussion_kind({"source_item_type": "issue_thread"}) == "chat"
     # An email thread's turns are its messages, as a chat's are.
     assert discussion_kind({"source_item_type": "email_thread"}) == "chat"
@@ -114,14 +123,17 @@ def test_which_documents_are_discussions() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_sql_test_of_a_discussion_matches_the_python_one() -> None:
-    for metadata, kind in DOCUMENTS:
+def test_the_sql_tests_of_discussions_and_turn_maps_match_the_python_ones() -> None:
+    for metadata, kind, mapped in DOCUMENTS:
         [row] = run(
             [],
-            f"SELECT {discussion.DISCUSSION_DOC_SQL} AS hit FROM (SELECT {{m:String}} AS metadata)",
+            f"SELECT {discussion.DISCUSSION_DOC_SQL} AS hit, "
+            f"{discussion.TURN_MAPPED_DOC_SQL} AS mapped "
+            "FROM (SELECT {m:String} AS metadata)",
             {"m": json.dumps(metadata)},
         )
         assert bool(row["hit"]) == bool(kind), metadata
+        assert bool(row["mapped"]) == mapped, metadata
 
 
 def test_the_one_name_normalizer() -> None:

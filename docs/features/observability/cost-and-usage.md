@@ -14,7 +14,7 @@ separate series, `loom.agent_turn_usage`, holds what a coding agent spent on its
 model turns. The two never overlap: one estimates Loom's provider usage, the other records
 the agent's.
 
-This page also covers memory **usage** (recalls, evidence, reliance), which the
+This page also covers memory **usage** (served, cited, used), which the
 `usage_fold` worker folds back into ranking.
 
 ## Where the numbers come from
@@ -306,7 +306,12 @@ read that returned items, and where its time and money went.
   under the conversation its client declared, the `X-Loom-Conversation-Id` header or
   `conversation_id` in an MCP call's `_meta.loom`, so the MCP calls of a coding session
   count in it. The Claude Code plugin declares it unless `LOOM_SHUNT_REPORT=off`; the MCP
-  calls of Codex declare none and are found by run.
+  calls of Codex declare none and are found by run. A memory does not store the declared
+  conversation. So what a worker later spends on a memory saved over MCP without a
+  `session_id`, such as its entity extraction, is in the undeclared group when you group by
+  session. When you group by run, it is under the memory's run, which is its connection's
+  unless the save named one. [`session.receipt`](#one-sessions-receipt) counts it in the
+  session, unless several sessions shared the connection.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
 window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
@@ -730,8 +735,8 @@ the replay of the agent's deferred extraction, adds no op, last-seen time or cos
 
 ## Memory usage counters
 
-**Usage** is what agents did with a memory: recalled it, cited it as evidence, used it in
-a run, or used it in a run that ended badly. Events land in `loom.memory_usage_events`;
+**Usage** is what happened to a memory: it was served, cited as evidence, used in a run,
+or used in a run that ended badly. Events land in `loom.memory_usage_events`;
 `loom.memory_usage_totals` (`SummingMergeTree`) sums them per memory. A memory keeps its
 id across revisions, so its totals cover every version.
 
@@ -774,8 +779,7 @@ An agent's label (`used`, `evidence`, `harm`, `misled` or `likely_used` from
 `run.complete`, `memory.outcome` or `memory.outcome_run`) carries the `run_id` it was
 posted under and the `actor` that posted it; the server's own events carry neither.
 `misled` and `likely_used` are in no total and rank no memory: what misled a run is
-charged by the `harm` beside it ([recalled is not relied
-on](../runs.md#recalled-is-not-relied-on)). `run.retract_credit` cancels a run's labels
+charged by the `harm` beside it ([served is not used](../runs.md#served-is-not-used)). `run.retract_credit` cancels a run's labels
 with compensating events of negated `event_count`, so the totals sum them away and the
 next fold writes the reinforcement back from what is left, keeping as its last activity
 the later of the newest credit that still counts and the memory's own last write. A
