@@ -742,7 +742,7 @@ class TableSource:
     ) -> None:
         upstream = profile.upstream
         if upstream is None or upstream.sends_credential:
-            raise ValueError("a table profile names an origin and no credential file")
+            raise ValueError("a table profile names an origin and no credential")
         self._config = _Config.model_validate_json(json.dumps(dict(profile.config)))
         self._statements = _Statements(self._config)
         self._origin = upstream.origin

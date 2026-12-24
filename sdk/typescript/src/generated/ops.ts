@@ -12608,7 +12608,7 @@ export interface WorkerProfileChoice {
   approval_generation: string;
   /** The operator's statement of the profile's field profile, as the worker computes it from its configuration: shown, never enforced, since the worker applies its o */
   fields?: WorkerProfileFields | null;
-  /** What the profile's spec is proven to do, from the newest qualification report of its digest on a source of this collection. Null when no source here holds one. */
+  /** What the profile's spec is proven to do, from the newest qualification report of its digest on a source of this collection, its ceiling judged for that source.  */
   spec?: WorkerSpecSummary | null;
 }
 

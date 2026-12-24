@@ -29,11 +29,17 @@ _TOOL_READERS: Final = frozenset({"mcp_mapped"})
 
 
 async def spec_summaries(
-    org: str, namespace: str, digests: Collection[str]
+    org: str,
+    namespace: str,
+    digests: Collection[str],
+    *,
+    judged_on: KnowledgeSource | None = None,
 ) -> dict[str, WorkerSpecSummary]:
     """{digest: summary} for each of `digests` a source of `namespace` holds a report of:
     the newest by its run time among the namespace's sources assigned that digest. A
-    digest no source here holds a report of is left out."""
+    digest no source here holds a report of is left out. Each ceiling is judged for
+    `judged_on`, the row an assignment preview would store, else for the source that
+    stored the report: a source's access decides which rungs it may reach."""
     wanted = frozenset(digests)
     if not wanted:
         return {}
@@ -57,7 +63,10 @@ async def spec_summaries(
         held = newest.get(report.spec_digest)
         if held is None or report.ran_at > held[0].ran_at:
             newest[report.spec_digest] = (report, src, config)
-    return {digest: _summary(*found) for digest, found in newest.items()}
+    return {
+        digest: _summary(report, judged_on or src, config)
+        for digest, (report, src, config) in newest.items()
+    }
 
 
 def _config(src: KnowledgeSource) -> AssignedSourceConfig | None:
@@ -72,8 +81,8 @@ def _config(src: KnowledgeSource) -> AssignedSourceConfig | None:
 def _summary(
     report: QualificationReport, src: KnowledgeSource, config: AssignedSourceConfig
 ) -> WorkerSpecSummary:
-    """The summary of `report`, judged for the source `src` that stored it on the basis
-    the source's card is judged on (`catalog.ceiling_basis`)."""
+    """The summary of `report`, its ceiling judged for the source `src` on the basis the
+    source's card is judged on (`catalog.ceiling_basis`)."""
     caps = conformance.report_capabilities(report, config.profile_digest)
     basis = ceiling_basis(src, caps)
     ceiling = modes.capability_ceiling(

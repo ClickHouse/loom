@@ -556,6 +556,9 @@ async def handle_knowledge_source_worker_assign_preview(
         if plan.row.access == MIRRORED_ACCESS
         else {}
     )
+    specs = await spec_summaries(
+        input.org, input.namespace, [config.profile_digest], judged_on=plan.row
+    )
     return KnowledgeSourceWorkerAssignPreviewOutput(
         name=plan.name,
         # A new source's id is made by the assignment.
@@ -568,9 +571,7 @@ async def handle_knowledge_source_worker_assign_preview(
         item_count=len(input.items),
         **limits,
         **(await _switch_preview(plan)),
-        spec=(await spec_summaries(input.org, input.namespace, [config.profile_digest])).get(
-            config.profile_digest
-        ),
+        spec=specs.get(config.profile_digest),
     )
 
 

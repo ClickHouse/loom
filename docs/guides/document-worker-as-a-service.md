@@ -871,8 +871,10 @@ profile's digest:
   else that changed, mount the profile and assign the source with its new digest. The
   assignment ends the hold, and the next qualification under the new digest proves the
   source's words again: the old digest's report proves nothing for it. A `sync_now`
-  instead runs one more turn on the reviewed mapping, which ends the hold only when the
-  upstream reports the reviewed version again.
+  instead runs one more turn on the reviewed mapping, and a turn that ends any other way
+  than `api_version_changed` drops the hold: one that reads the reviewed version again,
+  and also one that fails, or reads no answer that reports a version, before it checks.
+  The source then shows that turn's status.
 - A Loom server that does not list `api_version_hold` among the claim's
   `server_features` is sent `mapping_changed` instead, which blocks the source too.
 

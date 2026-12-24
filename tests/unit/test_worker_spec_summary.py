@@ -1,7 +1,7 @@
 """What a worker profile's spec is proven to do, as `worker_profiles` and
 `worker_assign_preview` show it: the newest qualification report of its digest on a
-source of the caller's namespace, never another namespace's. The registry and the sync
-states are in memory."""
+source of the caller's namespace, never another namespace's, its ceiling judged for the
+source the caller sees. The registry and the sync states are in memory."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 
 ORG = "acme"
 HOME = "team"
@@ -30,12 +30,20 @@ DIGEST = "ab" * 32
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
 
 
-def _report(ran_at: str, *, digest: str = DIGEST, api_version: str = "2026-01") -> str:
-    """A sync state `detail` holding a live report of `digest` that proves `listing`."""
+def _report(
+    ran_at: str,
+    *,
+    digest: str = DIGEST,
+    api_version: str = "2026-01",
+    proven: tuple[str, ...] = ("listing",),
+) -> str:
+    """A sync state `detail` holding a live report of `digest` that proves `proven`."""
     results: list[dict[str, Any]] = [
-        {"word": word, "outcome": "not_claimed"} for word in source_contract.WORDS
+        {"word": word, "outcome": "proven", "fixture": "fixtures"}
+        if word in proven
+        else {"word": word, "outcome": "not_claimed"}
+        for word in source_contract.WORDS
     ]
-    results[0] = {"word": "listing", "outcome": "proven", "fixture": "fixtures"}
     report = KnowledgeSourceWorkerQualification(
         spec_digest=digest,
         stage="live",
@@ -44,6 +52,39 @@ def _report(ran_at: str, *, digest: str = DIGEST, api_version: str = "2026-01") 
         ran_at=datetime.fromisoformat(ran_at),
     )
     return json.dumps({conformance.REPORT_KEY: conformance.report_json(report, now=NOW)})
+
+
+def _row(
+    name: str,
+    *,
+    index: int = 0,
+    namespace: str = HOME,
+    digest: str = DIGEST,
+    reader: str = "http_mapped",
+    access: str = NAMESPACE_ACCESS,
+) -> KnowledgeSource:
+    """The registry row of a source assigned `digest`."""
+    return encode_assigned_source(
+        org=ORG,
+        namespace=namespace,
+        name=name,
+        source_id=f"11111111-2222-4333-8444-{index:012d}",
+        worker_subject="sa:fleet:scout",
+        registrant="sa:host",
+        access=access,
+        config=AssignedSourceConfig(
+            version=1,
+            reader=reader,
+            ref="pages-1",
+            generation=1,
+            profile_digest=digest,
+            selection="selected",
+            changed_since=False,
+            max_documents=2000,
+            paused=False,
+        ),
+        items=(AssignedItem(id="page-1"),),
+    )
 
 
 class _Store:
@@ -60,27 +101,7 @@ class _Store:
         self, name: str, *, namespace: str = HOME, digest: str = DIGEST, reader: str = "http_mapped"
     ) -> None:
         index = sum(len(rows) for rows in self.rows.values())
-        row = encode_assigned_source(
-            org=ORG,
-            namespace=namespace,
-            name=name,
-            source_id=f"11111111-2222-4333-8444-{index:012d}",
-            worker_subject="sa:fleet:scout",
-            registrant="sa:host",
-            access=NAMESPACE_ACCESS,
-            config=AssignedSourceConfig(
-                version=1,
-                reader=reader,
-                ref="pages-1",
-                generation=1,
-                profile_digest=digest,
-                selection="selected",
-                changed_since=False,
-                max_documents=2000,
-                paused=False,
-            ),
-            items=(AssignedItem(id="page-1"),),
-        )
+        row = _row(name, index=index, namespace=namespace, digest=digest, reader=reader)
         self.rows.setdefault((ORG, namespace), []).append(row)
 
     async def list_sources(self, org: str, namespace: str) -> list[KnowledgeSource]:
@@ -106,8 +127,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     return fake
 
 
-def _summaries(*digests: str) -> dict[str, Any]:
-    return asyncio.run(worker_spec.spec_summaries(ORG, HOME, digests))
+def _summaries(*digests: str, judged_on: KnowledgeSource | None = None) -> dict[str, Any]:
+    return asyncio.run(worker_spec.spec_summaries(ORG, HOME, digests, judged_on=judged_on))
 
 
 def test_the_newest_report_of_the_digest_in_the_namespace_is_shown(store: _Store) -> None:
@@ -153,3 +174,19 @@ def test_a_tool_reader_reads_over_the_protocol(store: _Store) -> None:
     store.assign("wiki", reader="mcp_mapped")
     store.details[(ORG, HOME, "wiki")] = _report("2026-03-05T10:00:00+00:00")
     assert _summaries(DIGEST)[DIGEST].transport == "mcp"
+
+
+def test_a_previews_ceiling_is_judged_for_the_source_it_previews(store: _Store) -> None:
+    """Fails when a preview of a mirrored assignment shows the ceiling of the
+    namespace-access source that stored the report: a copy over permissioned items needs
+    `document_permissions`, which the report does not prove."""
+    store.assign("wiki")
+    store.details[(ORG, HOME, "wiki")] = _report(
+        "2026-03-05T10:00:00+00:00", proven=("listing", "service_auth")
+    )
+    assert _summaries(DIGEST)[DIGEST].ceiling == "rolling"
+
+    previewed = _row("notes", index=9, access=MIRRORED_ACCESS)
+    summary = _summaries(DIGEST, judged_on=previewed)[DIGEST]
+    assert summary.ceiling == "none" and summary.data_sets[0].ceiling == "none"
+    assert summary.data_sets[0].declared_words == ["listing", "service_auth"]

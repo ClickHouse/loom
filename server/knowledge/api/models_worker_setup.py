@@ -151,8 +151,8 @@ class WorkerProfileChoice(BaseModel):
     spec: WorkerSpecSummary | None = Field(
         default=None,
         description="What the profile's spec is proven to do, from the newest qualification "
-        "report of its digest on a source of this collection. Null when no source here holds "
-        "one.",
+        "report of its digest on a source of this collection, its ceiling judged for that "
+        "source. Null when no source here holds one.",
     )
 
 

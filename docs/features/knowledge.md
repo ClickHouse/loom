@@ -1237,11 +1237,12 @@ the source would then show, `stores_copy`, `includes_later_matches` and `item_co
 and `spec`: what the profile's spec is proven to do, from the newest qualification
 report of that digest on a source of this namespace (its API version, its transport, its
 data sets with their declared words and their capability ceiling, and when it ran),
-null when no source here holds one. `knowledge.source.worker_profiles` answers the same
-`spec` for each profile. It holds nothing between the two calls, so the assignment
-checks again. Against a
-server that does not know the operation the command prints "This server cannot preview;
-nothing was written." and exits 2.
+null when no source here holds one. Its ceiling is judged for the source as the
+assignment would store it, its access included. `knowledge.source.worker_profiles`
+answers a `spec` for each profile from the same report, its ceiling judged for the
+source that stored it. The preview holds nothing between the two calls, so the
+assignment checks again. Against a server that does not know the operation the command
+prints "This server cannot preview; nothing was written." and exits 2.
 
 - An agent's source lives only in that agent's own namespace, and a source of any
   other worker subject only in a shared namespace; every reader of the namespace reads

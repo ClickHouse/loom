@@ -904,8 +904,8 @@ class KnowledgeSourceSync(BaseModel):
         "`api_version_changed`, because the upstream reported another API version than the "
         "profile's mapping was reviewed against. The source takes no turn until it is "
         "assigned again or asked to sync. An assignment to another profile ends the hold, "
-        "and a turn ends it once the upstream reports the version the source's profile was "
-        "reviewed against. Null otherwise.",
+        "and so does a later turn that ends any other way than `api_version_changed`, one "
+        "that fails before it reads the upstream's version included. Null otherwise.",
     )
     fields: KnowledgeSourceSyncFields | None = Field(
         default=None,
@@ -2824,5 +2824,6 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
         None,
         description="What the spec of `profile_digest` is proven to do, from the newest "
         "qualification report of that digest on a source of this namespace. Null when no "
-        "source here holds one.",
+        "source here holds one. The ceiling is judged for the source as this assignment "
+        "would store it, its access included.",
     )

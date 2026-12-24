@@ -892,7 +892,7 @@ class SitemapSite:
         # The profile parser also admits http at a loopback address; this reader asks
         # https only.
         if upstream is None or upstream.sends_credential or not https_origin(upstream.origin):
-            raise ValueError("a sitemap profile names an https origin and no credential file")
+            raise ValueError("a sitemap profile names an https origin and no credential")
         self._config = _Config.model_validate_json(json.dumps(dict(profile.config)))
         alternate = self._config.markdown_alternate
         paths = (

@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from loom_source_worker.client_credentials import ClientCredentials, TokenSource
 from loom_source_worker.readers.http_mapped import HttpSite
-from loom_source_worker.service_backend import ProfileRefused, parse_profile
+from loom_source_worker.service_backend import ProfileRefused, Upstream, parse_profile
 from loom_source_worker.sync import SyncLimits, run_turn
 from loom_source_worker.sync_types import ReaderError
 from loom_source_worker.upstream_http import PinnedOrigin
@@ -332,8 +332,30 @@ async def test_a_credential_file_that_cannot_be_read_asks_for_a_person(
     assert login.site.requests == []
 
 
+def _upstream(login: _Login, **keys: Any) -> Upstream:
+    """The upstream of a profile at `ORIGIN` with `keys`, sent through `login`."""
+    document = {"reader": "http_mapped", "origin": ORIGIN, **keys}
+    raw = json.dumps(document).encode()
+    upstream = parse_profile(raw, transport=login.site, resolve=login.site.resolve).upstream
+    assert upstream is not None
+    return upstream
+
+
+async def _page_status(login: _Login, upstream: Upstream, via: str) -> int:
+    """The status of a GET of one page with `upstream`'s token: through the pinned origin
+    a mapped reader asks (`origin`), or through `Upstream.get` (`get`)."""
+    if via == "get":
+        return (await upstream.get("/v1/pages/one", deadline=_soon())).status_code
+    origin = PinnedOrigin(ORIGIN, login.site, login.site.resolve, login.site.sleep)
+    answer = await origin.request(
+        "GET", "/v1/pages/one", limit=10_000, deadline=_soon(), token=upstream.token
+    )
+    return answer.status
+
+
+@pytest.mark.parametrize("via", ["origin", "get"])
 async def test_an_origin_that_answers_401_is_asked_once_more_with_a_new_token(
-    tmp_path: Path,
+    tmp_path: Path, via: str
 ) -> None:
     """Fails when a 401 is not followed by one mint and one more request with the new
     token, or when an origin that refuses the new token too is asked a third time."""
@@ -347,34 +369,24 @@ async def test_an_origin_that_answers_401_is_asked_once_more_with_a_new_token(
         return pages(request)
 
     login.api = api
-    tokens = login.source(ClientCredentials(**_secret_block(tmp_path)))
-    origin = PinnedOrigin(ORIGIN, login.site, login.site.resolve, login.site.sleep)
+    upstream = _upstream(login, credential=_secret_block(tmp_path))
 
-    answer = await origin.request(
-        "GET", "/v1/pages/one", limit=10_000, deadline=_soon(), token=tokens
-    )
-    assert answer.status == 200 and len(login.mints) == 2
+    assert await _page_status(login, upstream, via) == 200 and len(login.mints) == 2
 
     refused.add("tok-2")
-    origin = PinnedOrigin(ORIGIN, login.site, login.site.resolve, login.site.sleep)
-    answer = await origin.request(
-        "GET", "/v1/pages/one", limit=10_000, deadline=_soon(), token=tokens
-    )
-    assert answer.status == 200 and len(login.mints) == 3
+    assert await _page_status(login, upstream, via) == 200 and len(login.mints) == 3
     sent = [r.headers["authorization"] for r in login.site.requests if r not in login.mints]
     assert sent == ["Bearer tok-1", "Bearer tok-2", "Bearer tok-2", "Bearer tok-3"]
 
     refused |= {"tok-3", "tok-4"}
-    origin = PinnedOrigin(ORIGIN, login.site, login.site.resolve, login.site.sleep)
-    answer = await origin.request(
-        "GET", "/v1/pages/one", limit=10_000, deadline=_soon(), token=tokens
-    )
-    assert answer.status == 401 and len(login.mints) == 4
+    assert await _page_status(login, upstream, via) == 401 and len(login.mints) == 4
     assert len(login.site.requests) == len(sent) + 2 + 4
+    await upstream.aclose()
 
 
+@pytest.mark.parametrize("via", ["origin", "get"])
 async def test_a_token_file_that_was_not_rotated_is_not_sent_again_after_a_401(
-    tmp_path: Path,
+    tmp_path: Path, via: str
 ) -> None:
     """Fails when a 401 to a credential file's token is asked again with the same
     token."""
@@ -383,14 +395,9 @@ async def test_a_token_file_that_was_not_rotated_is_not_sent_again_after_a_401(
     os.chmod(token, 0o400)
     login = _Login()
     login.api = lambda request: httpx.Response(401)
-    document = {"reader": "http_mapped", "origin": ORIGIN, "credential_file": str(token)}
-    upstream = parse_profile(json.dumps(document).encode(), transport=login.site).upstream
-    assert upstream is not None
-    origin = PinnedOrigin(ORIGIN, login.site, login.site.resolve, login.site.sleep)
-    answer = await origin.request(
-        "GET", "/v1/pages/one", limit=10_000, deadline=_soon(), token=upstream.token
-    )
-    assert answer.status == 401 and len(login.site.requests) == 1
+    upstream = _upstream(login, credential_file=str(token))
+    assert await _page_status(login, upstream, via) == 401 and len(login.site.requests) == 1
+    await upstream.aclose()
 
 
 def _profile(block: Any, **keys: Any) -> bytes:

@@ -114,24 +114,23 @@ class Upstream:
             )
         return self._client
 
-    def _minted(self, credential: ClientCredentials) -> TokenSource:
-        """The process's one token source of the client credentials."""
-        if self._tokens is None:
-            transport = self._transport
-            if transport is None:
-                transport = self._mint_transport = httpx.AsyncHTTPTransport(
-                    retries=0, trust_env=False
-                )
-            self._tokens = TokenSource(credential, transport=transport, resolve=self._resolve)
-        return self._tokens
-
     async def token(self, deadline: float, refused: str = "", /) -> str:
         """The bearer token for one request that ends by `deadline` (`upstream_http.Token`):
         the one the credential file holds now, or the client credentials' token, minted
         again when `refused` is the one held. A file that holds none, and a profile that
         names neither, raise `reconnect_required`."""
         if self._credential is not None:
-            return await self._minted(self._credential)(deadline, refused)
+            if self._tokens is None:
+                # The process's one token source of the client credentials.
+                transport = self._transport
+                if transport is None:
+                    transport = self._mint_transport = httpx.AsyncHTTPTransport(
+                        retries=0, trust_env=False
+                    )
+                self._tokens = TokenSource(
+                    self._credential, transport=transport, resolve=self._resolve
+                )
+            return await self._tokens(deadline, refused)
         if self._credential_file is None:
             raise ReaderError("reconnect_required")
         try:

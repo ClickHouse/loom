@@ -121,18 +121,21 @@ a time, ordered by worker and digest. Each entry gives the provisioned modes and
 access, the modes and team access the collection approves within that provision, whether
 the worker has an enrollment key, whether the stored approval is active even when the
 provision no longer allows any of its modes, the field profile the routes file states
-(`fields`, null for none), and the approval generation as exact decimal text, `0` when
-the collection has none. It returns opaque identifiers only,
-never origins, certificates, keys or upstream credentials. The pages also hold the
-collection's active approvals of profiles the routes file no longer provisions, in the
-same order, with no provisioned or approved modes and their stored generation, so the
-administrator can revoke them. The cursor is the last entry shown, and a next page is
+(`fields`, null for none), the approval generation as exact decimal text, `0` when
+the collection has none, and `spec`: what the newest qualification report of the
+digest on a source of the collection proves, null for none. It returns opaque
+identifiers only, never origins, certificates, keys or upstream credentials. The pages
+also hold the collection's active approvals of profiles the routes file no longer
+provisions, in the same order, with no provisioned or approved modes and their stored
+generation, so the administrator can revoke them. The cursor is the last entry shown, and a next page is
 returned exactly when a provisioned profile or such an approval sorts after it.
 [`knowledge.source.worker_approve`](../reference/operations/knowledge.md#knowledgesourceworker_approve)
 sets the approved modes and team access of one profile, or revokes the approval with an
 empty mode list, and names the generation the administrator read. It applies only to
 that generation and answers the new one. When another change landed first it answers
-`stale`, and the caller reads the list again before retrying.
+`stale`, and the caller reads the list again before retrying. Approving is a person's
+decision, so `worker_approve` is served over HTTP, the SDKs and the CLI only, never
+over MCP.
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so

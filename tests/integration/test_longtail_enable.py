@@ -1,10 +1,10 @@
 """A long-tail upstream no Loom code knows, enabled end to end against ClickHouse and a
 running server: its spec, drafted for it alone (`source_worker/tests/longtail_fakes.py`
 and the fixtures beside it), passes `spec-check` and qualifies offline on its recorded
-fixtures; the profile's digest is assigned; the server asks the first turn to qualify the
-spec, which the worker does live and reads the upstream with a token it minted from the
-spec's client credentials; the assignment preview then shows what the spec is proven to
-do; a reader finds a seeded phrase. When the upstream moves to another API version the
+fixtures; the mounted profile's digest, as `--check` prints it, is assigned; the server
+asks the first turn to qualify the spec, which the worker does live and reads the
+upstream with a token it minted from the spec's client credentials; the assignment
+preview then shows what the spec is proven to do; a reader finds a seeded phrase. When the upstream moves to another API version the
 source is held, with the reviewed and the reported version shown, until the source is
 assigned the profile reviewed against it.
 
@@ -50,12 +50,10 @@ def _backend(ledger: Any, raw: bytes) -> ServiceBackend:
     return ServiceBackend([profile], {"http_mapped": partial(HttpSite, **ledger.options())})
 
 
-def _qualified_offline(profile: Path) -> dict[str, Any]:
-    """The report `loom-source-sync qualify --offline --json` prints for `profile`."""
-    env = {key: value for key, value in os.environ.items() if key != sync_main.CONFIG_VARIABLE}
+def _worker(*arguments: str, env: dict[str, str]) -> str:
+    """What `loom-source-sync` prints with `arguments`; it must exit 0."""
     done = subprocess.run(
-        [sys.executable, "-m", "loom_source_worker.sync_main", "qualify", "--offline"]
-        + ["--profile", str(profile), "--json"],
+        [sys.executable, "-m", "loom_source_worker.sync_main", *arguments],
         capture_output=True,
         text=True,
         env=env,
@@ -63,7 +61,32 @@ def _qualified_offline(profile: Path) -> dict[str, Any]:
         check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
-    return dict(json.loads(done.stdout))
+    return done.stdout
+
+
+def _qualified_offline(profile: Path) -> dict[str, Any]:
+    """The report `loom-source-sync qualify --offline --json` prints for `profile`."""
+    env = {key: value for key, value in os.environ.items() if key != sync_main.CONFIG_VARIABLE}
+    printed = _worker("qualify", "--offline", "--profile", str(profile), "--json", env=env)
+    return dict(json.loads(printed))
+
+
+def _checked(profiles: Path) -> str:
+    """What `loom-source-sync --check` prints for the profiles mounted in `profiles`: a
+    digest and a file name a line. The settings it reads name a token file that does not
+    exist, which `--check` never reads."""
+    settings = profiles.parent / "sync.json"
+    settings.write_text(
+        json.dumps(
+            {
+                "loom_origin": "https://loom.example.com",
+                "loom_token_file": str(profiles.parent / "no-token"),
+                "org": "acme",
+                "profiles_dir": str(profiles),
+            }
+        )
+    )
+    return _worker("--check", env={**os.environ, sync_main.CONFIG_VARIABLE: str(settings)})
 
 
 async def test_a_long_tail_upstream_is_enabled_from_its_spec(
@@ -72,27 +95,31 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
     worker_source_org: Any,
     tmp_path: Path,
 ) -> None:
-    """Fails when the drafted spec does not pass `spec-check` or qualify offline, the
-    first turn does not qualify it live or does not put the notes it read with a minted
-    token, the preview does not show the spec's version, words and ceiling, a reader does
-    not find a seeded phrase, an upstream on another API version is read on or not shown
-    held with both versions, or assigning the profile reviewed against that version does
-    not end the hold."""
+    """Fails when the drafted spec does not pass `spec-check` or qualify offline,
+    `--check` does not print the mounted profile's digest, the first turn does not
+    qualify it live or does not put the notes it read with a minted token, the preview
+    does not show the spec's version, words and ceiling, a reader does not find a seeded
+    phrase, an upstream on another API version is read on or not shown held with both
+    versions, or assigning the profile reviewed against that version does not end the
+    hold."""
     base = control_plane_url
     org = worker_source_org(unique_org("longtail"))
     checked, findings = spec_check.check_profile(longtail.PROFILE.read_bytes())
     assert checked is not None and findings == []
     raw = longtail.longtail_profile(tmp_path)
-    mounted = tmp_path / "ledger.json"
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    mounted = profiles / "ledger.json"
     mounted.write_bytes(raw)
     offline = _qualified_offline(mounted)
     proven = {result["word"] for result in offline["results"] if result["outcome"] == "proven"}
     assert (offline["api_version"], proven) == ("2026-01", {"listing", "service_auth"})
+    digest = offline["spec_digest"]
+    assert _checked(profiles) == f"{digest}  ledger.json\n"
 
     ledger = longtail.Ledger()
     backend = _backend(ledger, raw)
-    (digest,) = backend.digests
-    assert offline["spec_digest"] == digest
+    assert backend.digests == [digest]
     administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
     assignment = {
         "org": org,

@@ -142,10 +142,11 @@ def mcp_reader(
 
 class McpSite:
     """The reader class of a mapped profile over a protocol server: `origin`, an
-    optional `credential_file`, the server's `path` at the origin and the `mapping`. A
-    profile it does not admit raises `ValueError`. `transport`, `resolve` and `sleep`
-    are what each request is sent with, the origin's name resolved with and a wait of
-    the mapping's pacing waited with; `call_timeout_s` bounds each call."""
+    optional `credential_file` or `credential` block, the server's `path` at the origin
+    and the `mapping`. A profile it does not admit raises `ValueError`. `transport`,
+    `resolve` and `sleep` are what each request is sent with, the origin's name resolved
+    with and a wait of the mapping's pacing waited with; `call_timeout_s` bounds each
+    call."""
 
     def __init__(
         self,
