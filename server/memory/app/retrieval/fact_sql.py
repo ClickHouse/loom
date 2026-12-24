@@ -83,28 +83,14 @@ _NARROWING = frozenset(
 )
 
 
-def head_rows_sql(prewhere: list[str]) -> str:
-    """The test that keeps, of each row identity among the rows `prewhere` names, the
-    version FINAL would keep, the highest. `prewhere` tests identity columns alone, the same
-    for every version, so the set is that of the whole identity's history.
-
-    FINAL merges every part the PREWHERE leaves in sort-key order, and on a namespace whose
-    versions spread over many parts that merge costs more than the distances. The set holds,
-    for each identity, its 128-bit hash with its highest version. The set and the outer read
-    each take the table's parts as the statement is planned, so a revision written between
-    the two is in one of them alone: the read serves the version it replaced, as a read
-    planned a moment earlier would, or leaves the key out of that one search. A row passes
-    as its identity's newest version in the set's parts, or as the newest version of another
-    identity with the same 128-bit SipHash, a pair that takes about 2^64 tries to find. The
-    set is grouped by the identity columns, not the hash, so two identities whose hashes are
-    equal each keep their own entry and neither hides the other's head.
-
-    Rows that tie on the highest version all pass until a merge folds them, where FINAL
-    keeps the later insert; the WHERE tests each copy, and the leg keeps the better ranked
-    hit of the row (`search._merge_leg_hits`). Two metadata copies of one read row written
-    at once tie (`rows.reemit_version`), and so can a status mirror that serves a row again,
-    written at read + 1 too. A retire, or a mirror that hides a row, is written above any
-    such copy and never ties."""
+def head_test_sql(prewhere: list[str]) -> str:
+    """The WHERE test that keeps each identity's highest version among the rows `prewhere`
+    selects: the row FINAL would keep. `prewhere` tests identity columns alone, the same for
+    every version, so the set holds each identity's whole history. A statement that uses it
+    sends `enable_shared_storage_snapshot_in_query = 1`, so the set and the read see the
+    same parts. Rows that tie on the highest version all pass, and the leg keeps the better
+    ranked hit of the row (`search._merge_leg_hits`). How this differs from FINAL:
+    docs/architecture/clickhouse.md, "The fact leg's head test"."""
     return f"""(sipHash128({_ROW_IDENTITY}), e.version) IN (
             SELECT sipHash128({_ROW_IDENTITY}), max(e.version)
             FROM loom.memory_embeddings AS e
@@ -115,7 +101,7 @@ def head_rows_sql(prewhere: list[str]) -> str:
 def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
     """bm25_hybrid's neighbour test, asked of the nearest rows: the row is within 0.6 of
     the query and among the `internal_limit` rows of the scope nearest to it. `prewhere`
-    and `where` are the fact read's own, with its head test (`head_rows_sql`), without the
+    and `where` are the fact read's own, with its head test (`head_test_sql`), without the
     predicate; they fix the org, the namespace, the scope and the model, so the four columns
     name one row.
 
@@ -233,7 +219,7 @@ async def _fact_leg_sql(
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
-    rest_clauses = [head_rows_sql(prewhere_clauses + [w for w in where if w in _NARROWING])]
+    rest_clauses = [head_test_sql(prewhere_clauses + [w for w in where if w in _NARROWING])]
     rest_clauses += [w for w in where if w not in prewhere_keys]
 
     from server.settings import settings as _vs_settings
@@ -290,6 +276,10 @@ async def _fact_leg_sql(
             -- back an empty block without the PREWHERE columns under FINAL for
             -- some token sets — code 10, deterministic on 26.6. The shortcut stays off.
             query_plan_direct_read_from_text_index = 0,
+            -- The head test's set and the read take one snapshot of the table's parts, so a
+            -- revision written meanwhile is in both or in neither. The default, sent so a
+            -- profile cannot turn it off.
+            enable_shared_storage_snapshot_in_query = 1,
             use_statistics_cache = 1,
             allow_statistics_optimize = 1,
             query_plan_join_swap_table = 'auto',

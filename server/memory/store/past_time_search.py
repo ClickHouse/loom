@@ -204,14 +204,14 @@ def vector_leg(
     *,
     label: LabelScope,
 ) -> tuple[str, dict[str, Any]]:
-    """The vector leg's statement and its parameters: the fact leg's read of a search with
-    no time field, under `FINAL` where that leg has its head test
-    (`fact_sql.head_rows_sql`), with its live-state tests and filters replaced by the
-    semi-join on the as-of set (`_build_where`), under `label`, what the request may read of
-    the namespace. The semi-join and the namespace condition are in `WHERE`, after `FINAL`;
-    `PREWHERE` holds the identity alone, the namespace by its names, which is stable across
-    versions. `ORDER BY` is the bare value distance, the form the codes-first read needs.
-    The vector settings are the caller's (`codes_settings`)."""
+    """The vector leg's statement and its parameters. It is the fact leg's read of a
+    search with no time field, under `FINAL` in place of that leg's head test
+    (`fact_sql.head_test_sql`), with its live-state tests and filters replaced by the
+    semi-join on the as-of set (`_build_where`). `label` is what the request may read of
+    the namespace. The semi-join and the namespace condition are in `WHERE`, after
+    `FINAL`; `PREWHERE` holds the identity alone, the namespace by its names, which is
+    stable across versions. `ORDER BY` is the bare value distance, the form the
+    codes-first read needs. The vector settings are the caller's (`codes_settings`)."""
     query = SearchQuery(
         org=org,
         namespace=namespace,

@@ -954,29 +954,49 @@ placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 `test_the_fact_statement_names_the_query_vector_once` in
 `tests/unit/test_memory_search_service.py` guards the one placeholder.
 
-The fact leg reads each row's newest version without `FINAL`. `FINAL` merges the namespace's
-parts in sort-key order, and where a namespace's versions spread over many parts that merge
+### The fact leg's head test
+
+The fact leg reads each row's newest version without `FINAL`, which merges the namespace's
+parts in sort-key order: where a namespace's versions spread over many parts, that merge
 costs more than the distances. The leg tests each row against a set of every identity's
 128-bit hash (`sipHash128`) with the highest version of its rows, read over the identity
-columns the read tests (`fact_sql.head_rows_sql`); the codes plan stays as it is, under a
-step that builds the set. The set and the outer read each take the table's parts as the
-statement is planned, so a revision written between the two is in one of them alone: the
-read serves the version it replaced, as a read planned a moment earlier would, or leaves the
-key out of that one search. A row passes as its identity's newest version in the set's
-parts, or as the newest version of another identity with the same 128-bit SipHash, a pair
-that takes about 2^64 tries to find. The set is grouped by the identity columns, so two
-identities whose hashes are equal each keep their own entry and neither hides the other's
-head. Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
-keeps the later insert: the `WHERE` tests each copy and the leg keeps the better ranked hit.
-Two metadata copies of one read row written at once tie, and so can a status mirror that
-serves a row again, written at read + 1 too; a retire, or a mirror that hides a row, is
-written above any such copy and never ties. Without the codes, on 113,447 keys of 3,072-dim
-vectors with 29% of the rows superseded, in 150 parts, the read took a median of 224 ms
-where `FINAL` took 534 ms, in 80 MiB of memory against 568 MiB, and returned the same rows;
-on 80,000 keys in 14 parts with none superseded it took 118 ms against 132 ms, in 36 MiB
-against 197 MiB. With the codes, on 23,520 keys with 40% of the rows superseded, in 28 parts
-over 6 partitions, the read took 97 ms against 124 ms; on 340,000 keys with none superseded,
-in 13 parts, one a partition, it took 316 ms against 243 ms.
+columns the read tests (`fact_sql.head_test_sql`). The codes plan stays as it is, under a
+step that builds the set. The statement sends `enable_shared_storage_snapshot_in_query = 1`,
+so the set and the read take one snapshot of the table's parts, and a revision written
+meanwhile is in both or in neither. The query condition cache can keep the test's granules
+in which no row is a head: they stay so, as a newer version only supersedes more rows, a
+merge keeps each identity's newest version, and no write deletes a newest version and keeps
+an older one.
+
+Two cases differ from `FINAL`:
+
+- A superseded row passes when another identity has the same hash and a newest version
+  equal to the row's. No attack is known to find two inputs with one `sipHash128` faster
+  than the generic birthday search of about 2^64 tries. The set is grouped by the identity
+  columns, not the hash, so neither identity hides the other's head.
+- Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
+  keeps the later insert. The `WHERE` tests each copy, and the leg keeps the better ranked
+  hit. Two metadata copies of one read row written at once tie, and so can a status mirror
+  that serves a row again, written at read + 1 too; a retire, or a mirror that hides a row,
+  is written above any such copy and never ties.
+
+Medians of the read on 3,072-dim vectors, which returned the same rows as `FINAL` in each
+case:
+
+| Keys    | Rows superseded | Parts                 | Codes | Head test | `FINAL` |
+| ------- | --------------- | --------------------- | ----- | --------- | ------- |
+| 113,447 | 29%             | 150                   | off   | 224 ms    | 534 ms  |
+| 80,000  | none            | 14                    | off   | 92 ms     | 134 ms  |
+| 340,000 | none            | 63 over 13 partitions | off   | 359 ms    | 461 ms  |
+| 340,000 | none            | 13, one a partition   | off   | 306 ms    | 338 ms  |
+| 340,000 | none            | 63 over 13 partitions | on    | 317 ms    | 320 ms  |
+| 340,000 | none            | 13, one a partition   | on    | 228 ms    | 169 ms  |
+| 23,520  | 40%             | 28 over 6 partitions  | on    | 97 ms     | 124 ms  |
+
+The set reads the identity columns of every version the identity tests select, which took
+44 to 66 ms alone at 340,000 rows and grows with the rows. Where every partition is one
+part, `FINAL` has nothing to merge, and the set is the extra. The head test held a sixth to
+a half of `FINAL`'s memory in each case without the codes.
 `tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
 parts of their own.
 

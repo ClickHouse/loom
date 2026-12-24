@@ -1,5 +1,5 @@
 """The fact leg reads each row's head, the version FINAL keeps, through a set of each row
-identity's highest version (`fact_sql.head_rows_sql`) in place of FINAL."""
+identity's highest version (`fact_sql.head_test_sql`) in place of FINAL."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, ddl
 # The fact read's LIMIT. The gap leg binds it too, under an overlay, which these searches do
 # not carry.
 _FACT = "{internal_limit:UInt32}"
+# The columns of a row's identity, without the alias.
+_IDENTITY = {c.strip().removeprefix("e.") for c in fact_sql._ROW_IDENTITY.split(",")}
 
 
 class _CH:
@@ -69,11 +71,12 @@ async def test_the_fact_read_names_the_head_set_not_final() -> None:
     ch = _CH()
     await vector_search(_q(), ch=ch)  # type: ignore[arg-type]
     sql = _fact_leg(ch)
-    assert "FROM loom.memory_embeddings AS e\n" in sql
     assert "memory_embeddings AS e FINAL" not in sql
     assert sql.count("max(e.version)") == 1
     # grouped by the columns: two identities whose hashes are equal keep an entry each
     assert f"GROUP BY {fact_sql._ROW_IDENTITY})" in sql
+    # the set and the read see the same parts
+    assert "enable_shared_storage_snapshot_in_query = 1," in sql
 
 
 def _head_set_prewhere(sql: str) -> str:
@@ -110,21 +113,22 @@ async def test_a_narrowed_read_builds_the_head_set_of_its_own_rows() -> None:
 
 @pytest.mark.asyncio
 async def test_the_head_set_tests_identity_columns_alone() -> None:
-    """A test of a row's state in the set would make an older version the head."""
-    identity = {c.strip().removeprefix("e.") for c in fact_sql._ROW_IDENTITY.split(",")}
+    """A test of a row's state in the set would make an older version the head. The org is
+    not in the row identity, so the set's own org test keeps it to one tenant."""
     for narrowed in ({}, *(n for n, _ in _NARROWED)):
         ch = _CH()
         await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
-        columns = set(re.findall(r"\be\.(\w+)", _head_set_prewhere(_fact_leg(ch))))
-        assert columns and columns <= {"org", *identity}, (narrowed, columns - identity)
+        head_set = _head_set_prewhere(_fact_leg(ch))
+        assert "e.org = {org:String}" in head_set, narrowed
+        columns = set(re.findall(r"\be\.(\w+)", head_set))
+        assert columns <= {"org", *_IDENTITY}, (narrowed, columns - _IDENTITY)
 
 
 def test_every_narrowing_test_is_of_an_identity_column() -> None:
     """A read's filter the set took that is not of an identity column (a run, a memory type,
     a tag) would make an older version the head of the rows it leaves in the set."""
-    identity = {c.strip().removeprefix("e.") for c in fact_sql._ROW_IDENTITY.split(",")}
     columns = {test.split()[0].removeprefix("e.") for test in fact_sql._NARROWING}
-    assert columns <= identity, columns - identity
+    assert columns <= _IDENTITY, columns - _IDENTITY
 
 
 def test_the_row_identity_is_the_table_s_sort_key_after_the_org() -> None:
