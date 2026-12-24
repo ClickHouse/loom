@@ -139,6 +139,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   // The line a finding's Confirm leaves over the links it read again, and the row it was
   // pressed on, which takes the focus back once that read lands.
   const [notice, setNotice] = useState("");
+  const noticeLine = useRef<HTMLParagraphElement | null>(null);
   const confirmedRow = useRef("");
   // The signal of the read shown, which aborts a page of it when another read replaces it.
   const readSignal = useRef<AbortSignal | null>(null);
@@ -209,15 +210,15 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
     setAttempt((n) => n + 1);
   }, []);
   // The read a Confirm started has landed: the button that held the focus went with the
-  // list it replaced, so the confirmed row takes it.
+  // list it replaced. The confirmed row takes it when the read draws it again. A finding
+  // that moved to another item, or a row of a page the read did not repeat, is not drawn:
+  // the section's line takes it then, else the list.
   useEffect(() => {
     const confirmed = confirmedRow.current;
     if (!confirmed || read === undefined) return;
     confirmedRow.current = "";
-    if (isServed(read))
-      linkRows(listBox.current)
-        .find(([key]) => key === confirmed)?.[1]
-        .focus();
+    const row = linkRows(listBox.current).find(([key]) => key === confirmed)?.[1];
+    (row ?? noticeLine.current ?? listBox.current)?.focus();
   }, [read]);
 
   if (typeof read === "string") return <p className={muted}>{shownLine(read)}</p>;
@@ -260,15 +261,16 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
         onChange={(c) => {
           setRefused("");
           setNotice("");
+          confirmedRow.current = "";
           setControls(c);
         }}
       />
       {notice && (
-        <p role="alert" className={muted}>
+        <p ref={noticeLine} role="alert" tabIndex={-1} className={`${muted} outline-none`}>
           {notice}
         </p>
       )}
-      <div ref={listBox} className="space-y-3">
+      <div ref={listBox} tabIndex={-1} className="space-y-3 outline-none">
         {body}
       </div>
       {paging.line && <p className="m-0 text-xs text-danger">{paging.line}</p>}

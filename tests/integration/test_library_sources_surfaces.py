@@ -21,7 +21,9 @@ finding, from_address}` (`confirmFinding`, frontend/src/api/knowledge.ts) from t
 the record node the section's read with leads lists, over the linked corpus of
 `test_findings_links`.
 
-Skips on a server without sign-in and runs in CI's auth-on step."""
+Skips on a server without sign-in and runs in CI's auth-on step. The Confirm case seeds that
+corpus through `space`, so it also skips without LOOM_CH_HOST and on a server of another
+storage authority than this process."""
 
 from __future__ import annotations
 

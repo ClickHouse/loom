@@ -60,15 +60,19 @@ const json = (body: object, status = 200) => new Response(JSON.stringify(body), 
 
 // What `knowledge.links.confirm` answers next, and whether a person has confirmed the
 // finding: a read with leads lists it as a lead until then, and every read lists it decided
-// after.
+// after. Once its record names another item, no read of this one lists it. A read waits
+// for `held`, when set.
 let confirmAnswer: () => Response | Promise<Response>;
 let decided: boolean;
+let moved: boolean;
+let held: Promise<void> | null;
 let seed: LinkNode;
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const body = JSON.parse(String(init?.body ?? "{}")) as Body;
   if (String(url).endsWith(CONFIRM_PATH)) return confirmAnswer();
+  await held;
   const leads = body.links?.authority === "all";
-  const edges = decided ? [DECIDED] : leads ? [FINDING] : [];
+  const edges = moved ? [] : decided ? [DECIDED] : leads ? [FINDING] : [];
   return json({ found: true, source_uri: ISSUE, graph: graph(edges, [seed, RECORD_NODE]), applied: [] });
 });
 
@@ -102,6 +106,8 @@ describe("FindingConfirm", () => {
   beforeEach(() => {
     localStorage.clear();
     decided = false;
+    moved = false;
+    held = null;
     seed = ISSUE_NODE;
     confirmAnswer = () => json({ written: true });
     vi.stubGlobal("fetch", fetchMock);
@@ -158,6 +164,24 @@ describe("FindingConfirm", () => {
     expect(row).toHaveFocus();
   });
 
+  it("leaves the focus on a control changed while the links are read again", async () => {
+    const user = userEvent.setup();
+    page();
+    await showLeads();
+    await user.click(confirmButton());
+    decided = true;
+    let release = () => {};
+    held = new Promise((resolve) => (release = resolve));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Confirm" }));
+    await vi.waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
+    const twoSteps = screen.getByRole("radio", { name: "2 steps" });
+    await user.click(twoSteps);
+    release();
+    expect(await screen.findByText("Decided")).toBeInTheDocument();
+    expect(sent("/v1/knowledge.get").at(-1)?.links).toEqual({ depth: 2, authority: "all" });
+    expect(twoSteps).toHaveFocus();
+  });
+
   it("names an item without a title by its address", async () => {
     seed = { ...ISSUE_NODE, title: "" };
     page();
@@ -199,8 +223,10 @@ describe("FindingConfirm", () => {
   });
 
   it("reads the links again under a line when the finding changed since it was shown", async () => {
-    confirmAnswer = () =>
-      json(
+    // The record names another item now, so the read of this one no longer lists it.
+    confirmAnswer = () => {
+      moved = true;
+      return json(
         {
           detail: {
             code: "PRECONDITION_FAILED",
@@ -211,24 +237,27 @@ describe("FindingConfirm", () => {
         },
         409,
       );
+    };
     const user = userEvent.setup();
     page();
     await showLeads();
     const reads = sent("/v1/knowledge.get").length;
     await user.click(confirmButton());
-    decided = false;
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Confirm" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The finding changed since it was shown. The links were read again.",
-    );
+    const line = await screen.findByRole("alert");
+    expect(line).toHaveTextContent("The finding changed since it was shown. The links were read again.");
+    expect(await screen.findByText("No links.")).toBeInTheDocument();
     expect(sent("/v1/knowledge.get")).toHaveLength(reads + 1);
+    // The row that held the focus is gone with the finding: the line takes it.
+    expect(line).toHaveFocus();
     // The next change of the controls clears the line.
     await user.click(screen.getByRole("checkbox", { name: "Show leads" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("says a server that does not serve the op does not confirm findings, and leaves the link as it was", async () => {
-    confirmAnswer = () => json({ code: "UNKNOWN_OP", message: "unknown operation" }, 404);
+    confirmAnswer = () =>
+      json({ detail: { code: "UNKNOWN_OP", message: "no such operation; GET /v1/operations lists them" } }, 404);
     const user = userEvent.setup();
     page();
     const row = await showLeads();

@@ -1367,8 +1367,9 @@ export const FINDING_RECORD = `record:${NAMESPACE}/finding/finding%3A3f9a`;
 export const FINDING_SUMMARY = "The retry loop drops the last page of results.";
 
 /** How `knowledge.links.confirm` answers in `routeDocumentLinks`: `ok` confirms the finding,
- *  so every later read lists it decided; `changed` answers 409 `finding_changed`; `absent`
- *  answers 404, as a server a release behind. */
+ *  so every later read lists it decided; `changed` answers 409 `finding_changed`, and no
+ *  later read lists the finding, as its record names another item; `absent` leaves the op
+ *  to `installApi`'s `absentOps`, as a server a release behind. */
 export type LinksConfirm = "ok" | "changed" | "absent";
 
 export interface DocumentLinksRoute {
@@ -1392,6 +1393,7 @@ export async function routeDocumentLinks(
 ): Promise<DocumentLinksRoute> {
   const sent: DocumentLinksRoute = { links: [], confirms: [] };
   let decided = false;
+  let moved = false;
   const node = (address: string, title: string, hop: number, kind = "document") => ({
     address,
     title,
@@ -1442,7 +1444,7 @@ export async function routeDocumentLinks(
       nodes.push(node("notes/standup.md", "Standup notes", 1));
       edges.push(edge("notes/standup.md", uri, "mentioned_by", 1, "lead"));
     }
-    if (linksConfirm && (decided || links.authority === "all")) {
+    if (linksConfirm && !moved && (decided || links.authority === "all")) {
       nodes.push(node(FINDING_RECORD, FINDING_SUMMARY, 1, "record"));
       edges.push(finding(uri));
     }
@@ -1469,12 +1471,11 @@ export async function routeDocumentLinks(
     }
     return route.fulfill({ json: { ...doc, graph, applied: [] } });
   });
-  if (linksConfirm)
+  if (linksConfirm && linksConfirm !== "absent")
     await page.route("**/v1/knowledge.links.confirm", (route) => {
       sent.confirms.push(posted(route));
-      if (linksConfirm === "absent")
-        return route.fulfill({ status: 404, json: { code: "UNKNOWN_OP", message: "unknown operation" } });
-      if (linksConfirm === "changed")
+      if (linksConfirm === "changed") {
+        moved = true;
         return route.fulfill({
           status: 409,
           json: {
@@ -1486,6 +1487,7 @@ export async function routeDocumentLinks(
             },
           },
         });
+      }
       decided = true;
       return route.fulfill({ json: { written: true } });
     });

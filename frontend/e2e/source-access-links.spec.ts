@@ -126,7 +126,8 @@ const DOCUMENT = "docs/runbooks/handbook-000.md";
 /** The Library's first document, previewed, with its Links section open and the leads
  *  shown: the row of the fixture's agent finding. */
 async function openFinding(page: Page, options: InstallOptions, linksConfirm: LinksConfirm) {
-  await installApi(page, { knowledgeRows: 4, ...options });
+  const absentOps = linksConfirm === "absent" ? ["knowledge.links.confirm"] : [];
+  await installApi(page, { knowledgeRows: 4, absentOps, ...options });
   const route = await routeDocumentLinks(page, { linksConfirm });
   await page.goto("/documents");
   await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
@@ -183,14 +184,15 @@ test("Confirm against a server that does not serve it says so and leaves the fin
 });
 
 // A finding whose record names another item since it was read is not confirmed: the links
-// read again, under a line that says the finding changed.
+// read again, without the finding, under a line that says it changed and takes the focus.
 test("a finding that changed since it was read is read again under a line that says so", async ({ page }) => {
   const { route, preview, row } = await openFinding(page, {}, "changed");
   const reads = route.links.length;
   await confirmFinding(page, row);
-  await expect(preview.getByRole("alert")).toHaveText(
-    "The finding changed since it was shown. The links were read again.",
-  );
+  const line = preview.getByRole("alert");
+  await expect(line).toHaveText("The finding changed since it was shown. The links were read again.");
+  await expect(row).toHaveCount(0);
+  await expect(line).toBeFocused();
   expect(route.links.length).toBe(reads + 1);
 });
 
