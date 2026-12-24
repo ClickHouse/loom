@@ -125,9 +125,11 @@ class CompositeSetInput(BaseModel):
 
 class FieldError(BaseModel):
     # Where the op's input refuses the part's request: `request.top_k`, or a live part's
-    # `request.params.days`.
+    # `request.params.days`. It stops at the parent of a key whose name an answer cannot
+    # repeat, such as an empty one.
     loc: str
-    # Why, in the input model's words; never the value sent.
+    # Why, in the input model's words; never the value sent. It ends with " (at a key
+    # whose name is not shown)" when `loc` stops at such a key's parent.
     msg: str
 
 
