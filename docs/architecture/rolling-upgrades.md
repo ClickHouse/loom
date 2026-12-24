@@ -18973,6 +18973,7 @@ in ClickHouse as before.
      fallback's echo is served by N until a file it shows changes. N removes nothing N-1 stored. A
      rollback needs no step and brings the echoes back.
      `tests/unit/test_llm_missing_key.py` checks N's side; the mixed-version gate does not
+     check this rule.
 
 794. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
      `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
