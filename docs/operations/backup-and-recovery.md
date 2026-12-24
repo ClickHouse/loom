@@ -22,13 +22,13 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
 ## Choosing a backup
 
-| Method                                                | Covers                                                       | Consistent snapshot                              | Use for                                                                                                      |
-| ----------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| ClickHouse Cloud backups                              | every table of the service                                   | yes (service-level)                              | disaster recovery on Cloud, beside `loom backup run` ([below](#native-backups))                              |
-| `loom backup run` ([native backups](#native-backups)) | every `loom.*` table but coordination state, in three groups | per group, each restorable at one migration head | disaster recovery on self-managed OSS                                                                        |
-| `BACKUP DATABASE loom_telemetry TO ...`               | the SLI rollup (`loom_telemetry.sli_minute`)                 | yes                                              | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
-| `dev/backup_loom.py` portable dump                    | every Loom table (below)                                     | per table, not across tables                     | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
-| `namespace.snapshot`                                  | one namespace's curated memory, types, grants, audit tail    | one call                                         | copying or freezing a namespace through the API                                                              |
+| Method                                                | Covers                                                                          | Consistent snapshot                              | Use for                                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| ClickHouse Cloud backups                              | every table of the service                                                      | yes (service-level)                              | disaster recovery on Cloud, beside `loom backup run` ([below](#native-backups))                              |
+| `loom backup run` ([native backups](#native-backups)) | every `loom.*` table but coordination state and rebuild copies, in three groups | per group, each restorable at one migration head | disaster recovery on self-managed OSS                                                                        |
+| `BACKUP DATABASE loom_telemetry TO ...`               | the SLI rollup (`loom_telemetry.sli_minute`)                                    | yes                                              | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
+| `dev/backup_loom.py` portable dump                    | every Loom table (below)                                                        | per table, not across tables                     | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
+| `namespace.snapshot`                                  | one namespace's curated memory, types, grants, audit tail                       | one call                                         | copying or freezing a namespace through the API                                                              |
 
 ## Native backups
 
@@ -43,9 +43,13 @@ groups, each on its own schedule, and records every attempt in `loom.backup_poin
 
 `server/core/backup_groups.py` lists the first two groups. The KeeperMap tables (leases,
 heartbeats, latches) and the migration runner's `_` tables hold coordination state that a
-restored deployment writes again, and are not backed up. A group's recovery point is the
-most data a restore of its newest backup loses; each group is backed up at half of it or
-more often, so one failed 30-minute backup stays inside the hour.
+restored deployment writes again, and are not backed up. Nor are a rebuild's copies of a
+table, the twin `loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`
+that the rebuild tools keep until `--drop-pre-rebuild`: each is a second copy of the rows
+of a table the backup takes, and a restore brings back only the tables the migrations
+create. A group's recovery point is the most data a restore of its newest backup loses;
+each group is backed up at half of it or more often, so one failed 30-minute backup stays
+inside the hour.
 
 `backup_destination` (`LOOM_BACKUP_DESTINATION`) names where backups go:
 `s3:<collection>` for a named collection on a bucket, or `disk:<disk>` for a backup disk of

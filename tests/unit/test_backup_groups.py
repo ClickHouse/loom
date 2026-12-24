@@ -13,6 +13,7 @@ from server.core import backup_groups as bg
 from server.core.backup_groups import HeadRow
 from server.core.governance_fields import GOVERNED_FIELDS
 from server.core.paths import MIGRATIONS_DIR
+from server.core.schema import table_rebuild as tr
 from server.core.schema.journal import live_tables, migration_number, object_ddl, through_target
 from tests.unit.schema_ddl import ddl, schema_text, tables, views
 
@@ -162,6 +163,26 @@ def test_a_table_no_list_names_is_content() -> None:
     existing = ["loom.namespace_grants", "loom.memory", "loom.chunks", "loom.a_table_added_later"]
     assert bg.tables_of("content", existing) == ["loom.a_table_added_later", "loom.chunks"]
     assert bg.tables_of("governance", existing) == ["loom.namespace_grants"]
+
+
+def test_a_rebuilds_twin_and_rollback_copy_are_left_out_of_every_group() -> None:
+    """Each is a second copy of the rows of a table the backup takes, and a restore restores
+    only the tables the migrations create, so the backup would carry it at no use."""
+    live = ["loom.code_chunks", "loom.shared", "loom.namespace_grants"]
+    copies = [t + suffix for t in live for suffix in (tr.TWIN_SUFFIX, tr.PRE_SUFFIX)]
+    assert {group: bg.tables_of(group, [*live, *copies]) for group in bg.GROUPS} == {
+        "governance": ["loom.namespace_grants"],
+        "memory": ["loom.shared"],
+        "content": ["loom.code_chunks"],
+    }
+
+
+def test_every_table_a_migration_creates_is_backed_up_but_coordination_state() -> None:
+    """So no table of the schema has a name `tables_of` leaves out as a rebuild's copy."""
+    created = _created_tables()
+    taken = {t for group in bg.GROUPS for t in bg.tables_of(group, created)}
+    left = sorted(t for t in created - taken if t not in bg.NOT_BACKED_UP)
+    assert [t for t in left if not t.startswith("loom._")] == []
 
 
 @pytest.mark.parametrize(
