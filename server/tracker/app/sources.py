@@ -2383,10 +2383,12 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     if key is not None and await _read_again_past_an_unopened([key]):
         key = sources.key_for(input.org, name)
     ep = sources.endpoint(key) if key is not None else None
-    # A switch another process served is checked on the store the binding reads now
+    spec_json = ep.store_spec_json if ep is not None else ""
+    # A change another process served is checked as the binding's reads see it: on the
+    # store and spec its row names now, and a retired binding is no source
     if key is not None and ep is not None and sources.source_origin(key) == "registry":
         try:
-            _, refreshed = await registry_sources.reconciled_store(input.org, name, ep.store)
+            row, refreshed = await registry_sources.reconciled_store(input.org, name, ep.store)
         except TrackerUnavailable as e:
             raise BackendUnavailableError(
                 "the tracker source registry could not be read, so nothing was checked; "
@@ -2395,16 +2397,17 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
                 reason="sources_registry_unread",
                 retryable=True,
             ) from e
-        if refreshed:
-            key = sources.key_for(input.org, name)
-            ep = sources.endpoint(key) if key is not None else None
+        if row is None or not row.active:
+            key = ep = None
+        else:
+            if refreshed:
+                key = sources.key_for(input.org, name)
+                ep = sources.endpoint(key) if key is not None else None
+            spec_json = row.store_spec_json
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
     if ep is not None and ep.store == "loom":
         return await _check_on_loom(
-            registry_sources.find(input.org, name),
-            name,
-            store_loom.parse_spec(ep.store_spec_json),
-            entries,
+            registry_sources.find(input.org, name), name, store_loom.parse_spec(spec_json), entries
         )
     if key is None or ep is None or not sources.credential_configured(key):
         raise ValidationError(

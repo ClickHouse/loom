@@ -346,6 +346,12 @@ async def active_store(org: str, name: str) -> ActiveStore | None:
     hit = _ACTIVE.get((org, name), MISS)
     if hit is not MISS:
         return cast(ActiveStore | None, hit)
+    return await _read_past_kept(org, name)
+
+
+async def _read_past_kept(org: str, name: str) -> ActiveStore | None:
+    """The binding's row read now, whatever store is kept for it, then kept in its place. A
+    read already running for it is shared: it began after the kept store was put."""
     generation = _ACTIVE.generation
     return await _ACTIVE_READS.run(
         (org, name, generation), lambda: _read_active(org, name, generation)
@@ -386,6 +392,14 @@ def forget_active(org: str, name: str) -> None:
 
 _UNREAD = "the tracker binding could not be read"
 
+# One reconcile of a binding with this process's snapshot at a time: the requests that see
+# the same disagreement while it runs share its read of the row and its forced read of the
+# registry. The cache's generation is in the key, so a request after a write of a row
+# (`forget_active`) never joins a reconcile that began before it.
+_RECONCILES: SingleFlight[tuple[str, str, str, int], tuple[ActiveStore | None, bool]] = (
+    SingleFlight()
+)
+
 
 def _store_differs(row: ActiveStore | None, store: str) -> bool:
     """Whether the binding's live `row` names another store than `store`."""
@@ -395,27 +409,40 @@ def _store_differs(row: ActiveStore | None, store: str) -> bool:
 async def reconciled_store(org: str, name: str, store: str) -> tuple[ActiveStore | None, bool]:
     """The live row of the binding `org` knows as `name` (`active_store`), reconciled with
     this process's snapshot, which names `store` for it, and whether the snapshot was read
-    again. When the two disagree one of them is stale: the row is read again past the cache,
-    and when it still disagrees the registry is read again (the forced read a registry write
-    makes), since the snapshot's endpoint of the store the binding left has none of the
-    other store's fields. Raises `TrackerUnavailable` when the row cannot be read or the
+    again (`_reconcile`). Raises `TrackerUnavailable` when the row cannot be read or the
     fresh snapshot still disagrees: a caller never falls back to the store the snapshot
     names, which the binding may have just left."""
     try:
         row = await active_store(org, name)
-        if _store_differs(row, store):  # the kept row may be the stale one
-            forget_active(org, name)
-            row = await active_store(org, name)
         if not _store_differs(row, store):
             return row, False
-        await refresh_db_sources(force=True)
+        generation = _ACTIVE.generation
+        row, refreshed = await _RECONCILES.run(
+            (org, name, store, generation), lambda: _reconcile(org, name, store)
+        )
     except Exception as e:  # re-raised as the refusal every reader of the binding answers
         logger.warning("tracker: the binding's store read failed: %s", type(e).__name__)
         raise TrackerUnavailable(_UNREAD) from e
+    if not refreshed:
+        return row, False
     # a refresh that failed keeps the last snapshot, and a second switch may have landed
+    # since: decided on the snapshot this request reads next
     held = find(org, name)
     if held is not None and _store_differs(row, held.store):
         raise TrackerUnavailable(_UNREAD)
+    return row, True
+
+
+async def _reconcile(org: str, name: str, store: str) -> tuple[ActiveStore | None, bool]:
+    """The binding's row, and whether the registry was read again, when its kept row names
+    another store than the snapshot's `store`: one of the two is stale. The row is read
+    again past the kept one, and when it still disagrees the registry is read again (the
+    forced read a registry write makes), since the snapshot's endpoint of the store the
+    binding left has none of the other store's fields."""
+    row = await _read_past_kept(org, name)
+    if not _store_differs(row, store):
+        return row, False
+    await refresh_db_sources(force=True)
     return row, True
 
 

@@ -39,15 +39,16 @@ class _AppGate:
     async def active_binding(self, cfg: Any) -> Any | None:
         """`cfg` bound to the store its registry row names now (`reconciled_store`: at most
         a second old, and read again with the registry when it names another store than
-        this process's snapshot), None for a row that is gone or retired. The operator's
-        JSON declares external sources only, so its bindings read no row; every other key
-        does, one this snapshot no longer holds included. Raises `TrackerUnavailable` when
-        the row cannot be read."""
+        this process's snapshot), None for a row that is gone or retired. A key with no '/'
+        is the operator's, configured or not, whose JSON declares external sources only, so
+        its bindings read no row; a registry key (`registry_key`) reads its row, one this
+        snapshot no longer holds included. Raises `TrackerUnavailable` when the row cannot
+        be read."""
         from server.tracker.app import registry_sources
         from server.tracker.domain import sources
         from server.tracker.domain.namespaces import tracker_namespace
 
-        if sources.source_origin(cfg.source) == "config":
+        if "/" not in cfg.source:
             return cfg
         row, refreshed = await registry_sources.reconciled_store(
             cfg.org, sources.key_name(cfg.source), cfg.store

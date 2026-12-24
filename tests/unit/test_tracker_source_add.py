@@ -3605,6 +3605,53 @@ async def test_a_check_reads_a_row_kept_from_before_a_switch_again_before_the_re
 
 
 @pytest.mark.asyncio
+async def test_a_check_after_a_spec_change_another_replica_served_checks_that_spec(
+    _cfg, monkeypatch
+) -> None:
+    """A spec changed on another replica, on the same store, is checked as the binding's
+    reads use it: the spec its row names now, not this process's snapshot's."""
+    from server.tracker.app import loom_reads
+
+    await _external_binding(monkeypatch)
+    await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    )
+    before = rs.find(ORG, "clickstack")
+    await handle_tracker_source_set_mapping(_switch(store_spec={"read_namespaces": ["acme-wiki"]}))
+    rs.reset_for_tests([before])  # this process has not read the change yet
+    counted: list[list[str]] = []
+
+    async def health(row: Any, spec: Any) -> None:
+        counted.append(list(spec.read_namespaces))
+
+    monkeypatch.setattr(loom_reads, "health", health)
+    checked = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="clickstack"))
+    assert checked.store == "loom" and counted == [["acme-wiki"]]
+
+
+@pytest.mark.asyncio
+async def test_a_check_of_a_binding_retired_on_another_replica_checks_nothing(
+    _cfg, monkeypatch
+) -> None:
+    """A binding retired elsewhere is no source to the check, as it is to the reads, while
+    this process's snapshot still holds it."""
+
+    async def no_check(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("the store was checked")
+
+    await _external_binding(monkeypatch)
+    before = rs.find(ORG, "clickstack")
+    await handle_tracker_source_remove(
+        TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")
+    )
+    rs.reset_for_tests([before])  # this process has not read the retirement yet
+    monkeypatch.setattr(sources_app.contract, "check_shared", no_check)
+    with pytest.raises(ValidationError) as refused:
+        await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="clickstack"))
+    assert refused.value.to_detail()["code"] == "NOT_A_SOURCE"
+
+
+@pytest.mark.asyncio
 async def test_a_check_that_cannot_read_the_binding_s_row_checks_nothing(_cfg, monkeypatch) -> None:
     """The check refuses rather than check the store this process's snapshot names, which a
     switch served elsewhere may have left."""

@@ -197,6 +197,42 @@ async def test_requests_that_miss_together_share_one_read(registry, monkeypatch)
     assert len(registry.point_reads) == 2
 
 
+async def test_requests_that_see_one_switch_together_share_one_refresh(
+    registry, monkeypatch
+) -> None:
+    """A burst of requests on a replica whose snapshot predates a switch reads the row again
+    once and the registry once, not once per request; a request after a write of the row
+    reconciles on its own rather than join one from before."""
+    registry.row = _switched()
+    recorded = registry_sources.refresh_db_sources
+    reached, held = asyncio.Event(), asyncio.Event()
+
+    async def refresh_held(*, force: bool = False, ch: Any | None = None) -> Any:
+        reached.set()
+        await held.wait()
+        return await recorded(force=force, ch=ch)
+
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_held)
+
+    def reconcile() -> asyncio.Task[Any]:
+        return asyncio.create_task(registry_sources.reconciled_store(tl.ORG, tl.NAME, "external"))
+
+    burst = [reconcile() for _ in range(3)]
+    await asyncio.wait_for(reached.wait(), 1)
+    assert len(registry.point_reads) == 2  # the burst's first read, then one past it
+    reached.clear()
+    registry_sources.forget_active(tl.ORG, tl.NAME)
+    after_write = reconcile()
+    await asyncio.wait_for(reached.wait(), 1)
+    held.set()
+    got = await asyncio.gather(*burst, after_write)
+    assert {row for row, _ in got} == {
+        registry_sources.ActiveStore("loom", _switched().store_spec_json, True)
+    }
+    assert all(refreshed for _, refreshed in got)
+    assert len(registry.point_reads) == 4 and registry.refreshes == [True, True]
+
+
 def test_the_snapshot_by_name_holds_the_row_find_finds(registry, monkeypatch) -> None:
     first = _external()
     other_org = dataclasses.replace(first, org="org-b")
@@ -263,6 +299,27 @@ async def test_an_operator_source_reads_no_row(registry, monkeypatch) -> None:
     assert cfg is not None and sources.source_origin(cfg.source) == "config"
     assert await app_source._AppGate().active_binding(cfg) is cfg
     assert registry.point_reads == []
+
+
+async def test_an_operator_entry_on_the_unconfigured_default_source_reads_no_row(
+    registry, monkeypatch
+) -> None:
+    """An operator namespace entry that names the default source, with no such source
+    configured, keeps its own refusal: no registry row of that name binds it, even one on
+    Loom's store that this snapshot does not hold."""
+    default = sources.DEFAULT_SOURCE
+    entry = {"org": tl.ORG, "source": default, "repos": [tl.REPO]}
+    monkeypatch.setattr(
+        settings, "tracker_sources_json", json.dumps({"namespaces": {"operator-ns": entry}})
+    )
+    sources.reset_for_tests()
+    registry.row = dataclasses.replace(_switched(), name=default)
+    cfg = tracker_namespace(tl.ORG, "operator-ns")
+    assert cfg is not None and cfg.source == default and sources.source_origin(default) == ""
+    assert await app_source._AppGate().active_binding(cfg) is cfg
+    with pytest.raises(TrackerUnavailable, match=f"tracker credential '{default}' is not"):
+        await TrackerSource(tl.ORG, "operator-ns").item_counts(tl.ORG, "operator-ns")
+    assert registry.point_reads == [] and registry.loom == [] and registry.refreshes == []
 
 
 async def test_a_switch_to_loom_is_served_on_the_next_request(registry) -> None:

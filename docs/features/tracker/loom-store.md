@@ -272,9 +272,11 @@ loom call tracker.source.set_mapping org=acme name=code store=external
 - **When a switch is served.** Each request reads the store its binding names by the
   binding's key, at most a second old, so every replica serves a switch from its next
   request, with no restart. A replica whose registry snapshot still names the other store
-  reads the registry again once. A request that can read neither answers
+  reads the registry again once, and the requests that see the same switch meanwhile wait
+  for that read rather than send their own. A request that can read neither answers
   `tracker_unavailable` rather than read the store the binding left.
-  `tracker.source.check` reads the binding's store the same way, and answers 503
+  `tracker.source.check` reads the binding's store the same way, checks the spec its row
+  names, refuses a binding retired on another replica as no source, and answers 503
   `BACKEND_UNAVAILABLE` with `reason: "sources_registry_unread"` when it can read neither.
   The dashboard reads the Trackers list again past each replica's snapshot after each
   change it makes.
