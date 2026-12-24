@@ -775,6 +775,17 @@ def test_a_self_fitted_answer_is_measured_as_the_reply_writes_it() -> None:
     assert answer_as_sent(MemoryGetOutput, nested) is nested
 
 
+def test_an_assistant_call_is_measured_with_every_null(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call through the assistant toolset keeps the full output, as an explained one
+    does, so a handler that fits its own answer measures it with every null: the reply
+    holds no sent form for it (`ReplyBudget.as_sent`)."""
+    from server.memory.api.models_crud import MemoryGetOutput
+
+    assert lean_results.sent_form(MemoryGetOutput, {}) is not None
+    monkeypatch.setattr(lean_results, "assistant_call", lambda: True)
+    assert lean_results.sent_form(MemoryGetOutput, {}) is None
+
+
 def _searched_memory() -> Coverage:
     """The coverage of a search whose one leg, memory, was searched and found nothing."""
     legs = [LegCoverage(leg="memory", state="searched", hits=0)]

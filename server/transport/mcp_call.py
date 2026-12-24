@@ -150,6 +150,7 @@ from server.transport.mcp_outcome import (
     _record_success_telemetry,
     _span_identity,
     _success_response,
+    reply_adds,
 )
 from server.transport.mcp_primer import (
     ACTIVATE_WITHOUT_PROFILE_OP,
@@ -678,6 +679,7 @@ async def _handled_within_budget(
         connection_chars(),
         mcp=True,
         sent_form=sent_form(op.output_model, arguments),
+        sent_adds=reply_adds(call),
     )
     with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         try:

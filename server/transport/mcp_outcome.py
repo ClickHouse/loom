@@ -9,7 +9,8 @@ import dataclasses
 import json
 import logging
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Final
+from functools import cache
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from fastapi import HTTPException
 
@@ -23,7 +24,7 @@ from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget, result_labels
 from server.transport._common import http_exception_note, ledger_identity
-from server.transport.arg_check import _note, attach, search_ignored_block, served
+from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
     fit_for_assistant,
@@ -412,6 +413,41 @@ def _clipped_text(hit: Any) -> dict[str, Any]:
     return {k: v for k, v in hit.items() if isinstance(v, str) and v.endswith(CLIP_MARKER)}
 
 
+def reply_adds(call: _AdmittedCall) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """What an MCP reply to `call` adds to an answer from the request before it sends it,
+    for a handler that fits its own answer (`ReplyBudget.sent_adds`), as
+    `_success_response` adds it: the keys the op does not read (`ignored_block`), the
+    request's `degraded` notes taken by then, each continuation as the connection's listing
+    names it (`render_nexts`) and the notes on the request (`_with_request_notes`). Not the
+    mentor's hint, which follows from the answer: the room such a handler leaves holds it.
+    The unknown keys are worked out once, on the first answer measured."""
+    unknown = cache(lambda: ignored_block(call.op, call.arguments))
+    places = continuation_places(call.op.name)
+
+    def added(answer: dict[str, Any]) -> dict[str, Any]:
+        out = degradations.on_response(attach(answer, unknown()))
+        noted = _with_request_notes(render_nexts(out, places, call.listing), call)
+        return cast("dict[str, Any]", noted)  # each step keeps a dict a dict
+
+    return added
+
+
+def _with_request_notes(lean_dict: Any, call: _AdmittedCall) -> Any:
+    """`lean_dict` with what an MCP reply says of the request beside the answer: the
+    namespace an unknown name resolved to, the default namespace a call away from its home
+    was served under, the privacy flag of a marked call and the repository a code read is
+    about (`with_source`). A non-dict answer is returned as it is."""
+    from server.transport.namespace_resolve import RESOLVED
+
+    if not isinstance(lean_dict, dict):
+        return lean_dict
+    resolved = RESOLVED.get()
+    if resolved:
+        lean_dict = {**lean_dict, "namespace_resolved": resolved}
+    lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
+    return with_source(lean_dict, call.source)
+
+
 async def _success_response(
     call: _AdmittedCall,
     result: Any,
@@ -483,14 +519,7 @@ async def _success_response(
     )
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
-    from server.transport.namespace_resolve import RESOLVED
-
-    resolved = RESOLVED.get()
-    if resolved and isinstance(lean_dict, dict):
-        lean_dict = {**lean_dict, "namespace_resolved": resolved}
-    if isinstance(lean_dict, dict):  # a non-home default says so
-        lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
-        lean_dict = with_source(lean_dict, call.source)
+    lean_dict = _with_request_notes(lean_dict, call)
     lean_dict = fit_for_assistant(op.name, lean_dict)
     # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
     # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).

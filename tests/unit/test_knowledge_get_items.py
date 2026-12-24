@@ -676,6 +676,21 @@ async def test_a_paged_first_item_fills_the_budget_beside_the_rest(
     assert BUDGET - 2 * margin < size <= BUDGET - margin
 
 
+async def test_each_item_is_measured_with_every_null_under_a_sent_form(
+    world: dict[str, Any],
+) -> None:
+    """Fails when an item's read measures through the transport's sent form
+    (`ReplyBudget.as_sent`): whether MCP leaves an answer's empty values out turns on every
+    item it serves (`lean_results.answer_as_sent`), which no item's read knows. Under a
+    sent form that would leave every value out, a long first item is served the page a
+    budget that sends each item as dumped serves."""
+    asked = _items(LONG, "docs/1.md", reply_chars=BUDGET)
+    as_dumped = await _get(asked, BUDGET)
+    with bind_budget(ReplyBudget(BUDGET, "call", sent_form=lambda _answer: {})):
+        out = await document_reads.handle_knowledge_get(asked)
+    assert (out.items or [])[0].truncated and _dumped(out) == _dumped(as_dumped)
+
+
 @dataclasses.dataclass(eq=False)
 class _Proof:
     """The publication proof of a mirrored copy's read, as the read retains it."""

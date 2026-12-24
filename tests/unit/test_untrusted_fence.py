@@ -2711,6 +2711,49 @@ def test_a_copied_meeting_with_many_participants_is_served_in_pages(
     assert pages[-1]["structuredContent"]["complete"] is True
 
 
+def test_a_meeting_page_keeps_its_continuation_beside_what_the_transport_adds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the transport adds to a page after the handler is measured beside it or held
+    by the room the page leaves: the `applied` entry of a `reply_chars` the ceiling
+    clamped, the request's `degraded` notes, `ignored_args` with `did_you_mean`,
+    `namespace_defaulted` and the continuation as the listing names it are measured, and a
+    mentor's hint as long as one can be fits the room. With 450 participants on the first
+    page, each page of the read keeps its `cut.next` and fits the ceiling as sent, and the
+    pages join to the text."""
+    from server.insights.app.mentor_rules import HINT_CHARS
+    from server.knowledge.app import document_reads
+    from server.observability import degradations
+    from server.settings import settings
+    from server.transport import mcp_call
+
+    text = _meeting_text(800)
+    _copied_document(monkeypatch, text, people=450)
+    discussion = document_reads._discussion
+
+    async def noted(*args: Any, **kwargs: Any) -> Any:
+        for leg in ("turn_map", "person_lookup", "source_evidence", "review_rules"):
+            degradations.partial("knowledge.get", f"{leg}_unread", "a reason of some length")
+        return await discussion(*args, **kwargs)
+
+    monkeypatch.setattr(document_reads, "_discussion", noted)
+    hint = ("knowledge_" + "h" * 30, ("Read the turns with include_turns. " * 7)[:HINT_CHARS])
+    monkeypatch.setattr(mcp_call, "_mentor_hint", lambda *_args: hint)
+    call = _claude_code(monkeypatch)
+    unknown = {"include_turn": True, "not_an_argument": 1, "another_unknown_argument": "x"}
+    pages = _pages(call, {"source_uri": _MEETING, "reply_chars": 60_000, **unknown})
+    first = pages[0]["structuredContent"]
+    assert first["applied"][-1]["setting"] == "mcp_reply_max_chars"
+    assert first["hint"] == hint[1] and len(first["degraded"]) >= 4
+    assert set(unknown) <= set(first["ignored_args"]) and first["did_you_mean"]
+    assert first["namespace_defaulted"]
+    assert len(pages) > 2
+    for page in pages[:-1]:
+        assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+    assert _joined(pages) == text
+
+
 def test_a_copied_meeting_cut_for_its_depth_is_planned_with_its_nulls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1016,15 +1016,25 @@ class ReplyBudget:
     fences_copied_text: bool = False
     # How the transport writes an answer's JSON-mode dump before it sends it (`as_sent`):
     # MCP's, with the empty values it leaves out dropped, for a call that does not keep the
-    # full output; None for an answer sent as dumped (HTTP, `explain`).
+    # full output; None for an answer sent with every null (HTTP, `explain`).
     sent_form: Callable[[Any], Any] | None = None
+    # What the transport adds to an answer from the request before it sends it (`as_sent`):
+    # MCP's notes beside the answer; None over HTTP, whose page margin holds them.
+    sent_adds: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def as_sent(self, answer: Any) -> Any:
         """`answer`, the JSON-mode dump of a whole answer, as the transport writes it
-        before it sends it: what a handler that fits its own answer measures. Only a whole
+        before it sends it: in its sent form (`sent_form`), with what the transport adds
+        from the request (`sent_adds`) and the clamp of the call's `reply_chars`
+        (`with_clamp`). What a handler that fits its own answer measures. Only a whole
         answer: whether MCP drops an answer's empty values turns on all of it, so a part
         measured apart is measured as dumped, which is never shorter."""
-        return answer if self.sent_form is None else self.sent_form(answer)
+        out = answer if self.sent_form is None else self.sent_form(answer)
+        if not isinstance(out, dict):
+            return out
+        if self.sent_adds is not None:
+            out = self.sent_adds(out)
+        return out if self.clamped_from is None else with_clamp(out, self)
 
     @property
     def cut_reason(self) -> BudgetCutReason:

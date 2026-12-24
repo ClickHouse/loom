@@ -134,9 +134,9 @@ def reply_chars(payload: Any) -> int:
     """An upper bound on the MCP text block the transport writes for `payload`, in
     characters and in UTF-8 bytes: its JSON ASCII-escaped (`json.dumps(..., default=str)`),
     where the block writes a visible non-ASCII character as itself (`tool_text`).
-    `payload` is measured as given, so a handler that fits its own answer passes it as the
-    transport sends it (`ReplyBudget.as_sent`): over MCP, without the empty values the
-    reply leaves out."""
+    `payload` is measured as given: its full dump bounds what MCP sends of it, and a
+    handler that fits its own answer may pass `ReplyBudget.as_sent(...)` of it to measure
+    the leaned form, with what the reply adds beside it."""
     return len(json.dumps(payload, default=str))
 
 
