@@ -15695,25 +15695,23 @@ def test_positive_control_the_walks_bot_reads_namespace_a_through_its_grant(
 def test_delegated_reach_through_a_group_ends_when_its_creator_leaves_the_group(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """End user `b` reads collection K only through group `g`. A token `b` makes for K,
-    through the mint every child token takes (`delegation.delegate`), is held to what `b`
-    reads: holding its own viewer grant on K, as a token reads a collection, it reads K's
-    canary. End user `c`, outside `g`, makes none for K and reads nothing of it. Once `b`
-    leaves `g`, the token's read of K answers as for a collection that does not exist."""
-    from fastapi import HTTPException
-
-    from server.auth import delegation
-    from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
+    """Person `b`, a Loom account, reads collection K only through group `g`. The token `b`
+    makes for K (`/v1/me/service_accounts.create`, which mints through
+    `delegation.delegate`) is held to what `b` reads: holding its own viewer grant on K, as
+    a token reads a collection, it reads K's canary. Person `c`, outside `g`, is refused a
+    token for K and reads nothing of it. Once `b` leaves `g`, the token's read of K answers
+    as for a collection that does not exist. A SCIM push holds each member as an end user
+    (`user:<id>`), which no Loom token's creator may be, so `g` is written through the
+    group store with `b`'s account subject as its member."""
+    from server.identity.app import scim_groups
     from tests import end_user_issuer
 
     if not end_user_issuer.configured():
         pytest.skip("no test end-user issuer: run `python -m tests.end_user_issuer <dir>`")
     org, tag = unique_org("leak-delegated-group"), uuid.uuid4().hex[:6]
     k, gone, group = f"col-dg-{tag}", f"col-dg-{tag}-gone", f"g{tag}"
-    held_by, nonce, uri = f"sa:dg-{tag}", _canary(), f"doc/{tag}"
-    idp = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="leak-idp")
-    scim = {"Authorization": f"Bearer {idp}"}
+    b, c = f"b-{tag}@example.com", f"c-{tag}@example.com"
+    nonce, uri = _canary(), f"doc/{tag}"
 
     def owner(op: str, body: dict[str, Any]) -> None:
         r = _post_as(control_plane_url, org, "owner", op, {"org": org, **body})
@@ -15721,74 +15719,64 @@ def test_delegated_reach_through_a_group_ends_when_its_creator_leaves_the_group(
         if op in ACL_OPS:
             acl_change_adopted()
 
-    owner("collection.create", {"namespace": k})
-    made = httpx.post(
-        f"{control_plane_url}/scim/v2/Groups",
-        json={"externalId": group, "members": [{"value": "b"}]},
-        headers=scim,
-        timeout=30.0,
-    )
-    assert made.status_code == 201, made.text[:300]
-    acl_change_adopted()
-    for subject in (f"group:{group}", held_by):
-        owner("grants.create", {"namespace": k, "subject": subject, "role": "viewer"})
-    content = f"{nonce} quarterly renewal plan"
-    owner("knowledge.upsert", {"namespace": k, "source_uri": uri, "content": content})
+    def members(*held: str) -> None:
+        """Group `g`, holding `held`, written as a SCIM change writes it."""
+        row = scim_groups.group_row(
+            org, group, display_name=group, external_id=group, members=list(held)
+        )
+        _in_process.run(lambda: scim_groups._write(row, event="scim.group_changed", actor="scim"))
+        acl_change_adopted()
 
-    def made_by(user: str) -> str:
-        """The token end user `user` makes for K, signed for `held_by`."""
-        parent = AuthInfo(
-            subject=f"user:{user}",
-            org=org,
-            namespaces=(),
-            roles=(Role.VIEWER,),
-            is_service_account=False,
-            impersonated_by=end_user_issuer.ISSUER,
-            read_scope="own_user",
-            read_user_id=user,
-            token_id=f"eu-{uuid.uuid4().hex}",
-            issued_at=int(time.time()),
+    signed_in = {
+        person: mint_test_token(
+            org=org, namespaces=["*"], roles=["writer"], subject=person, is_service_account=False
         )
-        child = _in_process.run(
-            lambda: delegation.delegate(
-                parent,
-                org=org,
-                requested={k: "viewer"},
-                scoped=True,
-                ttl_seconds=600,
-                is_service_account=True,
+        for person in (b, c)
+    }
+
+    def mint_for_k(person: str) -> httpx.Response:
+        body = {
+            "name": f"dg-{uuid.uuid4().hex[:6]}",
+            "namespaces": [{"namespace": k, "role": "viewer"}],
+            "ttl_days": 1,
+        }
+        headers = {"Authorization": f"Bearer {signed_in[person]}"}
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as client:
+            return past_rate_limit_sync(
+                lambda: client.post("/v1/me/service_accounts.create", json=body, headers=headers)
             )
-        )
-        return child.mint(held_by)
 
     def get(token: str, namespace: str) -> httpx.Response:
         body = {"org": org, "namespace": namespace, "source_uri": uri}
         return past_rate_limit_sync(lambda: _post(control_plane_url, token, "knowledge.get", body))
 
-    token = made_by("b")
+    owner("collection.create", {"namespace": k})
+    members(b)
+    owner("grants.create", {"namespace": k, "subject": f"group:{group}", "role": "viewer"})
+    content = f"{nonce} quarterly renewal plan"
+    # An end-user token is a bot's that read nothing: the canary is content from outside Loom.
+    doc = {"namespace": k, "source_uri": uri, "content": content, "labels": []}
+    owner("knowledge.upsert", doc)
+
+    minted = mint_for_k(b)
+    assert minted.status_code == 200, minted.text[:300]
+    token, held_by = str(minted.json()["token"]), str(minted.json()["sa_subject"])
+    owner("grants.create", {"namespace": k, "subject": held_by, "role": "viewer"})
     read = get(token, k)
     assert read.status_code == 200 and nonce in read.text, read.text[:300]
 
-    with pytest.raises(HTTPException) as refused:
-        made_by("c")
-    assert refused.value.status_code == 403
-    assert nonce not in json.dumps(refused.value.detail)
+    refused = mint_for_k(c)
+    assert refused.status_code == 403, refused.text[:300]
+    assert nonce not in refused.text
     # The search asks with the canary's words, not its nonce, which an echo would repeat.
     for op, extra in (
         ("knowledge.get", {"source_uri": uri}),
         ("knowledge.search", {"query": "quarterly renewal plan"}),
     ):
-        r = _post_as(control_plane_url, org, "c", op, {"org": org, "namespace": k, **extra})
+        r = _post(control_plane_url, signed_in[c], op, {"org": org, "namespace": k, **extra})
         assert r.status_code in (200, 403) and nonce not in r.text, f"c {op}: {r.text[:300]}"
 
-    left = httpx.patch(
-        f"{control_plane_url}/scim/v2/Groups/{group}",
-        json={"Operations": [{"op": "remove", "path": 'members[value eq "b"]'}]},
-        headers=scim,
-        timeout=30.0,
-    )
-    assert left.status_code == 200, left.text[:300]
-    acl_change_adopted()
+    members()
     after, missing = get(token, k), get(token, gone)
     assert nonce not in after.text
     assert after.status_code == missing.status_code != 200, (after.text[:300], missing.text[:300])
