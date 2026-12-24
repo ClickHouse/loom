@@ -416,6 +416,9 @@ _READ_MODIFY_WRITE = {
     ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
+    # An identity claim, budget hold or put, on the state read under the sources lease.
+    ("app.source_worker_turns", "_write_identities"),
+    ("app.source_worker_identities", "handle_knowledge_source_worker_put_identities"),
     *_HANDED,
 }
 # The functions that read a state with its maps for their callers.

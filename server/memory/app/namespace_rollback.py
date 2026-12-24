@@ -155,30 +155,21 @@ def _reinstate_row(
     )
 
 
-async def apply_rollback(
+async def _refuse_before_writes(
     org: str,
     namespace: str,
     plan: svc.RollbackPlan,
     *,
     applied_at: datetime,
     ch: Any,
-    applied: Applied,
-) -> None:
-    """Re-insert reinstated heads and tombstone removed ones, a batch at a time over the
-    heads read just before it (`_write`), with a stub embedding row per touched key for the
-    worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
-    stub: its excerpt would carry the value into search. Counts in `applied` what landed,
-    batch by batch: a key erased since the plan is not reinstated, one deleted since is not
-    removed again, and one protected since stays (`protection_gate.rejudged`)."""
-    from server.embedding import get_embedder
+) -> dict[tuple[str, str], int]:
+    """Check every slice of the reinstated rows before any write, retaining only one
+    slice's full rows and the identities of the refused ones, and refuse the rollback when a
+    blacklist entry or a forget refuses one. Returns the policy it captured
+    (`blacklist_guard.capture_policy`), which the apply pass commits under while it reads
+    current heads afresh."""
     from server.memory.app import blacklist_guard
-    from server.memory.domain.excerpt import build_excerpt
-    from server.memory.domain.memory_types import is_embedded
-    from server.memory.domain.trust import attests
 
-    # Check every slice before any write, retaining only one slice's full rows and the
-    # identities of the refused ones. The apply pass reads current heads afresh and holds
-    # this single captured policy.
     policy = await blacklist_guard.capture_policy(org) if plan.reinstate else {}
     blacklisted, forgotten = blacklist_guard.Blacklisted(), RefusedRows()
     for start in range(0, len(plan.reinstate), _INSERT_BATCH):
@@ -197,6 +188,30 @@ async def apply_rollback(
     blacklisted.refuse()
     if forgotten.total:
         raise forgotten.forgotten()
+    return policy
+
+
+async def apply_rollback(
+    org: str,
+    namespace: str,
+    plan: svc.RollbackPlan,
+    *,
+    applied_at: datetime,
+    ch: Any,
+    applied: Applied,
+) -> None:
+    """Re-insert reinstated heads and tombstone removed ones, a batch at a time over the
+    heads read just before it (`_write`), with a stub embedding row per touched key for the
+    worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
+    stub: its excerpt would carry the value into search. Counts in `applied` what landed,
+    batch by batch: a key erased since the plan is not reinstated, one deleted since is not
+    removed again, and one protected since stays (`protection_gate.rejudged`)."""
+    from server.embedding import get_embedder
+    from server.memory.domain.excerpt import build_excerpt
+    from server.memory.domain.memory_types import is_embedded
+    from server.memory.domain.trust import attests
+
+    policy = await _refuse_before_writes(org, namespace, plan, applied_at=applied_at, ch=ch)
     embedder = get_embedder()
     # Empty: the insert gives it the width its coded column takes.
     stub_vector: list[float] = []

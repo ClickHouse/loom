@@ -118,8 +118,13 @@ INSPECT_SECTIONS = (
     ("exclusions", "", ("source_uri", "title")),
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
     ("rules", "", ("rule_id", "kind", "note", "removed", "pending_change")),
+    ("missing_scopes", "", ("feature", "scope")),
 )
-CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status")))
+CHECK_SECTIONS = (
+    ("sample", "", ()),
+    ("channels", "", ("id", "name", "status")),
+    ("missing_scopes", "", ("feature", "scope")),
+)
 # The transport's keys of an answer, never a line of the source: `_call` words them on
 # standard error after the text.
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")
@@ -139,8 +144,9 @@ CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
 # silent, the empty block of a caller without the source's details included.
 SYNC = "sync"
 # The fields whose `false` prints no line either: `retention_unreadable` is false for
-# every source whose retention settings Loom reads.
-QUIET_WHEN_FALSE = ("retention_unreadable",)
+# every source whose retention settings Loom reads, `identity_stream` for every source
+# whose worker reads no users and groups.
+QUIET_WHEN_FALSE = ("retention_unreadable", "identity_stream")
 # A recording source's own fields: every other kind answers them false, so they print only
 # for a recording source, where `no` says its links are off or it does not follow the store.
 RECORDING_ONLY = ("recording_links", "follow_store")

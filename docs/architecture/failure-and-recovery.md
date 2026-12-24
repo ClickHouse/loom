@@ -384,7 +384,10 @@ key is set or the package installed.
   ([rolling upgrades](rolling-upgrades.md) rule 642) is written the one it lacks, under
   its lease and with nothing else changed (`ingest_jobs.fill_route_format`), so the next
   read leaves it out and its namespace offers its next job, however many namespaces such
-  jobs lead. The pass's outcome counts the jobs passed over
+  jobs lead. A job of an org the pass takes no work of (`org_registry.takes_work`), such
+  as one a deleted org left under ClickHouse, which the read leaves in, is dropped first:
+  it is not passed over, written or counted, and asks no service whether it is back. The
+  pass's outcome counts the jobs passed over
   (`passed_over`) and names the held routes' hosts (`held_route`). Once a hold ends, the
   queue offers the route's jobs again and each process starts one of them, which asks
   the service. Any answer of the service ends that release and the rest follow: its

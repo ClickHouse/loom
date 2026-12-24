@@ -132,8 +132,8 @@ export const DOCS_TEXT = {
   "ui.channel.automatic": "Automatic",
   // The Library's filters and their empty views.
   "ui.filter.mine": "Assigned to me",
-  "ui.mine.empty": "Nothing here is assigned to you; set stewards with Stewardship…",
-  "ui.mine.stewardship": "Stewardship…",
+  "ui.mine.empty": "Nothing is assigned to you. Open Owners & review dates…",
+  "ui.mine.stewardship": "Owners & review dates…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   // A write an older server answered without applying a field it sent; `stored` when the
   // write stands without it.

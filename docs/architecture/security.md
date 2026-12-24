@@ -124,6 +124,44 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
+A personal token reads by default what its creator reads, save what only their sign-in
+session reads (below), and the person narrows it. With no namespaces named, or with `*`
+among them, its claim covers `*` at the role of the sign-in that minted it, as any
+delegated `*` token's is: `writer` for a person who administers no org, `admin` for an
+org or platform admin. The gate's creator cap (`_check_delegated`) holds it to the
+creator's live grant in each namespace on every request, so it reads and writes where
+the creator does, and covers a namespace the creator gains later. A person who
+administers no org gets a token that administers a namespace only where they name that
+namespace at `admin` at mint, so a default token of theirs that leaks, or that a prompt
+injection steers, grants, deletes and erases nothing; an org admin's default token
+administers where they hold an admin grant, unless they name a narrower list. A listing
+counts a delegated token's flat `admin` only where its creator holds an admin grant in
+the org (`authz.lists_as_flat_admin`), and memory search caps a delegated token's
+`top_k` at the lower of its role and its creator's grant. A named list keeps the roles
+asked for, each capped by the creator's grant at mint and on every request. A restricted
+namespace still needs the token's own grant there, which the mint caps at `writer`
+(`viewer` on a repository) and the restricted gate's two factors check, and a collection
+still needs its name in the claim (a child token reaches a collection as far as its
+creator does, below), so what an admin restricted stays restricted. A Standard token
+takes the same roles.
+
+The same token reads the person's connected accounts live, and the live sources that read
+upstream as a person, as that person, through the signed Boolean `live_accounts` claim
+([live broker](live-broker.md#whom-a-leg-runs-as)). The mint sets it unless the body sends
+`live_accounts: false`, and refuses a value that is not a Boolean. Missing means false; a
+non-Boolean claim refuses the token, and a token carries it only with `reads_as_creator`
+(`jwt.mint_token` refuses the pair otherwise). `reader_identity.live_accounts_subject`
+names the creator only for a token with both claims, made from another token, of one org,
+with an issue time and acting for no one. `service_accounts.create` ignores it from a body,
+ordinary delegation never copies it, and the assistant's answer token keeps it only where
+it keeps `reads_as_creator`, from a caller that carries it. The connected account's checks
+run as they run for the person's session (`connected_accounts.reading_subject`): the
+creator's standing, a disconnected or replaced account, and the token's revocation each
+refuse. Connecting an account, and adding, changing the items of, probing and retiring
+its sources, stay with the person's own session, as do their MCP worker sources' live
+reads and copies, and the owner's details of their sources in `knowledge.source.list` and
+`knowledge.source.inspect` (`connected_accounts.own_subject`).
+
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
 token that is not a service account and acts for nobody else (`loom mint-token --subject
@@ -208,9 +246,11 @@ writes a key whose `activate_at` lies `--activate-in` seconds ahead on the clock
 store that holds the keyring (Postgres under the Postgres authority, else the ClickHouse
 server); it must exceed two of the slowest process's refresh intervals (each process records
 its own in `loom.keyring_readers` hourly), so every process verifies the key before any
-token carries it. Until a process has read the keyring once, it refuses tokens with a
-retryable 503 and signs none. Tokens signed under an older `kid` verify until
-`loom signing-key retire <kid>`, which invalidates them all within a refresh interval.
+token carries it. A process judges `activate_at` on the store's time at its last read,
+counted on by a clock that a step of its host's wall clock does not move. Until a process
+has read the keyring once, it refuses tokens with a retryable 503 and signs none. Tokens
+signed under an older `kid` verify until `loom signing-key retire <kid>`, which invalidates
+them all within a refresh interval.
 `default` can be retired too, for an RS256-only deployment; a retire that would leave no
 key to sign with is refused. One retire runs at a time across the deployment (a cluster
 claim, `server.core.leases.holding`), and it reads the keyring with sequential consistency
@@ -385,7 +425,7 @@ through `server/auth/delegation.py`) is held on a collection to the role its cre
 there through grants alone, read by the rule `sharing.granted_role` defines: the creator's
 own grants, its groups' and `everyone`'s, on the collection or on a collection above it,
 and a `public` grant on the collection itself at `viewer`. The mint reads it
-(`delegation._creator_role`) and the gate reads it again on every request, as the creator
+(`delegation.creator_role`) and the gate reads it again on every request, as the creator
 cap of `sharing.roles`; the token's own principals and claim still decide what it reaches
 inside that cap. Any other namespace keeps the creator's direct grant
 (`authz.grant_role_for`), so a service account's inheritance from its own creator does not
@@ -564,12 +604,13 @@ call on a namespace the caller cannot read, follows the call's role the same way
 
 A closed namespace takes no join, and to a caller with no grant or request there
 `namespace.join` answers it as a name that does not exist; `code.repos` and
-`namespace.browse` leave it out, but for a flat admin (the adopt path). So a closed
-repository's refusals carry no join hint, and a token whose claim does not cover it is
-refused in a missing name's words; only the note, for a token holding `platform_admin`
-without wielding it, still tells the two apart, as the restricted gate's does. A scoped
-token's grant hint stays where its claim names the repository, since a grant admits
-there. The gate reads the rule from the org's classification snapshot, read before the
+`namespace.browse` leave it out, but for a flat admin (the adopt path; a delegated token
+only where its creator holds an admin grant in the org, `authz.lists_as_flat_admin`). So
+a closed repository's refusals carry no join hint, and a token whose claim does not cover
+it is refused in a missing name's words; only the note, for a token holding
+`platform_admin` without wielding it, still tells the two apart, as the restricted gate's
+does. A scoped token's grant hint stays where its claim names the repository, since a
+grant admits there. The gate reads the rule from the org's classification snapshot, read before the
 refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
 held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
 namespace from such a caller as it keeps a restricted one, unless the token's claim names
@@ -2959,9 +3000,11 @@ attempts another replica recorded a moment ago. A sign-up is counted before it i
 recounted before its password is checked, under its identifier and its address, and
 released once it succeeds or its check fails to run, so a concurrent burst across
 processes reaches the check at most the limit's number of times (10 per identifier, 50 per
-address, per 15 minutes). A release carries its attempt's time, so the two leave the window
-together. What a refused attempt costs is bounded per process: a key seen over its limit
-is refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
+address, per 15 minutes). An attempt's row carries the ClickHouse server's time, the clock
+its window is counted on: an admission the time its count read, which its release repeats,
+so the two leave the window together, and a failure recorded alone the server's time of the
+write. What a refused attempt costs is bounded per process: a key seen over its limit is
+refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
 run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1`), and
 attempts are waiting async inserts, so a burst shares parts and cannot take the
 ClickHouse pool every route uses.
@@ -3396,38 +3439,42 @@ configured code-plane repository or tracker namespace, any row in a table the er
 census counts by namespace (`census.namespace_tables`), tombstoned or not, a live row in
 a table whose rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants,
 webhooks, task inboxes, sources and the like), or, on the Postgres authority, a memory
-there (`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is exempt
-with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A
-namespace can hold such rows without a registry row when auto-registration failed or was
-off, for data older than it, and for a grant made before the first write. The ClickHouse
-read is one statement with a branch per table (`server/identity/store/namespace_census.py`,
-`in_use`). A branch stops at its first row; a fresh name matches none, so each branch reads
-to the end of the name's range, or of the org's for the few tables keyed by org alone, and
-never another org's rows. `sso_links`, `sql_access` and `erasure_requests` are not sorted by
-the name: their branches list the name's keys from a projection sorted by it, then read
-those keys through the table's own key. The statement is read under the name's claim and the
-account's (`account_change`, which `namespace.register` and `namespace.restore` hold too)
-with sequential consistency, which costs one Keeper round trip per table read on a
-replicated or shared table and nothing on a plain MergeTree table; when it cannot be read
-the sign-up fails and nothing is provisioned. The personal-namespace auto-claim passes
-over a name in use to its fallback name, a workload trust's exchange refuses an agent name
-in use, and a first write's auto-registration names no owner on a name in use (rows a read
-or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
-`namespace.register` still counts), so only an admin of the name completes the registration,
-a writer that is one included. It names none either for a token of another org (a platform
-administrator's): a name in a tenant org is that org's to own. A workload trust's exchange
-sets aside the rows a request writes about itself under the name it names
-(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
-lookup of an agent's name before its first exchange does not take the name from the agent; a
-run's ledger row counts there. Every other path that registers a name
-as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
-fresh target, `collection.create`, a self-service code repository or tracker source,
-which checks again under the account's claim after its remote probe) refuses a name in
-use unless the caller passes the gate's ADMIN check on it, within its token's limit on
-the name (`registration.refused_as_in_use`; for a collection name outside the tree, a
-platform admin). The refusal is the one a registered name's non-admin gets; the time it
-takes may still differ, as a registered name is answered before the in-use read. With
-auth off nobody is refused. An operator gives such a namespace an owner: `loom
+there (`steps_pg.pg_holds_namespace`). A run's record of the namespaces it read
+(`loom.run_reads`) does not count: it is read back only by run key. Every other table keyed
+by namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`), which a new
+table cannot skip. A namespace can hold such rows without a registry row when
+auto-registration failed or was off, for data older than it, and for a grant made before
+the first write. The ClickHouse read is one statement with a branch per table
+(`server/identity/store/namespace_census.py`, `in_use`). A branch stops at its first row; a
+fresh name matches none, so each branch reads to the end of the name's range, or of the
+org's for the few tables keyed by org alone, and never another org's rows. `sso_links`,
+`sql_access` and `erasure_requests` are not sorted by the name: their branches list the
+name's keys from a projection sorted by it, then read those keys through the table's own
+key. The statement is read under the name's claim and the account's (`account_change`,
+which `namespace.register` and `namespace.restore` hold too) with sequential consistency,
+which costs one Keeper round trip per table read on a replicated or shared table and
+nothing on a plain MergeTree table; when it cannot be read the sign-up fails and nothing is
+provisioned. The personal-namespace auto-claim passes over a name in use to its fallback
+name, a workload trust's exchange refuses an agent name in use, and a first write's
+auto-registration names no owner on a name in use (rows a read or a run leaves aside,
+`namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still counts; a
+search's knowledge-gap miss and the gap builds the daily pass makes of misses are among
+them, so a writer who searched the name first still owns it), so only an admin of the name
+completes the registration, a writer that is one included. It names none either for a token
+of another org (a platform administrator's): a name in a tenant org is that org's to own. A
+workload trust's exchange sets aside the rows a request writes about itself under the name
+it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
+trace), so a lookup of an agent's name before its first exchange does not take the name from
+the agent; a run's ledger row counts there, and so do knowledge-gap misses and gap builds:
+the name's admin lists the builds made of misses (`knowledge.gaps.list`). Every other path
+that registers a name as new and makes its caller admin (`namespace.register`,
+`namespace.restore` into a fresh target, `collection.create`, a self-service code repository
+or tracker source, which checks again under the account's claim after its remote probe)
+refuses a name in use unless the caller passes the gate's ADMIN check on it, within its
+token's limit on the name (`registration.refused_as_in_use`; for a collection name outside
+the tree, a platform admin). The refusal is the one a registered name's non-admin gets; the
+time it takes may still differ, as a registered name is answered before the in-use read.
+With auth off nobody is refused. An operator gives such a namespace an owner: `loom
 namespaces-adopt` registers the ones holding live memory, and an admin grant covers the
 rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registered`)
 included. An auto-registered row written before first writes checked for use may name an
@@ -3440,8 +3487,8 @@ a fresh target, a first write's auto-registration, a grant (`grants.create`, an 
 invitation, an agent share), the target of `memory.copy_to` and `memory.cross_promote`, and
 a saved default (`/v1/me/set-default-namespace`) refuse a name of another alphabet with 422
 `VALIDATION_FAILED` when no registry row holds it and no rows are stored under it: the
-in-use read above, less the rows a read or a run leaves and open erasures, which name a
-namespace and store nothing in it (`namespace_autoregister.refuse_new_name`).
+in-use read above, less the rows a read or a run leaves and open erasures: none is data a
+writer stored under the name (`namespace_autoregister.refuse_new_name`).
 `code.repo.add` with `indexer: external` refuses an `index_namespace` of another alphabet,
 or a collection name, with 422 `BAD_NAMESPACE`. It refuses a name in use too, with
 `REPO_EXISTS`, so the in-use exception above does not apply to it. A name in use, by rows or
@@ -3632,7 +3679,7 @@ the part of the org's worker budget that another's draws.
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
@@ -3718,10 +3765,10 @@ words of its report and passages of a shared document, each inside such a fence,
 what the model answers there also reaches one place: the proposed text of a correction
 plan, which changes nothing until a person who administers the namespace accepts it. The
 candidate and the plan are the curator's only content writes. Its modules name no
-operation's handler but `memory.set`'s and call it only as a dry run, which
-`tests/unit/test_curator_modules.py` checks against the handler of every operation, and
-they call no correction function but the open, the stage, the close, the cancel and two
-reads, which the same test checks. A
+operation's handler, and call the function `memory.set`'s handler hands its write to
+only as a dry run, which `tests/unit/test_curator_modules.py` checks against the handler
+of every operation, and they call no correction function but the open, the stage, the
+close, the cancel and three reads, which the same test checks. A
 candidate is written only when each quote the answer rests on stands in the cited
 revision of the document, and it becomes a fact only when a person who administers the
 namespace accepts the hash of the text they were served. The quote check does not prove

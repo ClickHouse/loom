@@ -19,6 +19,9 @@ import {
 } from "../lib/knowledgeSources";
 import type { SetField } from "./SourceRegistrationFields";
 
+/** The attestation's checkbox, which the add dialog focuses after Add cleared it. */
+export const PRIVATE_TEAMS_ATTESTED_ID = "linear-private-teams-attested";
+
 /** The Private teams choice of a tracker add, with the attestation under namespace access.
  *  `members`: the deployment offers member access to this caller. */
 export function LinearPrivateTeams({ form, set, members }: { form: SourceForm; set: SetField; members: boolean }) {
@@ -43,6 +46,7 @@ export function LinearPrivateTeams({ form, set, members }: { form: SourceForm; s
       />
       {form.privateTeams === "namespace" && (
         <Checkbox
+          id={PRIVATE_TEAMS_ATTESTED_ID}
           label={PRIVATE_TEAMS_ATTESTATION}
           checked={form.privateTeamsAttested}
           onCheckedChange={(v) => set("privateTeamsAttested", v === true)}

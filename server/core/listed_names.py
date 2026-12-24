@@ -78,8 +78,10 @@ KEY_NOT_SHOWN = " (at a key whose name is not shown)"
 # What a line adds after an error's place when it ends the place before a segment it
 # cannot hold whole: a key, a field name or a validator's label.
 NAME_NOT_SHOWN_AT = " (at a name that is not shown)"
-# The most characters an error's place takes of a line of 200 that holds it with its
-# message: a ledger row's error text, or a client's line for a refusal.
+# The most characters an error's place takes, up to its last name, of a line of 200 that
+# holds it with its message: a ledger row's error text, or a client's line for a refusal.
+# An index never ends the place (`shown_loc`), so the indexes after the last name can take
+# it past this bound.
 LINE_PLACE_CHARS = 100  # not a setting: half the line, so the message follows the place
 
 

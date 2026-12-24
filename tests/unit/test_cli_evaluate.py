@@ -186,15 +186,12 @@ def test_a_wrong_answer_fails_its_step_and_the_run_goes_on(
     assert (report["passed"], report["failed"], report["removed"]) == (6, 1, True)
 
 
-def test_a_standard_tokens_refused_import_fails_step_6_naming_a_persons_token(
+def test_a_refused_import_fails_step_6_naming_a_persons_token(
     fake: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A Standard token's import is refused 422 label_too_wide with cause unstored. Fails
+    """A Standard token's labelled import is refused while an older server serves. Fails
     when step 6 says only what the import printed, and not that a person's token passes."""
-    refused = (
-        "422 VALIDATION_FAILED: This write's label would name evaluate-1, and this build "
-        "stores no labelled write; nothing was stored."
-    )
+    refused = "503 OVERLOADED: not every Loom server runs this version yet; try again in a minute"
 
     def shipped(run: evaluate.Run, *argv: str, expected: str = "") -> None:
         if argv[0] == "import":

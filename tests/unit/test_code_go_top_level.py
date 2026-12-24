@@ -52,8 +52,8 @@ def _table(*files: list[Symbol]) -> Table:
         for s in symbols:
             rows[s.id] = (s.name, s.id, s.qualified_name, s.kind)
     table: Table = {}
-    for name, *row in rows.values():
-        table.setdefault(name, []).append((row[0], row[1], row[2]))
+    for name, sid, qn, kind in rows.values():
+        table.setdefault(name, []).append((sid, qn, kind))
     return gate_name_table(table, "go")
 
 
@@ -93,7 +93,7 @@ def test_a_top_level_package_is_go_s_where_a_go_file_sits_at_the_top() -> None:
     `root.ch` was read as a `root/` directory that holds no Go file. The top level's name
     stands for the top level, so a top-level Ruby file's names read as Go's only where a
     Go file sits at the top, as a directory's do."""
-    present = {"conn.go", "cmd/top/main.go", "lib/app.rb"}
+    present = {"conn.go", "cmd/top/main.go"}
     dirs = go_package_dirs(present)
     assert defined_in_language("/.ch::Dial", "go", present, dirs)
     assert defined_in_language("/.ch::Conn::Close", "go", present, dirs)
@@ -101,6 +101,8 @@ def test_a_top_level_package_is_go_s_where_a_go_file_sits_at_the_top() -> None:
     nested = {"root/conn.go", "cmd/top/main.go"}
     assert not defined_in_language("/.ch::Dial", "go", nested, go_package_dirs(nested))
     assert defined_in_language("root.ch::Dial", "go", nested, go_package_dirs(nested))
+    assert defined_in_language("/.app::run", "go", {"app.rb", "main.go"})
+    assert not defined_in_language("/.app::run", "go", {"app.rb"})
     for lang in ("python", "typescript", "shell"):
         assert not defined_in_language("/.ch::Dial", lang, present), lang
 

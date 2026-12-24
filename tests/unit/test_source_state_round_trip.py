@@ -39,6 +39,13 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "or revision turn and try, set on the detail read again under the sources lease",
     ("knowledge/app/source_worker_turns.py", "_revision_commit", 0): "a revision turn's "
     "commit, its keys set on a copy of the detail read under the sources lease",
+    ("knowledge/app/source_worker_turns.py", "_write_identities", 0): "an identity claim "
+    "or budget hold, its key set on a copy of the detail read under the sources lease",
+    (
+        "knowledge/app/source_worker_identities.py",
+        "handle_knowledge_source_worker_put_identities",
+        0,
+    ): "an identity put, its key set on a copy of the detail its turn read under the sources lease",
     ("knowledge/app/assigned_sources.py", "_approve", 0): "an approval of a revision, "
     "through `conformance.approved`, which copies the detail read again under the lease",
     ("knowledge/app/sources.py", "_write_detail", 0): "writes back the detail its caller "

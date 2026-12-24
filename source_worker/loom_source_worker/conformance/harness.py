@@ -26,7 +26,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
 
-from ..sync_types import ReaderError, SourceReader
+from ..sync_types import IdentityReader, ReaderError, SourceReader
 from . import criteria
 from .fake_upstream import Faults, FixtureMiss, Recorded
 from .fixtures import FixtureRefused, FixtureSet, load_fixtures
@@ -77,16 +77,6 @@ class LiveOperation(Protocol):
     async def run(
         self, params: Mapping[str, Any], *, upstream: Recorded | None, deadline: float
     ) -> Any: ...
-
-
-class IdentityReader(Protocol):
-    """The people, groups and memberships an upstream lists."""
-
-    async def users(self, *, deadline: float) -> list[str]: ...
-
-    async def groups(self, *, deadline: float) -> list[str]: ...
-
-    async def memberships(self, *, deadline: float) -> list[tuple[str, str]]: ...
 
 
 async def _holds_nothing() -> None:
