@@ -5257,6 +5257,13 @@
           "type": "number",
           "description": "Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored."
         },
+        "knowledge_unresolved_samples_max": {
+          "default": 20,
+          "maximum": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The distinct sample addresses each group of a source's unresolved-reference report lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none."
+        },
         "knowledge_upload_max_bytes": {
           "default": 67108864,
           "minimum": 1,
@@ -9843,7 +9850,7 @@
         "tracker_live_bisect_budget_ms": {
           "default": 6000,
           "type": "integer",
-          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones."
+          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, and of the bisect's read of an issue's `caused_by` links, ms: triage steps, not interactive ones."
         },
         "tracker_live_budget_ms": {
           "default": 300,

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -26,10 +27,12 @@ from server.knowledge.app.marks_read import DocumentMarks, PageMarks, SectionInd
 from server.knowledge.domain import hidden_text, provenance, sections
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.document_links import LinkWarning
 from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.hidden_text import Part, Served, ServedPassage
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import decision_targets
 from server.memory.app.decision_targets import ReaderView
 
 # Stored text: four parts of five characters, each with its separator.
@@ -353,6 +356,62 @@ def test_a_hidden_cut_serves_what_the_rest_of_the_frontmatter_declares() -> None
         output = document_reads._get_output(row, row.source_uri, include_hidden=include)
         document_reads._living(output, row, page, NO_RULES, None)
         assert _rests_and_replaces(output) == (decisions, replaced_uris)
+
+
+# Six unknown bare keys, one more than a hint is read for: the first is in a line a read cuts.
+KEYS = [f"decision:{c * 16}" for c in "0abcde"]
+OPENS, FIRST = "---\ndecisions:", f"  - {KEYS[0]}"
+REST = "".join(f"  - {k}\n" for k in KEYS[1:]) + "---\nrelease notes"
+
+
+def _hidden_first_key() -> tuple[DocumentRow, KnowledgeGetOutput]:
+    """A default read of a document whose first key is in a hidden passage, which a record
+    an earlier build parsed names (the parse blanks it now)."""
+    parts = hidden_text.join_parts([Part(OPENS), Part(FIRST, "vanish"), Part(REST)])
+    spans = hidden_text.spans_json(parts.spans, checked=True)
+    row = _row(parts.content, "person", {}).model_copy(update={"hidden_json": spans})
+    return row, document_reads._get_output(row, row.source_uri)
+
+
+def _bot_first_key() -> tuple[DocumentRow, KnowledgeGetOutput]:
+    """An `exclude` read of a chat whose first key is in a bot's turn, which the record
+    names."""
+    said = (OPENS, FIRST, REST)
+    chat = "\n".join(said)
+    turns = tuple(
+        _turn(n, chat.index(t), chat.index(t) + len(t), "bot" if t == FIRST else "person")
+        for n, t in enumerate(said, 1)
+    )
+    row = _row(chat, "person", {"source_kind": "slack"})
+    return row, _cut(row, dataclasses.replace(_map(), turns=turns))
+
+
+@pytest.mark.parametrize("read", [_hidden_first_key, _bot_first_key])
+async def test_a_cut_frontmatter_hints_the_keys_the_rest_of_it_declares(
+    read: Callable[[], tuple[DocumentRow, KnowledgeGetOutput]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record names six unknown bare keys and the marks read looked a hint up for the
+    first five; the answer cuts the first. It serves the other five, each with the
+    namespace it may be named in, the last one too."""
+    row, output = read()
+    warnings = [LinkWarning("unknown", "decisions", k) for k in KEYS]
+    record = {k: ("code-shop",) for k in KEYS[:5]}
+    page = dataclasses.replace(
+        _declared(row, ()), rests_on=RestsOnRead([], [], warnings), hints=record
+    )
+
+    async def hints(_org: str, wanted: Any, **_: Any) -> dict[str, tuple[str, ...]]:
+        return {k: ("code-shop",) for k in wanted}
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", hints)
+    # A record of another version serves no list: nothing is read for it.
+    later = row.model_copy(update={"version": row.version + 1})
+    assert await document_reads._cut_hints("acme", output, later, page) is page
+    document_reads._living(
+        output, row, await document_reads._cut_hints("acme", output, row, page), NO_RULES, None
+    )
+    assert [e.declared for e in output.rests_on or ()] == KEYS[1:]
+    assert all(e.message.endswith(f" Write code-shop/{e.declared}.") for e in output.rests_on)
 
 
 def test_a_read_at_a_past_time_refuses_exclude() -> None:

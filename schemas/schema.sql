@@ -1373,6 +1373,7 @@ CREATE TABLE IF NOT EXISTS loom.code_registrations
     `facts_version` UInt16 DEFAULT 0,
     `indexed_commit` FixedString(40) DEFAULT '',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `created_at` DateTime DEFAULT now(),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     INDEX by_symbol symbol TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX by_path path TYPE bloom_filter(0.01) GRANULARITY 1

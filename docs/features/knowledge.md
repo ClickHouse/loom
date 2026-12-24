@@ -498,7 +498,11 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)). To a namespace admin each extractor
-  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`.
+  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`. A namespace
+  admin adds each source's report of unresolved references, the links whose target no
+  namespace the admin reads holds, by relation, scheme and container, with
+  `loom call knowledge.source.list unresolved=true`
+  ([unresolved references](../architecture/links.md#coverage-unresolved-references)).
 - `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
   in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
   MCP: an agent reads one namespace's sources with `knowledge.source.list`

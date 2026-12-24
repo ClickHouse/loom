@@ -832,7 +832,10 @@ statement (`section_index` with `links`), and its `rests_on` edges in the statem
 reads its other edges. Its decision read in round two waits for those edges, and reads,
 beside the decisions' views, the state of the keys that left
 (`decision_targets.key_states`) and the namespaces its unknown bare keys may be named in
-(`decision_mark_reads.namespace_hints`). Two kinds of entry read past round two: a key
+(`decision_mark_reads.namespace_hints`). A get whose answer cuts its frontmatter reads those
+namespaces again after round two, for the keys the frontmatter it serves declares, when
+one of them is not among the keys round two looked up (`decision_mark_reads.served_hints`).
+Two kinds of entry read past round two: a key
 that left superseded reads its successor's key and then the successor's view, one after
 the other, and an unknown bare key reads the namespaces that hold it, then checks up to
 10 of them one after another. Search runs both rounds beside its own document read
