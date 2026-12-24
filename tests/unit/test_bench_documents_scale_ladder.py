@@ -15,6 +15,7 @@ import statistics
 import subprocess
 import time
 from collections import Counter
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +25,7 @@ import pytest
 from bench import documents_scale_fit as fits
 from bench import documents_scale_ladder as ladder
 from bench import documents_scale_ladder_local as local
+from bench.documents_scale import Tokens
 from server.knowledge.domain.document_heads import CONTENT_BYTES, HEAD_FIELDS
 from server.knowledge.store.documents import DOCUMENT_COLUMNS
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -281,12 +283,24 @@ def test_postgres_ingest_is_held_to_clickhouse_only_at_the_same_base() -> None:
 
 
 EARLIER = {"H2": ("L", "H1"), "H3": ("L", "H1", "H2")}
+SERVICES = {
+    "smoke": {"replicas": 1, "cpus": 6.0},
+    "L": {"replicas": 1, "cpus": 6.0},
+    "H1": {"replicas": 3, "cpus": 16.0},
+    "H2": {"replicas": 3, "cpus": 32.0},
+    "H3": {"replicas": 3, "cpus": 64.0},
+}
+
+
+def _vcpus(rung: ladder.Rung) -> float:
+    return SERVICES[rung.name]["replicas"] * SERVICES[rung.name]["cpus"]
 
 
 def _good_rows(rung: ladder.Rung) -> list[dict[str, Any]]:
-    """Rows of every leg of `rung` answering well, each figure a power law of its axis:
-    what a rung with nothing wrong records. The rungs whose fits predict later ones spread
-    their points by 1%, and the later rungs' points lie on the law."""
+    """Rows of every leg of `rung` answering well, each figure a power law of its axis
+    (the erasure and deletion work in vCPU-seconds): what a rung with nothing wrong
+    records. The rungs whose fits predict later ones spread their points by 1%, and the
+    later rungs' points lie on the law."""
     out: list[dict[str, Any]] = []
     done = {"status": "completed", "residue": {"documents": 0}}
     for authority in rung.authorities:
@@ -311,18 +325,20 @@ def _good_rows(rung: ladder.Rung) -> list[dict[str, Any]]:
                     graph = p.chunks * 700 * spread
                     figures.update(build_s=p.chunks / 1000 * spread, graph_bytes=graph)
                 legs.append((fits.leg_of(method), figures))
+            work_s = p.docs / 1000 / _vcpus(rung)
             legs += [
                 ("ingest", {"docs_per_s": 100 * spread, "wal_bytes_per_doc": 3000}),
-                ("namespace-erasure", {"seconds": p.docs / 1000 * spread, **done}),
+                ("namespace-erasure", {"seconds": work_s * spread, **done}),
             ]
             if p == rung.points[-1] and authority == "postgres" and not rung.hosted:
                 # a local Postgres deployment has no org directory
                 legs.append(("org-deletion", {"not_run": ladder.NOT_RUN}))
             elif p == rung.points[-1]:
-                legs.append(("org-deletion", {"seconds": p.docs / 1000, **done}))
+                legs.append(("org-deletion", {"seconds": work_s, **done}))
             for leg, figures in legs:
                 row = {"leg": leg, "rung": rung.name, "authority": authority}
-                out.append({**row, "point": p.as_json(), **figures})
+                service = SERVICES[rung.name]
+                out.append({**row, "service": service, "point": p.as_json(), **figures})
     return out
 
 
@@ -338,10 +354,10 @@ def test_a_rung_whose_every_leg_answers_well_passes(name: str) -> None:
     assert ("postgres fits produced" in verdicts) == (name == "L")
     if name == "H2":
         # one org deletion a rung: two rungs' points are recorded, not judged
-        assert verdicts["postgres org-deletion seconds exponent"]["verdict"] == "recorded"
-        assert verdicts["postgres namespace-erasure seconds exponent"]["verdict"] == "pass"
+        assert verdicts["postgres org-deletion vCPU-seconds exponent"]["verdict"] == "recorded"
+        assert verdicts["postgres namespace-erasure vCPU-seconds exponent"]["verdict"] == "pass"
     if name == "H3":
-        assert verdicts["postgres org-deletion seconds exponent"]["verdict"] == "pass"
+        assert verdicts["postgres org-deletion vCPU-seconds exponent"]["verdict"] == "pass"
         assert verdicts["postgres ingest at the largest base"]["verdict"] == "recorded"
         assert any(c.endswith(" at 1,000,000,000") for c in verdicts)
     if name == "smoke":
@@ -361,6 +377,59 @@ def test_a_hosted_rung_with_a_figure_past_its_exponent_bar_fails() -> None:
     assert ladder.conclude(result, rung, list(ladder.LEGS), earlier) > 0
     verdicts = {c["criterion"]: c for c in result["verdicts"]}
     assert verdicts["postgres postgres bytes a document exponent"]["verdict"] == "fail"
+
+
+def _rows_with(
+    rung: str, change: Callable[[dict[str, Any], ladder.Rung], None]
+) -> list[dict[str, Any]]:
+    out = _good_rows(ladder.RUNGS[rung])
+    for r in out:
+        change(r, ladder.RUNGS[rung])
+    return out
+
+
+def test_a_superlinear_erasure_on_bigger_services_still_fails_its_bar() -> None:
+    # 1.3 on fixed hardware, the wall time cut by each larger service: seconds alone pooled
+    # over L, H1 and H2 fit near 1 and would pass.
+    def erasure(r: dict[str, Any], rung: ladder.Rung) -> None:
+        if r["leg"] == "namespace-erasure":
+            r["seconds"] = 1e-6 * r["point"]["docs"] ** 1.3 / _vcpus(rung)
+
+    earlier = [*_rows_with("L", erasure), *_rows_with("H1", erasure)]
+    result: dict[str, Any] = {"rows": _rows_with("H2", erasure)}
+    assert ladder.conclude(result, ladder.RUNGS["H2"], list(ladder.LEGS), earlier) > 0
+    verdicts = {c["criterion"]: c for c in result["verdicts"]}
+    bar = verdicts["postgres namespace-erasure vCPU-seconds exponent"]
+    assert bar["verdict"] == "fail" and "b 1.3" in bar["detail"]
+    pooled = {f["figure"]: f for f in result["pooled_fits"]["postgres"]}
+    # the hosted rungs' points alone: L's shared host is not in the line
+    assert {n for n, _ in pooled["namespace-erasure vCPU-seconds"]["points"]} == {
+        1e5,
+        1e6,
+        1e7,
+        1e8,
+    }
+
+
+def test_a_time_is_neither_pooled_nor_predicted_across_service_sizes() -> None:
+    def latency(r: dict[str, Any], rung: ladder.Rung) -> None:
+        p99 = {"L": 450.0, "H1": 85.0, "H2": 1500.0 if r["point"]["docs"] < 1e8 else 4000.0}
+        for at in r.get("rates") or []:
+            at["p99_ms"] = p99[rung.name]
+
+    earlier = [*_rows_with("L", latency), *_rows_with("H1", latency)]
+    result: dict[str, Any] = {"rows": _rows_with("H2", latency)}
+    ladder.conclude(result, ladder.RUNGS["H2"], list(ladder.LEGS), earlier)
+    pooled = {f["figure"]: f for f in result["pooled_fits"]["postgres"]}
+    assert [n for n, _ in pooled["hnsw p99_ms"]["points"]] == [1e7, 1e8]
+    assert pooled["hnsw p99_ms"]["status"].startswith("not fit")
+    assert not any(c["criterion"].startswith("hnsw p99_ms at") for c in result["verdicts"])
+    # a size pools every rung's points, L's among them, and is predicted by theirs
+    sizes = {n for n, _ in pooled["clickhouse bytes a chunk row"]["points"]}
+    assert {1e5, 3e5, 1e6, 8e5, 8e6, 1e7, 1e8} <= sizes
+    assert any(
+        c["criterion"] == "clickhouse bytes a chunk row at 100,000,000" for c in result["verdicts"]
+    )
 
 
 def _answer(status: int, reason: str = "", code: str = "") -> httpx.Response:
@@ -452,22 +521,228 @@ def test_with_no_org_directory_the_largest_point_is_not_loaded_again(
 def test_the_tokens_are_signed_as_the_root_key_with_the_servers_issuer() -> None:
     import jwt
 
-    from server.settings import settings
+    from server.settings import Settings
 
     secret = "s" * 64
-    token = ladder.signed_bearer(secret, ladder.ORG, "admin")["Authorization"].split()[1]
+    env = {
+        "LOOM_JWT_SECRET": secret,
+        "LOOM_JWT_ISSUER": "https://issuer.example",
+        "LOOM_JWT_AUDIENCE": "ladder-audience",
+    }
+    token = ladder.signed_bearer(env, ladder.ORG, "admin")["Authorization"].split()[1]
     assert jwt.get_unverified_header(token)["kid"] == "default"
     claims = jwt.decode(
         token,
         secret,
         algorithms=["HS256"],
-        audience=settings.jwt_audience,
-        issuer=settings.jwt_issuer,
+        audience="ladder-audience",
+        issuer=env["LOOM_JWT_ISSUER"],
     )
     assert (claims["org"], claims["roles"], claims["namespaces"]) == (ladder.ORG, ["admin"], ["*"])
+    # an env that names neither: the server's defaults
+    plain = ladder.signed_bearer({"LOOM_JWT_SECRET": secret}, "*", "platform_admin")
+    claims = jwt.decode(
+        plain["Authorization"].split()[1],
+        secret,
+        algorithms=["HS256"],
+        audience=Settings.model_fields["jwt_audience"].default,
+        issuer=Settings.model_fields["jwt_issuer"].default,
+    )
+    assert claims["roles"] == ["platform_admin"]
+
+
+def test_a_refused_token_is_named_as_the_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers: dict[str, httpx.Response] = {}
+    monkeypatch.setattr(ladder, "post", lambda stores, op, body: answers[op])
+    tokens = Tokens(ops={"Authorization": "Bearer t"})
+    signed = ladder.Stores(None, "", "http://x", "clickhouse", tokens=tokens)
+    unsigned = ladder.Stores(None, "", "http://x", "clickhouse")
+    answers["org.get"] = _answer(401, code="AUTH_INVALID")
+    with pytest.raises(SystemExit, match="refused the harness's token"):
+        ladder.prepare_org(signed, NS)
+    answers["org.get"] = _answer(403, code="AUTH_INSUFFICIENT")
+    with pytest.raises(SystemExit, match="need a server with auth on"):
+        ladder.prepare_org(unsigned, NS)
+    answers["org.get"] = _answer(500, code="INTERNAL")
+    with pytest.raises(SystemExit, match="500") as refused:
+        ladder.prepare_org(signed, NS)
+    assert "token" not in str(refused.value) and "auth on" not in str(refused.value)
+
+
+def _clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A clock the ladder's sleeps move."""
+    now = [0.0]
+
+    def sleep(s: float) -> None:
+        now[0] += s
+
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, time=time.time)
+    monkeypatch.setattr(ladder, "time", clock)
+    return now
+
+
+def _deletion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, records: Callable[[float], Any]
+) -> tuple[dict[str, Any], float]:
+    """The deletion leg's row and the clock at its end, the job's record read off `records`
+    at the clock's time."""
+    answers = {
+        "org.get": httpx.Response(200, json={"state": "suspended", "version": 2}),
+        "org.delete": httpx.Response(200, json={"state": "deleting"}),
+    }
+    monkeypatch.setattr(ladder, "post", lambda stores, op, body: answers[op])
+    lad = _lad(tmp_path)
+    lad.stores.env = {"LOOM_ORG_DELETE_INTERVAL_SECONDS": "600"}
+    now = _clock(monkeypatch)
+    monkeypatch.setattr(ladder, "deletion_record", lambda stores: records(now[0]))
+    monkeypatch.setattr(ladder, "deletion_passes", lambda stores, record: (12.5, 4))
+    monkeypatch.setattr(ladder, "org_residue", lambda stores: {})
+    return ladder.deletion_leg(lad, ladder.Point(3000, 3000)), now[0]
+
+
+def _record(step: str, age_s: float, done: bool = False) -> dict[str, Any]:
+    return {
+        "step": step,
+        "d_s": 900.0,
+        "final_sums": None,
+        "stop_ms": 1,
+        "done_ms": 2 if done else None,
+        "age_s": age_s,
+    }
+
+
+def test_the_deletion_is_measured_by_its_passes_once_its_record_completes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # recorded at the job's pass 300 s in; done 2,400 s in
+    def records(now: float) -> dict[str, Any] | None:
+        if now < 300:
+            return None
+        return _record("done" if now >= 2400 else "wait", now - 300, done=now >= 2400)
+
+    row, ended = _deletion(monkeypatch, tmp_path, records)
+    assert (row["status"], row["seconds"], row["passes"]) == ("completed", 12.5, 4)
+    assert row["stop_wait_s"] == 600 + 900  # the default staleness and the record's d_s
+    assert row["wall_s"] == ended < 2500
+
+
+def test_a_deletion_that_never_completes_is_read_for_the_servers_own_bound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    row, ended = _deletion(monkeypatch, tmp_path, lambda now: _record("erase", now))
+    assert row["status"] == "erase" and "seconds" not in row
+    # the stop wait, two passes of the job, then the work's allowance
+    bound = 600 + 900 + 2 * 600 + ladder.DELETION_WORK_S
+    assert bound <= ended < bound + 60
+    row, ended = _deletion(monkeypatch, tmp_path, lambda now: None)
+    assert row["status"] == "not recorded" and ended < 2 * 600 + 60
+    row, _ = _deletion(monkeypatch, tmp_path, lambda now: _record("stuck", now))
+    assert row["status"] == "stuck" and "seconds" not in row
+
+
+def test_the_deletion_record_and_its_passes_read_the_jobs_own_rows() -> None:
+    ch = _CH(
+        {
+            "org_deletions": [("done", 900.0, '{"2026-01": {}}', 1000, 9000, 8.0)],
+            "worker_status": [(12.5, 4, 1)],
+        }
+    )
+    stores = ladder.Stores(ch, "", "http://x", "clickhouse")
+    record = ladder.deletion_record(stores)
+    assert record is not None
+    assert (record["step"], record["d_s"], record["done_ms"]) == ("done", 900.0, 9000)
+    assert record["final_sums"] == {"2026-01": {}}
+    assert ladder.deletion_passes(stores, record) == (12.5, 4)
+    assert ch.sent[-1][1] == {"stop": 1000, "done": 9000}
+
+
+class _LocalCH:
+    """`query` on clickhouse-local, over the database kept under `path`."""
+
+    def __init__(self, path: Any) -> None:
+        self.path = path
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = run(
+            ["SET output_format_json_quote_64bit_integers = 0"], sql, parameters, path=self.path
+        )
+        return SimpleNamespace(result_rows=[list(r.values()) for r in rows])
+
+
+@needs_clickhouse
+def test_the_deletion_passes_are_summed_on_the_real_tables(tmp_path: Any) -> None:
+    # A deletion started 40 minutes ago and completed a minute ago: the pass that started
+    # its record (2.5 s), one between (10 s) and the one that completed it (3 s) count;
+    # a pass before it, one after it and another worker's do not.
+    passes = [
+        ("org_delete", -2700, -2699),
+        ("org_delete", -2401, -2398.5),
+        ("org_delete", -1200, -1190),
+        ("org_delete", -62, -59),
+        ("org_delete", -30, -29),
+        ("usage_fold", -1800, -1200),
+    ]
+    at = "now64(3) + toIntervalMillisecond({:d})"
+    rows = ", ".join(
+        f"(generateUUIDv4(), '{w}', 'a', {at.format(int(s * 1000))}, "
+        f"{at.format(int(e * 1000))}, 'ok', 1)"
+        for w, s, e in passes
+    )
+    run(
+        [
+            ddl("org_deletions"),
+            ddl("worker_status"),
+            "INSERT INTO loom.org_deletions (org, stop_from, d_s, step, cursor, rounds, "
+            "final_sums, completed_at, version) SELECT 'scale-ladder', "
+            "now64(3) - toIntervalSecond(2400), 900, 'done', '', 0, '{\"m\": 1}', "
+            "now64(3) - toIntervalSecond(60), 1",
+            "INSERT INTO loom.worker_status (pass_id, worker, instance_label, pass_started, "
+            f"pass_finished, status, version) VALUES {rows}",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+    stores = ladder.Stores(_LocalCH(tmp_path), "", "http://x", "clickhouse")
+    record = ladder.deletion_record(stores)
+    assert record is not None
+    assert (record["step"], record["d_s"], record["final_sums"]) == ("done", 900.0, {"m": 1})
+    assert record["done_ms"] - record["stop_ms"] == 2_340_000
+    assert 2400 <= record["age_s"] < 2460
+    assert ladder.deletion_passes(stores, record) == (15.5, 3)
+
+
+def test_a_server_that_does_not_count_the_load_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stores = ladder.Stores(None, "", "http://x", "clickhouse")
+    counted: dict[str, Any] = {"rows": 1000}
+    monkeypatch.setattr(ladder, "scope_status", lambda stores, ns: counted)
+    ladder.check_served(stores, NS, 1000)
+    counted["rows"] = 0
+    with pytest.raises(SystemExit, match="does not read the ClickHouse"):
+        ladder.check_served(stores, NS, 1000)
+
+    def timed_out(stores: ladder.Stores, ns: str) -> dict[str, Any]:
+        request = httpx.Request("POST", "http://x")
+        raise httpx.HTTPStatusError("504", request=request, response=httpx.Response(504))
+
+    monkeypatch.setattr(ladder, "scope_status", timed_out)
+    ladder.check_served(stores, NS, 1000)  # a count past its deadline is no refusal
 
 
 # --- the command --------------------------------------------------------------------------
+
+
+def test_an_env_file_is_read_without_the_shells_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    path = tmp_path / "pg.env"
+    path.write_text("LOOM_CH_HOST=mine\nLOOM_BASE_URL=http://pg\n")
+    monkeypatch.setenv("LOOM_CH_HOST", "elsewhere")
+    monkeypatch.setenv("LOOM_CH_PASSWORD", "other")
+    assert ladder.env_file(str(path)) == {"LOOM_CH_HOST": "mine", "LOOM_BASE_URL": "http://pg"}
+    with pytest.raises(SystemExit, match="no such file"):
+        ladder.env_file(str(tmp_path / "missing.env"))
 
 
 def test_the_command_refuses_what_it_could_not_judge() -> None:
@@ -519,6 +794,31 @@ class _CH:
         self.sent.append((sql, parameters or {}))
         rows = next(v for k, v in self.answers.items() if k in sql)
         return SimpleNamespace(result_rows=rows)
+
+
+@pytest.mark.parametrize("replicas", [1, 3])
+def test_each_row_records_the_services_size(replicas: int, tmp_path: Any) -> None:
+    ch = _CH(
+        {
+            "system.clusters": [[replicas]],
+            "asynchronous_metrics": [
+                ("CGroupMaxCPU", 16.0),
+                ("CGroupMemoryTotal", 64e9),
+                ("OSMemoryTotal", 256e9),
+            ],
+            "version()": [["26.1"]],
+        }
+    )
+    service = ladder.service_size(ch)
+    assert service == {"replicas": replicas, "cpus": 16.0, "memory_gb": 64.0}
+    read = next(sql for sql, _ in ch.sent if "asynchronous_metrics" in sql)
+    assert ("clusterAllReplicas" in read) == (replicas > 1)
+    lad = _lad(tmp_path)
+    lad.stores.ch, lad.service = ch, service
+    assert lad.row("ingest", ladder.Point(1000, 1000))["service"] == service
+    # no cgroup memory limit: the host's
+    ch.answers["asynchronous_metrics"] = [("CGroupMaxCPU", 16.0), ("OSMemoryTotal", 61e9)]
+    assert ladder.service_size(ch)["memory_gb"] == 61.0
 
 
 @pytest.mark.parametrize("replicas", [1, 3])
@@ -579,7 +879,8 @@ def test_the_ivf_leg_runs_first_and_recall_is_read_against_the_exact_answers(
         return lad.row(fits.leg_of(method), point, rates=[])
 
     monkeypatch.setattr(ladder, "method_leg", method_leg)
-    monkeypatch.setattr(ladder, "load", lambda *a, **k: {})
+    monkeypatch.setattr(ladder, "load", lambda *a, **k: {"chunk_rows": 1000})
+    monkeypatch.setattr(ladder, "check_served", lambda stores, ns, rows: None)
     monkeypatch.setattr(ladder, "store_bytes", lambda *a, **k: {})
     monkeypatch.setattr(ladder, "post", lambda stores, op, body: None)
     lad = _lad(tmp_path)
@@ -728,6 +1029,32 @@ def test_the_server_runs_with_auth_on_and_the_issuer_the_harness_signs_with() ->
         settings.jwt_issuer,
         settings.jwt_audience,
     )
+
+
+def test_a_postgres_stack_commits_on_its_primary_alone() -> None:
+    assert local.LocalStack("postgres", _args()).server_env()["LOOM_PG_DURABILITY"] == "local"
+    assert "LOOM_PG_DURABILITY" not in local.LocalStack("clickhouse", _args()).server_env()
+
+
+@pytest.mark.parametrize("authority", ladder.BOTH)
+def test_the_stacks_workers_hold_an_org_deletions_stop_wait_to_a_quarter_hour(
+    authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import TypeAdapter
+
+    from server.settings import Settings, settings
+    from server.workers import registry
+
+    env = local.LocalStack(authority, _args()).server_env()
+    for key, raw in env.items():
+        name = key.removeprefix("LOOM_").lower()
+        known = Settings.model_fields.get(name)
+        if known is not None and known.annotation is not None:
+            monkeypatch.setattr(settings, name, TypeAdapter(known.annotation).validate_python(raw))
+    assert settings.org_delete_interval_seconds == local.ORG_DELETE_INTERVAL_S
+    longest = max(registry.pass_deadline_seconds(n) for n in registry.enabled_worker_names())
+    # a worker that may pass for longer joins OFF_WORKERS, or is held to MAX_PASS_S
+    assert longest <= local.MAX_PASS_S
 
 
 def test_the_server_gets_none_of_the_callers_loom_settings(

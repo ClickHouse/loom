@@ -7,9 +7,13 @@ take their caps (`docker update`): ClickHouse 12 GB and 6 CPUs, Postgres 3 GB an
 default. Their data is on the disk, in each container's own volume. The server runs under
 `--server-wrapper` (a host's command that caps a process, say), migrates at boot and serves
 on a free port, with auth on: the `org.*` ops serve a platform admin alone, and the harness
-signs its tokens with the server's root secret. Leaving the stack, failed, interrupted or
-stopped by SIGTERM or not, stops the server and removes every container, volume and network
-it started, by its exact name.
+signs its tokens with the server's root secret. With no standby, the server commits under
+`LOOM_PG_DURABILITY=local`: the ladder measures costs and bytes, not a failover. The workers
+no leg uses whose passes may run for hours (the code index, transcription, tracker links,
+the compaction of masked rows) are off, since an org deletion waits out the longest pass
+deadline of the workers on. Leaving the stack, failed, interrupted or stopped by SIGTERM or
+not, stops the server and removes every container, volume and network it started, by its
+exact name.
 """
 
 from __future__ import annotations
@@ -32,6 +36,24 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 HEALTH_WAIT_S = 900
 WRAPPED_WAIT_S = 2 * 3600
+# An org deletion erases nothing until every pass that may have begun before it ends: the
+# largest pass deadline of the enabled workers (`org_delete.stop_bound_s`). The workers no
+# leg uses whose passes may run longer than MAX_PASS_S are off, or held to it, so that wait
+# is a quarter of an hour and not the code index's 14 hours.
+MAX_PASS_S = 900
+OFF_WORKERS = (
+    "code_scip_full_enabled",
+    "code_scip_delta_enabled",
+    "code_scip_ts_delta_enabled",
+    "code_scip_py_delta_enabled",
+    "code_scip_go_delta_enabled",
+    "code_scip_jvm_delta_enabled",
+    "knowledge_transcribe_enabled",
+    "tracker_links_enabled",
+    # the compaction of masked rows: a local rung merges its tables whole itself
+    "erasure_reclaim_enabled",
+)
+ORG_DELETE_INTERVAL_S = 600  # the setting's floor
 
 
 def add_local_args(p: argparse.ArgumentParser) -> None:
@@ -188,8 +210,11 @@ class LocalStack:
 
     def server_env(self) -> dict[str, str]:
         """The server's settings: these stores, the fake 3,072-dimension embedder, auth on
-        with the token issuer and audience this process signs with, the workers on, and an
-        org deletion with no grace."""
+        with the token issuer and audience this process signs with, the workers on but
+        `OFF_WORKERS`, an org deletion with no grace and a pass of its job every
+        `ORG_DELETE_INTERVAL_S`, and under the Postgres authority commits durable on the
+        primary alone (`LOOM_PG_DURABILITY=local`): the Postgres has no standby, and the
+        ladder measures costs and bytes, not a failover."""
         from bench.scale_load import EMBED_DIM, EMBED_MODEL
         from server.settings import settings
 
@@ -212,10 +237,14 @@ class LocalStack:
             "LOOM_BACKGROUND_WORKERS": "on",
             "LOOM_INSTANCE_LABEL": f"ladder:{self.authority}:{self.port}",
             "LOOM_ORG_DELETE_GRACE_DAYS": "0",
+            "LOOM_ORG_DELETE_INTERVAL_SECONDS": str(ORG_DELETE_INTERVAL_S),
+            "LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS": str(MAX_PASS_S),
+            **{f"LOOM_{flag.upper()}": "false" for flag in OFF_WORKERS},
         }
         if self.authority == "postgres":
             env["LOOM_STORAGE_AUTHORITY"] = "postgres"
             env["LOOM_PG_DSN"] = f"postgres://loom:loomdev@127.0.0.1:{self.pg_port}/loom"
+            env["LOOM_PG_DURABILITY"] = "local"
         return env
 
     def stores(self) -> Any:
@@ -232,9 +261,14 @@ class LocalStack:
             settings={"max_execution_time": 0},
             send_receive_timeout=3600,
         )
-        tokens = server_tokens(self.base_url, self.env["LOOM_JWT_SECRET"])
+        tokens = server_tokens(self.base_url, self.env)
         return Stores(
-            ch, self.env.get("LOOM_PG_DSN", ""), self.base_url, self.authority, tokens=tokens
+            ch,
+            self.env.get("LOOM_PG_DSN", ""),
+            self.base_url,
+            self.authority,
+            tokens=tokens,
+            env=self.env,
         )
 
     def close(self) -> None:

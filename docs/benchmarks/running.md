@@ -1567,13 +1567,22 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale_ladder --rung L --loca
 
 A local rung refuses to start when its largest point does not fit the free disk with 35 GB
 to spare, and stops a load below that or below 8 GB of available memory; `--chunks` lowers
-each point's chunk rows on a smaller disk. The hosted rungs `H1`, `H2` and `H3` spend
-money: they run only with `--spend-approved`, on a server and stores of each authority the
-operator started (`--env postgres=pg.env --env clickhouse=ch.env`, each env naming the
-server's `LOOM_BASE_URL`, its ClickHouse, its Postgres and its `LOOM_JWT_SECRET`). `H2` and
-`H3` also take the earlier rungs' outputs (`--predictions`, once each), whose fits they
-test. The rows, fits and verdicts are written to `bench/out/documents_ladder/<rung>.json`
-unless `--out` names another file, and a failed verdict exits 1.
+each point's chunk rows on a smaller disk. The smoke rung takes about an hour, most of it
+the org deletion's wait: the org_delete job erases nothing until every worker pass that
+may have begun before the deletion has ended, so the stack's server runs without the
+workers no leg uses whose passes may last hours (the code index above all).
+
+The hosted rungs `H1`, `H2` and `H3` spend money: they run only with `--spend-approved`,
+on a server and stores of each authority the operator started
+(`--env postgres=pg.env --env clickhouse=ch.env`). Each env file is read alone, with no
+`LOOM_` variable of the shell over it, and names the server's `LOOM_BASE_URL`, its
+ClickHouse, its Postgres and its `LOOM_JWT_SECRET`, and its JWT issuer and audience,
+revocation staleness and org deletion interval where they are not the defaults. Start each
+hosted server's workers as `bench/documents_scale_ladder_local.py` starts its own, or its
+org deletion waits out the code index's 14-hour pass deadline. `H2` and `H3` also take the
+earlier rungs' outputs (`--predictions`, once each), whose fits they test. The rows, fits
+and verdicts are written to `bench/out/documents_ladder/<rung>.json` unless `--out` names
+another file, and a failed verdict exits 1.
 
 ### Web CPU a call
 

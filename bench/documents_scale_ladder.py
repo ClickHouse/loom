@@ -24,7 +24,8 @@ row.
 
 The rungs:
 
-- `smoke`: 10^3 and 3×10^3 documents, both authorities, every leg, minutes.
+- `smoke`: 10^3 and 3×10^3 documents, both authorities, every leg, about an hour, most of
+  it the org deletion's wait.
 - `L`: 10^5, 3×10^5 and 10^6 documents carrying 10^5, 3×10^5 and 10^6 chunk rows, both
   authorities, on a stack of its own (`--local`). `--chunks` lowers the chunk rows of a host
   whose free disk does not hold them: the disk guard says what it needs.
@@ -33,8 +34,11 @@ The rungs:
 - `H3`: 10^9 documents with as many chunk rows, the Postgres authority.
 
 Only `L` has the three points a fit needs. `H2` and `H3` take the earlier rungs' outputs
-(`--predictions`, once each): their points are tested against the earlier rungs' fits, and
-their exponent bars are judged on the fits of every rung's points together.
+(`--predictions`, once each): their exponent bars are judged on fits that pool the earlier
+rungs' points, and their points are tested against the earlier rungs' fits, each figure
+over the rungs its pool admits (`bench/documents_scale_fit.py`): a size over every rung,
+the erasure and deletion work in vCPU-seconds over the hosted rungs, and any other time
+over the hosted rungs of one service size alone.
 
 The local rungs record latencies, since the host is shared; the hosted rungs judge them.
 The hosted rungs spend money: they run only with `--spend-approved`, against servers and
@@ -42,7 +46,12 @@ stores the operator started, one of each authority (`--env postgres=pg.env`). Th
 touches nothing but its own org, which it creates and deletes, and its own scratch
 database. The server runs with auth on, since the `org.*` ops serve a platform admin
 alone: the harness signs an org admin's and a platform admin's tokens with the server's
-root secret (`LOOM_JWT_SECRET` in its env).
+root secret (`LOOM_JWT_SECRET` in its env). Each env file is read alone, with no variable
+of the shell over it, and names the server's settings the harness needs where they are
+not the defaults: its JWT issuer and audience, its revocation staleness and its org
+deletion interval. Start a hosted server's workers as the local stack starts its own
+(`documents_scale_ladder_local.server_env`): an org deletion waits out the longest pass
+deadline of the workers on, which the code index's workers set at 14 hours.
 
 The legs, in order, at each point: `postgres-bytes` at rest, `method-ivf` (whose build
 completes the namespace's coded copy, which the other methods then read), `method-exact`,
@@ -51,18 +60,18 @@ index built and serving first, then one search a second and ten a second for `--
 each), `ingest` (`knowledge.bulk_add` of `--ingest-docs` new documents), `postgres-bytes`
 again, then `namespace-erasure`, which `postgres-bytes` needs: each point is measured alone
 in the stores. Once every point ran, the largest is loaded again and `org-deletion` deletes
-the org; where the deployment has no org directory (the Postgres authority with no
-router), the leg is recorded as not run and nothing is loaded again. The
-permission-filtered leg over a mirror is
-`documents_scale --leg permissioned`, which measures the ClickHouse authority: it loads the
-mirror's documents into ClickHouse alone, and the Postgres authority serves a document from
-its head.
+the org, measured by the time the org_delete job's passes spent on it, apart from the
+waits between them; where the deployment has no org directory (the Postgres authority with
+no router), the leg is recorded as not run and nothing is loaded again. The
+permission-filtered leg over a mirror is `documents_scale --leg permissioned`, which
+measures the ClickHouse authority: it loads the mirror's documents into ClickHouse alone,
+and the Postgres authority serves a document from its head.
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale_ladder --rung smoke --local
 
 Each row is written to `--out` as it is measured, with the rung, the point, the authority,
-the settings it ran with, the ClickHouse version and the host's load. The fits and the
-verdicts follow the last row. A failed verdict exits 1.
+the settings it ran with, the ClickHouse service's size (`service_size`), its version and
+the host's load. The fits and the verdicts follow the last row. A failed verdict exits 1.
 """
 
 from __future__ import annotations
@@ -106,7 +115,6 @@ from bench.scale_load import (
     _save,
     call_outcome,
     flush_logs,
-    harness_env,
 )
 
 ORG = "scale-ladder"
@@ -546,7 +554,8 @@ def _available_memory_gb() -> float:
 @dataclass
 class Stores:
     """The run's clients: ClickHouse, the Postgres DSN under the Postgres authority, the
-    server under test and the tokens it takes (none with auth off)."""
+    server under test and the tokens it takes (none with auth off), and the server's
+    settings the harness was given (`env`: the stack's, or the `--env` file's)."""
 
     ch: Any
     pg_dsn: str
@@ -554,6 +563,7 @@ class Stores:
     authority: str
     loom_db: str = "loom"
     tokens: Tokens = field(default_factory=Tokens)
+    env: dict[str, str] = field(default_factory=dict)
 
     def pg(self, fn: Callable[[Any], Any]) -> Any:
         import asyncpg
@@ -566,6 +576,13 @@ class Stores:
                 await conn.close()
 
         return asyncio.run(go())
+
+
+def server_setting(env: dict[str, str], name: str) -> Any:
+    """The server's setting `name` as `env` sets it (`LOOM_<NAME>`), else its default."""
+    from server.settings import Settings
+
+    return env.get(f"LOOM_{name.upper()}") or Settings.model_fields[name].default
 
 
 def stage_centres(ch: Any) -> None:
@@ -690,6 +707,22 @@ def check_heads(stores: Stores, namespace: str) -> None:
             raise SystemExit(f"the generated head of {uri} is not the reference row: {keys}")
 
 
+def check_served(stores: Stores, namespace: str, loaded: int) -> None:
+    """Refuse a server that does not read the ClickHouse the harness loaded: the live chunk
+    rows it counts in a freshly loaded namespace are the `loaded` rows. A count it does not
+    answer (one past its read deadline at a large point, say) is printed and passed."""
+    try:
+        counted = scope_status(stores, namespace).get("rows")
+    except httpx.HTTPError as e:
+        print(f"{namespace}: the server's chunk count was not read: {e}", flush=True)
+        return
+    if counted != loaded:
+        raise SystemExit(
+            f"{stores.base_url} counts {counted} chunk rows in {ORG}/{namespace}, the load "
+            f"wrote {loaded}: the server does not read the ClickHouse this run loaded"
+        )
+
+
 # --- requests -----------------------------------------------------------------------------
 
 
@@ -793,15 +826,41 @@ def send_searches(
 CLUSTER = "default"  # a hosted service's replicas
 
 
+def replicas(ch: Any) -> int:
+    """The replicas of the cluster `default`: a hosted service's, else 1."""
+    n = ch.query(
+        "SELECT count() FROM system.clusters WHERE cluster = {c:String}",
+        parameters={"c": CLUSTER},
+    ).result_rows[0][0]
+    return max(1, int(n))
+
+
+def service_size(ch: Any) -> dict[str, Any]:
+    """The ClickHouse service a rung runs on: its replicas, and the CPUs and memory each
+    may use, as its cgroup limits them (memory: else the host's). A row records it: a time
+    figure is fit over the rows of one service size alone (`documents_scale_fit`)."""
+    n = replicas(ch)
+    metrics = (
+        f"clusterAllReplicas('{CLUSTER}', system.asynchronous_metrics)"
+        if n > 1
+        else "system.asynchronous_metrics"
+    )
+    got = dict(
+        ch.query(
+            f"SELECT metric, max(value) FROM {metrics} WHERE metric IN ('CGroupMaxCPU', "
+            "'CGroupMemoryTotal', 'OSMemoryTotal') GROUP BY metric"
+        ).result_rows
+    )
+    cpus = got.get("CGroupMaxCPU") or 0
+    memory = got.get("CGroupMemoryTotal") or got.get("OSMemoryTotal") or 0
+    return {"replicas": n, "cpus": round(float(cpus), 1), "memory_gb": round(memory / GB, 1)}
+
+
 def query_log(ch: Any) -> str:
     """The query log the server's statements land in, flushed: every replica's of the
     cluster `default` where it has more than one (a hosted service's statements land on any
     of them), else this server's."""
-    replicas = ch.query(
-        "SELECT count() FROM system.clusters WHERE cluster = {c:String}",
-        parameters={"c": CLUSTER},
-    ).result_rows[0][0]
-    if replicas > 1:
+    if replicas(ch) > 1:
         flush_logs(ch, log="query_log", cluster=CLUSTER)
         return f"clusterAllReplicas('{CLUSTER}', system.query_log)"
     flush_logs(ch, log="query_log")
@@ -849,6 +908,7 @@ class Ladder:
     result: dict[str, Any]
     guard: Guard | None  # None on a hosted rung
     settings: dict[str, Any] = field(default_factory=dict)
+    service: dict[str, Any] = field(default_factory=dict)  # `service_size`
     # Each method's hits by query, per namespace: recall is read against the exact one's.
     answers: dict[str, dict[str, dict[int, list[tuple[str, int]]]]] = field(default_factory=dict)
     run_id: str = field(default_factory=lambda: f"{os.getpid()}{int(time.time()) % 100000}")
@@ -861,6 +921,7 @@ class Ladder:
             "authority": self.stores.authority,
             "point": point.as_json(),
             "settings": self.settings,
+            "service": self.service,
             "clickhouse_version": ch.query("SELECT version()").result_rows[0][0],
             "host_load_1m": round(os.getloadavg()[0], 1),
             **figures,
@@ -870,7 +931,9 @@ class Ladder:
         self.result["rows"].append(row)
         _save(self.out, self.result)
         summary = {
-            k: v for k, v in row.items() if k not in ("settings", "point", "rates", "status_after")
+            k: v
+            for k, v in row.items()
+            if k not in ("settings", "service", "point", "rates", "status_after")
         }
         said = json.dumps(summary, default=str)[:600]
         print(f"{row['authority']} {row['point']['namespace']} {row['leg']}: {said}", flush=True)
@@ -1292,10 +1355,18 @@ NOT_RUN = (
 )
 
 
+class OrgRefused(RuntimeError):
+    """An `org.*` op's refusal, with its status."""
+
+    def __init__(self, op: str, r: httpx.Response) -> None:
+        super().__init__(f"{op} of {ORG} answered {call_outcome(r)}: {r.text[:300]}")
+        self.status = r.status_code
+
+
 def org_row(stores: Stores) -> dict[str, Any] | None:
     """The org's directory row, created where it has none; None where the deployment has
     no org directory (the Postgres authority with no router: every `org.*` answers 503).
-    Raises RuntimeError on any other refusal."""
+    Raises OrgRefused on any other refusal."""
     got = post(stores, "org.get", {"name": ORG})
     if got.status_code == 404:
         got = post(stores, "org.create", {"name": ORG})
@@ -1303,7 +1374,7 @@ def org_row(stores: Stores) -> dict[str, Any] | None:
     if stores.authority == "postgres" and no_directory:
         return None
     if got.status_code != 200:
-        raise RuntimeError(f"org.get of {ORG} answered {call_outcome(got)}: {got.text[:300]}")
+        raise OrgRefused("org.get", got)
     row: dict[str, Any] = got.json()
     return row
 
@@ -1315,8 +1386,15 @@ def prepare_org(stores: Stores, namespace: str) -> bool:
     deployment has the directory, which `org-deletion` needs."""
     try:
         row = org_row(stores)
-    except RuntimeError as e:
-        raise SystemExit(f"{e}: the org ops need a server with auth on") from e
+    except OrgRefused as e:
+        if e.status not in (401, 403):
+            raise SystemExit(str(e)) from e
+        if not stores.tokens.on:
+            raise SystemExit(f"{e}: the org ops need a server with auth on") from e
+        raise SystemExit(
+            f"{e}: the server refused the harness's token; give its LOOM_JWT_SECRET, and "
+            "its LOOM_JWT_ISSUER and LOOM_JWT_AUDIENCE where they are not the defaults, in --env"
+        ) from e
     if row is not None and row.get("state") != "active":
         raise SystemExit(
             f"the org {ORG} is {row.get('state')}: a rung deletes its org, so run on stores "
@@ -1326,14 +1404,83 @@ def prepare_org(stores: Stores, namespace: str) -> bool:
     return row is not None
 
 
+# Past the stop wait and the two passes its steps take, how long the org_delete job's work
+# on the deletion may take before the leg stops reading it.
+DELETION_WORK_S = 6 * 3600
+_RECORD = ("step", "d_s", "final_sums", "stop_ms", "done_ms", "age_s")
+
+
+def deletion_record(stores: Stores) -> dict[str, Any] | None:
+    """The org_delete job's record of the org's deletion, Postgres's under the Postgres
+    authority (a cell's) and ClickHouse's under the ClickHouse one: its step, its stop
+    bound `d_s`, the meter totals it kept, its start and completion in Unix milliseconds,
+    and `age_s`, the seconds since its start on the store's clock. None before the job
+    reads the org."""
+    if stores.authority == "postgres":
+        row = stores.pg(
+            lambda c: c.fetchrow(
+                "SELECT step, d_s, final_sums::text AS final_sums, "
+                "(extract(epoch FROM stop_from) * 1000)::bigint AS stop_ms, "
+                "(extract(epoch FROM completed_at) * 1000)::bigint AS done_ms, "
+                "extract(epoch FROM clock_timestamp() - stop_from)::float8 AS age_s "
+                "FROM loom.org_deletions WHERE org = $1",
+                ORG,
+            )
+        )
+        got = {k: row[k] for k in _RECORD} if row else None
+    else:
+        rows = stores.ch.query(
+            "SELECT step, d_s, final_sums, toUnixTimestamp64Milli(stop_from), "
+            "toUnixTimestamp64Milli(completed_at), "
+            "(toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(stop_from)) / 1000 "
+            f"FROM {stores.loom_db}.org_deletions FINAL WHERE org = {{org:String}}",
+            parameters={"org": ORG},
+        ).result_rows
+        got = dict(zip(_RECORD, rows[0], strict=True)) if rows else None
+    if got is not None:
+        got["final_sums"] = json.loads(got["final_sums"]) if got["final_sums"] else None
+    return got
+
+
+def deletion_passes(stores: Stores, record: dict[str, Any]) -> tuple[float, int]:
+    """The seconds the org_delete job's passes took while the deletion was open, from the
+    pass that started its record to the one that completed it, and how many there were:
+    the deletion's work, without the waits between passes. A pass's status row is written
+    within 15 s of its end (`status_store.FLUSH_INTERVAL_S`): the read waits for the
+    completing pass's."""
+    sql = (
+        "SELECT sum(toUnixTimestamp64Milli(pass_finished) - "
+        "toUnixTimestamp64Milli(pass_started)) / 1000, count(), "
+        "max(toUnixTimestamp64Milli(pass_finished)) >= {done:Int64} "
+        f"FROM {stores.loom_db}.worker_status FINAL WHERE worker = 'org_delete' "
+        "AND toUnixTimestamp64Milli(pass_finished) >= {stop:Int64} "
+        "AND toUnixTimestamp64Milli(pass_started) <= {done:Int64}"
+    )
+    params = {"stop": record["stop_ms"], "done": record["done_ms"]}
+    seconds, passes, closed = 0.0, 0, False
+    for _ in range(12):
+        seconds, passes, closed = stores.ch.query(sql, parameters=params).result_rows[0]
+        if closed:
+            break
+        time.sleep(POLL_S)
+    return round(float(seconds or 0), 1), int(passes)
+
+
 def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     """The deletion of the org, which holds the point's namespace loaded again: suspended,
-    deleted at once, and read until the org_delete job has deleted it; seconds from the
-    delete, and the org's rows left in both stores."""
+    deleted at once, and read until the org_delete job's record of it completes or the job
+    gives up on it. The job starts the record at its next pass, erases nothing before the
+    stop wait from the record's start (the server's `jwt_revocation_max_stale_seconds`
+    and the record's `d_s`), and its steps then take a pass or two: the leg waits for
+    those, and `DELETION_WORK_S` more. `seconds` is the time the job's passes took on it
+    (`deletion_passes`); `wall_s`, from `org.delete` to the end of the read, holds the
+    waits too. And the org's rows left in both stores."""
+    from server.erasure.store.org_deletions import DONE, STUCK
+
     stores = lad.stores
     try:
         row = org_row(stores)
-    except RuntimeError as e:
+    except OrgRefused as e:
         return lad.row("org-deletion", point, error=str(e))
     if row is None:
         return lad.row("org-deletion", point, error=f"the org directory went away: {NOT_RUN}")
@@ -1353,23 +1500,35 @@ def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     if r.status_code != 200:
         error = f"org.delete answered {call_outcome(r)}: {r.text[:300]}"
         return lad.row("org-deletion", point, error=error)
-    state = r.json().get("state")
-    while state != "deleted" and time.monotonic() - t0 < 6 * 3600:
+    stale_s = float(server_setting(stores.env, "jwt_revocation_max_stale_seconds"))
+    every_s = float(server_setting(stores.env, "org_delete_interval_seconds"))
+    record = None
+    ends = t0 + 2 * every_s
+    while time.monotonic() < ends:
         time.sleep(POLL_S * 6)
-        state = post(stores, "org.get", {"name": ORG}).json().get("state")
-    seconds = round(time.monotonic() - t0, 1)
-    record = stores.ch.query(
-        f"SELECT final_sums, completed_at FROM {stores.loom_db}.org_deletions FINAL "
-        "WHERE org = {org:String}",
-        parameters={"org": ORG},
-    ).result_rows
+        record = deletion_record(stores)
+        if record is None:
+            continue
+        if record["done_ms"] is not None or record["step"] == STUCK:
+            break  # done, cancelled or given up
+        started = time.monotonic() - record["age_s"]
+        ends = started + stale_s + record["d_s"] + 2 * every_s + DELETION_WORK_S
+    wall_s = round(time.monotonic() - t0, 1)
+    if record is None:
+        return lad.row("org-deletion", point, status="not recorded", wall_s=wall_s)
+    done = record["step"] == DONE
+    work: dict[str, Any] = {}
+    if done:
+        work["seconds"], work["passes"] = deletion_passes(stores, record)
     return lad.row(
         "org-deletion",
         point,
-        seconds=seconds,
-        status="completed" if state == "deleted" else state,
+        **work,
+        status="completed" if done else record["step"],
+        wall_s=wall_s,
+        stop_wait_s=round(stale_s + record["d_s"], 1),
         residue=org_residue(stores),
-        final_sums=json.loads(record[0][0]) if record and record[0][0] else None,
+        final_sums=record["final_sums"],
     )
 
 
@@ -1378,7 +1537,9 @@ def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
 
 def run_point(lad: Ladder, point: Point, legs: Sequence[str]) -> None:
     final = not lad.rung.hosted
-    lad.keep(lad.row("load", point, **load(lad.stores, point, lad.guard, final=final)))
+    loaded = load(lad.stores, point, lad.guard, final=final)
+    lad.keep(lad.row("load", point, **loaded))
+    check_served(lad.stores, point.namespace, loaded["chunk_rows"])
     at_rest = store_bytes(lad.stores, point.namespace, final=final)
     measured = [
         lad.keep(method_leg(lad, point, METHOD_OF[leg])) for leg in METHOD_LEGS if leg in legs
@@ -1436,24 +1597,50 @@ def measured_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if r["leg"] != "load"]
 
 
+def earlier_pools(
+    rows: Sequence[dict[str, Any]], before: Sequence[dict[str, Any]]
+) -> dict[fits.Pool, list[dict[str, Any]]]:
+    """The earlier rungs' rows each pool of figures (`documents_scale_fit.Pool`) takes
+    beside `rows`: every rung's for a size, which no hardware moves; the hosted rungs' for
+    a work figure, counted in vCPU-seconds; and for a time figure only a hosted rung's on
+    the service size of `rows`, since a shared host's times and another service's lie on no
+    one line with them."""
+    hosted = [r for r in before if RUNGS[r["rung"]].hosted]
+    services = [r.get("service") for r in rows]
+    return {
+        "size": list(before),
+        "work": hosted,
+        "time": [r for r in hosted if r.get("service") in services],
+    }
+
+
 def conclude(
     result: dict[str, Any], rung: Rung, legs: Sequence[str], earlier: Sequence[dict[str, Any]]
 ) -> int:
     """Fit every figure of each authority, judge the rung, and print both: the failed
-    verdicts. `earlier`: the rows of the earlier rungs' outputs (`--predictions`), whose
-    fits this rung's points are tested against and whose points the judged fits pool."""
+    verdicts. `earlier`: the rows of the earlier rungs' outputs (`--predictions`): the
+    judged fits pool the points of the rows each figure's pool takes (`earlier_pools`),
+    and the fits of those rows alone predict this rung's points."""
     rows = measured_rows(result["rows"])
     before = measured_rows(earlier)
     authorities = sorted({r["authority"] for r in rows})
     own = {a: fits.figures(rows, a) for a in authorities}
-    judged = {a: fits.figures([*before, *rows], a) for a in authorities} if before else own
+    pools = {
+        a: earlier_pools([r for r in rows if r["authority"] == a], before) for a in authorities
+    }
+    judged = own
+    if before:
+        judged = {
+            a: fits.pooled({p: [*taken, *rows] for p, taken in pools[a].items()}, a)
+            for a in authorities
+        }
     checks = fits.verdicts(
         rung.name, rows, judged, legs=legs, hosted=rung.hosted, points=len(rung.points)
     )
     result["fits"] = {a: fits.as_json(f) for a, f in own.items()}
     if before:
         for a in authorities:
-            checks += fits.predictions(fits.figures(before, a), own[a])
+            checks += fits.predictions(fits.pooled(pools[a], a), own[a])
         result["pooled_fits"] = {a: fits.as_json(f) for a, f in judged.items()}
     result["verdicts"] = [vars(c) for c in checks]
     for a, fs in judged.items():
@@ -1512,7 +1699,9 @@ def run_on(
 ) -> None:
     settings = {**server_settings(stores), **extra}
     guard = None if rung.hosted else Guard(args.disk_path)
-    lad = Ladder(rung, stores, args.seconds, args.out, result, guard, settings)
+    lad = Ladder(
+        rung, stores, args.seconds, args.out, result, guard, settings, service_size(stores.ch)
+    )
     try:
         run_rung(lad, args.leg or list(LEGS))
     finally:
@@ -1632,29 +1821,44 @@ def env_for(envs: dict[str, str], authority: str) -> str:
     return path
 
 
-def signed_bearer(secret: str, org: str, role: str) -> dict[str, str]:
+def signed_bearer(env: dict[str, str], org: str, role: str) -> dict[str, str]:
     """The header of a `role` of `org` over every namespace, signed with the server's root
-    secret as the kid `default`, which a server verifies unless its operator retired it."""
+    secret (`env`'s LOOM_JWT_SECRET) as the kid `default`, which a server verifies unless
+    its operator retired it, and naming the server's issuer and audience."""
     import jwt
 
     from server.auth.jwt import mint_token
 
+    secret = env["LOOM_JWT_SECRET"]
     raw = mint_token(f"ladder-{role}", org, ["*"], [role], ttl_seconds=TOKEN_TTL_S, secret=secret)
     claims = jwt.decode(raw, secret, algorithms=["HS256"], options={"verify_aud": False})
+    claims["iss"] = server_setting(env, "jwt_issuer")
+    claims["aud"] = server_setting(env, "jwt_audience")
     token = jwt.encode(claims, secret, algorithm="HS256", headers={"kid": "default"})
     return {"Authorization": f"Bearer {token}"}
 
 
-def server_tokens(base_url: str, secret: str) -> Tokens:
+def server_tokens(base_url: str, env: dict[str, str]) -> Tokens:
     """None with auth off; else an admin of the org, for its ops, and a platform admin, for
-    `org.*` and the admin routes, signed with `secret`, the server's LOOM_JWT_SECRET."""
+    `org.*` and the admin routes, signed as the server's env says (`signed_bearer`)."""
     if not auth_on(base_url):
         return Tokens()
-    if not secret:
+    if not env.get("LOOM_JWT_SECRET"):
         raise SystemExit(f"{base_url} has auth on: give its LOOM_JWT_SECRET in --env")
     return Tokens(
-        ops=signed_bearer(secret, ORG, "admin"), admin=signed_bearer(secret, "*", "platform_admin")
+        ops=signed_bearer(env, ORG, "admin"), admin=signed_bearer(env, "*", "platform_admin")
     )
+
+
+def env_file(path: str) -> dict[str, str]:
+    """The settings of the dotenv at `path` alone. The server reads its own: a `LOOM_`
+    variable of this shell laid over the file would point the harness at other stores
+    than the server's."""
+    from dotenv import dotenv_values
+
+    if not Path(path).is_file():
+        raise SystemExit(f"--env {path}: no such file")
+    return {k: v for k, v in dotenv_values(path).items() if v is not None}
 
 
 def remote_stores(env_path: str, authority: str) -> Stores:
@@ -1662,10 +1866,10 @@ def remote_stores(env_path: str, authority: str) -> Stores:
     documents."""
     from bench.scale_load import ch_client
 
-    env = harness_env(env_path)
+    env = env_file(env_path)
     base_url = env.get("LOOM_BASE_URL", "")
     if not base_url:
-        raise SystemExit("no server: set LOOM_BASE_URL in --env")
+        raise SystemExit(f"no server: set LOOM_BASE_URL in {env_path}")
     ch = ch_client(env)
     db = env.get("LOOM_CH_DATABASE", "loom")
     other = ch.query(
@@ -1682,7 +1886,8 @@ def remote_stores(env_path: str, authority: str) -> Stores:
         base_url,
         authority,
         db,
-        server_tokens(base_url, env.get("LOOM_JWT_SECRET", "")),
+        server_tokens(base_url, env),
+        env,
     )
 
 

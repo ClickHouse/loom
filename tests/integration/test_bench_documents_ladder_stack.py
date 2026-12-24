@@ -1,8 +1,14 @@
 """The documents scale ladder's smoke rung end to end on stacks of its own (`--local`):
 every leg under both storage authorities with zero residue, and no container, volume or
 network left behind, after a failure injected midway too. Each run starts a ClickHouse, a
-Postgres and a server in containers and takes minutes, so it runs only with
-LOOM_BENCH_STACKS=1, on a host with docker and the free disk the ladder's guard asks for."""
+Postgres and a server in containers, and the smoke rung takes about an hour, so it runs
+only with LOOM_BENCH_STACKS=1, on a host with docker and the free disk the ladder's guard
+asks for. As every test under tests/integration, it also needs an explicit LOOM_CH_HOST,
+which it never uses: the suite refuses any ClickHouse client without one.
+
+    LOOM_BENCH_STACKS=1 LOOM_CH_HOST=127.0.0.1 PYTHONPATH=$PWD .venv/bin/python -m pytest \
+        tests/integration/test_bench_documents_ladder_stack.py
+"""
 
 from __future__ import annotations
 
@@ -23,7 +29,7 @@ CAPS = ["--ch-memory", "3g", "--ch-cpus", "4", "--pg-memory", "1g", "--seconds",
 @pytest.fixture(autouse=True)
 def _stacks_on() -> None:
     if os.environ.get("LOOM_BENCH_STACKS") != "1":
-        pytest.skip("starts containers of its own: set LOOM_BENCH_STACKS=1")
+        pytest.skip("starts containers of its own: set LOOM_BENCH_STACKS=1 (and LOOM_CH_HOST)")
 
 
 def _left_behind() -> list[str]:

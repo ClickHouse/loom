@@ -59,11 +59,6 @@ shares on two access models, measures each remedy for it, and picks one remedy p
 class by a fixed rule ([permission-filtered search](./results.md#permission-filtered-search)).
 It needs a server with auth on, and real vectors from a listed corpus to be evidence.
 
-`documents_scale_ladder.py` measures the document legs at growing sizes, one namespace a
-point, under both storage authorities, and fits each figure's growth exponent, so a figure
-that would cross its bar before 10^10 documents shows at sizes a host can load
-([running it](./running.md#documents-scale-ladder)).
-
 Its `analyst-isolation` leg checks that analyst queries stay off the serving compute. It
 loads four orgs of `scale_load.py`'s memory versions (20 million keys, no vectors) when the
 ClickHouse has none, measures the semantic search case at one and ten a second alone, then
@@ -76,6 +71,11 @@ a statement a cap cut counting until it was cut. The row records the ClickHouse 
 of the analyst statements that failed. An analyst statement on a serving replica is a miss,
 whatever the load. One URL of a compute reads the query log of every replica of its
 cluster `default`; for a server with no such cluster, repeat the flag for each node.
+
+`documents_scale_ladder.py` measures the document legs at growing sizes, one namespace a
+point, under both storage authorities, and fits each figure's growth exponent, so a figure
+that would cross its bar before 10^10 documents shows at sizes a host can load
+([running it](./running.md#documents-scale-ladder)).
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

@@ -7,8 +7,16 @@ least-squares line of log(figure) on log(N); it needs at least three points span
 least a decade, else the figure is reported as not fit. Each fit records its exponent `b`,
 the exponent's 95% interval, the largest residual, the figure extrapolated to 10^10
 documents (8×10^10 chunk rows), and the N at which the extrapolation crosses the figure's
-bar, when it has one. A rung of fewer than three points is fit together with the earlier
-rungs' points (`--predictions`).
+bar, when it has one.
+
+A rung of fewer than three points is fit together with the earlier rungs' points
+(`--predictions`), where the figure's pool (`Pool`) admits them: a size (bytes a document
+or a chunk row, WAL bytes, rows read, graph bytes) pools every rung's points, since no
+hardware moves it; a work figure (erasure and org deletion) pools the hosted rungs', in
+seconds times the service's vCPUs; any other time figure (latency, CPU, build time,
+throughput) pools only the points of hosted rungs on one service size, so a shared host's
+times and another service's never set its line. The earlier rungs' fits that test a later
+rung's points pool the same way.
 
 `verdicts` maps a rung's rows to its pass criteria: pass, fail or recorded (a figure the
 rung measures and does not judge). A figure a criterion needs and no row holds fails.
@@ -43,6 +51,8 @@ Axis = Literal["documents", "chunk_rows"]
 # `plain`: never flagged.
 Kind = Literal["cost", "index", "plain"]
 Verdict = Literal["pass", "fail", "recorded"]
+# Which earlier rungs' points a figure's fit pools (see the module).
+Pool = Literal["size", "work", "time"]
 
 
 def t975(df: int) -> float:
@@ -67,6 +77,7 @@ class Fit:
     bar: float | None = None
     crosses_bar_at: float | None = None  # N; None when it never does, or past a float
     flag: str = ""
+    pool: Pool = "time"
 
     def predicts(self, n: float, value: float) -> bool:
         """Whether a later point (n, value) lies inside the fit's 95% interval of the
@@ -91,13 +102,16 @@ def fit(
     *,
     kind: Kind = "plain",
     bar: float | None = None,
+    pool: Pool = "time",
 ) -> Fit:
     """The power-law fit of `figure` over `points` (N, value); see the module."""
     pts = sorted((float(n), float(v)) for n, v in points if n > 0 and v > 0)
     if len(pts) < MIN_POINTS:
-        return Fit(figure, axis, pts, f"not fit: {len(pts)} points, {MIN_POINTS} needed", bar=bar)
+        why = f"not fit: {len(pts)} points, {MIN_POINTS} needed"
+        return Fit(figure, axis, pts, why, bar=bar, pool=pool)
     if pts[-1][0] / pts[0][0] < MIN_SPAN:
-        return Fit(figure, axis, pts, "not fit: the points span less than a decade", bar=bar)
+        why = "not fit: the points span less than a decade"
+        return Fit(figure, axis, pts, why, bar=bar, pool=pool)
     xs = [math.log(n) for n, _ in pts]
     ys = [math.log(v) for _, v in pts]
     k = len(pts)
@@ -130,6 +144,7 @@ def fit(
         bar=bar,
         crosses_bar_at=crosses,
         flag=flag,
+        pool=pool,
     )
 
 
@@ -184,37 +199,50 @@ def _rate(row: Mapping[str, Any], rate: float) -> Mapping[str, Any] | None:
     return next((x for x in row.get("rates") or [] if x.get("rate") == rate), None)
 
 
+def vcpus(row: Mapping[str, Any]) -> float:
+    """The vCPUs of the ClickHouse service a row ran on, 0 where it does not say."""
+    service = row.get("service") or {}
+    return float(service.get("replicas") or 0) * float(service.get("cpus") or 0)
+
+
 def figures(rows: Sequence[Mapping[str, Any]], authority: str) -> list[Fit]:
-    """Every fit of one authority's rows: the search figures of each method on chunk rows,
-    the stores' bytes, ingestion and erasure on documents."""
+    """Every fit of one authority's rows, each in its pool: the search figures of each
+    method on chunk rows, the stores' bytes, ingestion and erasure on documents."""
     out: list[Fit] = []
     for method in METHODS:
         legs = [r for r in _rows(rows, leg_of(method), authority) if r.get("rates")]
         kind: Kind = "index" if method in INDEXED else "cost"
         p99_bar = SEARCH_P99_BAR_MS if method in INDEXED else DEADLINE_MS
-        searched: tuple[tuple[str, str, float, float | None], ...] = (
-            ("p50_ms", "p50_ms", 1.0, None),
-            ("p99_ms", "p99_ms", 1.0, p99_bar),
+        searched: tuple[tuple[str, str, float, float | None, Pool], ...] = (
+            ("p50_ms", "p50_ms", 1.0, None, "time"),
+            ("p99_ms", "p99_ms", 1.0, p99_bar, "time"),
             (
                 "p99_ms at 10/s",
                 "p99_ms",
                 10.0,
                 SEARCH_P99_BAR_AT_TEN_MS if kind == "index" else p99_bar,
+                "time",
             ),
-            ("cpu_ms per search", "cpu_ms", 1.0, None),
-            ("rows read per search", "read_rows", 1.0, None),
+            ("cpu_ms per search", "cpu_ms", 1.0, None, "time"),
+            ("rows read per search", "read_rows", 1.0, None, "size"),
         )
-        for name, key, rate, figure_bar in searched:
+        for name, key, rate, figure_bar, pool in searched:
             pts = [
                 (r["point"]["chunks"], at[key])
                 for r in legs
                 if (at := _rate(r, rate)) is not None and at.get(key)
             ]
-            out.append(fit(f"{method} {name}", "chunk_rows", pts, kind=kind, bar=figure_bar))
+            out.append(
+                fit(f"{method} {name}", "chunk_rows", pts, kind=kind, bar=figure_bar, pool=pool)
+            )
         if method in INDEXED:
-            for name, key in (("build_s", "build_s"), ("graph bytes", "graph_bytes")):
+            built: tuple[tuple[str, str, Pool], ...] = (
+                ("build_s", "build_s", "time"),
+                ("graph bytes", "graph_bytes", "size"),
+            )
+            for name, key, pool in built:
                 pts = [(r["point"]["chunks"], r[key]) for r in legs if r.get(key)]
-                out.append(fit(f"{method} {name}", "chunk_rows", pts, kind="cost"))
+                out.append(fit(f"{method} {name}", "chunk_rows", pts, kind="cost", pool=pool))
     bytes_rows = _rows(rows, "postgres-bytes", authority)
     stored: tuple[tuple[str, str, Axis, float | None], ...] = (
         ("postgres bytes a document", "head_bytes", "documents", HEAD_BYTES_BAR),
@@ -226,24 +254,32 @@ def figures(rows: Sequence[Mapping[str, Any]], authority: str) -> list[Fit]:
             for r in bytes_rows
             if (r.get("at_rest") or {}).get(key)
         ]
-        out.append(fit(name, axis, pts, kind="plain", bar=bytes_bar))
+        out.append(fit(name, axis, pts, kind="plain", bar=bytes_bar, pool="size"))
     ingest = _rows(rows, "ingest", authority)
-    ingested: tuple[tuple[str, str, Kind], ...] = (
-        ("ingest documents a second", "docs_per_s", "plain"),
-        ("ingest WAL bytes a document", "wal_bytes_per_doc", "plain"),
-        ("ingest commit p99_ms", "commit_p99_ms", "cost"),
+    ingested: tuple[tuple[str, str, Kind, Pool], ...] = (
+        ("ingest documents a second", "docs_per_s", "plain", "time"),
+        ("ingest WAL bytes a document", "wal_bytes_per_doc", "plain", "size"),
+        ("ingest commit p99_ms", "commit_p99_ms", "cost", "time"),
     )
-    for name, key, ingest_kind in ingested:
+    for name, key, ingest_kind, pool in ingested:
         pts = [(r["point"]["docs"], r[key]) for r in ingest if r.get(key)]
-        out.append(fit(name, "documents", pts, kind=ingest_kind))
+        out.append(fit(name, "documents", pts, kind=ingest_kind, pool=pool))
     for leg in ("namespace-erasure", "org-deletion"):
+        # Seconds times the service's vCPUs: a bigger service ends the same work sooner,
+        # and the work is what grows with the documents.
         pts = [
-            (r["point"]["docs"], r["seconds"])
+            (r["point"]["docs"], r["seconds"] * vcpus(r))
             for r in _rows(rows, leg, authority)
             if r.get("seconds")
         ]
-        out.append(fit(f"{leg} seconds", "documents", pts, kind="cost"))
+        out.append(fit(f"{leg} vCPU-seconds", "documents", pts, kind="cost", pool="work"))
     return out
+
+
+def pooled(rows: Mapping[Pool, Sequence[Mapping[str, Any]]], authority: str) -> list[Fit]:
+    """Every figure of `authority`, each fit over the rows of its own pool."""
+    by_pool = {pool: {f.figure: f for f in figures(r, authority)} for pool, r in rows.items()}
+    return [by_pool[f.pool][f.figure] for f in figures([], authority)]
 
 
 # --- the verdicts -------------------------------------------------------------------------
@@ -459,15 +495,15 @@ def _ingest(
 
 
 def _exponent_bars(fits: Sequence[Fit], authority: str) -> list[Check]:
-    """The exponent bars, over the points of this rung and the earlier rungs. A figure with
-    fewer than three of them is recorded: org-deletion measures one point a rung, so its
-    exponent is judged from the third rung that measures it on."""
+    """The exponent bars, over the points of this rung and the earlier rungs its pool takes.
+    A figure with fewer than three of them is recorded: org-deletion measures one point a
+    rung, so its exponent is judged from the third hosted rung that measures it on."""
     out = []
     by_name = {f.figure: f for f in fits}
     for figure, bar in (
         ("postgres bytes a document", HEAD_BYTES_B_BAR),
-        ("namespace-erasure seconds", ERASURE_B_BAR),
-        ("org-deletion seconds", ERASURE_B_BAR),
+        ("namespace-erasure vCPU-seconds", ERASURE_B_BAR),
+        ("org-deletion vCPU-seconds", ERASURE_B_BAR),
     ):
         if authority != "postgres" and figure.startswith("postgres"):
             continue
