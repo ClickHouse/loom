@@ -108,7 +108,7 @@ Secrets are redacted before anything is sent.
 Two kinds of note stay on your machine unless you name a flag:
 
 - **Personal notes**, Claude Code's `user` notes and Codex's user profile and
-  preferences, go only into a namespace that only you can read
+  preferences, go only into a namespace nobody else holds a grant on
   (`--include-personal` writes them anyway).
 - **Notes an off-the-record session may have written**: a note that last changed after
   an off-the-record session began, in a session that could reach its folder, is skipped,

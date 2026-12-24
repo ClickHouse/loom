@@ -1,5 +1,5 @@
 """The entity / temporal anchor pool, and the belt that keeps another agent's
-private rows out of the fused pool."""
+own rows out of the fused pool."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _stamp_row_owner[HitT](hit: HitT, agent: Any, scope: Any) -> HitT:
 
 def _enforce_agent_scope(hits: list[Any], input: Any, work: dict[str, Any]) -> list[Any]:
     """The belt: a request naming an agent gets no anchor row
-    of another agent's private scope. The anchor pool's statement carries the
+    another agent wrote. The anchor pool's statement carries the
     clause, so this drops nothing on a healthy path; it is here so a leg that
     stamps an owner and serves past it is caught and disclosed
     (`retrieval_work.agent_filter_dropped`, written only when a row fell).
@@ -55,7 +55,7 @@ def _enforce_agent_scope(hits: list[Any], input: Any, work: dict[str, Any]) -> l
     if dropped:
         work["agent_filter_dropped"] = int(work.get("agent_filter_dropped", 0)) + dropped
         log.warning(
-            "memory.search: %d fused row(s) belonged to another agent's private scope "
+            "memory.search: %d fused row(s) were another agent's own "
             "and were dropped (a leg served past its agent predicate)",
             dropped,
         )

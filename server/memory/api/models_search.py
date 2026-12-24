@@ -108,11 +108,13 @@ class MemorySearchFields(BaseModel):
         max_length=64,
         description="Rows carrying any of these tags are left out of the results; default none.",
     )
-    # Which rows to read: "private" = the namespace's rows as their writers stored them,
-    # every writer's unless `agent` names one (the rows' stored scope, not a read limit);
-    # "shared" = rows promoted to the namespace's shared scope. Under either, a governed
+    # "shared" = the rows promoted to the namespace's shared layer. Under either, a governed
     # definition whose term or alias the query names is served first.
-    scope: Literal["private", "shared"] = "private"
+    scope: Literal["private", "shared"] = Field(
+        default="private",
+        description="`private` reads the namespace's own rows, whoever wrote them; it is not "
+        "about privacy. For a private note, use `private: true` on `memory.set`.",
+    )
     # "this" reads input.namespace only; "all_mine" also the caller's own
     # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
     # "taken_up" reads input.namespace as "this" does and answers up to three hits of
@@ -187,7 +189,7 @@ class MemorySearchFields(BaseModel):
     include_superseded: bool = False
     # `status='proposed'` rows (facts on trial; a human
     # administrator accepts one, no policy does) are served only here, when
-    # asked. A run that opts in and relies on one names it in run.complete's
+    # asked. A run that opts in and uses one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
     # Carry per-hit `explanation` and `score_components`: only `true` does; unset and
@@ -1155,7 +1157,7 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # The embedding model the query was embedded with.
     embedding_model: str
     # Protocol nudge, set only when the call carried a run_id: how to report
-    # which of these hits the agent relied on (run.complete memories_used).
+    # which of these hits the agent used (run.complete memories_used).
     # A description is read once; a field on the response is read every call.
     next: str = ""
     # The identity's working-memory blocks, rendered as markdown, when the

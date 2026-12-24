@@ -39,6 +39,9 @@ report stores one row. A check may name the run requirement it covers. See
 **Chunk** — a piece of a knowledge document or a source file, stored and embedded
 separately so retrieval can return the passage rather than the whole document.
 
+**Code changed** — the code a memory is about has another text than when the memory was
+written. See [memories whose code changed](features/dashboard.md#memories-whose-code-changed).
+
 **Code link** — a memory's link to a definition or file it names, followed through
 renames and edits. Its state is `fresh`, `moved`, `changed`, `unresolved` or `missing`.
 Names that have yet to reach trunk stay pending for the worker to retry.
@@ -47,6 +50,9 @@ See [memories linked to code](concepts/memory.md#memories-linked-to-code).
 **Code namespace** — a namespace of kind `code` holding one indexed git repository:
 its chunks, symbols, edges, commits and PR history.
 See [code index](features/code-index/overview.md).
+
+**Code removed** — the code a memory is about is gone and nothing new took its place.
+See [memories linked to code](concepts/memory.md#memories-linked-to-code).
 
 **Commit coverage** — whether every index tier has processed a given commit;
 `code.index_status(commit=...)` answers it, and `code.coverage.watch` notifies when it
@@ -83,6 +89,9 @@ See [entity graph](features/entity-graph.md).
 **Erasure saga** — the resumable, fail-closed sequence of steps `erasure.request` runs to
 remove a subject's data from every table (and configured external backends), ending in a
 residue census. See [retention and erasure](features/memory/retention-and-erasure.md).
+
+**Expire** — give a memory an end date, after which reads leave it out.
+See [expiry on a write](features/memory/writing.md#expiry-on-a-write).
 
 **Extraction** — turning conversation messages into candidate memories
 (`memory.set_from_messages`), with an LLM and quality filters.
@@ -131,6 +140,9 @@ See [knowledge documents](features/knowledge.md).
 layer; a conversation-seeded fact, promoted to a namespace memory row; or a rule a bot stated
 about itself, promoted to the namespace's knowledge.
 
+**Likely used** — the session's client judged that the agent used the memory, from what it
+saw of the session; it changes no ranking. See [served is not used](features/runs.md#served-is-not-used).
+
 **Line of work** — the session line, repository branch and person a request works for,
 named by its `X-Loom-Lineage`, `X-Loom-Branch` and `X-Loom-Repo` headers and its session
 owner. The automatic surfaces serve a scoped memory only on its line. `X-Loom-Repo-Ids`
@@ -140,6 +152,9 @@ across branches and sessions is a **workstream**.
 
 **`log_comment`** — the ClickHouse query setting Loom fills with the calling op, worker
 or CLI command, so `system.query_log` attributes every statement.
+
+**Lower confidence** — multiply a memory's confidence by less than one, so that search ranks
+it lower and nothing is deleted. See [clean up](features/dashboard.md#clean-up).
 
 **`maturity`** — an op's declared `stable`/`experimental` field. An experimental op that
 neither the core nor the atomic toolset lists is left out of the `all` listing; it is
@@ -162,15 +177,25 @@ searched.
 **Mentor hint** — a short usage suggestion Loom attaches to results or serves through
 `mentor.brief`, pointing an agent at a plane or op it is not using well.
 
+**Misled** — the agent, or a person, said that the memory sent the work the wrong way.
+See [served is not used](features/runs.md#served-is-not-used).
+
 **Namespace** — the unit of storage, sharing and access: a named workspace inside an org.
 Kinds are `memory`, `code` and `bench`.
 See [namespaces and sharing](features/namespaces-and-sharing.md).
+
+**No signal** — Loom served the memory and nobody said whether it was used or misled.
+See [served is not used](features/runs.md#served-is-not-used).
 
 **Operation (op)** — one declared entry in the registry (`server.operations.registry.ALL_OPERATIONS`),
 served at `POST /v1/<op>`, as an MCP tool and through the SDKs.
 See [operations reference](reference/operations.md).
 
 **Org** — the top-level tenant; the first element of the identity tuple.
+
+**Out of date** — a pull request or issue the memory names was merged or closed after the
+memory was written. See
+[memories a PR or issue made out of date](concepts/memory.md#memories-a-pr-or-issue-made-out-of-date).
 
 **Overlap** — another active run whose intents meet a run's on the same code: the same
 file (`same_path`), the same symbol (`same_symbol`), or a file that calls a symbol the
@@ -183,11 +208,19 @@ is rejected with `409 PINNED_CONFLICT`, whatever agent sends it.
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,
 graph, code, tracker, runs and tasks, audit.
 
+**Possibly renamed** — the name of the code a memory is about is gone, and a new definition
+may be that code. See
+[memories whose code changed](features/dashboard.md#memories-whose-code-changed).
+
 **Presence** — what people outside a run's namespace see of it when its person chose
 `presence: on`: its person, agent, client, namespace, repository, branch, files and
 symbols, state and check results, never its goal or replies. Shown to the repository's
 maintainers by default (`LOOM_RUN_PRESENCE_SCOPE`), and never for a run of a restricted
 namespace. See [who sees a run](features/runs.md#who-sees-a-run).
+
+**Private** — a note in a person's own namespace, which the person, the agents that use their
+token and the organisation's admins can read, and the team cannot.
+See [private notes](features/namespaces-and-sharing.md#private-notes).
 
 **Procedure** — a reusable how-to (`procedure.add` / `match`), stored as a memory of type
 `procedural`. See [procedures and learnings](features/memory/procedures-and-learnings.md).
@@ -197,6 +230,9 @@ namespace. See [who sees a run](features/runs.md#who-sees-a-run).
 
 **Projection** — a row derived from a write (an embedding, a graph edge, a summary).
 A projection that fails is recorded and retried (`ops.projection_failures.*`).
+
+**Protected** — a person pinned or verified the memory, and its namespace lets only a person
+change it. See [protected memories](features/memory/conflicts-and-refusal.md#protected-memories).
 
 **Question** — what an agent asks a person during a run (`question.ask`): a task of kind
 `question` with two to six options and a recommended one. A person's answer
@@ -226,7 +262,7 @@ tombstoned ones too, over every table the read paths touch. Any residue fails th
 privilege. Each op declares the minimum it needs.
 
 **Run** — one agent execution, bracketed by `run.begin` and `run.complete`, recording what
-it recalled and wrote and, while it is active, its live state. See [runs](features/runs.md).
+it was served and wrote and, while it is active, its live state. See [runs](features/runs.md).
 
 **Run link** — a row of `loom.code_run_links` that ties a commit a run made to the pull
 request it landed in, or to the trunk for a direct push. A commit stays pending until
@@ -248,12 +284,16 @@ its branch merges.
 `memory.apply_everywhere` makes a scoped memory apply everywhere. Scope decides relevance;
 read scope decides what a read can reach.
 
+**Served** — Loom put the memory in an answer or a session. It does not say that the model
+read it. See [served is not used](features/runs.md#served-is-not-used).
+
 **Session** — a conversation or working period, the fifth element of the identity tuple;
 a **session brief** (`session.brief_*`) is its saved summary for resuming later.
 
 **Shared layer** — one canonical row per `(org, namespace, memory_key)`, promoted from
-the rows agents write (`memory.promote` / `memory.demote`, table `loom.shared`).
-"Private" for the other layer means not promoted, not hidden.
+the namespace's own rows, which agents write (`memory.promote` / `memory.demote`, table
+`loom.shared`). `memory.search` reads the own rows with `scope: "private"`, a value that
+is not about privacy.
 
 **Source class** — the server-stamped provenance of a row: `asserted`, `extracted`,
 `observed`, `derived`, `imported` or `external`. A request may only downgrade it.
@@ -289,8 +329,14 @@ See [tracker](features/tracker/overview.md).
 **Trust mode** — the acceptance policy an inbox owner sets for a poster; Loom stores it
 and never changes it itself.
 
+**Used** — the agent, or a person, said that the memory went into the work.
+See [served is not used](features/runs.md#served-is-not-used).
+
 **Valid time** — `valid_at` / `valid_to` on memories (`valid_from` / `valid_to` on
 entity edges): when a fact was true in the world. Loom records valid time only; it is not bi-temporal.
+
+**Verified** — a person or a service account checked the memory's text as it now stands.
+See [attestation](features/memory/history-and-provenance.md#attestation-memoryverify).
 
 **Version** — the monotonically increasing column a `ReplacingMergeTree` keeps the
 highest of; every write of a memory (including a delete) is a new version.

@@ -43,7 +43,7 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     user_id: IdentityName = Field(default=SENTINEL)
     session_id: IdentityName = Field(default=SENTINEL)
     # The run this decision was made in (run.begin). Joins the decision to the
-    # ledger and lets decision.outcome credit the memories the run relied on.
+    # ledger and lets decision.outcome credit the memories the run used.
     run_id: str = Field(default=SENTINEL)
     # category + scenario identify the decision: re-deciding the same scenario
     # supersedes the earlier record (history keeps it).

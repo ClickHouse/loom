@@ -102,7 +102,7 @@ import { CopyButton } from "./CopyButton";
 import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
 import { CODE_STATE, codeMark } from "../lib/codeState";
-import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
+import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -1896,6 +1896,7 @@ export function MemoryInspector({
     menuId,
   );
   const scopeText = detail?.found ? scopeBadge(detail) : "";
+  const scopeAbout = detail?.found ? scopeTip(detail) : "";
   const kindState = detail?.found ? detail.kind_state : undefined;
 
   return (
@@ -1963,7 +1964,12 @@ export function MemoryInspector({
                   )}
                 </>
               )}
-              {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
+              {scopeText &&
+                (scopeAbout ? (
+                  <AboutBadge state="neutral" text={scopeText} about={scopeAbout} />
+                ) : (
+                  <Badge size="sm" state="neutral" text={scopeText} />
+                ))}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}

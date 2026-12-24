@@ -735,8 +735,8 @@ the replay of the agent's deferred extraction, adds no op, last-seen time or cos
 
 ## Memory usage counters
 
-**Usage** is what agents did with a memory: recalled it, cited it as evidence, used it in
-a run, or used it in a run that ended badly. Events land in `loom.memory_usage_events`;
+**Usage** is what happened to a memory: it was served, cited as evidence, used in a run,
+or used in a run that ended badly. Events land in `loom.memory_usage_events`;
 `loom.memory_usage_totals` (`SummingMergeTree`) sums them per memory. A memory keeps its
 id across revisions, so its totals cover every version.
 
@@ -779,8 +779,7 @@ An agent's label (`used`, `evidence`, `harm`, `misled` or `likely_used` from
 `run.complete`, `memory.outcome` or `memory.outcome_run`) carries the `run_id` it was
 posted under and the `actor` that posted it; the server's own events carry neither.
 `misled` and `likely_used` are in no total and rank no memory: what misled a run is
-charged by the `harm` beside it ([recalled is not relied
-on](../runs.md#recalled-is-not-relied-on)). `run.retract_credit` cancels a run's labels
+charged by the `harm` beside it ([served is not used](../runs.md#served-is-not-used)). `run.retract_credit` cancels a run's labels
 with compensating events of negated `event_count`, so the totals sum them away and the
 next fold writes the reinforcement back from what is left, keeping as its last activity
 the later of the newest credit that still counts and the memory's own last write. A

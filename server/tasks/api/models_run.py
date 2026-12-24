@@ -512,7 +512,7 @@ class RunCompleteInput(BaseModel):
     # The agent's confidence in the result (0–1), stored on the run; 0 records the
     # session outcome label at full confidence.
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    # memory_keys the agent actually relied on (a subset of what it recalled).
+    # memory_keys the agent actually used in its work (a subset of what it was served).
     # Each gets a `used` usage event; on a positive outcome, an `evidence`
     # event too — the credit-assignment signal a returned-but-ignored row
     # never earns; on a negative outcome, a `harm` event. A run counts a key once in each
@@ -543,8 +543,8 @@ class RunCompleteInput(BaseModel):
     memories_delivered: list[str] | None = Field(default=None, max_length=500)
     # The memory keys the session's Loom tools SERVED (the
     # plugin's PostToolUse hook stashes them from loom_search / memory.get
-    # results and hands them over at SessionEnd). Recalled, not relied on:
-    # `memories_used` above stays the agent's own reliance label;
+    # results and hands them over at SessionEnd). Served, not used:
+    # `memories_used` above stays the agent's own report;
     # this list only feeds run.get's live `recalled`, whose trace-log
     # derivation cannot see MCP reads ledgered under the connection's own
     # implicit run.
@@ -993,8 +993,8 @@ class RunRow(ProjectedRow):
     # Metadata past its limit loses the last of them; the usage events keep every one.
     misled: list[str] = Field(default_factory=list)
     likely_used: list[str] = Field(default_factory=list)
-    # What you reported on the run of your own private notes, newest first: only you are
-    # answered them, and the lists above leave them out. Absent when there are none.
+    # What you reported on the run of your own private notes, newest first: answered on your
+    # own reads alone, and the lists above leave them out. Absent when there are none.
     private_signals: list[PrivateSignal] = Field(default_factory=list, exclude_if=operator.not_)
     # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
     # a run.list row has those the run's close counted, none while the run is active.
@@ -1063,7 +1063,7 @@ class RunGradeOutput(BaseModel):
     skipped_active: int = 0
     # Closed runs that already carried this grade, source, reason and ref.
     unchanged: int = 0
-    # Distinct memories the graded runs relied on (memories_used).
+    # Distinct memories the graded runs used (memories_used).
     memories_counted: int = 0
     # Proposals the owner-set `auto` policy rejected on this grade, each at
     # `reject_after_fails` failed graded runs; no policy accepts a proposal.
@@ -1579,7 +1579,7 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     limit: int = Field(default=50, ge=1, le=200)
     # Runs to skip before the page (0-100,000); default 0, the first page.
     offset: int = Field(default=0, ge=0, le=100_000)
-    # Sort by start time, duration (0 while active) or memories relied on; default newest first.
+    # Sort by start time, duration (0 while active) or memories used; default newest first.
     order_by: Literal[
         "started_desc",
         "started_asc",
@@ -1590,10 +1590,10 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     ] = "started_desc"
     # Only runs whose goal, run id or agent holds this text, in any case; "" is no filter.
     q: str = Field(default="", max_length=200)
-    # The Runs page folds closed runs that neither relied on nor wrote a memory, unless
+    # The Runs page folds closed runs that neither used nor wrote a memory, unless
     # they went off the record. Folding on the client, after `limit`, can leave a chatty
     # consumer's page empty: its newest runs are all hollow while filled runs sit
-    # further back. `with` keeps the runs with a relied-on or written memory or an
+    # further back. `with` keeps the runs with a used or written memory or an
     # off-the-record mark (`metadata.off_record`), and the active runs, whose lists
     # their close writes; `without` only the rest; "" (default) every run. It is a WHERE
     # clause, so `limit` counts the rows the caller will actually see.

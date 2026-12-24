@@ -734,7 +734,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.delete`](operations/memory.md#memorydelete) | WHAT: Tombstone a memory by key (no undo: its value stays refused). | writer | idempotent | yes | yes |
 | [`memory.delete_version`](operations/memory.md#memorydelete_version) | Tombstone one version of a key under this exact identity, or nothing when the row under it has moved on. | writer | idempotent | hidden | yes |
 | [`memory.demonstrate`](operations/memory.md#memorydemonstrate) | Test-time learning from memory: the nearest memories tagged as examples (default tag `example`, label carried as `label:<value>`), a similarity-weighted vote over their labels, the predicted label… | viewer | read | no |  |
-| [`memory.demote`](operations/memory.md#memorydemote) | Revert a shared memory back to private. | admin | idempotent | no | yes |
+| [`memory.demote`](operations/memory.md#memorydemote) | Take a shared memory back to the namespace's own rows. | admin | idempotent | no | yes |
 | [`memory.digests`](operations/memory.md#memorydigests) | List the session digests of a namespace. | viewer | read | yes |  |
 | [`memory.evidence`](operations/memory.md#memoryevidence) | List the source turns a memory was extracted from, with the supporting span and whether each link was cited by the extractor, matched lexically, or fell back to the whole window. | viewer | read | yes |  |
 | [`memory.export_evidence`](operations/memory.md#memoryexport_evidence) | The raw chunks and session digests behind a namespace's memories, as portable rows (paged). | viewer | read | yes |  |
@@ -767,7 +767,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.pin`](operations/memory.md#memorypin) | WHAT: Save a standing fact and protect it. | writer | idempotent | no |  |
 | [`memory.promote`](operations/memory.md#memorypromote) | Promote a single source memory to the namespace's shared layer. | admin | write | no | yes |
 | [`memory.proposal_decide`](operations/memory.md#memoryproposal_decide) | Accept, reject or reopen pending proposals by key, only with a decision the user gave in this conversation, never on your own judgement. | writer | idempotent | no | yes |
-| [`memory.proposals`](operations/memory.md#memoryproposals) | List facts on trial (memory.set proposed=true) with the graded runs that relied on each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit. | viewer | read | no |  |
+| [`memory.proposals`](operations/memory.md#memoryproposals) | List facts on trial (memory.set proposed=true) with the graded runs that used each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit. | viewer | read | no |  |
 | [`memory.provenance`](operations/memory.md#memoryprovenance) | Resolve a memory's origin for user-facing provenance. | viewer | read | yes |  |
 | [`memory.recall`](operations/memory.md#memoryrecall) | Search the raw conversation turns behind this namespace's memories — the messages `memory.set_from_messages` extracted from — by text and by time. | viewer | read | hidden |  |
 | [`memory.record.conflicts`](operations/memory.md#memoryrecordconflicts) | Field-level disagreements recorded when a typed record superseded the active record for its logical key: which field, both values, both record ids and both citing memories. | viewer | read | no |  |
@@ -1005,7 +1005,7 @@ Fields for every `run` op: [operations/run.md](operations/run.md).
 | [`run.begin`](operations/run.md#runbegin) | Open a RUN — one execution of a task — BEFORE you start working on it. | writer | idempotent | yes | yes |
 | [`run.compare_revisions`](operations/run.md#runcompare_revisions) | Two revisions of one memory, document or skill compared by the runs each was served in a window: for each, the runs by grade, the pass share with its 95% Wilson interval and the durations. | viewer | read | no |  |
 | [`run.complete`](operations/run.md#runcomplete) | Close the run when the task ends; a later call keeps that close's status and adds the keys it did not name. | writer | write | yes | yes |
-| [`run.get`](operations/run.md#runget) | Replay one run: goal, status, final response, the memories it relied on, the memory_keys it wrote, how many memories it recalled and observed, and what its model turns cost. | viewer | read | yes |  |
+| [`run.get`](operations/run.md#runget) | Replay one run: goal, status, final response, the memories it used, the memory_keys it wrote, how many memories it recalled and observed, and what its model turns cost. | viewer | read | yes |  |
 | [`run.grade`](operations/run.md#rungrade) | A verdict on a CLOSED run, usually days after it — a maintainer confirmed the finding, CI passed, a reviewer rejected it. | writer | idempotent | no | yes |
 | [`run.intent`](operations/run.md#runintent) | Record what a run is changing (files, symbols, a diff) and hear of the other active runs on the same code: the same file, the same symbol, or a caller of a changed symbol. | writer | idempotent | no |  |
 | [`run.list`](operations/run.md#runlist) | A page of a namespace's agent runs and their match count (`total`), filtered and sorted. | viewer | read | hidden |  |

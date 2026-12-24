@@ -1101,7 +1101,7 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 
 ## `memory.demote`
 
-Revert a shared memory back to private.
+Take a shared memory back to the namespace's own rows.
 
 `POST /v1/memory.demote` · MCP `loom_memory_demote` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2366,7 +2366,7 @@ Accept, reject or reopen pending proposals by key, only with a decision the user
 
 ## `memory.proposals`
 
-List facts on trial (memory.set proposed=true) with the graded runs that relied on each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit.
+List facts on trial (memory.set proposed=true) with the graded runs that used each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit.
 
 `POST /v1/memory.proposals` · MCP `loom_memory_proposals` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -2774,7 +2774,7 @@ Search the namespace's memories.
 | `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
 | `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
 | `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | `private` reads the namespace's own rows, whoever wrote them; it is not about privacy. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
@@ -2874,7 +2874,7 @@ Search the namespace's memories.
 | `page_offset` | `int` | This page's offset into the parked list; 0 for a fresh search. |
 | `chunk_share` | `float` | Share of the returned window that is verbatim chunks: the reader for "did chunks crowd out the facts" on the ledger. |
 | `embedding_model` | `str` | The embedding model the query was embedded with. |
-| `next` | `str` | Protocol nudge, set only when the call carried a run_id: how to report which of these hits the agent relied on (run.complete memories_used). |
+| `next` | `str` | Protocol nudge, set only when the call carried a run_id: how to report which of these hits the agent used (run.complete memories_used). |
 | `scratchpad` | `str` | The identity's working-memory blocks, rendered as markdown, when the call named a session_id or run_id and a block exists for that scope. |
 | `scratchpad_blocks` | `int` | How many working-memory blocks `scratchpad` rendered; 0 = none. |
 | `reinforcement` | `str \| None` | Whether this read's recall credit was written. |
@@ -2927,7 +2927,7 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
 | `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
 | `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | `private` reads the namespace's own rows, whoever wrote them; it is not about privacy. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
@@ -3421,7 +3421,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `events` | `list[_MemoryTimelineEntry]` | Matching private memories in time order, each with a content excerpt. |
+| `events` | `list[_MemoryTimelineEntry]` | The namespace's own rows that match, in time order, each with a content excerpt. |
 | `total_matching` | `int` | Total matches before top_k truncation, so callers can detect "there's more". |
 | `identity` | `list[IdentityEntry] \| None` | The `entity` asked, when the namespace's identity widened it to more stored names or a person hides it (then no event matches it); omitted otherwise. |
 

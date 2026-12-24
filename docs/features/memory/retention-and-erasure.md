@@ -2106,7 +2106,7 @@ while a key read still returns it, uses `valid_to`. See
 [short-lived facts](./writing.md#short-lived-facts).
 
 `memory.outcome` (`outcome` `used`, `positive` or `negative`) and `run.complete`
-`memories_used` record that a run relied on a row. That updates `used_ever` once the
+`memories_used` record that a run used a row. That updates `used_ever` once the
 totals catch up. It does not take the row out of `silent`.
 
 ## Limits
