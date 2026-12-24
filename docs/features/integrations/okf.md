@@ -372,11 +372,11 @@ A session digest travels with its rows, into a session the target did not write 
 importing Loom stores a digest only where it finds the rows the digest repeats: under the
 agent of the call, the user the import names with `--user-id` or else the digest's own,
 and the digest's session. The import sends a digest under `--agent`, or without it under
-the agent its file names (`okf-import` for a file that names no agent), and only when two
-things hold under that agent, user and session: the import places there every row the
-digest repeats, and the target holds there no row of its own, one no import wrote. It
-sends no digest that names no row. So a bundle that comes back to the namespace that wrote
-its rows sends no digest of a session that namespace wrote in. An import with `--agent`
+the agent its file names (`okf-import` for a file that names no agent), and only when the
+digest names a row and two things hold under that agent, user and session: the import
+places there every row the digest repeats, and the target holds there no row of its own,
+one no import wrote. So a bundle that comes back to the namespace that wrote its rows
+sends no digest of a session that namespace wrote in. An import with `--agent`
 places its rows in the default session with no user: it sends the digest of a named
 session only with `--keep-sessions` or with a `--session-id` that names the session, and
 the digest of a user's rows only with `--user-id`. The evidence line counts the digests
@@ -715,8 +715,8 @@ to its fact and deleting a restored fact leaves its chunks. A session digest is 
 under the agent its file names, or under `--agent` when the import names one: the
 importing Loom stores a digest only where it finds the rows the digest repeats, and a
 restore puts each row back under its writer's agent. The importing Loom embeds every
-chunk, and every digest the import sends, again on every import, and stores each of those
-digests again, as a new version with the time of the import: pass `--no-evidence` to
+chunk, and every digest the import sends, again on every import, and stores again each
+digest it accepts, as a new version with the time of the import: pass `--no-evidence` to
 later imports to skip that cost. An import after a later pull writes the new and changed
 rows, and nothing for a row that has not changed. It does not send the digest of a session
 in which this machine has since written a row of its own. A
@@ -813,6 +813,9 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   that merge into the row within a second of each other can both record it, and with
   `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` set a run records it again once the earlier
   event has left the [usage window](../memory/retention-and-erasure.md#the-usage-ledger).
+- **A token pinned to a user stores every digest under that user.** `loom import` does
+  not know the pin: it decides which digests to send from the user `--user-id` names, or
+  else the digest's own.
 - **High-sensitivity rows stay home** unless you pass `--include-high`: a row is high by
   its `sensitivity` field or its `sensitivity:high` tag. A row whose sensitivity the export
   could not read, or read as a level it does not know, stays home too. So do the raw chunks

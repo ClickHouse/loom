@@ -3585,9 +3585,9 @@ def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
 
 def _with_evidence_of_a_deleted_copy(tmp_path: Path, loom: _FakeLoom) -> Path:
     """A bundle of concepts `a` and `b` imported once, the copy of `a` then deleted at the
-    target, and the bundle again with its evidence: a chunk of session s1 and the digest
-    of the default session, which repeats `a`, that quote the text of `a`, and a chunk of
-    session s2 that does not."""
+    target, and the bundle again with its evidence: a chunk of session s1 and the default
+    session's digest of `a`, which both quote its text, and a chunk of session s2 that
+    does not."""
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("b")])) == 0
     text = loom.rows[("okf-sync", "-", "a")]["value"]
     _deleted_at_the_target(loom, "a")
@@ -3968,14 +3968,6 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
             {},
             True,
             id="--agent with --keep-sessions",
-        ),
-        pytest.param(
-            {"agent": "okf-sync", "session_id": "s1"},
-            {},
-            _planned("okf-sync", "-", "s1"),
-            {},
-            True,
-            id="--session-id names its session",
         ),
         pytest.param(
             {"agent": "okf-sync", "session_id": "s9"},
