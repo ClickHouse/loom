@@ -166,8 +166,8 @@ def test_a_table_no_list_names_is_content() -> None:
 
 
 def test_a_rebuilds_twin_and_rollback_copy_are_left_out_of_every_group() -> None:
-    """A restore restores only the tables the migrations create, so taking either only adds
-    to the backup's size and time."""
+    """A restore restores only the tables the migrations create, and the rollback copy is
+    the rebuild tool's to keep or drop."""
     live = ["loom.code_chunks", "loom.shared", "loom.namespace_grants"]
     copies = [t + suffix for t in live for suffix in (tr.TWIN_SUFFIX, tr.PRE_SUFFIX)]
     assert {group: bg.tables_of(group, [*live, *copies]) for group in bg.GROUPS} == {
