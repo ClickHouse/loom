@@ -1470,7 +1470,9 @@ def test_an_explained_result_keeps_every_label_field_but_each_items_meta(
     assert searched["_meta"]["ifc"]["items"] == [_item(h) for h in hits]
     assert all('"_meta"' not in block["text"] for block in searched["content"])
     fetch = {**_labelled_hit(3, "internal"), "found": True}
-    got = _served(monkeypatch, "knowledge.get", {**arguments, "source_uri": "doc://3"}, fetch)
+    # A read of one document explains its facets: any `explain` keeps the full answer.
+    read = {**arguments, "source_uri": "doc://3"} | ({} if assistant else {"explain": "facets"})
+    got = _served(monkeypatch, "knowledge.get", read, fetch)
     assert "_meta" not in got["structuredContent"]
     assert got["structuredContent"]["audience_label"] == "internal"
     assert got["_meta"]["ifc"]["audience_labels"] == ["internal"]
@@ -1505,3 +1507,50 @@ def test_a_cut_reply_lists_only_the_items_it_serves_and_measures_no_meta(
     assert [i["ref"] for i in cut["_meta"]["ifc"]["items"]] == [h["ref"] for h in served]
     assert unlabelled["structuredContent"] == cut["structuredContent"]
     assert unlabelled["content"] == cut["content"] and "_meta" not in unlabelled
+
+
+@pytest.mark.parametrize("shape", [{"format": "table"}, {"fields": ["content"]}])
+def test_a_shaped_search_result_lists_every_hit_it_serves(
+    monkeypatch: pytest.MonkeyPatch, shape: dict[str, Any]
+) -> None:
+    """Fails when a reply that `format` renders as a table or `fields` projects lists
+    fewer items in its result label than it serves: the label reads the kept hits whole,
+    before the reply is shaped."""
+    hits = [_labelled_hit(1, "internal"), _labelled_hit(2, "members", machine=True)]
+    arguments = {"org": "acme", "namespace": "team", "query": "disk", **shape}
+    answer = {"results": copy.deepcopy(hits), "embedding_model": "m"}
+    searched = _served(monkeypatch, "knowledge.search", arguments, answer)
+    assert searched["_meta"]["ifc"]["items"] == [_item(h) for h in hits]
+    assert searched["_meta"]["ifc"]["machine_authored"] is True
+
+
+def test_a_lean_fetch_drops_its_false_flag_but_not_a_continuations_read_option() -> None:
+    """Fails when the lean shape leaves a fetch's `machine_authored: false` in, or drops
+    the `machine_authored` a continuation's arguments send, which reads the next page as
+    the first one was read."""
+    from server.transport.lean_results import mcp_op_result
+
+    after = {"source_uri": "doc://a", "namespace": "team", "machine_authored": "exclude"}
+    fetch = {
+        "found": True,
+        "source_uri": "doc://a",
+        "namespace": "team",
+        "content": "Rotate the logs before the disk fills.",
+        "audience_label": "members",
+        "machine_authored": False,
+        "cut": {"next": {"op": "knowledge.get", "arguments": after}},
+    }
+    arguments = {"org": "acme", "namespace": "team", "source_uri": "doc://a"}
+    lean_fetch = mcp_op_result("knowledge.get", copy.deepcopy(fetch), arguments, None)
+    assert "machine_authored" not in lean_fetch and "audience_label" not in lean_fetch
+    assert lean_fetch["cut"]["next"]["arguments"]["machine_authored"] == "exclude"
+
+
+def test_a_read_of_several_documents_carries_no_result_label() -> None:
+    """Fails when a `knowledge.get` of several documents, whose items carry no label, is
+    labelled or read as one document's answer."""
+    from server.transport import result_labels
+
+    item = {"found": True, "source_uri": "doc://a", "namespace": "team", "deferred": False}
+    several = {"found": True, "source_uri": "", "items": [item], "truncated": False}
+    assert result_labels.op_meta("knowledge.get", several, several) is None

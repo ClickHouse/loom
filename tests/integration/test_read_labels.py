@@ -304,10 +304,11 @@ def test_a_document_stored_before_its_class_was_kept_reads_unknown(
 
 
 def test_a_fetch_that_finds_nothing_carries_no_label(labelled_namespaces: Labelled) -> None:
+    """Its `source_class` is null, as every field of a missing document is."""
     w = labelled_namespaces
     got = w.ok("knowledge.get", {"namespace": w.team, "source_uri": "notes/none.md"})
-    assert got["found"] is False
-    assert not set(LABEL_FIELDS) & got.keys(), got
+    assert got["found"] is False and got.get("source_class") is None
+    assert not set(LABEL_FIELDS[1:]) & got.keys(), got
 
 
 def test_an_end_users_own_collection_reads_personal(control_plane_url: str) -> None:

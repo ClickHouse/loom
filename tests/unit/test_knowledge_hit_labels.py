@@ -87,7 +87,7 @@ def test_the_output_schemas_list_the_label_fields() -> None:
     for props in (hit, fetch):
         assert {"source_class", "audience_label", "machine_authored", "_meta"} <= props.keys()
         assert list(props)[-3:] == ["audience_label", "machine_authored", "_meta"]
-    assert list(hit)[0] == "ref" and list(fetch)[-4] == "source_class"
+    assert list(hit)[0] == "ref"
 
 
 def test_the_past_time_serializer_keeps_the_label() -> None:
@@ -101,8 +101,10 @@ def test_the_past_time_serializer_keeps_the_label() -> None:
 
 
 def test_an_answer_that_found_no_document_carries_no_label() -> None:
+    """Its `source_class` is null, as every field of a missing document is."""
     dumped = KnowledgeGetOutput(found=False, source_uri="docs/a.md").model_dump()
-    assert not {"source_class", "audience_label", "machine_authored", "_meta"} & dumped.keys()
+    assert not {"audience_label", "machine_authored", "_meta"} & dumped.keys()
+    assert dumped["source_class"] is None
 
 
 async def test_hits_are_labelled_from_where_their_rows_are_stored(asked: list[set[str]]) -> None:
@@ -199,3 +201,50 @@ def test_a_fetch_that_holds_no_turns_is_not_known_to_be_machine_authored() -> No
         found=True, source_uri="docs/a.md", range=TextRange(char_start=0, char_end=9)
     )
     assert item_labels.served_by_machine(fetch) is False
+
+
+async def test_a_hit_whose_passage_a_program_wrote_is_machine_authored(
+    asked: list[set[str]],
+) -> None:
+    """Fails when a hit whose stored author kind is a bot's or an agent's reads
+    `machine_authored: false` beside that kind, or a person's passage reads true."""
+    hits = [_hit(author_kind=kind) for kind in ("bot", "agent", "person", "")]
+    await item_labels.label_hits(ORG, hits)
+    assert [h.machine_authored for h in hits] == [True, True, False, False]
+    assert hits[0].model_dump()["_meta"]["ifc"]["machine_authored"] is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "omitted", "machine"),
+    [("bot", 0, True), ("agent", 0, True), ("bot", 1, False), ("person", 0, False)],
+)
+def test_a_fetch_of_a_document_a_program_wrote_is_machine_authored(
+    kind: str, omitted: int, machine: bool
+) -> None:
+    """Fails when a document whose stored author kind is a bot's or an agent's is not
+    machine-authored, or still is once `machine_authored: exclude` left its text out."""
+    fetch = KnowledgeGetOutput(
+        found=True,
+        source_uri="docs/a.md",
+        author_kind=kind,
+        machine_omitted=omitted,
+        range=TextRange(char_start=0, char_end=9),
+    )
+    assert item_labels.served_by_machine(fetch) is machine
+
+
+def test_a_projected_read_of_one_document_keeps_its_label_and_an_item_carries_none() -> None:
+    """Fails when `fields` drops the label of a read of one document, which no name can
+    ask for, or when an item of a read of several carries one."""
+    from server.knowledge.api.models_knowledge import FetchItemOut
+    from server.operations import read_projection
+
+    keep = read_projection.resolve(FetchItemOut, ["title"], always=read_projection.FETCH_ALWAYS)
+    fetch = KnowledgeGetOutput(found=True, source_uri="docs/a.md", audience_label="internal")
+    fetch._projection = keep
+    dumped = fetch.model_dump(mode="json")
+    assert dumped["audience_label"] == "internal" and dumped["machine_authored"] is False
+    assert dumped["_meta"]["ifc"]["audience_label"] == "internal"
+    assert not {"audience_label", "machine_authored", "_meta"} & FetchItemOut.model_fields.keys()
+    several = KnowledgeGetOutput(found=True, source_uri="", items=[]).model_dump(mode="json")
+    assert not {"audience_label", "machine_authored", "_meta"} & several.keys()

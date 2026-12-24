@@ -34,7 +34,7 @@ def _item(full: Mapping[str, Any], ref: str) -> ResultItemLabel:
     label = (full.get("_meta") or {"ifc": _UNLABELLED})["ifc"]
     return ResultItemLabel(
         ref=ref,
-        namespace=full["namespace"],
+        namespace=str(full.get("namespace") or ""),
         source_class=label["source_class"],
         audience_label=label["audience_label"],
         machine_authored=label["machine_authored"],
