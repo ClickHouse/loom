@@ -1726,8 +1726,7 @@ change that adds a mechanism adds its row and its case. The full timelines run e
 and on dispatch, from about one hour on Lite to about three under the Postgres authority; a
 pull request that changes the gate runs `--self-check` on each profile, which plants a
 violation of each invariant and of the store comparison the profile checks, and passes only
-when the gate names each of them and nothing else. The Lite job runs once the chDB release
-Lite pins is published, as the tenant isolation check on Lite does.
+when the gate names each of them and nothing else.
 
 ## Invariants
 

@@ -620,9 +620,9 @@ def test_clickhouse_only_reads_see_every_write_acknowledged_before_them() -> Non
     _passes(world)
 
 
-def test_clickhouse_only_reads_an_open_delete_s_tombstone_on_replica_1() -> None:
+def test_clickhouse_only_reads_an_open_deletes_tombstone_on_replica_1() -> None:
     """With no Postgres head, replica 1's head gives the tombstone's version: every write
-    lands there."""
+    lands there. Replica 2, still at the last write, fails R alone."""
     world = _clickhouse_only()
     last = _set(3, "k-3", at=50.0, version=50_050_000_000)
     timed_out = _set(
@@ -630,11 +630,13 @@ def test_clickhouse_only_reads_an_open_delete_s_tombstone_on_replica_1() -> None
     )
     world.writes += [last, timed_out]
     world.stored(last)
-    world.readback[_ident("k-3")] = ReadBack(False)
-    world.head(_ident("k-3"), ("m-3", 60_000_000_000, True))
     world.snapshot.pg_heads.clear()
-    _passes(world)
-    world.head(_ident("k-3"), None)
+    world.readback[_ident("k-3")] = ReadBack(False)
+    heads = world.snapshot.ch_heads
+    heads[0][_ident("k-3")] = ("m-3", 60_000_000_000, True)
+    report = world.judge()
+    assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(_ident("k-3")))]
+    heads[0][_ident("k-3")] = heads[1][_ident("k-3")]
     _fails(world, "I1", "request 3")
 
 
