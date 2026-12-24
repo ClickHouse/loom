@@ -825,9 +825,9 @@ Ask for a task-inbox message when the index covers a commit, instead of polling 
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `commit` | `str` | the full SHA |
 | `inbox` | `str` | The inbox the event is posted to, as sent. |
-| `ready` | `bool` | True once every tier covers the commit; the event is then on the inbox. |
+| `ready` | `bool` | True once the fast tier and every compiler tier the entry runs cover the commit, a tier before its first run only while code_scip_apply or a worker that runs this entry here can give it that run; the event is then on the inbox. |
 | `emitted` | `bool` | True when this call posted the event (an already-covered commit). |
-| `delivered_at` | `datetime \| None` | When the ready event was posted to the inbox; None while the commit is not covered. |
+| `delivered_at` | `datetime \| None` | When the ready event was posted to the inbox; None until it is. |
 | `event_id` | `str` | The event's task_id on the inbox, fixed per (namespace, commit, inbox). |
 | `commit_coverage` | `CodeCommitCoverage \| None` | The commit's per-tier coverage at this call, as `code.index_status` reports it. |
 
@@ -1474,7 +1474,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `commit` | `str` | `''` | Optional merge commit SHA: report whether every index tier covers it (commit_coverage.ready). |
+| `commit` | `str` | `''` | Optional merge commit SHA: whether every index tier covers it (commit_coverage.ready); a tier before its first run counts only while this entry can get it here. |
 | `paths` | `list[str]` | *(computed)* | With `commit`: the PR's changed paths; the answer lists those a later merge changed. |
 | `brief` | `bool \| None` | `None` | Compact answer without state/op catalogue/workers. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -1490,12 +1490,13 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `profile` | `str` |  |
 | `indexer` | `str` | Who builds the index: `local` (this deployment) or `external` (another Loom instance ships it; this deployment keeps no mirror of the repository). |
 | `compiler_candidates` | `list[str]` | Compiler tiers inferred from the indexed tree, even before a compiler worker has produced its first watermark. |
+| `compiler_tier_rules` | `dict[str, str]` | Why each tier runs or is off, by producer: `scip_producer`, `scip_extra_producers`, `tree` (a build file), `scip_excluded_producers` (dropped) or `scip_producer_none` (opted out). |
 | `quality_warnings` | `list[str]` | Actionable readiness gaps. |
 | `git_head` | `str` | The fast tier's watermark: the last commit whose files are ingested; '' before the first pass. |
 | `scip_commit` | `str` | `scip_commit` / `scip_lag` are the ENTRY'S compiler tier — the one `scip_producer` names — not the C++ key by name; a TypeScript repository reports its scip-typescript watermark here. |
 | `scip_commit_py` | `str` | The scip-python watermark by name, whatever the entry's primary tier; '' when unset. |
 | `scip_producer` | `str` | The primary compiler tier's producer (clang \| typescript \| go \| python \| jvm); '' when no tier has a watermark. |
-| `compiler_tiers` | `list[CodeCompilerTier]` | Every compiler tier with a watermark or configured for the entry, the primary first. |
+| `compiler_tiers` | `list[CodeCompilerTier]` | Every tier the entry runs over its current tree, in tier order (C++, TypeScript, Go, Python, JVM); `primary` marks the entry's own, and a tier before its first run has no commit. |
 | `tier_health` | `list[CodeTierHealth]` | The last recorded outcome of each tier that has one (fetch, ingest, the compiler tiers and the weekly C++ full run): a failing tier names its error kind, since when, and the fix. |
 | `pr_cursor` | `str` | The PR-history poller's cursor, the newest `updated_at` (ISO-8601) of the merged PRs it fetched from GitHub or a Forgejo host ('' before its first pass), which an entry read from its git history (`forge: git`) never moves. |
 | `commit_coverage` | `CodeCommitCoverage \| None` | Set when the request named a `commit`. |

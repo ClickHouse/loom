@@ -307,32 +307,44 @@ def denylist_for(cfg: Any, ignore_text: str = "", attributes_text: str = "") -> 
     )
 
 
-async def load_denylist(cfg: Any, sha: str, show_file: Any) -> Denylist:
+def ignore_name(cfg: Any) -> str:
+    """The entry's `ignore_file` as git spells a path of the tree (`./.loomignore` is
+    `.loomignore`); '', which honours no file, for one that leaves it. The entry keeps its
+    own spelling, which an index shipment's header carries (`path_snapshot.shape_of`)."""
+    path = posixpath.normpath(str(cfg.ignore_file)).lstrip("/")
+    return "" if path in (".", "..") or path.startswith("../") else path
+
+
+async def load_denylist(cfg: Any, sha: str, show_file: Any, *, strict: bool = False) -> Denylist:
     """`denylist_for` with the repo-local ignore file and `.gitattributes` read at `sha`
     through `show_file(git_dir, sha, path, max_bytes=...)`, each up to 1 MiB and at most
     `REPO_PATTERNS_MAX` patterns together. A missing, unreadable or oversize file is no
-    patterns — never a failed pass."""
-    name = cfg.ignore_file
-    ignore_text = await _show_text(cfg, sha, show_file, name) if name else ""
-    attributes_text = await _show_text(cfg, sha, show_file, GITATTRIBUTES)
+    patterns — never a failed pass. With `strict` a read that fails raises instead, for a
+    caller whose answer must not rest on the file being missing when it is not; such a
+    caller passes `gitrepo.file_at`, which raises for a listed file it cannot read."""
+    name = ignore_name(cfg)
+    ignore_text = await _show_text(cfg, sha, show_file, name, strict=strict) if name else ""
+    attributes_text = await _show_text(cfg, sha, show_file, GITATTRIBUTES, strict=strict)
     return denylist_for(cfg, ignore_text, attributes_text)
 
 
-async def scope_at(cfg: Any, sha: str) -> Callable[[str], bool]:
+async def scope_at(cfg: Any, sha: str, *, strict: bool = False) -> Callable[[str], bool]:
     """The entry's scope at `sha` as a path predicate, as the ingest pass reads it: under
     a configured prefix and not refused by the path layers of its denylist (content rules
     need the bytes). A path refused only as generated is in scope, as ingest keeps its
-    declarations."""
+    declarations. With `strict` a failed read of the ignore file or `.gitattributes`
+    raises (`load_denylist`)."""
     from server.code.app.index import gitrepo
 
-    denylist = await load_denylist(cfg, sha, gitrepo.show_file)
+    read = gitrepo.file_at if strict else gitrepo.show_file
+    denylist = await load_denylist(cfg, sha, read, strict=strict)
     return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
 GITATTRIBUTES = ".gitattributes"
 
 
-async def _show_text(cfg: Any, sha: str, show_file: Any, name: str) -> str:
+async def _show_text(cfg: Any, sha: str, show_file: Any, name: str, *, strict: bool) -> str:
     """The file's text, read up to `PATTERN_FILE_MAX_BYTES`; '' past it."""
     from server.code.app.index.gitrepo import BlobTooLarge
 
@@ -341,6 +353,8 @@ async def _show_text(cfg: Any, sha: str, show_file: Any, name: str) -> str:
     except BlobTooLarge as e:
         logger.warning("code ingest: %s: %s not read, no patterns from it: %s", cfg.label, name, e)
         raw = None
-    except Exception:  # noqa: BLE001 — a repo-local file is best-effort
+    except Exception:  # a repo-local file is best-effort; strict re-raises
+        if strict:
+            raise
         raw = None
     return raw.decode("utf-8", "replace") if raw else ""

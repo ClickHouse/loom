@@ -18577,6 +18577,63 @@ in ClickHouse as before.
      `tests/unit/test_live_leg_identity.py`,
      `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
      check N's side.
+782. **The compiler tiers a head's tree calls for** (`tree_producers` in
+     `code_index_state`; no migration): each of N's writers of `git_head` publishes the
+     row before it moves the head to a commit, from that commit's tree in the mirror,
+     with a digest of the entry's prefixes and denylist settings, and keeps the entry of
+     the head it replaces. N's status, `commit_coverage`, coverage watches and crossref
+     read the entry for the head when the digest matches, never the live file rows. N's
+     compiler-tier workers run each tier it calls for, and also each tier the branch tip
+     in the mirror calls for while the parser is behind it. N-1 writes file rows before
+     it marks a commit as landing and does not write this row. While N-1 ingests the
+     next commit, N still answers from the row published with the head. A head N-1 moves
+     has no entry in the row, which N reads as unknown: coverage waits on every tier the
+     entry may run, and each tier's worker runs the entry, until N's next pass publishes
+     it. N-1 ignores the row. An entry another Loom instance indexes gets
+     no row here, and its answers judge the tiers its index carries a watermark for, the
+     tier the entry names included only when its index carries it. N judges the rows a
+     removed entry left the same way. N also waits on a tier before its first run while
+     `code_scip_apply` or one of that tier's workers can run it here for that entry; N-1
+     waits only on a tier with a watermark. N's wait holds for a coverage watch once every process that
+     runs `code_coverage_notify` or serves `code.coverage.watch` runs N. Until then an N-1
+     process can deliver a watch on a commit that the fast tier and every tier with a
+     watermark cover while N still waits on such a first run. That delivery stands: N
+     posts no second event, and its `code.coverage.watch` answers `ready` false with
+     `delivered_at` set until the tier covers the commit. A client that must not act
+     before that first run checks `commit_coverage.waiting_on` once every replica runs N.
+     After a rollback, N-1 delivers each watch N held for a first run.
+     `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
+     delivery N-1 made stands; the mixed-version gate does not check this rule.
+783. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
+     `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
+     `396_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
+     column on the repository registry's head, Postgres migration
+     `161_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
+     `code.repo.add_branch` writes the source entry's list into the branch's row, and N
+     reads it back into the branch's entry. N-1 ignores the key and never reads the column.
+     For an entry that names a producer, N-1 runs that tier and its
+     `scip_extra_producers` alone, so it runs no excluded tier either. For an entry that
+     names none, N-1 runs every tier the tree calls for, an excluded one included: a
+     branch that inherits an exclusion of Go and has a `go.mod` runs Go on N-1. So an
+     exclusion holds for a tier once every process that runs that tier's worker runs N.
+     Until then an N-1 worker can run the excluded tier on such an entry and move its
+     watermark; N gives that tier no card and waits on none of its runs, as for a tier
+     excluded after it ran. A branch N-1 adds gets `[]`, so N runs every tier that
+     branch's tree calls for until it is added again through N. A row N-1 copies whole
+     keeps the value N wrote. After a rollback N-1 runs every tier the tree calls for on
+     each entry that names no producer, the excluded ones included, and the list and the
+     column stay, unread, until N runs again.
+
+     Under the Postgres authority N writes the list to the registry's head with the
+     branch's row and reads it from there, and the mirror sender carries it to the
+     ClickHouse table. N's first boot copies each ClickHouse row's list into the head with
+     the row (`head_copied:code_repos`), `[]` for a row written before either file. 1.4
+     has no registry head, and N is the first release after 1.4, whose upgrade is a full
+     stop, so no N-1 process writes or reads the head beside N. A rollback under that
+     authority is the full stop's restore. `tests/unit/test_pg_code_repos.py` and
+     `tests/integration/test_code_repos_head_pg.py` check the head's column, a branch
+     add's list, the registry read and the copy; the mixed-version gate does not check
+     this rule.
 
 ## What checks them
 

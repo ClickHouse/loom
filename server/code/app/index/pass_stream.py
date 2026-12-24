@@ -17,6 +17,7 @@ from server.code.app.index.pass_budget import (
     git_text_source,
 )
 from server.code.app.index.pass_commit import _ingest_commit
+from server.code.app.index.producer_inference import publish_tree
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -239,7 +240,9 @@ class CommitStream:
                 done,
             )
             return None
-        # `git_head` first: a reader sees the cursor or the new head, never neither.
+        # The tree before the head: no reader sees the new head without its tree
+        await publish_tree(self.repo, cfg, sha, base=self.base)
+        # `git_head` before the cursor: a reader sees the cursor or the new head, never neither.
         await self.repo.set_state(org, ns, "git_head", sha, detail=f"base {self.base[:12]}")
         await self.repo.set_state(org, ns, SLICE_KEY, "")
         self.result.commits += 1

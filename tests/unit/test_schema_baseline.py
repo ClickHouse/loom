@@ -486,6 +486,7 @@ def test_the_journal_files() -> None:
         "393_grant_field_classes.sql",
         "394_write_labels_gate.sql",
         "395_person_identities.sql",
+        "396_code_repo_excluded_producers.sql",
     ]
 
 

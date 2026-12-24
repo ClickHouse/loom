@@ -311,6 +311,39 @@ def test_a_clone_temp_dir_is_known_by_its_exact_shape(name: str, mirror: str | N
 
 
 @pytest.mark.asyncio
+async def test_a_clone_keeps_an_entry_s_checkout_named_like_its_temp_dir(
+    monkeypatch, tmp_path
+) -> None:
+    """Another entry reaches its checkout by a link, and the target has the name a killed
+    clone of this mirror would leave."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import sandbox
+    from server.code.domain.index import repos
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    theirs, left = (tmp_path / f"r.git.partial-{n}" for n in ("1-2", "3-4"))
+    for path in (theirs, left):
+        path.mkdir()
+    (theirs / "a.py").write_text("edited")
+    (tmp_path / "checkout").symlink_to(theirs, target_is_directory=True)
+    other = repo_config(
+        git_dir=str(tmp_path / "o.git"), scip_checkout_dir=str(tmp_path / "checkout")
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [other])
+
+    async def _job(argv: list[str], **_kw: Any) -> Any:
+        os.makedirs(os.path.join(argv[-1], "objects"))
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(sandbox, "run_job", _job)
+    assert await bootstrap.clone_mirror(cfg) == ""
+    assert (tmp_path / "checkout" / "a.py").read_text() == "edited"
+    assert not left.exists()
+
+
+@pytest.mark.asyncio
 async def test_a_clone_removes_only_its_own_mirrors_temp_dirs(monkeypatch, tmp_path) -> None:
     from types import SimpleNamespace
 

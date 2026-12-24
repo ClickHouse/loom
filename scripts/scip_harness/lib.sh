@@ -32,10 +32,38 @@ _harness_exit() {
 }
 trap _harness_exit EXIT
 
-# absolute_dir <dir>: the harnesses `cd` into the checkout before converting,
-# and a relative --source-root there names nothing.
+# absolute_dir <var> <dir>: set <var> to the absolute path of <dir>; fails when it is not
+# there. The parent is resolved first, as git follows `link/..` and a plain `cd` drops it as
+# text. A `$(...)` would drop a newline at the end of a name and so name another directory.
 absolute_dir() {
-  (cd "$1" && pwd)
+  local _dir=$2 _name
+  while [[ "$_dir" == */ ]]; do _dir=${_dir%/}; done
+  [[ "$2" == /* ]] || _dir=./$_dir # `cd` reads a bare name against CDPATH
+  _name=${_dir##*/}
+  _dir=${_dir%"$_name"}
+  IFS= read -r -d '' "$1" < <(cd -P "${_dir:-/}" && cd "./$_name" && printf '%s\0' "$PWD")
+}
+
+# git_path <var> <dir> <flag>: set <var> to the path `git rev-parse <flag>` prints in <dir>,
+# absolute and with every byte of it.
+git_path() {
+  local _out
+  _out=$(git -C "$2" rev-parse "$3" 2>/dev/null && printf .) || return 1
+  _out=${_out%$'\n.'}
+  if [[ "$_out" != /* ]]; then
+    absolute_dir "$1" "$2/$_out"
+    return
+  fi
+  printf -v "$1" '%s' "$_out"
+}
+
+# checkout_root <dir>: true when <dir> is a standalone git checkout, as the compiler worker
+# requires: a real .git directory at its top, not a .git file, a symlink or a linked worktree.
+checkout_root() {
+  local git_dir top
+  [[ -d "$1/.git" && ! -L "$1/.git" && ! -e "$1/.git/commondir" ]] || return 1
+  git_path git_dir "$1" --absolute-git-dir && git_path top "$1" --show-toplevel || return 1
+  [[ "$git_dir" -ef "$1/.git" && "$top" -ef "$1" ]]
 }
 
 # The exit status of a harness whose window base is not a commit of the
@@ -47,7 +75,7 @@ EXIT_BASE_NOT_FOUND=3
 # of the repository at <dir> (default: the current directory).
 require_base() {
   if ! git -C "${2:-.}" cat-file -e "$1^{commit}" 2>/dev/null; then
-    echo "scip harness: base commit $1 not found in $(cd "${2:-.}" && pwd); rerun as a full index" >&2
+    echo "scip harness: base commit $1 not found in ${2:-$PWD}; rerun as a full index" >&2
     exit "$EXIT_BASE_NOT_FOUND"
   fi
 }

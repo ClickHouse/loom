@@ -2356,6 +2356,8 @@ const TIER_ICONS: Record<TierIcon, IconName> = {
   none: "share-network",
 };
 
+const FULL_INDEX_PENDING = { text: "Full index pending", tone: "muted" } as const;
+
 function lagText(lag: number, watermark: string): { text: string; tone: Fresh["tone"] } {
   if (!watermark) return { text: "Unset", tone: "muted" };
   const text = lagLabel(lag, false);
@@ -2698,9 +2700,9 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
             ]}
             note="Per-commit re-index of touched files; builds a context pack per merged PR."
           />
-          {/* One card per compiler tier the repository runs
-              (its own producer first), read from the status row — a TypeScript
-              repository shows scip-typescript, not a C++ card by name. */}
+          {/* One card per compiler tier the repository runs, in tier order (`primary` marks
+              its own), read from the status row; a TypeScript repository shows
+              scip-typescript, not a C++ card by name. */}
           {tierCards(st).map((c) => (
             <StageCard
               key={c.key}
@@ -2710,6 +2712,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
               lag={c.lag}
               updatedAt={c.updatedAt}
               updatedLabel={c.updatedLabel}
+              freshness={c.fullIndexPending ? FULL_INDEX_PENDING : undefined}
               workers={c.workers.map((name) => [name, W[name]] as [string, CodeWorkerStatus | undefined])}
               note={c.note}
             />

@@ -8,6 +8,7 @@ import os
 import select
 import sys
 import time
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,9 +21,14 @@ from server.code.app.index import scip_full as full_index_app
 from server.code.app.index.disk_reserve import DiskReserveReached
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
+from server.code.store.index import CodeRepo
 from server.code.workers import crossref, scip_full
+from server.core.ch import sequential_reads_active
+from server.embedding.embedder import served_model_label
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import ample_disk_space, repo_config
+from tests.unit.test_cli_backfill_second_pass import _backfill, _harness, _Interrupted
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +65,11 @@ def _repo(state: dict[tuple[str, str], str]) -> AsyncMock:
     async def set_state(org, ns, key, value, detail=""):
         state[(ns, key)] = value
 
+    async def get_states(org, ns, keys):
+        return {k: state[(ns, k)] for k in keys if (ns, k) in state}
+
     repo.get_state.side_effect = get_state
+    repo.get_states.side_effect = get_states
     repo.set_state.side_effect = set_state
     return repo
 
@@ -164,6 +174,268 @@ async def test_crossref_runs_once_per_git_head(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_failed_ownership_read_fails_only_its_crossref_entry(tmp_path, monkeypatch):
+    """Crossref reads the head and tree of an entry that names Go, and the read fails. That
+    is the entry's error, and the next entry, which names clang, still gets its pass."""
+    from server.code.domain.extract import crossref as extract
+
+    state = {("code-b", "git_head"): "b" * 40}
+    monkeypatch.setattr(
+        extract, "run_crossref_pass", AsyncMock(return_value=extract.CrossrefResult())
+    )
+    repo = _repo(state)
+
+    async def states(org, ns, keys):
+        if ns == "code-a":
+            raise RuntimeError("manifest read timed out")
+        return {k: state[(ns, k)] for k in keys if (ns, k) in state}
+
+    repo.get_states.side_effect = states
+    go_entry = repo_config(org="o", namespace="code-a", scip_producer="go")
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch(
+            "server.code.domain.index.repos.configured_repos",
+            return_value=[go_entry, _cfg(tmp_path, "code-b")],
+        ),
+    ):
+        result = await crossref.run_pass()
+    assert result.passes_run == 1 and state[("code-b", "crossref_commit")] == "b" * 40
+    assert result.errors == ["code-a: RuntimeError: manifest read timed out"]
+
+
+_REG = [{"name": "abc", "path": "src/f.cpp"}]
+_USES = [{"test_path": "tests/queries/t.sql", "names": ["abc"]}]
+
+
+async def _crossref_over(
+    cfg: Any, state: dict[str, str], during: dict[str, str] | None = None, reads: Any = None
+) -> tuple[Any, AsyncMock, list[bool]]:
+    """A crossref pass over a store whose chunks link t.sql to f.cpp, or over the chunk reads
+    of `reads`. `during` lands in the state while the pass reads the chunks. The last item:
+    whether each read was sequential."""
+    repo, sequential = AsyncMock(), []
+
+    async def uses(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        state.update(during or {})
+        return _USES
+
+    async def get_states(_o: str, _n: str, keys: list[str]) -> dict[str, str]:
+        sequential.append(sequential_reads_active())
+        return {k: state[k] for k in keys if k in state}
+
+    async def set_state(_o: str, _n: str, key: str, value: str, detail: str = "") -> None:
+        state[key] = value
+
+    repo.get_states.side_effect = get_states
+    repo.set_state.side_effect = set_state
+    repo.crossref_registrations.return_value = _REG
+    repo.crossref_test_uses.side_effect = uses
+    if reads is not None:
+        repo.crossref_registrations = reads.crossref_registrations
+        repo.crossref_test_uses = reads.crossref_test_uses
+    repo.live_paths_present.return_value = {"CMakeLists.txt"}
+    repo.live_paths_named.return_value = []
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+    ):
+        return await crossref.run_pass(), repo, sequential
+
+
+A, B = "a" * 40, "b" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("writer", "when"),
+    [
+        *product(["shipped", "local"], ["before", "during", "began-and-ended"]),
+        ("backfill", "before"),
+        ("backfill", "during"),
+    ],
+)
+async def test_crossref_links_no_test_over_rows_of_two_commits(
+    tmp_path, writer: str, when: str
+) -> None:
+    """B's rows land in part under the head A, before the pass reads or while it does, or B
+    lands whole while it reads. The link holds at neither commit, so none is written and A is
+    not recorded. The next pass, with B landed, links and records B."""
+    external = writer == "shipped"
+    cfg = repo_config(
+        org="o",
+        namespace="code-a",
+        scip_producer="clang" if not external else "",
+        git_dir=str(tmp_path / "bare.git"),
+        indexer="external" if external else "local",
+    )
+    begun = {
+        "shipped": {"index_shipment_unfinished": "batch-b"},
+        "local": {"commit_slice": f"{A}..{B}:1"},
+        "backfill": {"backfill_cursor:index": "64"},
+    }[writer]
+    landed = {
+        "git_head": B,
+        "index_shipment": "batch-b",
+        "index_shipment_unfinished": "",
+        "commit_slice": "",
+        "backfill_cursor:index": "",
+    }
+    state = {"git_head": A, **(begun if when == "before" else {})}
+    during = {"before": {}, "during": begun, "began-and-ended": landed}[when]
+    result, repo, _ = await _crossref_over(cfg, state, during)
+    assert result.errors == []
+    assert repo.write_crossref_links.await_count == 0
+    assert "crossref_commit" not in state
+    state.update(landed)
+    _, repo, _ = await _crossref_over(cfg, state)
+    assert repo.write_crossref_links.await_count == 1
+    assert state["crossref_commit"] == B
+
+
+@pytest.mark.parametrize("declined", [False, True], ids=["edges", "no-edges"])
+def test_crossref_waits_for_a_backfill_interrupted_in_its_first_batch(
+    monkeypatch, tmp_path, declined: bool
+) -> None:
+    """The run ends after its first rows and before its first cursor. The index then holds
+    B's f.cpp and A's t.sql, which link at neither commit."""
+    paths = ["src/f.cpp", "tests/queries/t.sql"]
+    store, plan = _harness(monkeypatch, tmp_path, paths)
+    cfg, state = _cfg(tmp_path, "code-a"), store.state
+    state["git_head"] = A
+    plan["fail_batch"] = paths[0]
+    with pytest.raises(_Interrupted):
+        _backfill(no_edges_second_pass=declined)
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state))
+    assert repo.write_crossref_links.await_count == 0
+    assert "crossref_commit" not in state
+    plan["fail_batch"] = None
+    assert _backfill(no_edges_second_pass=declined) == 0
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state))
+    assert repo.write_crossref_links.await_count == 1
+    assert state["crossref_commit"] == state["git_head"] == "f" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("landed", range(4))
+async def test_crossref_runs_after_a_first_index_interrupted_as_it_ends(
+    tmp_path, landed: int
+) -> None:
+    """The worker stops once `landed` of the first index's closing writes are in. The next
+    pass ends the index when no head is named yet, and crossref records the head."""
+    from server.code.app.index import bootstrap as bs
+
+    cfg = _cfg(tmp_path, "code-a")
+    state, left = {bs.CURSOR_KEY: "1"}, [landed]
+
+    async def set_states(_o: str, _n: str, values: dict[str, str], **_k: Any) -> None:
+        if not left:
+            state.update(values)
+        elif left[0] == 0:
+            raise _Interrupted
+        else:
+            left[0] -= 1
+            state.update(values)
+
+    async def set_state(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        await set_states(org, ns, {key: value})
+
+    store = AsyncMock(chunk_embed_coverage=AsyncMock(return_value=(1, 1)))
+    store.set_state.side_effect, store.set_states.side_effect = set_state, set_states
+    store.all_state.return_value = {}
+    with patch("server.code.app.index.producer_inference.commit_producers", return_value=["clang"]):
+        store.get_states.side_effect = lambda _o, _n, keys: {
+            k: state[k] for k in keys if k in state
+        }
+        with pytest.raises(_Interrupted):
+            await bs._finish(cfg, store, B, 1)
+        left.clear()
+        if not state.get("git_head"):
+            await bs._finish(cfg, store, B, 1)
+    _, repo, _ = await _crossref_over(cfg, state)
+    assert repo.write_crossref_links.await_count == 1
+    assert state["crossref_commit"] == B
+
+
+def test_a_backfill_of_the_indexed_commit_ends_a_first_index_left_with_its_cursor(
+    monkeypatch, tmp_path
+) -> None:
+    """An older build stopped between the head and the cursor of a first index: every file is
+    in at A and the cursor counts them all. `loom code backfill --commit A` reads no file,
+    leaves the head at A though the branch tip is past it and clears the cursor."""
+    from server.cli import code_backfill
+    from server.code.app.index import gitrepo
+
+    real_head = code_backfill._backfill_head
+    paths = ["src/f.cpp", "tests/queries/t.sql"]
+    store, plan = _harness(monkeypatch, tmp_path, paths)
+    monkeypatch.setattr(code_backfill, "_backfill_head", real_head)
+    monkeypatch.setattr(code_backfill, "_fetch_entry", AsyncMock())
+    monkeypatch.setattr(gitrepo, "resolve_commit", AsyncMock(side_effect=lambda _dir, sha: sha))
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=B))
+    cfg, state = _cfg(tmp_path, "code-a"), store.state
+    state |= {"git_head": A, "backfill_cursor:index": str(len(paths))}
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state))
+    assert repo.write_crossref_links.await_count == 0
+    assert _backfill(commit=A) == 0
+    assert plan["batches"] == []
+    assert (state["git_head"], state["backfill_cursor:index"]) == (A, "")
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state))
+    assert repo.write_crossref_links.await_count == 1
+    assert state["crossref_commit"] == A
+
+
+def test_crossref_reads_no_row_of_a_second_label(monkeypatch, tmp_path) -> None:
+    """At A t.sql calls abc. B drops t.sql and its f.cpp registers abc. A backfill of B under
+    `+ctx2` ends in its first batch, so rows of both commits stand side by side. The pass
+    over A reads the served label alone: it links nothing and records A."""
+    paths = ["src/f.cpp", "tests/queries/t.sql"]
+    store, plan = _harness(monkeypatch, tmp_path, paths)
+    cfg, state = _cfg(tmp_path, "code-a"), store.state
+    state["git_head"] = A
+    plan["fail_batch"] = paths[0]
+    with pytest.raises(_Interrupted):
+        _backfill(embedding_model_suffix="+ctx2")
+    assert state["backfill_cursor:index+ctx2"] == "0"
+    served = served_model_label(settings.embedding_model)
+
+    def under(label: str, rows: list[dict[str, Any]]) -> Any:
+        """`rows` for a statement that reads `label`, or that names no label."""
+
+        def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows if params.get("model", label) == label else []
+
+        return answer
+
+    ch = RecordingCH()
+    ch.on("AS test_path", under(served, _USES))
+    ch.on("any(path) AS path", under(f"{served}+ctx2", _REG))
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state, reads=CodeRepo(ch)))
+    assert repo.write_crossref_links.await_count == 0
+    assert state["crossref_commit"] == A
+
+
+@pytest.mark.asyncio
+async def test_crossref_reads_past_a_lagging_replica(tmp_path) -> None:
+    _, _, sequential = await _crossref_over(_cfg(tmp_path, "code-a"), {"git_head": A})
+    assert sequential and all(sequential)
+
+
+@pytest.mark.asyncio
+async def test_crossref_with_no_registration_records_no_head_that_moved() -> None:
+    """A half applied shipment may hold no registration yet: that is no answer for A."""
+    from server.code.domain.extract import crossref as extract
+
+    async def moved() -> bool:
+        return False
+
+    store = AsyncMock()
+    store.crossref_registrations.return_value = []
+    assert (await extract.run_crossref_pass(store, "o", "n", "m", still=moved)).moved
+
+
+@pytest.mark.asyncio
 async def test_every_hours_zero_only_seeds(tmp_path, monkeypatch):
     from server.settings import settings
 
@@ -250,6 +522,25 @@ def test_a_crashed_runs_work_dir_is_removed_and_a_live_one_kept(tmp_path, monkey
     monkeypatch.setattr(settings, "code_scip_work_dir", str(root))
     work_dir()
     assert not old.exists() and live.exists()
+
+
+def test_a_checkout_in_the_work_dir_is_no_crashed_run(tmp_path, monkeypatch) -> None:
+    """An entry can keep its checkout in the work directory under a run's prefix."""
+    import os
+
+    from server.code.app.index.scip_full import work_dir
+    from server.code.domain.index import repos
+
+    old = tmp_path / "scip_checkout"
+    old.mkdir()
+    day_ago = time.time() - 25 * 3600
+    os.utime(old, (day_ago, day_ago))
+    monkeypatch.setattr(settings, "code_scip_work_dir", str(tmp_path))
+    monkeypatch.setattr(
+        repos, "configured_repos", lambda: [repo_config(scip_checkout_dir=str(old))]
+    )
+    work_dir()
+    assert old.exists()
 
 
 @pytest.mark.asyncio

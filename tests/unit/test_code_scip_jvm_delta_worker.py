@@ -17,7 +17,6 @@ import logging
 import os
 import stat
 import subprocess
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -504,7 +503,7 @@ def toolchain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pa
 @pytest.mark.asyncio
 async def test_skips_off_linux(host: _Host, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(w, "_tools", _REAL_TOOLS)
-    monkeypatch.setattr(w, "sys", SimpleNamespace(platform="darwin", executable=sys.executable))
+    monkeypatch.setattr(compiler_tier, "sys", SimpleNamespace(platform="darwin"))
     res = await _pass(_kept(git_head=HEAD, scip_commit_jvm=BASE))
     assert res.skipped == ["code-jvm: the JVM tier runs on Linux only"]
     assert host.git == [] and host.harness == []
@@ -520,7 +519,7 @@ def test_runs_here(
     """Whether the worker runs the tier on this host, which an upload yields to: switched
     on and on Linux, where it does not skip every pass."""
     monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", enabled)
-    monkeypatch.setattr(w, "sys", SimpleNamespace(platform=platform, executable=sys.executable))
+    monkeypatch.setattr(compiler_tier, "sys", SimpleNamespace(platform=platform))
     assert w.runs_here() is here
 
 

@@ -248,6 +248,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_status:CodeIndexStatusOutput.build_commit": "hash",
     "server.code.api.models_status:CodeIndexStatusOutput.clone_head": "hash",
     "server.code.api.models_status:CodeIndexStatusOutput.compiler_candidates": "config",
+    "server.code.api.models_status:CodeIndexStatusOutput.compiler_tier_rules": "config",
     "server.code.api.models_status:CodeIndexStatusOutput.counts": "count",
     "server.code.api.models_status:CodeIndexStatusOutput.git_head": "hash",
     "server.code.api.models_status:CodeIndexStatusOutput.groups": "own_name",

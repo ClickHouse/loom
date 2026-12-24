@@ -71,6 +71,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("indexer", "LowCardinality(String)"),
     ("name_stem", "LowCardinality(String)"),
     ("inherits_trunk_access", "UInt8"),
+    ("scip_excluded_producers", "Array(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -165,6 +166,7 @@ SELECT org, namespace,
        CASE WHEN active THEN forge ELSE '' END AS forge,
        CASE WHEN active THEN depends_on ELSE '{}' END AS depends_on,
        CASE WHEN active THEN scip_extra_producers ELSE '{}' END AS scip_extra_producers,
+       CASE WHEN active THEN scip_excluded_producers ELSE '{}' END AS scip_excluded_producers,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,

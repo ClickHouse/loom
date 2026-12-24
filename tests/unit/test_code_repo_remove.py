@@ -22,6 +22,7 @@ from server.code.api.models_repos import CodeRepoRemoveAllInput, CodeRepoRemoveI
 from server.code.app.index import retire
 from server.core.errors import ValidationError
 from server.operations.base import Role
+from tests.unit.code_fixtures import repo_config
 
 # The scalar code repository these tests model (none is configured by default).
 pytestmark = pytest.mark.usefixtures("scalar_code_repo")
@@ -105,6 +106,29 @@ async def test_mirror_outside_the_self_service_root_is_never_deleted(tmp_path, m
     mine.mkdir(parents=True)
     cfg2 = SimpleNamespace(org=ORG, namespace="code-w", git_dir=str(mine), label="w")
     assert await retire.remove_mirror_if_orphaned(cfg2, [cfg2]) is True and not mine.exists()
+
+
+@pytest.mark.parametrize("theirs", ["mirror-link", "other-spelling", "checkout-inside"])
+def test_a_removed_entry_s_mirror_stays_while_another_entry_reaches_it(
+    tmp_path, monkeypatch, theirs: str
+) -> None:
+    """The other entry's mirror is a link to this one or spells its path another way, or its
+    checkout lies inside."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
+    mine = tmp_path / "acme__w.git"
+    (mine / "tree").mkdir(parents=True)
+    (tmp_path / "link.git").symlink_to(mine, target_is_directory=True)
+    paths = {
+        "mirror-link": {"git_dir": f"{tmp_path}/link.git"},
+        "other-spelling": {"git_dir": f"{tmp_path}/x/../acme__w.git"},
+        "checkout-inside": {"git_dir": "", "scip_checkout_dir": f"{mine}/tree"},
+    }[theirs]
+    cfg = repo_config(org=ORG, namespace="code-w", git_dir=str(mine))
+    other = repo_config(org=ORG, namespace="code-o", **paths)
+    assert asyncio.run(retire.remove_mirror_if_orphaned(cfg, [other])) is False
+    assert (mine / "tree").is_dir()
 
 
 def test_a_removed_entry_s_mirror_goes_while_another_org_keeps_its_own(

@@ -870,6 +870,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "forge",
         "depends_on",
         "scip_extra_producers",
+        "scip_excluded_producers",
         "scip_ts_projects",
         "include_contrib",
         "include_contrib_paths",

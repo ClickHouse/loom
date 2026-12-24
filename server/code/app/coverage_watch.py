@@ -106,7 +106,8 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
     sha = await _full_sha(cfg, input.commit)
     watch = await svc.watch(org, ns, sha, input.inbox, _caller_subject())
     states = await svc.read_states(CodeRepo(), [(org, ns)], [cfg])
-    coverage = await svc.coverage_for(cfg, sha, states.get((org, ns)) or {})
+    state = states.get((org, ns)) or {}
+    coverage = await svc.coverage_for(cfg, sha, state, await svc.running_tiers(cfg, state))
     emitted = False
     if coverage.get("ready") and watch.delivered_at is None:
         emitted, watch = await svc.deliver(watch, coverage)

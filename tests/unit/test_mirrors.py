@@ -10,7 +10,15 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import bootstrap, gitrepo, mirror_locks, mirrors, pass_fetch, sandbox
+from server.code.app.index import (
+    bootstrap,
+    entry_paths,
+    gitrepo,
+    mirror_locks,
+    mirrors,
+    pass_fetch,
+    sandbox,
+)
 from server.code.app.index import repo_registry as reg
 from server.settings import settings
 
@@ -24,6 +32,7 @@ class _Cfg:
         self.source, self.git_fetch_pr_heads = source, True
         self.scip_producer = ""
         self.scip_extra_producers: tuple[str, ...] = ()
+        self.scip_excluded_producers: tuple[str, ...] = ()
         self.scip_checkout_dir = ""
 
 
@@ -681,17 +690,23 @@ async def test_named_paths_keep_jvm_checkout(monkeypatch, tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_sweep_removes_a_tier_checkout_an_explicit_entry_no_longer_names(
+async def test_the_sweep_keeps_every_tier_checkout_an_explicit_entry_does_not_exclude(
     monkeypatch, tmp_path
 ) -> None:
-    """An entry that names its producer runs that tier and its extras only, so the
-    old checkout of a tier dropped from the extras goes while the named ones stay."""
+    """An entry that names its producer also runs the tiers its tree calls for, so the
+    sweep keeps each tier's checkout but a tier the entry excludes."""
     from server.code.store import index as store
 
     root = tmp_path / "self"
     monkeypatch.setattr(settings, "code_repos_root", str(root))
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    for name in ("checkout-code-go", "checkout-code-go.python", "checkout-code-go.typescript"):
+    names = (
+        "checkout-code-go",
+        "checkout-code-go.python",
+        "checkout-code-go.typescript",
+        "checkout-code-go.clang",
+    )
+    for name in names:
         _old(root / name)
 
     class _Repo:
@@ -702,14 +717,181 @@ async def test_the_sweep_removes_a_tier_checkout_an_explicit_entry_no_longer_nam
     cfg.scip_producer = "go"
     cfg.scip_checkout_dir = str(root / "checkout-code-go")
     cfg.scip_extra_producers = ("python",)
+    cfg.scip_excluded_producers = ("typescript",)
     monkeypatch.setattr(store, "CodeRepo", _Repo)
     _repos(monkeypatch, [cfg])
     removed = {os.path.basename(p) for p in await mirrors.sweep()}
     assert removed == {"checkout-code-go.typescript"}
     assert sorted(p.name for p in root.iterdir() if p.is_dir()) == [
         "checkout-code-go",
+        "checkout-code-go.clang",
         "checkout-code-go.python",
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_keeps_an_entry_s_own_checkout_when_it_excludes_the_tier_that_works_there(
+    monkeypatch, tmp_path
+) -> None:
+    """An entry naming no producer keeps its checkout for clang (`checkout_for`). It
+    excludes clang, so no tier it runs works there, yet the entry configures that checkout:
+    the sweep keeps it and the file in it, and each runnable tier's sibling."""
+    from server.code.store import index as store
+
+    root = tmp_path / "self"
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    names = ("checkout-code-cfg", "checkout-code-cfg.python", "checkout-code-cfg.go")
+    for name in names:
+        _old(root / name)
+    kept_file = root / "checkout-code-cfg" / "CMakeCache.txt"
+    kept_file.write_text("")
+    t = time.time() - 2 * mirrors._SWEEP_MIN_AGE_S
+    os.utime(root / "checkout-code-cfg", (t, t))
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return []
+
+    cfg = _Cfg(str(root / "o__cfg.git"), "code-cfg")
+    cfg.scip_checkout_dir = str(root / "checkout-code-cfg")
+    cfg.scip_excluded_producers = ("clang",)
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+    assert await mirrors.sweep() == []
+    assert sorted(p.name for p in root.iterdir() if p.is_dir()) == sorted(names)
+    assert kept_file.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target",
+    ["checkout-code-cfg.python", "checkout-old/tree", "checkout-code-cfg.partial-1-2"],
+)
+async def test_the_sweep_keeps_the_directories_an_entry_s_links_lead_to(
+    monkeypatch, tmp_path, target: str
+) -> None:
+    """The entry's checkout is a link to the directory of the Python tier it excludes, to
+    one named like a clone's temp tree or to one inside a directory no entry names, and its
+    mirror is a link too. The sweep keeps what the links lead to, with the file written
+    through one, and removes the rest."""
+    from server.code.store import index as store
+
+    root = tmp_path / "self"
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    for name in (target, "o__shared.git", "checkout-code-gone", "o__gone.git"):
+        _old(root / name)
+    (root / "checkout-code-cfg").symlink_to(root / target, target_is_directory=True)
+    (root / "o__cfg.git").symlink_to(root / "o__shared.git", target_is_directory=True)
+    kept_file = root / "checkout-code-cfg" / "CMakeCache.txt"
+    kept_file.write_text("")
+    t = time.time() - 2 * mirrors._SWEEP_MIN_AGE_S
+    for path in (root / target, root / target.split("/")[0]):
+        os.utime(path, (t, t))
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return []
+
+    cfg = _Cfg(str(root / "o__cfg.git"), "code-cfg")
+    cfg.scip_checkout_dir = str(root / "checkout-code-cfg")
+    cfg.scip_excluded_producers = ("python",)
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+    removed = {os.path.basename(p) for p in await mirrors.sweep()}
+    assert kept_file.exists() and (root / "o__shared.git").is_dir()
+    assert removed == {"checkout-code-gone", "o__gone.git"}
+
+
+def _entry_with_checkout(monkeypatch: pytest.MonkeyPatch, root: Any, checkout: str) -> None:
+    """One operator entry, no registry row: its `scip_checkout_dir` is `checkout`, in `root`.
+    It excludes every tier, so no tier's own checkout is named beside it."""
+    from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
+    from server.code.store import index as store
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return []
+
+    cfg = _Cfg(str(root / "o__cfg.git"), "code-cfg")
+    cfg.scip_checkout_dir = str(root / checkout)
+    cfg.scip_excluded_producers = TIER_PRODUCERS
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "named", ["checkout-code-cfg", "checkout-old/link", "checkout-old/up/tree"]
+)
+async def test_the_sweep_keeps_the_directory_that_holds_a_link_on_the_way(
+    monkeypatch, tmp_path, named: str
+) -> None:
+    """The entry reaches a tree outside the root through a link in a directory no entry
+    names: by a link to that link, by the link itself, or by a path that goes through one."""
+    root, data = tmp_path / "self", tmp_path / "data"
+    (data / "tree").mkdir(parents=True)
+    for name in ("checkout-old", "checkout-code-gone"):
+        _old(root / name)
+    (root / "checkout-old" / "link").symlink_to(data / "tree", target_is_directory=True)
+    (root / "checkout-old" / "up").symlink_to("../../data", target_is_directory=True)
+    (root / "checkout-code-cfg").symlink_to("checkout-old/link", target_is_directory=True)
+    t = time.time() - 2 * mirrors._SWEEP_MIN_AGE_S
+    for path in (root / "checkout-old", data / "tree"):
+        os.utime(path, (t, t))
+    _entry_with_checkout(monkeypatch, root, named)
+    removed = [os.path.basename(p) for p in await mirrors.sweep()]
+    assert (root / named).is_dir()
+    assert removed == ["checkout-code-gone"]
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_keeps_the_directory_a_path_goes_up_from(monkeypatch, tmp_path) -> None:
+    """The entry names `link/../app` and `link` leads to `self/checkout-old`: without that
+    directory the path leads nowhere, though its tree is `self/app`."""
+    root = tmp_path / "self"
+    for name in ("checkout-old", "checkout-code-gone", "app"):
+        _old(root / name)
+    (tmp_path / "link").symlink_to(root / "checkout-old", target_is_directory=True)
+    _entry_with_checkout(monkeypatch, root, "../link/../app")
+    assert [os.path.basename(p) for p in await mirrors.sweep()] == ["checkout-code-gone"]
+    assert (tmp_path / "link" / ".." / "app").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("tree", "holds"), [("work", True), ("work/sub", False), ("app", False), ("other", False)]
+)
+def test_a_tree_holds_the_directory_a_path_goes_up_from(tmp_path, tree: str, holds: bool) -> None:
+    """`work/sub/../../app` needs `sub`, which a clean of `work` can remove and one of `sub`
+    cannot."""
+    for name in ("work/sub", "app", "other"):
+        (tmp_path / name).mkdir(parents=True)
+    inside = entry_paths.held([f"{tmp_path}/work/sub/../../app"], inside=True)
+    assert (tmp_path / tree in inside) is holds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", ["checkout-loop-a", "checkout-missing", "checkout-other"])
+async def test_the_sweep_goes_on_past_a_link_that_leads_nowhere(
+    monkeypatch, tmp_path, named: str
+) -> None:
+    """A loop of links and a link to a missing path have no age to read. The sweep leaves
+    them, named by the entry or not, and removes what no entry names."""
+    root = tmp_path / "self"
+    _old(root / "checkout-code-gone")
+    links = {
+        "checkout-loop-a": "checkout-loop-b",
+        "checkout-loop-b": "checkout-loop-a",
+        "checkout-missing": "checkout-none",
+    }
+    for name, target in links.items():
+        (root / name).symlink_to(target)
+    _entry_with_checkout(monkeypatch, root, named)
+    assert [os.path.basename(p) for p in await mirrors.sweep()] == ["checkout-code-gone"]
+    assert all((root / name).is_symlink() for name in links)
 
 
 @pytest.mark.asyncio

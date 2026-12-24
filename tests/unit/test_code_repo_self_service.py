@@ -3718,6 +3718,12 @@ class _SliceRepo:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_: Any) -> None:
         self.state[key] = value
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {k: self.state[k] for k in keys if k in self.state}
+
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        self.state.update(values)
+
     async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
         return (len(self.chunks), len(self.chunks))
 
@@ -3830,6 +3836,7 @@ _INDEXING_FIELDS = {
     "forge": "forgejo",
     "depends_on": ["code-other"],
     "scip_extra_producers": ["typescript"],
+    "scip_excluded_producers": ["go"],
     "scip_ts_projects": ["web"],
     "include_contrib": 1,
     "include_contrib_paths": ["contrib/weave"],
@@ -3862,6 +3869,7 @@ async def test_a_branch_of_an_operator_entry_is_registered_with_its_indexing_rul
                     "exclude_generated": True,
                     "scip_producer": "python",
                     "scip_extra_producers": _INDEXING_FIELDS["scip_extra_producers"],
+                    "scip_excluded_producers": _INDEXING_FIELDS["scip_excluded_producers"],
                     "scip_ts_projects": _INDEXING_FIELDS["scip_ts_projects"],
                     "include_contrib": True,
                     "include_contrib_paths": _INDEXING_FIELDS["include_contrib_paths"],
@@ -3907,6 +3915,7 @@ def test_the_indexing_fields_of_a_row_reach_its_entry() -> None:
         forge="forgejo",
         depends_on=["code-other"],
         scip_extra_producers=["typescript"],
+        scip_excluded_producers=["go"],
         scip_ts_projects=["web"],
         include_contrib=1,
         include_contrib_paths=["contrib/weave"],
@@ -3918,6 +3927,7 @@ def test_the_indexing_fields_of_a_row_reach_its_entry() -> None:
     assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("typescript",), ("web",))
     assert cfg.include_contrib and cfg.include_contrib_paths == ("contrib/weave",)
     assert cfg.ignore_file == ".indexignore"
+    assert cfg.scip_excluded_producers == ("go",)
 
 
 # --- a branch of an operator entry whose remote is a path on the server ------------------
@@ -4600,6 +4610,30 @@ async def test_code_repo_remote_branches_refuses_a_path_before_any_job(
     assert detail["code"] == "BAD_REPO" and detail["message"].encode() == _NO_PATH
     assert started == []
     assert (plane.ch.inserted, plane.grants, plane.states) == ([], [], [])
+
+
+@pytest.mark.asyncio
+async def test_a_branch_keeps_the_tiers_its_entry_excludes(plane, monkeypatch) -> None:
+    """A clang entry that excludes Python runs only clang over a tree with a root
+    pyproject.toml. The branch added from it is indexed the same way: its row carries the
+    exclusion back into its entry."""
+    from server.code.app.index.producer_inference import runnable_producers
+    from server.settings import settings
+
+    entry = {
+        "namespace": "code-clickhouse",
+        "repo": "ClickHouse/ClickHouse",
+        "scip_producer": "clang",
+        "scip_excluded_producers": ["python"],
+    }
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    reg.reset_for_tests()
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="feat")
+    )
+    row = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows][-1]
+    assert row.get("scip_excluded_producers") == ["python"]
+    assert runnable_producers(reg.row_to_config(row), ["clang", "python"]) == ("clang",)
 
 
 # --- a name for the namespace ----------------------------------------------------------

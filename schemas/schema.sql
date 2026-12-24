@@ -1464,7 +1464,8 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `ignore_file` Nullable(String) DEFAULT NULL,
     `indexer` LowCardinality(String) DEFAULT 'local',
     `name_stem` LowCardinality(String) DEFAULT '',
-    `inherits_trunk_access` UInt8 DEFAULT 2
+    `inherits_trunk_access` UInt8 DEFAULT 2,
+    `scip_excluded_producers` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)

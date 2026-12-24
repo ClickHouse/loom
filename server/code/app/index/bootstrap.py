@@ -32,6 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from server.code.app.index.entry_paths import configured_paths, physical
 from server.code.app.index.mirror_locks import (
     fetch_lock,
     lock_file,
@@ -363,6 +364,20 @@ async def clone_in_background(cfg: Any, repo: Any) -> tuple[bool, str]:
     return False, job_state(cfg.git_dir)[1]
 
 
+def _drop_stale_clones(git_dir: str) -> None:
+    """Remove the temp trees killed clones of `git_dir` left, less one an entry works in."""
+    stale = [
+        path
+        for path in glob.glob(f"{glob.escape(git_dir)}.partial-*")
+        if (mirror := partial_mirror(path)) is not None
+        and os.path.basename(mirror) == os.path.basename(git_dir)
+    ]
+    kept = configured_paths() if stale else ()
+    for path in stale:
+        if path not in kept:
+            shutil.rmtree(path, True)
+
+
 async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     """Clone `cfg`'s remote into its bare mirror; '' on success (or when another
     clone got there first), else why not. The processes of one host share the
@@ -386,20 +401,17 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         return INDEXED_ELSEWHERE
     if reason := token_refusal(cfg):
         return reason
-    git_dir = cfg.git_dir
     # Absolute: the macOS sandbox runs the job in its scratch directory, where a relative
     # target would receive the clone and leave `tmp` empty.
-    tmp = await asyncio.to_thread(os.path.abspath, partial_temp_dir(git_dir))
+    git_dir = await asyncio.to_thread(physical, cfg.git_dir)
+    tmp = partial_temp_dir(git_dir)
     lock = -1
     try:
         lock = await lock_file(f"{git_dir}.clone-lock")
         if await asyncio.to_thread(os.path.isdir, git_dir):
             return ""
         # Under the lock no clone is running: what is left was a killed one's.
-        for stale in await asyncio.to_thread(glob.glob, f"{glob.escape(git_dir)}.partial-*"):
-            mirror = partial_mirror(stale)
-            if mirror is not None and os.path.basename(mirror) == os.path.basename(git_dir):
-                await asyncio.to_thread(shutil.rmtree, stale, True)
+        await asyncio.to_thread(_drop_stale_clones, git_dir)
         # Set to `repo_dir_mode` before git writes into it: closed to other users, and in
         # the shared group the other uid can remove it if this clone is killed.
         await asyncio.to_thread(os.makedirs, tmp, PRIVATE_DIR_MODE)
@@ -704,8 +716,8 @@ async def index_slice(
     max_files: int | None = None,
     stop_after: float | None = None,
 ) -> dict[str, Any]:
-    """Index the next ``max_files`` paths of ``head``; on the last slice set the
-    git_head watermark and the extractor stamps and mark the entry ready.
+    """Index the next ``max_files`` paths of ``head``; on the last slice publish the head's
+    tree, set the git_head watermark and the extractor stamps and mark the entry ready.
     Returns the progress it wrote.
 
     The slice goes in rounds of `code_ingest_round_files` (the per-file resolution reads
@@ -725,7 +737,7 @@ async def index_slice(
     start = int(cursor) if cursor.isdigit() else 0
     total = len(paths)
     if start >= total:
-        await _finish(repo, org, ns, head, total)
+        await _finish(cfg, repo, head, total)
         return {"done": total, "total": total, "stage": "ready"}
 
     model_name = get_embedder().model_name
@@ -798,7 +810,7 @@ async def index_slice(
     rate = counters["files"] / max(time.monotonic() - started, 1e-9)
     _note_embed_outcome(cfg, embedder, counters)
     if done >= total:
-        stage = await _finish(repo, org, ns, head, total)
+        stage = await _finish(cfg, repo, head, total)
         return {"done": total, "total": total, "stage": stage}
     await set_stage(
         repo,
@@ -944,12 +956,17 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
         )
 
 
-async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
-    """The last slice: watermark, stamps, then `ready` when the vector leg
-    already covers the chunks (a slice embedded inline), else `embedding`
-    with the coverage; `maybe_finish_embedding` moves it on later."""
-    await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
-    await repo.set_state(org, ns, CURSOR_KEY, "")
+async def _finish(cfg: Any, repo: Any, head: str, total: int) -> str:
+    """The last slice: the head's tree, the watermark with the cursor cleared, stamps, then
+    `ready` when the vector leg already covers the chunks (a slice embedded inline), else
+    `embedding` with the coverage; `maybe_finish_embedding` moves it on later."""
+    from server.code.app.index.producer_inference import publish_tree
+
+    org, ns = cfg.org, cfg.namespace
+    # The tree before the head: no reader sees the new head without its tree
+    await publish_tree(repo, cfg, head)
+    # One write: a cursor left beside the head reads as a backfill that never ends
+    await repo.set_states(org, ns, {"git_head": head, CURSOR_KEY: ""})
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
     logger.info(

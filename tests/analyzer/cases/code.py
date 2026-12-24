@@ -794,6 +794,23 @@ async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasing._written(ORG, [NS, f"{NS}-26-1"])
 
 
+async def _crossref(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The cross-reference pass: the registered names, then the test files that use them."""
+    from server.code.domain.extract.crossref import run_crossref_pass
+
+    await run_crossref_pass(_repo(ch), ORG, NS, MODEL)
+
+
+# The registration read answers one name, so the read of its uses renders.
+_ONE_REGISTRATION = rows_by_substring(
+    {"length(name) >=": [{"name": "abc", "path": "src/Functions/abc.cpp"}]}
+)
+
+
+async def _registry(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _repo(ch).registry_rows()
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -833,4 +850,6 @@ def cases() -> list[Case]:
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
         Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
         Case("code_repo.bundle", MODULE, _bundle, {}),
+        Case("code_repo.crossref", MODULE, _crossref, {}, rows=_ONE_REGISTRATION),
+        Case("code_repo.registry", MODULE, _registry, {}),
     ]

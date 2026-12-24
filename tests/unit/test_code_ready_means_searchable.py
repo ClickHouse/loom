@@ -120,6 +120,12 @@ class _Repo:
         if key == bs.STAGE_KEY:
             self.stages.append((value, json.loads(detail) if detail else {}))
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {k: self.state[k] for k in keys if k in self.state}
+
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        self.state.update(values)
+
     async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
         return self.cov
 

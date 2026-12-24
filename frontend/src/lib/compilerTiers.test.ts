@@ -63,7 +63,30 @@ describe("tierCards", () => {
     expect(cards[1].icon).toBe("python");
   });
 
-  it("the configured tier is shown unset before its first run", () => {
+  it("a tier the entry runs that has no watermark awaits a full index, not also indexed", () => {
+    const cards = tierCards({
+      compiler_tiers: [
+        tier({ producer: "clang", tool: "scip-clang", label: "C++", watermark_key: "scip_commit" }),
+        tier({
+          producer: "go",
+          tool: "scip-go",
+          label: "Go",
+          watermark_key: "scip_commit_go",
+          primary: false,
+          commit: "",
+          lag: -1,
+          updated_at: "",
+        }),
+      ],
+    });
+    expect(cards.map((c) => c.title)).toEqual([
+      "Compiler tier · C++ (scip-clang)",
+      "Compiler tier · Go (scip-go) · awaiting a full index",
+    ]);
+    expect(cards.map((c) => c.fullIndexPending)).toEqual([false, true]);
+  });
+
+  it("the configured tier with no watermark, never run or cleared for a rebuild, awaits a full index", () => {
     const cards = tierCards({
       compiler_tiers: [
         tier({
@@ -79,6 +102,7 @@ describe("tierCards", () => {
     });
     expect(cards[0].watermark).toBe("");
     expect(cards[0].updatedAt).toBeUndefined();
+    expect(cards[0].fullIndexPending).toBe(true);
   });
 
   it("an entry with no compiler tier gets one not-configured card", () => {
@@ -89,5 +113,8 @@ describe("tierCards", () => {
     expect(cards[0].lag).toBe(-1);
     // a root pom.xml, Gradle build file or build.sbt decides the JVM tier, as the other manifests decide theirs
     expect(cards[0].note).toContain("pyproject.toml, pom.xml, settings.gradle(.kts), build.gradle(.kts), build.sbt)");
+    // an excluded tier can still hold a watermark, so the card says nothing of one
+    expect(cards[0].note).toContain("unless scip_excluded_producers lists it");
+    expect(cards[0].note).not.toMatch(/watermark/);
   });
 });

@@ -47,6 +47,28 @@ _STATE = {
 }
 
 
+def _scope(org: str, ns: str) -> str:
+    """The `tree_scope` of the registry entry `(org, ns)`."""
+    from server.code.app.index.producer_inference import tree_scope
+    from server.code.domain.index.repos import repo_for_namespace
+
+    cfg = repo_for_namespace(org, ns)
+    assert cfg is not None
+    return tree_scope(cfg)
+
+
+def _with_tree(
+    org: str, ns: str, state: dict[str, dict[str, Any]], tree: set[str]
+) -> dict[str, dict[str, Any]]:
+    """`state` with the build files of `tree` as the ingest pass published them with its
+    `git_head`, under the scope of the entry `(org, ns)`."""
+    from server.code.app.index.producer_inference import TREE_KEY, infer_producers
+
+    head = state["git_head"]["value"]
+    published = f"{head}:{_scope(org, ns)}:{','.join(infer_producers(tree))}"
+    return {**state, TREE_KEY: {"value": published}}
+
+
 class _FakeRepo:
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
         return dict(_STATE)
@@ -206,34 +228,43 @@ async def test_index_status_reports_lag_and_refresh_breadcrumb() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("primary", "extra", "go_warning"),
+    ("primary", "extra", "excluded", "go_warning"),
     [
         (
             "typescript",
             [],
-            "scip-go is detected for this tree but not selected; adding go to "
-            "scip_extra_producers selects it.",
+            ["go"],
+            "scip-go is detected for this tree but not selected; removing go from "
+            "scip_excluded_producers selects it.",
         ),
         (
             "typescript",
             ["go"],
+            ["go"],
             "scip-go is available for this tree but has not run (code_scip_go_delta).",
         ),
-        ("", [], "scip-go is available for this tree but has not run (code_scip_go_delta)."),
+        (
+            "typescript",
+            [],
+            [],
+            "scip-go is available for this tree but has not run (code_scip_go_delta).",
+        ),
+        ("", [], [], "scip-go is available for this tree but has not run (code_scip_go_delta)."),
     ],
-    ids=["unselected", "extra-producer", "inferred"],
+    ids=["excluded", "extra-producer", "tree", "inferred"],
 )
 async def test_index_status_reports_whether_a_detected_tier_is_selected(
-    monkeypatch: pytest.MonkeyPatch, primary: str, extra: list[str], go_warning: str
+    monkeypatch: pytest.MonkeyPatch,
+    primary: str,
+    extra: list[str],
+    excluded: list[str],
+    go_warning: str,
 ) -> None:
     from server.code.api.models_status import CodeIndexStatusInput
 
     class MixedTree(_FakeRepo):
-        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
-            return {"package.json"}
-
-        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
-            return ["tools/go.mod"]
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return _with_tree(org, ns, dict(_STATE), {"package.json", "tools/go.mod"})
 
     monkeypatch.setattr(index_status, "CodeRepo", MixedTree)
     monkeypatch.setattr(
@@ -245,6 +276,7 @@ async def test_index_status_reports_whether_a_detected_tier_is_selected(
                     "namespace": "code-clickhouse",
                     "scip_producer": primary,
                     "scip_extra_producers": extra,
+                    "scip_excluded_producers": excluded,
                 }
             ]
         ),
@@ -329,13 +361,7 @@ async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
     class GoTree(_FakeRepo):
         async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
             go = {"scip_commit_go": {"value": "d" * 40, "detail": "", "updated_at": "x"}}
-            return {**_STATE, **(go if watermark else {})}
-
-        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
-            return set()
-
-        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
-            return ["go.mod"]
+            return _with_tree(org, ns, {**_STATE, **(go if watermark else {})}, {"go.mod"})
 
     monkeypatch.setattr(index_status, "CodeRepo", GoTree)
     monkeypatch.setattr(settings, "storage", storage)
@@ -350,7 +376,11 @@ async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
 
 
 class _MavenTree(_FakeRepo):
-    """A tree with a root pom.xml, which calls for the jvm tier."""
+    """A tree with a root pom.xml, which calls for the jvm tier, published with the head as
+    the ingest pass does."""
+
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+        return _with_tree(org, ns, dict(_STATE), {"pom.xml"})
 
     async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
         return {"pom.xml"}
@@ -362,6 +392,36 @@ class _MavenTree(_FakeRepo):
 _JVM_NOT_RUN = (
     "scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)."
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("storage", ["clickhouse", "chdb"])
+@pytest.mark.parametrize("named", ["scip_producer", "scip_extra_producers"])
+async def test_a_named_tier_that_has_not_run_is_warned_about_without_a_root_build_file(
+    monkeypatch: pytest.MonkeyPatch, storage: str, named: str
+) -> None:
+    """The one build file is `module/pom.xml`, so the tree does not call for the jvm tier.
+    The entry names it, its card shows, and the status says why it holds nothing."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class NestedPom(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            # the ingest pass looks for a pom.xml at the root alone
+            return _with_tree(org, ns, dict(_STATE), {"README.md"})
+
+    monkeypatch.setattr(index_status, "CodeRepo", NestedPom)
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    entry = {"namespace": "code-clickhouse", named: "jvm" if named == "scip_producer" else ["jvm"]}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == [] and out.compiler_tier_rules == {"jvm": named}
+    assert "jvm" in {t.producer for t in out.compiler_tiers}
+    [warning] = [w for w in out.quality_warnings if w.startswith("scip-java")]
+    assert ("has not run" if storage == "clickhouse" else "is switched off here") in warning
 
 
 @pytest.mark.asyncio
@@ -492,17 +552,438 @@ def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatc
     )
 
 
-def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> None:
-    # A repository added from the dashboard has no scip_extra_producers to set.
-    from tests.unit.code_fixtures import repo_config
+@pytest.mark.asyncio
+async def test_index_status_names_the_rule_behind_each_compiler_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
 
-    cfg = repo_config(scip_producer="typescript", source="registry")
-    assert index_status._unselected_tier_note("scip-go", "go", cfg) == (
-        "scip-go is detected for this tree but not selected; a repository added from the "
-        "dashboard keeps the compiler producer it was added with (typescript). Selecting "
-        "the tree's tiers means removing the repository, which purges its index, and "
-        "adding it again with no producer."
-    )
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class MixedTree(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return _with_tree(
+                org, ns, dict(_STATE), {"package.json", "pyproject.toml", "tools/go.mod"}
+            )
+
+    entry = {
+        "namespace": "code-clickhouse",
+        "scip_producer": "clang",
+        "scip_extra_producers": ["typescript"],
+        "scip_excluded_producers": ["python"],
+    }
+    monkeypatch.setattr(index_status, "CodeRepo", MixedTree)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["go", "typescript", "python"]
+    assert out.compiler_tier_rules == {
+        "clang": "scip_producer",
+        "typescript": "scip_extra_producers",
+        "go": "tree",
+        "python": "scip_excluded_producers",
+    }
+    # the excluded tier is no readiness gap, only a note on how to select it
+    assert [w for w in out.quality_warnings if w.startswith("scip-")] == [
+        "scip-go is available for this tree but has not run (code_scip_go_delta).",
+        "scip-typescript is available for this tree but has not run (code_scip_ts_delta).",
+        "scip-python is detected for this tree but not selected; removing python from "
+        "scip_excluded_producers selects it.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_producer_that_names_no_tier_is_not_reported_as_an_exclusion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`scip_producer: none` turns the tree's tiers off, so no exclusion list names them and
+    no warning tells the operator to edit one."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class PythonTree(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return _with_tree(org, ns, dict(_STATE), {"pyproject.toml"})
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "none"}
+    monkeypatch.setattr(index_status, "CodeRepo", PythonTree)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["python"]
+    assert not [w for w in out.quality_warnings if "scip_excluded_producers" in w]
+    assert "scip_excluded_producers" not in out.compiler_tier_rules.values()
+    assert out.compiler_tier_rules == {"none": "scip_producer", "python": "scip_producer_none"}
+    assert not [w for w in out.quality_warnings if w.startswith("scip-python")]
+
+
+@pytest.mark.asyncio
+async def test_a_tier_excluded_after_it_ran_holds_back_no_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Go indexed up to A before the entry excluded it. Its watermark stays at A and
+    never moves, so a commit the fast and Python tiers hold at B is ready."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    a, b = "a" * 40, "b" * 40
+
+    class GoLeftBehind(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            state = {
+                "git_head": {"value": b},
+                "scip_commit_py": {"value": b},
+                "scip_commit_go": {"value": a},
+            }
+            return _with_tree(org, ns, state, {"go.mod", "pyproject.toml"})
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {
+        "namespace": "code-clickhouse",
+        "scip_producer": "python",
+        "scip_excluded_producers": ["go"],
+    }
+    monkeypatch.setattr(index_status, "CodeRepo", GoLeftBehind)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
+
+    assert out.compiler_tier_rules["go"] == "scip_excluded_producers"
+    assert out.commit_coverage is not None
+    assert (out.commit_coverage.ready, out.commit_coverage.waiting_on) == (True, [])
+    assert [t.producer for t in out.compiler_tiers] == ["python"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("go_worker", [False, True], ids=["go-off", "go-on"])
+async def test_a_tier_the_entry_excludes_gets_no_worker_advice_with_a_watermark_left(
+    monkeypatch: pytest.MonkeyPatch, go_worker: bool
+) -> None:
+    """Loom Lite with uploads off. The entry names Python and excludes Go, and Go's watermark
+    is left from a run before the exclusion. No warning asks for the Go worker's switch,
+    which would run no Go for this entry, in the cached status or a commit answer."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.settings import LITE_DEFAULTS
+
+    a = "a" * 40
+
+    class GoLeft(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            state = {
+                "git_head": {"value": a},
+                "scip_commit_py": {"value": a},
+                "scip_commit_go": {"value": a},
+            }
+            return _with_tree(org, ns, state, {"go.mod", "pyproject.toml"})
+
+    entry = {
+        "namespace": "code-clickhouse",
+        "scip_producer": "python",
+        "scip_excluded_producers": ["go"],
+    }
+    monkeypatch.setattr(index_status, "CodeRepo", GoLeft)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(settings, "storage", "chdb")
+    for name, value in LITE_DEFAULTS.items():
+        if name.startswith("code_scip_") and name.endswith("_enabled"):
+            monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_go_delta_enabled", go_worker)
+    index_status.reset_repo_status_cache()
+    for commit in ("", a):
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=commit))
+        assert out.compiler_tier_rules["go"] == "scip_excluded_producers"
+        assert not [w for w in out.quality_warnings if "scip-go" in w], out.quality_warnings
+
+
+@pytest.mark.asyncio
+async def test_a_tier_whose_last_build_file_went_holds_back_no_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clang entry's tree called for Go at A, and B removed its last go.mod. The Go
+    worker stops with its watermark at A, so a commit the fast and C++ tiers hold at B
+    is ready."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+    from server.code.app.index.producer_inference import worker_owns
+    from server.code.domain.index.repos import repo_for_namespace
+
+    a, b = "a" * 40, "b" * 40
+
+    class GoModGone(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            state = {
+                "git_head": {"value": b},
+                "scip_commit": {"value": b},
+                "scip_commit_go": {"value": a},
+            }
+            return _with_tree(org, ns, state, {"CMakeLists.txt"})
+
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            state = await self.all_state(org, ns)
+            return {k: str(state[k]["value"]) for k in keys if k in state}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return {"CMakeLists.txt"}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", GoModGone)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
+
+    cfg = repo_for_namespace(out.org, out.namespace)
+    monkeypatch.setattr(_FakeGit, "tip", b)  # the branch tip is the head: no tip tree to read
+    assert cfg is not None and not await worker_owns(GoModGone(), cfg, "go")
+    assert out.commit_coverage is not None
+    assert (out.commit_coverage.ready, out.commit_coverage.waiting_on) == (True, [])
+    assert [t.producer for t in out.compiler_tiers] == ["clang"]
+
+
+@pytest.mark.asyncio
+async def test_a_previous_build_ingesting_the_next_commit_does_not_make_the_head_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A has a go.mod and Go has indexed only up to the commit before it. A previous build
+    ingests B, which deletes the go.mod, and writes B's file rows before it publishes
+    anything. The commit at A waits for Go on the tree published with A."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    before, a = "9" * 40, "a" * 40
+
+    class NextCommitLanding(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            state = {
+                "git_head": {"value": a},
+                "scip_commit": {"value": a},
+                "scip_commit_go": {"value": before},
+            }
+            return _with_tree(org, ns, state, {"CMakeLists.txt", "go.mod"})
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return {"CMakeLists.txt"}  # B's rows: the go.mod is tombstoned
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", NextCommitLanding)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=a))
+
+    assert out.commit_coverage is not None and not out.commit_coverage.ready
+    assert out.commit_coverage.waiting_on == ["Go"]
+    assert [t.producer for t in out.compiler_tiers] == ["clang", "go"]
+
+
+@pytest.mark.asyncio
+async def test_a_head_with_no_published_tree_keeps_every_tier_the_entry_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A writer that publishes no tree (a previous build, a reset) moved the head. Without
+    the head's tree the status cannot tell that Go stopped or that a build file for a tier
+    that never ran came, so the commit waits on every tier rather than answering ready
+    early."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    a, b = "a" * 40, "b" * 40
+
+    class TreeUnread(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return {
+                "git_head": {"value": b},
+                "scip_commit": {"value": b},
+                "scip_commit_go": {"value": a},
+                "tree_producers": {"value": f"{a}:{_scope(org, ns)}:clang"},
+            }
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", TreeUnread)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
+
+    assert out.compiler_candidates == []
+    assert [t.producer for t in out.compiler_tiers] == [
+        "clang",
+        "typescript",
+        "go",
+        "python",
+        "jvm",
+    ]
+    assert out.commit_coverage is not None
+    assert out.commit_coverage.waiting_on == [
+        "TypeScript / JavaScript",
+        "Go",
+        "Python",
+        "Java / Kotlin / Scala",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_is_judged_on_the_tiers_the_tree_calls_for_now_not_the_cached_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head that drops the go.mod, then one that brings it back, changes whether its
+    commit waits on Go at the next call, while the status at the head before is still
+    cached."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    a = "a" * 40
+    head = "b" * 40
+    tree = {"CMakeLists.txt", "go.mod"}
+
+    class GoModComesAndGoes(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            state = {
+                "git_head": {"value": head},
+                "scip_commit": {"value": head},
+                "scip_commit_go": {"value": a},
+            }
+            return _with_tree(org, ns, state, tree)
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", GoModComesAndGoes)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    async def answer() -> Any:
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
+        assert out.commit_coverage is not None
+        return out
+
+    # the selection fields and the warnings follow the same tree as the coverage
+    out = await answer()
+    assert out.commit_coverage.waiting_on == ["Go"]
+    assert out.compiler_candidates == ["go", "clang"]
+    assert out.compiler_tier_rules == {"clang": "scip_producer", "go": "tree"}
+    tree.discard("go.mod")
+    head = "c" * 40
+    out = await answer()
+    assert out.commit_coverage.waiting_on == []
+    assert out.compiler_candidates == ["clang"]
+    assert out.compiler_tier_rules == {"clang": "scip_producer"}
+    tree.add("go.mod")  # Go resumes from its watermark at A
+    head = "d" * 40
+    assert (await answer()).commit_coverage.waiting_on == ["Go"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("excluded", [[], ["go"]], ids=["runs", "excluded"])
+async def test_a_warning_about_a_tier_the_tree_no_longer_calls_for_goes_with_it(
+    monkeypatch: pytest.MonkeyPatch, excluded: list[str]
+) -> None:
+    """Go has never run. The cached status warns about it, or notes it when the entry
+    excludes it, while the tree has a go.mod. A commit asked after the last go.mod went is
+    answered without either."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    tree = {"CMakeLists.txt", "go.mod"}
+
+    class GoModGoes(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return _with_tree(
+                org, ns, {"git_head": {"value": head}, "scip_commit": {"value": head}}, tree
+            )
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    head = "b" * 40
+    entry = {
+        "namespace": "code-clickhouse",
+        "scip_producer": "clang",
+        "scip_excluded_producers": excluded,
+    }
+    monkeypatch.setattr(index_status, "CodeRepo", GoModGoes)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
+    assert [w for w in out.quality_warnings if w.startswith("scip-go")]
+    tree.discard("go.mod")
+    head = "c" * 40
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
+    assert out.compiler_candidates == ["clang"]
+    assert not [w for w in out.quality_warnings if w.startswith("scip-go")]
+
+
+@pytest.mark.asyncio
+async def test_a_poller_reads_the_published_tree_not_the_live_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit poll and the status take the tree from the row published with the head and
+    never read the live paths, which a writer of the next commit may have changed."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    reads: list[str] = []
+
+    class CountedTree(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return _with_tree(org, ns, dict(_STATE), {"CMakeLists.txt", "go.mod"})
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            reads.append(ns)
+            return {"CMakeLists.txt"}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            reads.append(ns)
+            return []
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", CountedTree)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    for _ in range(3):
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit="a" * 40))
+        assert out.compiler_candidates == ["go", "clang"]
+    assert reads == []
 
 
 @pytest.mark.asyncio
@@ -1308,7 +1789,15 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
     from server.code.app.index import commit_coverage as cc
 
     async def _cov(
-        git_dir, commit, head, tiers, paths=None, gap="", unfinished=False, unread=False
+        git_dir,
+        commit,
+        head,
+        tiers,
+        paths=None,
+        gap="",
+        cfg=None,
+        unfinished=False,
+        unread=False,
     ):
         assert not (unfinished or unread)  # an entry this deployment indexes ships nothing
         return {
@@ -1331,3 +1820,213 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
     assert full.state and full.ops
     plain = await index_status.handle_code_index_status(CodeIndexStatusInput())
     assert plain.commit_coverage is None and plain.state and plain.ops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("storage", "switches", "build_file", "waiting"),
+    [
+        ("chdb", {}, "pyproject.toml", []),
+        ("chdb", {"code_scip_py_delta_enabled": True}, "pyproject.toml", ["Python"]),
+        ("chdb", {"code_scip_apply_enabled": True}, "pyproject.toml", ["Python"]),
+        ("clickhouse", {"code_scip_py_delta_enabled": False}, "pyproject.toml", ["Python"]),
+        ("clickhouse", {}, "pom.xml", ["Java / Kotlin / Scala"]),
+        ("chdb", {"code_scip_delta_enabled": True}, "CMakeLists.txt", []),
+        ("chdb", {"code_scip_full_enabled": True}, "CMakeLists.txt", ["C++"]),
+        ("chdb", {"code_scip_go_delta_enabled": True}, "go.mod", ["Go"]),
+    ],
+    ids=[
+        "lite",
+        "lite-worker",
+        "lite-uploads",
+        "server",
+        "server-jvm",
+        "lite-clang-delta-only",
+        "lite-clang-full",
+        "lite-go-worker",
+    ],
+)
+async def test_a_tier_before_its_first_run_holds_back_a_commit_only_while_it_can_run(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str,
+    switches: dict[str, bool],
+    build_file: str,
+    waiting: list[str],
+) -> None:
+    """The fast tier is at the asked head and the tree's one build file calls for a tier with
+    no watermark. Loom Lite switches every compiler worker off and code_scip_apply is off by
+    default: then nothing here gives the tier a first run and the head is ready. A worker of the tier or code_scip_apply on keeps
+    the wait, and so does a server's Python worker, which a workers pod may run. The clang
+    delta worker only moves a watermark code_scip_full set, so alone it keeps no wait."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.settings import LITE_DEFAULTS
+
+    head = _STATE["git_head"]["value"]
+
+    class OneBuildFile(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return _with_tree(org, ns, {"git_head": _STATE["git_head"]}, {build_file})
+
+    monkeypatch.setattr(index_status, "CodeRepo", OneBuildFile)
+    monkeypatch.setattr(settings, "storage", storage)
+    if storage == "chdb":
+        for name, value in LITE_DEFAULTS.items():
+            if name.startswith("code_scip_") and name.endswith("_enabled"):
+                monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    for name, value in switches.items():
+        monkeypatch.setattr(settings, name, value)
+    index_status.reset_repo_status_cache()
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
+    assert out.commit_coverage is not None
+    assert out.commit_coverage.waiting_on == waiting
+    assert out.commit_coverage.ready is (not waiting)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("storage", "switch", "remote", "build_file", "sandbox", "waiting"),
+    [
+        (
+            "chdb",
+            "code_scip_full_enabled",
+            "/srv/mirrors/clickhouse.git",
+            "CMakeLists.txt",
+            False,
+            [],
+        ),
+        (
+            "chdb",
+            "code_scip_full_enabled",
+            "/srv/mirrors/clickhouse.git",
+            "CMakeLists.txt",
+            True,
+            ["C++"],
+        ),
+        (
+            "chdb",
+            "code_scip_full_enabled",
+            "/srv/mirrors/clickhouse.git",
+            "CMakeLists.txt",
+            None,
+            ["C++"],
+        ),
+        (
+            "chdb",
+            "code_scip_go_delta_enabled",
+            "/srv/mirrors/clickhouse.git",
+            "go.mod",
+            False,
+            ["Go"],
+        ),
+        (
+            "clickhouse",
+            "code_scip_go_delta_enabled",
+            "https://git.example/acme/clickhouse.git",
+            "go.mod",
+            False,
+            [],
+        ),
+    ],
+    ids=[
+        "lite-no-sandbox",
+        "lite-sandbox",
+        "lite-not-probed",
+        "lite-go-local-mirror",
+        "server-network-remote",
+    ],
+)
+async def test_a_first_run_no_worker_here_gives_the_entry_holds_back_no_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str,
+    switch: str,
+    remote: str,
+    build_file: str,
+    sandbox: bool | None,
+    waiting: list[str],
+) -> None:
+    """An entry added through `code.repo.add` whose tree's one build file calls for a tier with no
+    watermark, uploads off and that tier's worker on. Without the sandbox the worker skips
+    the entry (a build tier always, any tier for a network remote), so nothing here gives
+    the tier its first run and the head the fast tier reached is ready. With the sandbox,
+    before this process probed it, or for a static tier over a local mirror, it waits."""
+    import dataclasses
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import sandbox as sandbox_mod
+    from server.code.domain.index import repos as repos_mod
+    from server.settings import LITE_DEFAULTS
+
+    listed = repos_mod.repo_for_namespace
+
+    def registry(org: str, ns: str) -> RepoConfig | None:
+        cfg = listed(org, ns)
+        return cfg and dataclasses.replace(cfg, source="registry", git_remote=remote)
+
+    head = _STATE["git_head"]["value"]
+
+    class OneBuildFile(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return _with_tree(org, ns, {"git_head": _STATE["git_head"]}, {build_file})
+
+    monkeypatch.setattr(repos_mod, "repo_for_namespace", registry)
+    monkeypatch.setattr(sandbox_mod, "_available", sandbox)
+    monkeypatch.setattr(index_status, "CodeRepo", OneBuildFile)
+    monkeypatch.setattr(settings, "storage", storage)
+    if storage == "chdb":
+        for name, value in LITE_DEFAULTS.items():
+            if name.startswith("code_scip_") and name.endswith("_enabled"):
+                monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    monkeypatch.setattr(settings, switch, True)
+    index_status.reset_repo_status_cache()
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
+    assert out.commit_coverage is not None
+    assert out.commit_coverage.waiting_on == waiting
+    assert out.commit_coverage.ready is (not waiting)
+
+
+def test_a_branch_is_told_it_keeps_the_exclusions_of_its_index() -> None:
+    from tests.unit.code_fixtures import repo_config
+
+    config = index_status._unselected_tier_note("scip-python", "python", repo_config())
+    row = index_status._unselected_tier_note(
+        "scip-python", "python", repo_config(source="registry")
+    )
+    assert config.endswith("removing python from scip_excluded_producers selects it.")
+    assert "keeps the scip_excluded_producers of the index it was added from" in row
+    assert "erases all that Loom stores in its namespace, memories and documents too" in row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extra", "cards", "waiting"),
+    [({}, [], []), ({"scip_commit_py": {"value": "b" * 40}}, ["python"], ["Python"])],
+    ids=["no-watermark", "python-watermark"],
+)
+async def test_rows_a_removed_entry_left_are_judged_by_the_watermarks_they_carry(
+    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any], cards: list[str], waiting: list[str]
+) -> None:
+    """code-gone has index rows and no entry: its indexed head, no tree row, and maybe a
+    Python watermark behind the head. No worker here runs a tier for it, so the status
+    shows and waits on only the tiers its rows carry a watermark for."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    head = "a" * 40
+
+    class Left(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return {"git_head": {"value": head, "detail": "", "updated_at": "x"}, **extra}
+
+    monkeypatch.setattr(index_status, "CodeRepo", Left)
+    index_status.reset_repo_status_cache()
+    status = await index_status.handle_code_index_status(
+        CodeIndexStatusInput(namespace="code-gone")
+    )
+    assert [t.producer for t in status.compiler_tiers] == cards
+    out = await index_status.handle_code_index_status(
+        CodeIndexStatusInput(namespace="code-gone", commit=head)
+    )
+    assert [t.producer for t in out.compiler_tiers] == cards
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == waiting
+    assert out.commit_coverage.ready is (not waiting)

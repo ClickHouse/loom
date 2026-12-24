@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index import compiler_tier, tier_caches
+from server.code.app.index.entry_paths import HOLDS_ENTRY_PATH, holds_entry_path
 from server.code.app.index.repo_registry import checkout_dir_for
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index.repos import default_checkout_dir, sibling_checkout
@@ -98,8 +99,13 @@ def derived_checkout(cfg: RepoConfig, checkout: Path, tier: str) -> bool:
 def own_checkout(cfg: RepoConfig, checkout: Path, tier: str, *, fresh: bool) -> None:
     """Decide, before _prepare_checkout or git touches it, whether the tier may take the
     checkout: it was fresh before this pass (`fresh`); or its marker names `tier`; or
-    derived_checkout. Writes nothing. Anything else raises ToolOutputError with kind
-    "permission", naming the checkout."""
+    derived_checkout. Whichever it is, no tree with an entry's path inside
+    (`holds_entry_path`), which the clean would remove. Writes nothing. Anything else
+    raises ToolOutputError with kind "permission", naming the checkout."""
+    if holds_entry_path(cfg, checkout):
+        raise ToolOutputError(
+            f"'{checkout}': permission denied (it {HOLDS_ENTRY_PATH})", kind="permission"
+        )
     if fresh or checkout_tier(checkout) == tier or derived_checkout(cfg, checkout, tier):
         return
     raise ToolOutputError(

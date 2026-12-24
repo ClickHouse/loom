@@ -73,8 +73,14 @@ class _Store:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {k: self.state[k] for k in keys if k in self.state}
+
     async def set_state(self, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
         self.state[key] = value
+
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, str]]:
+        return {key: {"value": value} for key, value in self.state.items()}
 
     async def set_repair_done(
         self, org: str, ns: str, head: str, evidence: set[RetiredRow]
@@ -85,9 +91,12 @@ class _Store:
         return [(path, "", "") for path in self.live]
 
 
+@pytest.mark.parametrize(
+    "chosen", [{"paths_file": "paths"}, {"limit": 2}], ids=["repair", "sample"]
+)
 @pytest.mark.parametrize("held", ["", "model calls are held"])
 @pytest.mark.asyncio
-async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch, held):
+async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch, held, chosen):
     repo = _Store()
 
     async def batch(_repo, org, ns, _paths, **_kw):
@@ -101,7 +110,7 @@ async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch
     run = code_backfill._Run(
         repo,
         repo_config(),
-        argparse.Namespace(paths_file="paths"),
+        argparse.Namespace(**chosen),
         "o",
         "n",
         "f" * 40,
@@ -213,6 +222,23 @@ def test_a_first_backfill_interrupted_in_its_index_phase_gets_its_edge_pass_on_r
     assert plan["edges"] == 1
     assert store.state["backfill_edges_owed:index"] == ""
     assert store.state["git_head"] == "f" * 40
+
+
+def test_a_first_backfill_interrupted_in_its_first_batch_starts_over(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The cursor is set before the first row, so a reader sees that the rows may be of two
+    commits. It names no finished batch: the next run is a first run, edge pass and all."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    plan["fail_batch"] = "f0.py"
+    with pytest.raises(_Interrupted):
+        _backfill(no_edges_second_pass=True)
+    assert store.state == {"backfill_cursor:index": "0"}
+    plan["fail_batch"] = None
+    assert _backfill() == 0
+    assert plan["batches"] == ["f0.py", "f113.py", "f226.py", "f339.py"]
+    assert plan["edges"] == 1
+    assert store.state["backfill_cursor:index"] == ""
 
 
 def test_a_rerun_after_an_interrupted_edge_pass_runs_the_pass(

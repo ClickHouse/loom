@@ -14,6 +14,7 @@ from typing import Any
 from server.code.domain.extract.crossref import CrossrefLink
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import build_row
+from server.core.vectors.code_tables import code_vector_table
 
 
 class CrossrefMixin(CodeRepoBase):
@@ -21,6 +22,7 @@ class CrossrefMixin(CodeRepoBase):
         self,
         org: str,
         ns: str,
+        model: str,
         *,
         registration_re: str,
         name_const_re: str,
@@ -28,46 +30,53 @@ class CrossrefMixin(CodeRepoBase):
         settings_alias_re: str,
         min_len: int,
     ) -> list[dict[str, Any]]:
-        """`name`, `path` for every registered name of the namespace's live chunks: the
+        """`name`, `path` for every registered name of the namespace's live chunks under
+        `model`, read in the table that label's rows live in (`code_vector_table`): the
         registration call sites under `src/`, the name constants of the function,
         aggregate and table-function registries, and the Settings declarations (and
         their aliases). A name registered in several files comes back once, with any
         one of them."""
+        table = code_vector_table(model)
         return await self._ch.query_all(
-            """
+            f"""
             SELECT name, any(path) AS path
             FROM (
-                SELECT arrayJoin(extractAllGroups(content, {reg_re:String}))[1] AS name, path
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                SELECT arrayJoin(extractAllGroups(content, {{reg_re:String}}))[1] AS name, path
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
                   AND path LIKE 'src/%' AND tombstoned_at IS NULL
                   AND match(content, 'register')
                 UNION ALL
-                SELECT arrayJoin(extractAllGroups(content, {name_re:String}))[1] AS name, path
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                SELECT arrayJoin(extractAllGroups(content, {{name_re:String}}))[1] AS name, path
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
                   AND multiMatchAny(path, ['^src/Functions/',
                                            '^src/AggregateFunctions/',
                                            '^src/TableFunctions/'])
                   AND tombstoned_at IS NULL
                   AND match(content, 'constexpr auto name')
                 UNION ALL
-                SELECT arrayJoin(extractAllGroups(content, {decl_re:String}))[1] AS name, path
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                SELECT arrayJoin(extractAllGroups(content, {{decl_re:String}}))[1] AS name, path
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
                   AND path LIKE 'src/Core/%Settings%' AND tombstoned_at IS NULL
                 UNION ALL
-                SELECT arrayJoin(extractAllGroups(content, {alias_re:String}))[1] AS name, path
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                SELECT arrayJoin(extractAllGroups(content, {{alias_re:String}}))[1] AS name, path
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
                   AND path LIKE 'src/Core/%Settings%' AND tombstoned_at IS NULL
             )
-            WHERE length(name) >= {min_len:UInt8}
+            WHERE length(name) >= {{min_len:UInt8}}
             GROUP BY name
             """,
             {
                 "org": org,
                 "ns": ns,
+                "model": model,
                 "min_len": min_len,
                 "reg_re": registration_re,
                 "name_re": name_const_re,
@@ -80,6 +89,7 @@ class CrossrefMixin(CodeRepoBase):
         self,
         org: str,
         ns: str,
+        model: str,
         names: list[str],
         *,
         call_re: str,
@@ -87,26 +97,37 @@ class CrossrefMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """`test_path`, `names` for every test file of the namespace that calls one of
         `names` (`name(` under `tests/queries/` and `tests/integration/`) or sets it
-        (`SET`/`SETTINGS name` under `tests/`), the names the file uses, at most 1000."""
+        (`SET`/`SETTINGS name` under `tests/`), the names the file uses, at most 1000.
+        Reads the live chunks under `model`, as `crossref_registrations` does."""
+        table = code_vector_table(model)
         return await self._ch.query_all(
-            """
+            f"""
             SELECT path AS test_path, groupUniqArray(1000)(name) AS names
             FROM (
-                SELECT path, arrayJoin(extractAllGroups(content, {call_re:String}))[1] AS name
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                SELECT path, arrayJoin(extractAllGroups(content, {{call_re:String}}))[1] AS name
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
                   AND (path LIKE 'tests/queries/%' OR path LIKE 'tests/integration/%')
                   AND tombstoned_at IS NULL
                 UNION ALL
-                SELECT path, arrayJoin(extractAllGroups(content, {set_re:String}))[1] AS name
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                SELECT path, arrayJoin(extractAllGroups(content, {{set_re:String}}))[1] AS name
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
                   AND path LIKE 'tests/%' AND tombstoned_at IS NULL
             )
-            WHERE name IN {names:Array(String)}
+            WHERE name IN {{names:Array(String)}}
             GROUP BY path
             """,
-            {"org": org, "ns": ns, "names": names, "call_re": call_re, "set_re": setting_re},
+            {
+                "org": org,
+                "ns": ns,
+                "model": model,
+                "names": names,
+                "call_re": call_re,
+                "set_re": setting_re,
+            },
         )
 
     async def write_crossref_links(self, org: str, ns: str, links: list[CrossrefLink]) -> None:

@@ -62,7 +62,7 @@ def lock_file_mode(path: str) -> int:
     """Grant group access only when the new file will belong to the shared group."""
     if os.name == "nt":
         return PRIVATE_LOCK_MODE
-    parent = os.stat(os.path.dirname(os.path.abspath(path)))
+    parent = os.stat(os.path.dirname(path) or ".")
     inherits_group = bool(parent.st_mode & stat.S_ISGID) or parent.st_gid == os.getegid()
     return SHARED_LOCK_MODE if _shared(parent.st_gid) and inherits_group else PRIVATE_LOCK_MODE
 
@@ -106,3 +106,11 @@ def set_repo_dir_mode(path: str) -> int:
         return want
     finally:
         os.close(fd)
+
+
+def make_repo_dir(path: str) -> None:
+    """Create the mirror or checkout directory `path` when missing (0700) and give it
+    `repo_dir_mode` before anything is written into it; an existing one gets the mode too.
+    Sync: callers run it in a thread."""
+    os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)
+    set_repo_dir_mode(path)

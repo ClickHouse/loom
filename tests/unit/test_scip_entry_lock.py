@@ -13,7 +13,7 @@ import stat
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -191,26 +191,311 @@ async def test_scip_full_holds_the_lock_for_the_whole_entry() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("producer", "extra"),
-    [("go", ()), ("typescript", ()), ("python", ("typescript",))],
+    ("producer", "extra", "excluded"),
+    [
+        ("go", (), ()),
+        ("typescript", (), ()),
+        ("python", ("typescript",), ()),
+        # no worker runs a clang tier the entry excludes
+        ("python", (), ("clang",)),
+    ],
 )
-async def test_scip_full_skips_an_entry_another_tier_owns(producer, extra, capsys) -> None:
+async def test_scip_full_skips_an_entry_that_does_not_run_the_clang_tier(
+    producer, extra, excluded, capsys
+) -> None:
 
+    from server.cli import code_scip
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+
+    cfg = repo_config(
+        org="acme",
+        namespace="code-web",
+        scip_producer=producer,
+        scip_extra_producers=extra,
+        scip_excluded_producers=excluded,
+    )
+    build = Mock(side_effect=AssertionError("scip-clang ran on an entry without the clang tier"))
+    args = argparse.Namespace(org="acme", namespace="code-web")
+    head = "a" * 40
+    repo = AsyncMock()
+    repo.get_states.return_value = {"git_head": head, TREE_KEY: f"{head}:{tree_scope(cfg)}:"}
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch.object(code_scip, "_scip_full_paths", build),
+    ):
+        assert await code_scip._scip_full_locked(args, "acme", "code-web", cfg) == 0
+    assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_scip_full_judges_the_head_it_builds_not_the_branch_tip(capsys) -> None:
+    """scip-full builds `git_head`. A branch tip that adds the first root manifest is the
+    commit a worker indexes, so it must not admit the clang tier for a build of the head."""
+    from server.cli import code_scip
+    from server.code.app.index import gitrepo, producer_inference
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+
+    cfg = repo_config(org="acme", namespace="code-web", scip_producer="python", git_branch="main")
+    build = Mock(
+        side_effect=AssertionError("scip-full built the head for a tier only the tip calls for")
+    )
+    tip_tree = AsyncMock(return_value=["clang"])
+    args = argparse.Namespace(org="acme", namespace="code-web")
+    head = "a" * 40
+    repo = AsyncMock()
+    repo.get_states.return_value = {"git_head": head, TREE_KEY: f"{head}:{tree_scope(cfg)}:"}
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch.object(code_scip, "_scip_full_paths", build),
+        patch.object(gitrepo, "head_sha", AsyncMock(return_value="b" * 40)),
+        patch.object(producer_inference, "commit_producers", tip_tree),
+    ):
+        assert await code_scip._scip_full_locked(args, "acme", "code-web", cfg) == 0
+    assert not tip_tree.await_count
+    assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("named", "why"),
+    [
+        ("checkout", "the go tier's checkout of acme/code-web"),
+        ("link", "the go tier's checkout of acme/code-web"),
+        ("checkout/src", "the go tier's checkout of acme/code-web"),
+        ("shares-git", "the go tier's checkout of acme/code-web"),
+        ("api", "the clang tier's checkout of acme/code-api"),
+        ("idle", "the checkout of acme/code-idle"),
+        ("checkout.clang", ""),
+        ("mine", ""),
+    ],
+)
+def test_scip_full_builds_in_no_checkout_another_tier_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, named: str, why: str
+) -> None:
+    """Go is the primary tier and the tree published with A calls for Go and C++. The Go
+    worker moves its checkout without the entry lock scip-full holds, so a --checkout that
+    leads there is refused before the build, as is another entry's, also one that runs no
+    tier."""
+    from server.cli import code_scip
+    from server.code.app.index import scip_full
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    go = tmp_path / "checkout"
+    for name in ("checkout/src", "checkout.clang", "shares-git", "api", "idle", "mine", "bare.git"):
+        (tmp_path / name).mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(go)], check=True)
+    (tmp_path / "link").symlink_to(go, target_is_directory=True)
+    (tmp_path / "shares-git" / ".git").symlink_to(go / ".git", target_is_directory=True)
+    (tmp_path / "scip-clang").touch()
+    monkeypatch.setattr(settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
+    monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: "")
+    web, api, idle = (
+        repo_config(
+            org="acme",
+            namespace=f"code-{name}",
+            git_dir=str(tmp_path / "bare.git"),
+            scip_producer=producer,
+            scip_checkout_dir=str(tmp_path / checkout),
+        )
+        for name, producer, checkout in (
+            ("web", "go", "checkout"),
+            ("api", "clang", "api"),
+            ("idle", "none", "idle"),
+        )
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [web, api, idle])
+    build = AsyncMock(side_effect=scip_full.FullIndexFailed(1, "the build ran"))
+    monkeypatch.setattr(scip_full, "full_index", build)
+    head, repo = "a" * 40, AsyncMock()
+    repo.get_states.return_value = {
+        "git_head": head,
+        TREE_KEY: f"{head}:{tree_scope(web)}:go,clang",
+    }
+    args = argparse.Namespace(checkout=str(tmp_path / named), jobs=0, apply_delta="", keep_delta="")
+    with patch("server.code.store.index.CodeRepo", return_value=repo):
+        code = asyncio.run(code_scip._scip_full_locked(args, "acme", "code-web", web))
+    assert (code, build.await_count) == ((2, 0) if why else (1, 1))
+    assert why in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("named", ["b.python", "b.python/src", "shares-git"])
+def test_a_tier_checkout_its_own_tier_refuses_is_refused_by_hand_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """C's edited clone lies in B's Python checkout, so B's Python tier does not take that
+    tree. A's scip-full or manual Python pass, given it, a folder in it or a tree on its
+    `.git`, would write C's files over: it does not take it either."""
+    from server.code.domain.index import repos
+
+    tree = tmp_path / "b.python"
+    for name in ("b.python/sub", "b.python/src", "shares-git"):
+        (tmp_path / name).mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    (tmp_path / "shares-git" / ".git").symlink_to(tree / ".git", target_is_directory=True)
+    a, b, c = (
+        repo_config(
+            org="acme",
+            namespace=f"code-{name}",
+            git_dir=str(tmp_path / "bare.git"),
+            scip_producer=producer,
+            scip_checkout_dir=str(tmp_path / checkout),
+        )
+        for name, producer, checkout in (
+            ("a", "clang", "a"),
+            ("b", "go", "b"),
+            ("c", "typescript", "b.python/sub"),
+        )
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [a, b, c])
+    assert compiler_tier.shared_tree(b, "python")
+    # B's own manual Python pass, given the tree its tier refuses, included
+    for cfg, producer in ((a, "clang"), (a, "python"), (b, "python")):
+        why = compiler_tier.others_tree(cfg, producer, tmp_path / named)
+        assert "holds the checkout or the mirror of an entry" in why
+
+
+@pytest.mark.parametrize("named", ["mine", "mine/pkg", "link", "worktree/pkg"])
+@pytest.mark.parametrize("inner", ["checkout", "mirror", "link", "ignored", "own-mirror"])
+def test_a_tree_named_by_hand_that_holds_an_entry_s_path_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str, inner: str
+) -> None:
+    """`mine` is a clone no tier works in. Another entry's checkout or mirror, or the link to
+    it, lies in it. A forced checkout writes every path its commit tracks, one git ignores
+    today included, so scip-full and the manual Python pass take neither `mine` nor a folder
+    in it."""
+    from server.code.domain.index import repos
+
+    mine = tmp_path / "mine"
+    subprocess.run(["git", "init", "-q", str(mine)], check=True)
+    commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a", "--allow-empty")
+    subprocess.run(["git", "-C", str(mine), *commit], check=True)
+    if named.startswith("worktree"):
+        add = ("worktree", "add", "-q", "--detach", str(tmp_path / "worktree"))
+        subprocess.run(["git", "-C", str(mine), *add], check=True)
+        mine = tmp_path / "worktree"
+    (tmp_path / "link").symlink_to(mine, target_is_directory=True)
+    (mine / "pkg").mkdir()
+    at = {"checkout": str(mine / "sub"), "mirror": str(tmp_path / "bare.git")}
+    if inner == "ignored":
+        (mine / ".gitignore").write_text("sub/\n")
+    elif inner == "link":
+        (mine / "sub").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    elif "mirror" in inner:
+        at = {"checkout": str(tmp_path / "idle"), "mirror": str(mine / "sub.git")}
+    web = repo_config(
+        org="acme",
+        namespace="code-web",
+        scip_producer="go",
+        scip_checkout_dir=str(tmp_path / "web"),
+        git_dir=at["mirror"] if inner == "own-mirror" else str(tmp_path / "web.git"),
+    )
+    idle = repo_config(
+        org="acme",
+        namespace="code-idle",
+        scip_producer="none",
+        scip_checkout_dir=at["checkout"],
+        git_dir=str(tmp_path / "bare.git") if inner == "own-mirror" else at["mirror"],
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [web, idle])
+    for producer in ("clang", "python"):
+        why = compiler_tier.others_tree(web, producer, tmp_path / named)
+        assert "holds the checkout or the mirror of an entry" in why
+
+
+def test_the_loom_checkout_that_keeps_its_mirrors_in_var_can_be_named_by_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source install indexes the clone it runs from, with every mirror and checkout under
+    its `var/`, which Loom's repository ignores and never tracks. One elsewhere in it, or
+    the same layout in another repository, is refused."""
+    from server.code.domain.index import repos
+
+    install, other = tmp_path / "loom", tmp_path / "other"
+    for tree in (install, other):
+        subprocess.run(["git", "init", "-q", str(tree)], check=True)
+        (tree / "var" / "code_repos").mkdir(parents=True)
+    monkeypatch.setattr(compiler_tier, "REPO_ROOT", install.resolve())
+
+    def why(tree: Path, under: str) -> str:
+        cfg = repo_config(
+            org="o",
+            namespace="code-loom",
+            git_dir=str(tree / under / "loom.git"),
+            scip_checkout_dir=str(tree / under / "checkout"),
+        )
+        monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+        return compiler_tier.others_tree(cfg, "python", tree)
+
+    assert why(install, "var/code_repos") == ""
+    for tree, under in ((install, "repos"), (install, "variants"), (other, "var/code_repos")):
+        assert "holds the checkout or the mirror of an entry" in why(tree, under)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("producer", ["go", "none"])
+async def test_scip_full_skips_an_entry_that_can_never_run_clang_before_its_first_index(
+    producer, capsys
+) -> None:
+    """An entry whose configuration rules the clang tier out (excluded, or `none`) is
+    skipped as a success before scip-full reads any state, also while `git_head` is unset."""
     from server.cli import code_scip
 
     cfg = repo_config(
-        org="acme", namespace="code-web", scip_producer=producer, scip_extra_producers=extra
+        org="acme", namespace="code-web", scip_producer=producer, scip_excluded_producers=("clang",)
     )
-    locked = AsyncMock(return_value=0)
+    repo = AsyncMock()
+    repo.get_states.return_value = {}
+    repo.get_state.return_value = ""
+    build = Mock(side_effect=AssertionError("scip-full went on to build"))
     args = argparse.Namespace(org="acme", namespace="code-web")
     with (
         patch("server.core.ch.get_client", return_value=AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
         patch.object(code_scip, "_repo_cfg", return_value=cfg),
-        patch.object(code_scip, "_scip_full_locked", locked),
+        patch.object(code_scip, "_scip_full_paths", build),
     ):
         assert await code_scip._scip_full(args) == 0
-    assert not locked.await_count, "scip-clang ran on an entry another compiler tier owns"
-    assert f"its compiler tier is {producer}" in capsys.readouterr().out
+    assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
+    assert not repo.get_states.await_count and not repo.get_state.await_count
+
+
+@pytest.mark.asyncio
+async def test_scip_full_judges_the_clang_tier_on_the_head_it_reads_under_the_lock(
+    monkeypatch, capsys
+) -> None:
+    """The head has a root CMakeLists.txt when scip-full starts. While it waits for the
+    entry lock, the ingest pass lands a head without one. scip-full judges the head it
+    reads once it holds the lock and builds nothing."""
+    from server.cli import code_scip
+    from server.code.app.index import entry_lock as el
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+
+    cfg = repo_config(org="acme", namespace="code-web")
+    old, new = "a" * 40, "b" * 40
+    rows = {"git_head": old, TREE_KEY: f"{old}:{tree_scope(cfg)}:clang"}
+    repo = AsyncMock()
+    repo.get_states.side_effect = lambda _o, _n, keys: {k: rows[k] for k in keys if k in rows}
+    repo.get_state.side_effect = lambda _o, _n, key: rows.get(key, "")
+    held = el.entry_lock
+
+    @contextlib.asynccontextmanager
+    async def moved_while_waiting(org, ns, *, wait):
+        async with held(org, ns, wait=wait):
+            rows.update({"git_head": new, TREE_KEY: f"{new}:{tree_scope(cfg)}:python"})
+            yield
+
+    monkeypatch.setattr(el, "entry_lock", moved_while_waiting)
+    build = Mock(side_effect=AssertionError("scip-full went on to build"))
+    args = argparse.Namespace(org="acme", namespace="code-web")
+    with (
+        patch("server.core.ch.get_client", return_value=AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch.object(code_scip, "_repo_cfg", return_value=cfg),
+        patch.object(code_scip, "_scip_full_paths", build),
+    ):
+        assert await code_scip._scip_full(args) == 0
+    assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio

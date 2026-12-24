@@ -18,6 +18,7 @@ import stat
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from server.code.app.index.entry_paths import physical
 from server.code.app.index.sandbox import _spellings
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.app.index.untrusted_files import open_regular
@@ -47,7 +48,7 @@ CACHE_ROOTS: tuple[CacheRoot, ...] = (
 
 def entry_dir(root: str, cfg: Any) -> Path:
     """The entry's directory under `root`, absolute against the working directory."""
-    return Path(root).absolute().joinpath(cfg.org, cfg.namespace)
+    return Path(physical(root)).joinpath(cfg.org, cfg.namespace)
 
 
 def unsafe_root(root: str, setting: str = "") -> str:

@@ -35,8 +35,8 @@ class CodeReposMixin(CodeRepoBase):
         with decision_reads():
             rows: list[dict[str, Any]] = await self._ch.query_all(
                 """
-                -- A removed row's repository, remote, branch, paths, token, git proxy
-                -- identity, base namespace and name stem read empty.
+                -- The repository, remote, branch, paths, token, git proxy identity, base
+                -- namespace and name stem of a removed row read empty.
                 SELECT org, namespace, if(active, repo, '') AS repo,
                        if(active, git_remote, '') AS git_remote,
                        if(active, git_branch, '') AS git_branch,
@@ -53,6 +53,7 @@ class CodeReposMixin(CodeRepoBase):
                        if(active, toString(forge), '') AS forge,
                        if(active, depends_on, []) AS depends_on,
                        if(active, scip_extra_producers, []) AS scip_extra_producers,
+                       if(active, scip_excluded_producers, []) AS scip_excluded_producers,
                        if(active, scip_ts_projects, []) AS scip_ts_projects,
                        include_contrib,
                        if(active, include_contrib_paths, []) AS include_contrib_paths,

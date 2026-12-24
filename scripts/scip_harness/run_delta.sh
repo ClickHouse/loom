@@ -16,7 +16,7 @@ set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-CHECKOUT=$(absolute_dir "${1:?checkout path}")
+absolute_dir CHECKOUT "${1:?checkout path}"
 BASE=${2:?base sha or --full}
 HEAD_SHA=${3:-}
 LOOM_BASE_URL=${4:?loom url}
