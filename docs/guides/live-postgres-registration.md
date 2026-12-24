@@ -177,7 +177,7 @@ statement bounded at 10 seconds: each operation's statement is prepared, the col
 returns are compared with `columns`, and it runs with its golden parameters to its first
 row. A failing check names the operation and, for a column mismatch, the first column that
 differs ("column note: the target reports text, the spec declares varchar"). The approval
-connects as a call does: a plain connection to an address that is not loopback fails
+connects as a call does: a plain connection of a host that resolves off loopback fails
 item 2, and one cut at the approval's deadline names the operation it did not finish.
 
 ## Ad hoc SQL

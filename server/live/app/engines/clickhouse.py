@@ -223,7 +223,7 @@ _CLIENTS = _Clients()
 async def client_for(row: SourceRow, host: str) -> AsyncIterator[Any]:
     """The client for `host` (`row.host` or one of `row.replica_hosts`), connected to the
     address `registrations.pin` vetted for it, held for the block. A refused pin, which a
-    plain connection to an address that is not loopback is, or a stored credential that
+    plain connection of a host that resolves off loopback is, or a stored credential that
     cannot be opened raises
     `LegFailure("unavailable", "registration_refused", breaker=False)`."""
     pinned = await registrations.pin(row, host)

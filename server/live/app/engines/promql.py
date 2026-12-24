@@ -898,7 +898,7 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     leg: it draws no budget and holds no result bytes. A failure names the first
     operation by id that failed and its fixed code, an operation not answered by the
     deadline reading `timeout`; a refused pin fails its item (`Pinned.failed_item`: the
-    host, or TLS for a plain request to an address that is not loopback) and a credential
+    host, or TLS for a plain request to a host that resolves off loopback) and a credential
     no root opens the credential item."""
     del principal
     with query_tag(_TAG):

@@ -75,7 +75,7 @@ class Pinned:
     refusal: str
     addresses: tuple[str, ...] = ()
     # The checklist item a refusal fails: the host (1), or TLS (2) for a plain connection
-    # to an address that is not loopback.
+    # of a host that resolves off loopback.
     fails: Literal["host", "tls"] = "host"
 
     def admits(self, address: str) -> bool:

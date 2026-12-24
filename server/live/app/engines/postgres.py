@@ -261,7 +261,7 @@ async def _pool(row: SourceRow, pinned: Pinned) -> AsyncIterator[asyncpg.Pool]:
 
 async def _pinned(row: SourceRow) -> Pinned:
     """The registration's host vetted again (`registrations.pin`); a refusal, which a
-    plain connection to an address that is not loopback is, refuses the leg."""
+    plain connection of a host that resolves off loopback is, refuses the leg."""
     pinned = await registrations.pin(row)
     if pinned.refusal:
         raise LegFailure("unavailable", "registration_refused", breaker=False)
@@ -686,8 +686,8 @@ async def check_spec(
     failed and its fixed code; a deadline met once the connection is open reads `timeout`,
     naming the operation it cut, or the first when none had started. A connection that
     cannot be made fails the item of its cause instead: the item a refused pin fails
-    (`Pinned.failed_item`: the host, 1, or TLS, 2, for a plain connection to an address
-    that is not loopback) or the login (3). A login refused at the role's connection
+    (`Pinned.failed_item`: the host, 1, or TLS, 2, for a plain connection of a host that
+    resolves off loopback) or the login (3). A login refused at the role's connection
     limit, with no idle connection of this process's pool to borrow (`_session`), raises
     `ConnectionsInUse`. `principal` is unused."""
     pinned = await registrations.pin(row)

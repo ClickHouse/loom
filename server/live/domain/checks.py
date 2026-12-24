@@ -460,10 +460,12 @@ def plain_off_loopback(secure: bool, address: str) -> bool:
     loopback: the rule of item 2, at the checklist and at every later connection. An IPv4
     address carried in an IPv6 one (`::ffff:a.b.c.d`) is judged as the IPv4 address the
     connection goes to: Python releases differ on the carrier's own `is_loopback`."""
+    if secure:
+        return False
     ip = ipaddress.ip_address(address)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return not secure and not ip.is_loopback
+    return not ip.is_loopback
 
 
 # ---- the golden item

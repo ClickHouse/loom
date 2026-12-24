@@ -940,7 +940,7 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
 - **Golden check.** Each operation, bound to its golden parameters, is prepared in one
   read-only transaction on one connection; the attributes the server describes must
   equal the declared columns, one row is fetched, and the transaction rolls back. The
-  connection follows a call's rule: a plain one to an address that is not loopback fails
+  connection follows a call's rule: a plain one of a host that resolves off loopback fails
   the TLS item, and a deadline met after the login fails the golden item as `timeout`.
 
 ### Specs and approval
