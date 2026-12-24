@@ -416,6 +416,26 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
     assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
 
 
+async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
+    """The judgement `speaker.purge_versions` runs before it purges every row of an
+    address: the served decision edges citing it, then the maps of the revisions they
+    cite. What it answers is purged for good."""
+
+    async def nothing(*_: Any) -> dict[str, Any]:
+        return {}
+
+    run = SimpleNamespace(
+        org="acme",
+        person=HashedPerson("acme", frozenset({"e" * 64}), frozenset(), frozenset()),
+        scope=SimpleNamespace(include_naming_decisions=False),
+        selection=nothing,
+        shown=nothing,
+        record=nothing,
+    )
+    below = {"doc://acme/meetings/planning": None}
+    await speaker_saga._purge_quoting_below(run, "docs", below)  # type: ignore[arg-type]
+
+
 async def _speaker_release(client: _SettingsRecorder) -> None:
     """The speaker runner of a released hold, which reports a document erased."""
     doc = "doc://acme/meetings/planning"
@@ -1041,6 +1061,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    "speaker decisions below a head": _speaker_quoting_below,
     # The person's code-host logins and the changes they authored, which decide the code
     # rows a person erasure strips and the decisions read back from them it purges.
     "speaker code logins": lambda c: speaker_code_rows.logins_of(
