@@ -3629,11 +3629,14 @@ The To decide tabs, in order:
   against by two memories is a conflict with each. Open either key to inspect
   that exact memory. A key starting with `hint:` also identifies a memory.
   **Swap A and B** changes which memory the decision applies to.
-  **Keep A** retires the memories flagged against A. **Allow both** keeps
-  both claims. Open **Other memories named by A** to see which other claims
+  When two memories flag each other, **Keep A** retires B and **Allow both**
+  keeps both claims. A decision on that pair leaves a new conflict that
+  arrived after you opened it for separate review.
+  Open **Other memories named by A** to see which other claims
   a decision can affect. **Keep A in all conflicts** retires the memories
   still flagged against A. **Allow all** can also save exceptions for earlier
-  conflicts that have already been settled. This also applies to **Both still
+  conflicts that have already been settled and proposals still on trial.
+  Those proposals stay on trial. This also applies to **Both still
   hold** on a restatement. Only pairs with two different, nonempty keys can
   have a saved exception.
   **Drop A** deletes A after confirmation. **Memories** → **Recently deleted**

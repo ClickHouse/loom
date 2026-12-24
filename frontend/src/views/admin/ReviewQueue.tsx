@@ -1387,16 +1387,16 @@ function ConflictsPanel() {
     [identity.org, identity.namespace, reload],
   );
 
-  // A decision that empties the loaded queue while more wait past it reads the queue again.
+  // A conflict can arrive after the last page loaded and before the resolve counted it.
   const decided = useRef(false);
   useEffect(() => {
     if (!decided.current || rows === null) return;
     decided.current = false;
-    if (rows.length === 0 && next !== null) {
+    if (rows.length === 0 && (next !== null || (total ?? 0) > 0)) {
       rowsOnlyReload.current = reload + 1;
       setReload(reload + 1);
     }
-  }, [rows, next, reload]);
+  }, [rows, next, total, reload]);
 
   const bulkOutcome = bulkResults && (
     <div role="status" className="mt-3 text-sm">
@@ -1760,10 +1760,13 @@ function ConflictsPanel() {
     open ??
     (cut ? undefined : (current.conflict_with?.find((id) => id !== note?.successorId) ?? current.conflict_with?.[0]));
   const selectedPair = [current.memory_id, peerId].sort().join("/");
-  // The server settles every open conflict of A. A named peer may be on a later
+  // An unscoped decision settles every open conflict of A. A named peer may be on a later
   // page or already settled, so distinguish references from confirmed conflicts.
   const alsoWith = [...new Set(current.conflict_with)].filter((id) => id && id !== current.memory_id && id !== peerId);
   const multiple = !cut && (alsoWith.length > 0 || current.conflict_with_hidden === true);
+  // A pair on this page names each other. Limit that decision to the pair even if a
+  // third memory flags A later. A one-sided reference cannot be settled as a pair.
+  const pair = !multiple && !restate ? other : undefined;
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
@@ -1798,7 +1801,7 @@ function ConflictsPanel() {
         title: keep ? "Keep A in all its open conflicts?" : "Keep all these memories?",
         message: keep
           ? `Keeping ${current.memory_key} retires every memory still flagged against it, including any outside this comparison.`
-          : `This keeps ${current.memory_key} and the other memories. Loom saves exceptions only for active pairs with two different, nonempty keys. This can include earlier conflicts that are already settled.`,
+          : `This keeps ${current.memory_key} and the other memories. Loom can save exceptions for pairs with two different, nonempty keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
         confirmLabel: keep ? "Keep A in all conflicts" : "Allow all",
       });
       if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
@@ -1809,7 +1812,7 @@ function ConflictsPanel() {
         { org: identity.org, namespace: identity.namespace },
         current.memory_id,
         decision,
-        reason.trim() ? { reason: reason.trim() } : {},
+        { ...(pair && { peer_id: pair.memory_id }), ...(reason.trim() && { reason: reason.trim() }) },
       );
       // Nothing was resolved (the row is gone or out of scope): the queue is read again
       // rather than dropping a row on a claim.
@@ -1823,7 +1826,10 @@ function ConflictsPanel() {
         setBacklog(null);
         setReason("");
       }
-      toast(decidedLine(decision, current.memory_key, peerKey, res.affected_memory_ids.length - 1), "ok");
+      // The first reference can be settled already. Name only the peer the server wrote.
+      const peers = res.affected_memory_ids.filter((id) => id !== current.memory_id);
+      const affectedKey = peers.length === 1 && peers[0] !== peerId ? byId.get(peers[0])?.memory_key : peerKey;
+      toast(decidedLine(decision, current.memory_key, affectedKey, peers.length), "ok");
       // The decided row and the peers the resolve wrote (affected_memory_ids: superseded,
       // tombstoned or made active) leave every list, on any visit; ids are org-wide, so no
       // other queue loses a row. Each is remembered at the version on screen, so a later
@@ -2227,12 +2233,23 @@ const RESOLVER_STOPPED: Record<string, string> = {
   [RESOLVER_OFF]: "The resolver is off.",
 };
 
-/** The memories in conflict by where they stand with the resolver and where they came from;
- *  nothing while every count is zero. */
+/** Health can explain a stopped resolver even when the source counts are unavailable. */
 function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
   const problem = useHealthProblems().find((p) => Object.hasOwn(RESOLVER_STOPPED, p.code));
   const stopped = problem ? RESOLVER_STOPPED[problem.code] : "";
-  if (!backlog) return null;
+  return (
+    <>
+      {stopped && (
+        <p className="m-0 mb-2 text-sm" role="status">
+          {stopped} Review new conflicts individually.
+        </p>
+      )}
+      {backlog && <BacklogSources backlog={backlog} />}
+    </>
+  );
+}
+
+function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
   const states = [
     ["Waiting for the resolver", backlog.pending_judgement],
     ["Judged by the resolver, still open", backlog.resolver_judged],
@@ -2242,11 +2259,6 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
     return null;
   return (
     <div className="mb-3 text-sm">
-      {stopped && (
-        <p className="m-0 mb-2" role="status">
-          {stopped} Review new conflicts individually.
-        </p>
-      )}
       <details>
         <Summary>Resolver status and memory sources</Summary>
         <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-3">

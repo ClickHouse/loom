@@ -1997,6 +1997,27 @@ describe("ReviewQueue", () => {
     expect(within(card).getByRole("heading", { name: "Waiting for the resolver" })).toBeVisible();
   });
 
+  it("explains a stopped resolver even when the count has no source breakdown", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("policy")], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({ total: 1 });
+    const problems = [{ code: "conflict_resolver_off", severity: "warn", message: "It is off.", fix: "Turn it on." }];
+    invalidateShared("health");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ problems }))),
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      invalidateShared("health");
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of policy", {}, WAIT);
+    await act(async () => void (await sharedHealth()));
+    expect(screen.getByText("The resolver is off. Review new conflicts individually.")).toBeVisible();
+    expect(screen.queryByText("Resolver status and memory sources")).toBeNull();
+  });
+
   // Fails when the label outlives the fix, when a first read that failed is never made again,
   // or when a later one that fails takes the label back.
   it("follows what health says of the resolver each minute, and keeps it through a failed read", async () => {
@@ -2150,7 +2171,9 @@ describe("ReviewQueue", () => {
     confirmAction.mockResolvedValueOnce(false);
     await user.click(await screen.findByRole("button", { name: "Allow all" }, WAIT));
     expect(confirmAction).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringMatching(/different, nonempty keys.*already settled/) }),
+      expect.objectContaining({
+        message: expect.stringMatching(/different, nonempty keys.*already settled.*proposals still on trial/),
+      }),
     );
     expect(resolveConflict).not.toHaveBeenCalled();
   });
@@ -2259,7 +2282,12 @@ describe("ReviewQueue", () => {
     expect(screen.getByText("A · this memory").parentElement?.textContent).toContain("w/b");
     await user.click(screen.getByRole("button", { name: /Keep A/ }));
     await waitFor(() => expect(resolveConflict).toHaveBeenCalledTimes(1), WAIT);
-    expect(vi.mocked(resolveConflict).mock.calls[0]).toEqual([expect.anything(), "id-w/b", "revise", {}]);
+    expect(vi.mocked(resolveConflict).mock.calls[0]).toEqual([
+      expect.anything(),
+      "id-w/b",
+      "revise",
+      { peer_id: "id-w/a" },
+    ]);
   });
 
   // Fails when a decision moves the selection back up: the next line still listed is next,
@@ -3247,7 +3275,10 @@ describe("ReviewQueue", () => {
     expect(resolveConflict).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
     await waitFor(
-      () => expect(resolveConflict).toHaveBeenCalledWith(expect.anything(), "id-cache.ttl", "contract", {}),
+      () =>
+        expect(resolveConflict).toHaveBeenCalledWith(expect.anything(), "id-cache.ttl", "contract", {
+          peer_id: "id-cache.ttl.v2",
+        }),
       WAIT,
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Deleted cache.ttl; cache.ttl.v2 stays", "ok"), WAIT);
@@ -3353,6 +3384,54 @@ describe("ReviewQueue", () => {
     expect(decidedLine("allow", "note", "successor", 0)).toBe("note and successor both stand");
   });
 
+  it("keeps the decision to the pair on screen and reads the new conflict that arrived meanwhile", async () => {
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairOf("a", "b", 3), next_before_version: null })
+      .mockResolvedValue({ rows: [{ ...conflict("c"), conflict_with: ["id-a"] }], next_before_version: null });
+    vi.mocked(resolveConflict).mockResolvedValue({
+      resolved: true,
+      affected_memory_ids: ["id-b", "id-a"],
+      open_conflicts: 1,
+      total: 1,
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("value of a", {}, WAIT);
+    await user.type(screen.getByRole("textbox", { name: "Reason for the decision" }), "recent policy");
+    await user.click(screen.getByRole("button", { name: "Keep A" }));
+    expect(resolveConflict).toHaveBeenCalledWith(expect.anything(), "id-a", "revise", {
+      peer_id: "id-b",
+      reason: "recent policy",
+    });
+    expect(await screen.findByText("value of c", {}, WAIT)).toBeVisible();
+    expect(listConflicts).toHaveBeenCalledTimes(2);
+  });
+
+  it("never calls the first settled reference the memory that was retired", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [{ ...conflict("a"), conflict_with: ["settled", "open"] }],
+      next_before_version: null,
+    });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      found: true,
+      memory_id: "settled",
+      namespace: "ns-a",
+      memory_key: "earlier",
+      value: "already settled",
+      version: 2,
+      pinned: false,
+      created_at: "2026-11-01T10:00:00Z",
+    });
+    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: ["open", "id-a"] });
+    toast.mockClear();
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("already settled", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: "Keep A in all conflicts" }));
+    expect(toast).toHaveBeenCalledWith("Kept a; the other memory retired", "ok");
+  });
+
   it("Keep A and Allow both send at once, and each notice says what the decision did", async () => {
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [...pairOf("region", "region.v2", 3), ...pairOf("window", "window.v2", 1)],
@@ -3370,6 +3449,12 @@ describe("ReviewQueue", () => {
     await screen.findByText("value of window", {}, WAIT);
     await userEvent.click(screen.getByRole("button", { name: /Allow both/ }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("window and window.v2 both stand", "ok"), WAIT);
+    expect(resolveConflict).toHaveBeenNthCalledWith(1, expect.anything(), "id-region", "revise", {
+      peer_id: "id-region.v2",
+    });
+    expect(resolveConflict).toHaveBeenNthCalledWith(2, expect.anything(), "id-window", "allow", {
+      peer_id: "id-window.v2",
+    });
     // Neither takes a memory out of service for good: neither asks first.
     expect(confirmAction).not.toHaveBeenCalled();
   });
