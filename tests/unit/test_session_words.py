@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
+from loom import session_words as cli
 
 from server.core.recall_labels import RECALL_TRIGGERS
 from server.insights.domain import session_receipt
@@ -47,7 +47,6 @@ def test_every_trigger_and_reason_has_words() -> None:
 
 
 def test_the_dashboards_words_equal_the_clis() -> None:
-    cli = pytest.importorskip("loom.session_words", reason="the CLI has no `loom session` yet")
     assert set(_words(WORDS, "TRIGGER_TEXT")) == set(cli.TRIGGER_WORDS)
     assert _words(WORDS, "PARTIAL_WORDS") == dict(cli.PARTIAL_WORDS)
     # The dashboard has room for the limit itself.
