@@ -569,33 +569,37 @@ async def test_a_page_number_link_asked_at_its_own_size_is_sent_as_it_is(
         ("9" * 10, "100"),
         ("9" * 5000, "100"),
         ("-1", "100"),
+        ("1_0", "100"),
         ("", "100"),
         ("3", "\u00b2"),
         ("3", "\u0663"),
         ("3", "9" * 10),
         ("3", "-1"),
+        ("3", "1_0"),
     ],
     ids=[
         "superscript",
         "arabic-indic",
         "ten",
         "5000",
-        "signed",
+        "minus",
+        "underscore",
         "empty",
         "size-superscript",
         "size-arabic-indic",
         "size-ten",
-        "size-signed",
+        "size-minus",
+        "size-underscore",
     ],
 )
 async def test_a_page_number_link_whose_page_or_size_is_no_count_is_sent_as_it_is(
     fake: FakeGitHub, page: str, per_page: str
 ) -> None:
     """Fails when a next link's `page` or `per_page` is converted at any length, from a
-    minus sign, or from digits outside ASCII, which `int` refuses or reads as a number
-    the link does not write: the client raises, or asks another page than the link
-    names. A link whose `page` is blank is a page-number link too, sent at its own
-    size."""
+    minus sign or an underscore, or from digits outside ASCII, which `int` refuses or
+    reads as a number the link does not write: the client raises, or asks another page
+    than the link names. A link whose `page` is blank is a page-number link too, sent
+    at its own size."""
     # An answer of its own: the listing stand-in converts the page it is asked.
     fake.queue("/repositories/1000/issues", httpx.Response(200, json=_entries(1, 1)))
     url = f"https://api.github.com/repositories/1000/issues?per_page={per_page}&page={page}"
