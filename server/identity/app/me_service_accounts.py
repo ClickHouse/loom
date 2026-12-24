@@ -362,9 +362,11 @@ async def me_service_accounts_create(
 async def me_personal_tokens_create(
     request: Request, payload: dict[str, object]
 ) -> dict[str, object]:
-    """Mint a token that reads as its signed-in creator: mirrored documents, every
-    namespace they read at their role there by default, and with `live_accounts` (on
-    unless the body turns it off) their connected accounts' live legs."""
+    """Mint a token that reads as its signed-in creator: mirrored documents, and with
+    `live_accounts` (on unless the body turns it off) their connected accounts' live
+    legs. Its roles are delegated as any token's: a `*` token takes the sign-in's role
+    (`writer` for a person who administers no org), so an admin role on a namespace is
+    one the person names at mint."""
     from server.auth.reader_identity import reader_subject
 
     if not settings.auth_actually_required():
@@ -485,9 +487,7 @@ async def _create_token(
     itself delegated or per-namespace, or the namespace is restricted. A
     list token carries an `ns_roles` claim (the authoritative per-namespace
     role); a `*` token one role, rechecked against the caller's live grant on
-    every call: the caller's token role, or for a personal token from a sign-in
-    admin, so the caller's grant alone sets its role on each namespace
-    (`creator_roles`). A restricted namespace it names gets a direct grant of the
+    every call. A restricted namespace it names gets a direct grant of the
     token's own, capped at the caller's own grant there and revoked with it;
     a restricted repository brings its bound restricted tracker record.
     Returns the JWT exactly once, with where calls that name no namespace
@@ -533,7 +533,6 @@ async def _create_token(
             scoped=not everything,
             ttl_seconds=ttl_seconds,
             is_service_account=True,
-            creator_roles=personal,
         )
         # Read before anything is saved, so a refusal or a failed read strands no token.
         delegated = await saves_to_target(

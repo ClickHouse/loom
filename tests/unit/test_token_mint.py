@@ -258,27 +258,57 @@ async def _personal(monkeypatch: pytest.MonkeyPatch, caller: AuthInfo, body: dic
 
 
 @pytest.mark.asyncio
-async def test_a_personal_token_reads_everything_its_creator_reads_by_default(
+async def test_a_personal_token_reads_what_its_creator_reads_and_administers_only_by_name(
     monkeypatch: pytest.MonkeyPatch, grants: dict
 ) -> None:
     """Fails when a "My coding agent" token that names nothing reads less than its
-    creator: every namespace they read now and later (`*`), at their own role in each,
-    which the gate re-reads on every request (the one role it carries is admin, the most a
-    grant gives), and their live accounts. A Standard token from the same sign-in keeps
-    the sign-in's role."""
+    creator, or may do more: every namespace they read now and later (`*`) at the
+    sign-in's role, which the gate caps by their live grant on every request, and their
+    live accounts. An admin role is one the person names for a namespace: a leaked or
+    misled default token grants, deletes and erases nothing."""
     session = _caller(roles=(Role.WRITER,), session_id="sid", first_party=True)
+    grants[("o", "b", "alice")] = Role.ADMIN
     out = await _personal(monkeypatch, session, {})
     token = verify_token(out["token"])
-    assert token.namespaces == ("*",) and token.roles == (Role.ADMIN,) and not token.ns_roles
+    assert token.namespaces == ("*",) and token.roles == (Role.WRITER,) and not token.ns_roles
     assert token.creator == "alice" and token.reads_as_creator and token.live_accounts
-    assert out["reads_everything"] and out["roles"] == ["admin"] and out["live_accounts"]
+    assert out["reads_everything"] and out["roles"] == ["writer"] and out["live_accounts"]
     # The dashboard's Everything you belong to: where it saves, then `*`.
     beside = verify_token(
         (await _personal(monkeypatch, session, {"namespaces": ["a", "*"]}))["token"]
     )
-    assert beside.namespaces == ("a", "*") and beside.roles == (Role.ADMIN,)
+    assert beside.namespaces == ("a", "*") and beside.roles == (Role.WRITER,)
+    # Admin where the person administers, when they name it.
+    named = verify_token(
+        (
+            await _personal(
+                monkeypatch, session, {"namespaces": [{"namespace": "b", "role": "admin"}]}
+            )
+        )["token"]
+    )
+    assert named.ns_roles == (("b", "admin"),) and named.live_accounts
     standard = verify_token((await _setup(monkeypatch, session, {}))["token"])
     assert standard.namespaces == ("*",) and standard.roles == (Role.WRITER,)
+    assert not standard.reads_as_creator and not standard.live_accounts
+
+
+@pytest.mark.asyncio
+async def test_a_standard_token_a_personal_token_mints_reads_no_live_accounts(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    """A Standard token minted with a personal token as its bearer is an ordinary child:
+    `*` at the personal token's role, reading as no one and running no person leg, even
+    when its body asks for live accounts."""
+    session = _caller(roles=(Role.WRITER,), session_id="sid", first_party=True)
+    personal = verify_token((await _personal(monkeypatch, session, {}))["token"])
+    assert personal.live_accounts
+    for body in ({}, {"live_accounts": True}):
+        out = await _setup(monkeypatch, personal, body)
+        child = verify_token(out["token"])
+        assert child.namespaces == ("*",) and child.roles == (Role.WRITER,)
+        assert child.creator == "alice" and personal.subject in child.parent_subjects
+        assert not child.reads_as_creator and not child.live_accounts
+        assert out["live_accounts"] is False
 
 
 @pytest.mark.asyncio

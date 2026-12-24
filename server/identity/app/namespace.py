@@ -2297,7 +2297,8 @@ async def handle_namespace_browse(
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
     caller with a grant or request there (a delegated token's own or its creator's), a flat
-    admin or a caller with auth off, as `code.repos` lists one; a restricted
+    admin (a delegated token only where its creator holds admin in the org) or a caller
+    with auth off, as `code.repos` lists one; a restricted
     namespace (by its directory row or its repository config) is not listed (its existence
     is part of what is kept), except a restricted repository (a `code` directory row) whose
     rule resolves to approval, which a person may find and ask for. Each row carries the
@@ -2309,6 +2310,7 @@ async def handle_namespace_browse(
     come from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
     rather than omitting the row.
     """
+    from server.auth.authz import lists_as_flat_admin
     from server.auth.context import current_auth
     from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
@@ -2336,9 +2338,10 @@ async def handle_namespace_browse(
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
-    # and so does a caller with auth off, as `code.repos` lists every entry to one.
+    # a delegated token only where its creator would (`lists_as_flat_admin`), and so does a
+    # caller with auth off, as `code.repos` lists every entry to one.
     closed_shown = None
-    if not (input.include_closed and (auth is None or auth.has_role(Role.ADMIN))):
+    if not (input.include_closed and (auth is None or await lists_as_flat_admin(auth, input.org))):
         closed_shown = (
             sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
         )

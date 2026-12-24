@@ -753,9 +753,7 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   token, and a child on a restricted namespace also stay inside the caller's token role
   there;
 - `*` only from a sign-in token or a delegated `*` token, and it means "wherever the person
-  holds a grant", at the caller's token role, or for a
-  [My coding agent token](#my-coding-agent-token) minted from a sign-in at the person's
-  own role in each namespace; from a narrower token it becomes that token's
+  holds a grant", at the caller's token role; from a narrower token it becomes that token's
   own namespace list, at the lowest role the narrower token holds on it (a role per
   namespace needs a list). A namespace named beside `*` without a role does not lower that one
   role: the person's live grant caps every call there anyway;
@@ -838,22 +836,29 @@ sessions count as yours, as when you sign in, and it reads mirrored documents as
 after `loom login`, or with `create_token(personal=True)` on the session `loom.login()`
 stores. A token from `LOOM_API_KEY`, a file or a `/me#token=` link cannot make one.
 
-By default it reaches what you reach. With no namespaces named, or `*` among them (the
+By default it reads what you read. With no namespaces named, or `*` among them (the
 dashboard's **Everything you belong to**), it covers every namespace you hold a grant on,
-now and later, at the role you hold in each: the server rechecks your live grant on every
-request, so a grant you lose ends its reach there and one you gain extends it. It also
-searches your [connected accounts](../architecture/document-sources.md#connected-accounts)
-live as you, and reads the live sources that read upstream as a person
+now and later, at your sign-in's role (`writer` unless you are an org admin), capped by
+your grant in each: it reads where you read and writes where you write, and the server
+rechecks your live grant on every request, so a grant you lose ends its reach there and
+one you gain extends it. It also searches your
+[connected accounts](../architecture/document-sources.md#connected-accounts) live as you,
+and reads the live sources that read upstream as a person
 ([whom a leg runs as](../architecture/live-broker.md#whom-a-leg-runs-as)). Narrow it as
 any token: name namespaces and a role for each, set an expiry, and turn off **Search my
 connected accounts live** (`--no-live-accounts`, `live_accounts: false`). A token minted
 with live accounts off, or by a server that does not sign the claim, reads no connected
 account live.
 
+It administers nothing you did not name. To let it manage a namespace's members, settings
+or erasure, name that namespace at `admin` (**Only what you choose** in the dashboard,
+`--namespace-role app=admin` on the command line), so a default token that leaks, or that a
+prompt injection steers, can neither grant, delete nor erase.
+
 An admin's limits still hold. A restricted namespace is read only when the token names it
 and holds a grant there of its own, never above `writer`, and a collection only when its
 claim names it ([delegated tokens](#delegated-tokens)). A Standard token from the same form
-keeps the role of your sign-in, and reads no connected account live.
+takes the same roles, and reads no connected account live.
 
 Its code reads follow the rule of every [delegated token](#delegated-tokens): it reads
 every repository the org may read, and any other repository you joined whatever
@@ -882,13 +887,14 @@ lists it as
 `POST /v1/me/service_accounts.revoke`, like your other tokens. Its namespace roles,
 expiry, lineage and live grant checks follow [delegated tokens](#delegated-tokens).
 
-The reader claim identifies the person whose verified identity a mirrored permission
-check must resolve; it grants no namespace or document access by itself. General
-service-account tokens carry no reader claim, even when their creator is a person, and
+The reader claim identifies the person whose verified identity a mirrored permission check
+must resolve; it grants no namespace or document access by itself. General service-account
+tokens carry no reader claim, even when their creator is a person, and
 `service_accounts.create` ignores `live_accounts` in its body. A child token never
 inherits either claim. The assistant can set them for one answer from a caller that
-already reads as that person, `live_accounts` only when the caller carries it. Mirrored source registration remains unavailable
-until its read and session protections are complete.
+already reads as that person, `live_accounts` only when the caller carries it. Mirrored
+source registration remains unavailable until its read and session protections are
+complete.
 
 ## Let people join a namespace
 

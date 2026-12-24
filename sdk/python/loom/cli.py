@@ -1373,6 +1373,8 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             parser.error("--wait applies only with --org")
         if not math.isfinite(args.wait) or args.wait < 0:
             parser.error("--wait is a number of seconds, 0 or more")
+    if args.cmd == "token" and getattr(args, "no_live_accounts", False) and not args.personal:
+        parser.error("--no-live-accounts applies only with --personal")
     if args.cmd != "call":
         return
     if args.list and (args.fields or args.data is not None):

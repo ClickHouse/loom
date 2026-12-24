@@ -858,6 +858,31 @@ def test_token_create_personal_can_turn_its_live_accounts_off(wire) -> None:
     )
 
 
+def test_the_sdk_refuses_live_accounts_on_a_standard_token_before_a_call(wire) -> None:
+    async def go() -> None:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            with pytest.raises(ValueError, match="personal token only"):
+                await agent.account.create_token(live_accounts=False)
+            await agent.account.create_token(personal=True, live_accounts=False)
+        finally:
+            await agent.close()
+
+    asyncio.run(go())
+    assert [(path, body.get("live_accounts")) for _, path, body in wire.seen] == [
+        ("/v1/me/personal_tokens.create", False)
+    ]
+
+
+def test_no_live_accounts_without_personal_is_refused_before_a_call(wire, capsys) -> None:
+    """Only a personal token reads connected accounts live: the flag on a Standard token
+    would do nothing, so the parser refuses it and nothing is sent."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["token", "create", "--no-live-accounts"])
+    assert exc.value.code == 2 and wire.seen == []
+    assert "--no-live-accounts applies only with --personal" in capsys.readouterr().err
+
+
 def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsys) -> None:
     """Fails when the token a server a release behind minted without `toolset` is not
     printed, when the line that says so comes first or tells the person to try again, or

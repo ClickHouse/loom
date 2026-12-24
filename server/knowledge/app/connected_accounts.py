@@ -217,10 +217,12 @@ async def reading_subject(auth: AuthInfo | None) -> tuple[str, str]:
     return await own_subject(auth)
 
 
-async def _requester(auth: AuthInfo | None, role: Role) -> tuple[str, str]:
-    """Whom a source's credential is checked out for at `role`: a live read (`viewer`) as
-    `reading_subject`, an owner's or admin's probe as `own_subject`."""
-    return await (reading_subject(auth) if role is Role.VIEWER else own_subject(auth))
+async def _requester(auth: AuthInfo | None, *, live_read: bool) -> tuple[str, str]:
+    """Whom a source's credential is checked out for: a live read of the account
+    (`live_read`: a live search leg, a fresh read, a permission recheck) as
+    `reading_subject`, which a personal agent token with `live_accounts` passes; any other
+    checkout (an owner's or admin's probe, which drives the account) as `own_subject`."""
+    return await (reading_subject(auth) if live_read else own_subject(auth))
 
 
 async def _subject_in_standing(auth: AuthInfo | None, subject: str) -> tuple[str, str]:
@@ -1055,7 +1057,16 @@ async def _abort_refresh(
 class SourceAuthority:
     """An internal credential checkout bound to the selected source and requester."""
 
-    __slots__ = ("source", "requester", "_account", "_access", "_auth", "_deadline", "_role")
+    __slots__ = (
+        "source",
+        "requester",
+        "_account",
+        "_access",
+        "_auth",
+        "_deadline",
+        "_role",
+        "_live_read",
+    )
 
     def __init__(
         self,
@@ -1066,12 +1077,14 @@ class SourceAuthority:
         auth: AuthInfo,
         deadline: float,
         *,
-        required_role: Role = Role.VIEWER,
+        required_role: Role,
+        live_read: bool,
     ) -> None:
         self.source, self.requester = source, requester
         self._account, self._auth = account, auth
         self._deadline = deadline
         self._role = required_role
+        self._live_read = live_read
         self._access = CheckedAccess(
             tokens.access_token,
             kind=cast(Kind, source.kind),
@@ -1088,7 +1101,7 @@ class SourceAuthority:
         auth = current_auth()
         if auth is not self._auth:
             raise unavailable()
-        org, subject = await _requester(auth, self._role)
+        org, subject = await _requester(auth, live_read=self._live_read)
         if org != self.source.org or subject != self.requester:
             raise unavailable()
         if not await authz.row_in_scope(org, self.source.namespace, self._role):
@@ -1097,7 +1110,9 @@ class SourceAuthority:
         if current is None or current.connection_id != self._account.connection_id:
             raise unavailable()
         await _source_standing(self.source, current)
-        await _requester_standing(self._auth, self.source, self.requester, self._role)
+        await _requester_standing(
+            self._auth, self.source, self.requester, self._role, live_read=self._live_read
+        )
 
     def __reduce_ex__(self, protocol: SupportsIndex) -> Any:
         raise TypeError("a connected authority cannot be serialized")
@@ -1135,21 +1150,23 @@ async def resolve(
         raise unavailable()
 
     async def requester_standing() -> None:
-        await _requester_standing(auth, source, subject, Role.VIEWER)
+        await _requester_standing(auth, source, subject, Role.VIEWER, live_read=True)
 
     async with asyncio.timeout_at(deadline):
         tokens, account = await token_for(
             source, deadline=deadline, request_guard=requester_standing
         )
-    return SourceAuthority(source, subject, account, tokens, auth, deadline)
+    return SourceAuthority(
+        source, subject, account, tokens, auth, deadline, required_role=Role.VIEWER, live_read=True
+    )
 
 
 async def _requester_standing(
-    auth: AuthInfo, source: KnowledgeSource, requester: str, role: Role
+    auth: AuthInfo, source: KnowledgeSource, requester: str, role: Role, *, live_read: bool
 ) -> None:
     if current_auth() is not auth:
         raise unavailable()
-    org, subject = await _requester(auth, role)
+    org, subject = await _requester(auth, live_read=live_read)
     if (
         org != source.org
         or subject != requester
@@ -1173,7 +1190,7 @@ async def resolve_probe(source: KnowledgeSource, *, deadline: float) -> SourceAu
     role = Role.WRITER if subject == source.owner_subject else Role.ADMIN
 
     async def requester_standing() -> None:
-        await _requester_standing(auth, source, subject, role)
+        await _requester_standing(auth, source, subject, role, live_read=False)
 
     async with asyncio.timeout_at(deadline):
         await requester_standing()
@@ -1181,7 +1198,9 @@ async def resolve_probe(source: KnowledgeSource, *, deadline: float) -> SourceAu
             source, deadline=deadline, request_guard=requester_standing
         )
         await requester_standing()
-    return SourceAuthority(source, subject, account, tokens, auth, deadline, required_role=role)
+    return SourceAuthority(
+        source, subject, account, tokens, auth, deadline, required_role=role, live_read=False
+    )
 
 
 async def validate_indexed(source: KnowledgeSource, auth: AuthInfo | None) -> None:

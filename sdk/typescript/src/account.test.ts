@@ -127,6 +127,9 @@ describe("AccountClient", () => {
     expect(sent[0].body).toEqual({ namespaces: "*", ttl_days: 90, live_accounts: false });
     await loom.account.createToken("*", { personal: true });
     expect(sent[1].body).toEqual({ namespaces: "*", ttl_days: 90 });
+    // Only a personal token reads them: a Standard token's call is refused, unsent.
+    await expect(loom.account.createToken("*", { liveAccounts: true })).rejects.toThrow(TypeError);
+    expect(sent).toHaveLength(2);
   });
 
   it.each([

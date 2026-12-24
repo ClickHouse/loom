@@ -943,7 +943,7 @@ describe("the token form", () => {
     render(<Setup />);
     expect(
       await screen.findByText(
-        "Every namespace and repository you are a member of, including ones you join later, at your role in each.",
+        "Every namespace and repository you are a member of, including ones you join later. It reads and writes where you do; to let it administer a namespace, pick that namespace with Admin under Only what you choose.",
         undefined,
         WAIT,
       ),

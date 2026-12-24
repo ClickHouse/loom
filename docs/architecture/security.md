@@ -125,18 +125,22 @@ Mirrored source registration remains unavailable while the document-access and s
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
 A personal token reads by default what its creator reads, and the person narrows it. With
-no namespaces named, or with `*` among them, its claim covers `*` and its one role is `admin`
-(`delegation.delegate(..., creator_roles=True)`): the gate's creator cap
-(`_check_delegated`) holds it to the creator's live grant in each namespace on every
-request, so it acts at the role the creator holds there and covers a namespace the creator
-gains later. An op with no namespace takes the same cap: it admits a write role only where
-the creator holds that role somewhere in the org. A named list keeps the roles asked for,
-each capped by the creator's grant at mint and on every request. A restricted namespace
-still needs the token's own grant there, which the mint caps at `writer` (`viewer` on a
-repository) and the restricted gate's two factors check, and a collection still needs its
-name in the claim (a child token reaches a collection as far as its creator does, below),
-so what an admin restricted stays restricted. A Standard token keeps the role of the
-session that minted it.
+no namespaces named, or with `*` among them, its claim covers `*` at the role of the
+sign-in that minted it, as any delegated `*` token's is: `writer` for a person who
+administers no org. The gate's creator cap (`_check_delegated`) holds it to the creator's
+live grant in each namespace on every request, so it reads and writes where the creator
+does, and covers a namespace the creator gains later. It administers a namespace only
+where the person names that namespace at `admin` at mint, so a default token that leaks,
+or that a prompt injection steers, grants, deletes and erases nothing, and lists no closed
+namespace: a listing counts a delegated token's flat `admin` only where its creator
+holds `admin` in the org (`authz.lists_as_flat_admin`), and memory search caps its
+`top_k` at the lower of its role and its creator's grant. A named list keeps the roles
+asked for, each capped by the creator's grant at mint and on every request. A restricted
+namespace still needs the token's own grant there, which the mint caps at `writer`
+(`viewer` on a repository) and the restricted gate's two factors check, and a collection
+still needs its name in the claim (a child token reaches a collection as far as its
+creator does, below), so what an admin restricted stays restricted. A Standard token takes
+the same roles.
 
 The same token reads the person's connected accounts live, and the live sources that read
 upstream as a person, as that person, through the signed Boolean `live_accounts` claim
@@ -414,7 +418,7 @@ through `server/auth/delegation.py`) is held on a collection to the role its cre
 there through grants alone, read by the rule `sharing.granted_role` defines: the creator's
 own grants, its groups' and `everyone`'s, on the collection or on a collection above it,
 and a `public` grant on the collection itself at `viewer`. The mint reads it
-(`delegation._creator_role`) and the gate reads it again on every request, as the creator
+(`delegation.creator_role`) and the gate reads it again on every request, as the creator
 cap of `sharing.roles`; the token's own principals and claim still decide what it reaches
 inside that cap. Any other namespace keeps the creator's direct grant
 (`authz.grant_role_for`), so a service account's inheritance from its own creator does not
@@ -593,7 +597,8 @@ call on a namespace the caller cannot read, follows the call's role the same way
 
 A closed namespace takes no join, and to a caller with no grant or request there
 `namespace.join` answers it as a name that does not exist; `code.repos` and
-`namespace.browse` leave it out, but for a flat admin (the adopt path). So a closed
+`namespace.browse` leave it out, but for a flat admin (the adopt path; a delegated token
+only where its creator holds `admin` in the org, `authz.lists_as_flat_admin`). So a closed
 repository's refusals carry no join hint, and a token whose claim does not cover it is
 refused in a missing name's words; only the note, for a token holding `platform_admin`
 without wielding it, still tells the two apart, as the restricted gate's does. A scoped

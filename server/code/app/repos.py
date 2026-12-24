@@ -683,7 +683,7 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
     hidden. The grants were read once for the whole listing (`_repo_directory_state`);
     the gate takes that answer instead of one grants read per repository. A failed
     directory read (`maintained` None) leaves the gate to its own."""
-    from server.auth.authz import check_authorized
+    from server.auth.authz import check_authorized, lists_as_flat_admin
 
     if auth is None:
         return True
@@ -721,8 +721,9 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         # there, both deciding from the row's kind.
         if _is_restricted(state.restricted_rows, cfg.org, cfg.namespace):
             return False if listed_when_restricted(state.kinds[key], policy) else None
-        # A closed one only to a flat admin, flagged unreadable (the adopt path).
-        if policy == "closed" and not auth.has_role(Role.ADMIN):
+        # A closed one only to a flat admin, flagged unreadable (the adopt path); a
+        # delegated token only where its creator would pass (`lists_as_flat_admin`).
+        if policy == "closed" and not await lists_as_flat_admin(auth, cfg.org):
             return None
         return False
 

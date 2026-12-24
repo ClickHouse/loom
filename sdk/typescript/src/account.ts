@@ -40,7 +40,8 @@ export interface CreateTokenOptions {
    *  each. */
   personal?: boolean;
   /** Whether a `personal` token searches your connected accounts live as you; default: the
-   *  server's, on. A Standard token never does, and ignores it. */
+   *  server's, on. Only a `personal` token takes it: on any other it throws a `TypeError`
+   *  before anything is sent. */
   liveAccounts?: boolean;
 }
 
@@ -140,6 +141,9 @@ export class AccountClient {
     options: CreateTokenOptions = {},
     opts?: CallOptions,
   ): Promise<TokenCreated> {
+    if (options.liveAccounts !== undefined && !options.personal) {
+      throw new TypeError("createToken: liveAccounts applies to a personal token only");
+    }
     const body: Record<string, unknown> = {
       namespaces,
       ttl_days: options.ttlDays === undefined ? 90 : options.ttlDays,

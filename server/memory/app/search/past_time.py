@@ -150,7 +150,7 @@ def fuse(
     return [_Fused(key, shas[key], scores[key], distances.get(key)) for key in order]
 
 
-def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
+async def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
     """The request with its identity settled as a search with no time field settles it
     (an empty agent reads every agent; the read scope is resolved against the token's;
     the role's ceiling caps `top_k`), and that ceiling."""
@@ -161,7 +161,7 @@ def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
         input = input.model_copy(update={"agent": "*"})
     input, _ = pin_read_filters(input, current_auth())
     input = input.model_copy(update={"run_id": named(input.run_id)})
-    return _apply_top_k_ceiling(input)
+    return await _apply_top_k_ceiling(input)
 
 
 def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet, ReadRule]:
@@ -731,7 +731,7 @@ async def search_at(
 
     note_budget_shape("past_time")
     started_s = int(time.time())
-    input, ceiling = _settled(input)
+    input, ceiling = await _settled(input)
     await pg_validation.admit(input.org, [input.namespace], owed=MEMORY_ROW, parked="history")
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.

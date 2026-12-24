@@ -65,6 +65,14 @@ describe("createToken", () => {
     expect(out.live_accounts).toBe(false);
   });
 
+  it("sends no live accounts choice to the general route", async () => {
+    const fetch = answer({ token: "tok", name: "ci", namespaces: ["*"] });
+    await createToken({ namespaces: ["*"], ttl_days: 90, live_accounts: true });
+    const [url, init] = fetch.mock.calls[0];
+    expect(String(url)).toContain("/v1/me/service_accounts.create");
+    expect(JSON.parse(String(init?.body))).toEqual({ namespaces: ["*"], ttl_days: 90 });
+  });
+
   it("capture token posts to service_accounts.create with capture_origin", async () => {
     const fetch = answer({ token: "tok", name: "cc", namespaces: ["team"] });
     const out = await createToken({

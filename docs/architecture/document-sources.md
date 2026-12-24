@@ -2176,10 +2176,11 @@ the redirect URI registered with the store is built from it, never from a reques
   it. Its live reads (a live search, a fresh read, a permission recheck) run for the
   subject's own sign-in session and for a personal agent token the subject minted with
   `live_accounts` ([whom a leg runs as](live-broker.md#whom-a-leg-runs-as)); connecting,
-  adding a source, probing and retiring one take the session. `connection.list` and `connection.disconnect` act on the caller's own; an erasure
-  of the person deletes its connections and retires their sources
-  ([erasure](#erasure-and-audit)). An org admin sees in admin Users which kinds each
-  person has connected, never a token or the store account's email.
+  adding a source, probing and retiring one take the session. `connection.list` and
+  `connection.disconnect` act on the caller's own; an erasure of the person deletes its
+  connections and retires their sources ([erasure](#erasure-and-audit)). An org admin sees
+  in admin Users which kinds each person has connected, never a token or the store
+  account's email.
 - Connecting again with another store account replaces the connection and stops the
   sources that used the old one, as a disconnect does: their items were chosen for the
   old account.

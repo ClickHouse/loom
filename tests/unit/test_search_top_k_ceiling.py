@@ -46,51 +46,86 @@ def ceilings(monkeypatch: pytest.MonkeyPatch):
     current_auth_var.set(None)
 
 
-def test_viewer_scoped_token_is_capped_and_the_ceiling_is_reported(ceilings) -> None:
+async def test_viewer_scoped_token_is_capped_and_the_ceiling_is_reported(ceilings) -> None:
     current_auth_var.set(_scoped("viewer"))
-    out, ceiling = _apply_top_k_ceiling(_input(30))
+    out, ceiling = await _apply_top_k_ceiling(_input(30))
     assert out.top_k == 10 and ceiling == 10
-    out, ceiling = _apply_top_k_ceiling(_input(5))
+    out, ceiling = await _apply_top_k_ceiling(_input(5))
     assert out.top_k == 5 and ceiling == 0  # under the ceiling: untouched, not reported
 
 
-def test_writer_admin_and_no_token(ceilings) -> None:
+async def test_writer_admin_and_no_token(ceilings) -> None:
     current_auth_var.set(_scoped("writer"))
-    out, ceiling = _apply_top_k_ceiling(_input(60))
+    out, ceiling = await _apply_top_k_ceiling(_input(60))
     assert out.top_k == 30 and ceiling == 30
     current_auth_var.set(_scoped("admin"))
-    out, ceiling = _apply_top_k_ceiling(_input(60))
+    out, ceiling = await _apply_top_k_ceiling(_input(60))
     assert out.top_k == 60 and ceiling == 0
     current_auth_var.set(None)
-    out, ceiling = _apply_top_k_ceiling(_input(60))
+    out, ceiling = await _apply_top_k_ceiling(_input(60))
     assert out.top_k == 60 and ceiling == 0
 
 
-def test_legacy_token_uses_its_highest_role(ceilings) -> None:
+async def test_legacy_token_uses_its_highest_role(ceilings) -> None:
     current_auth_var.set(_flat(Role.VIEWER))
-    assert _apply_top_k_ceiling(_input(30))[1] == 10
+    assert (await _apply_top_k_ceiling(_input(30)))[1] == 10
     current_auth_var.set(_flat(Role.VIEWER, Role.WRITER))
-    assert _apply_top_k_ceiling(_input(60))[1] == 30
+    assert (await _apply_top_k_ceiling(_input(60)))[1] == 30
     current_auth_var.set(_flat(Role.ORG_ADMIN))
-    assert _apply_top_k_ceiling(_input(60))[1] == 0
+    assert (await _apply_top_k_ceiling(_input(60)))[1] == 0
 
 
-def test_scoped_token_on_another_namespace_falls_back_to_flat_roles(ceilings) -> None:
+async def test_scoped_token_on_another_namespace_falls_back_to_flat_roles(ceilings) -> None:
     current_auth_var.set(_scoped("viewer"))
-    out, ceiling = _apply_top_k_ceiling(_input(30, ns="other"))
+    out, ceiling = await _apply_top_k_ceiling(_input(30, ns="other"))
     assert ceiling == 0 and out.top_k == 30  # no per-namespace role and roles=() → uncapped
 
 
-def test_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import Settings
 
     assert Settings.model_fields["memory_search_top_k_ceiling_viewer"].default == 0
     assert Settings.model_fields["memory_search_top_k_ceiling_writer"].default == 0
     current_auth_var.set(_scoped("viewer"))
     try:
-        assert _apply_top_k_ceiling(_input(60))[1] == 0
+        assert (await _apply_top_k_ceiling(_input(60)))[1] == 0
     finally:
         current_auth_var.set(None)
+
+
+async def test_a_delegated_token_is_held_to_its_creators_grant_on_the_namespace(
+    ceilings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delegated token's flat role is a ceiling, not a grant: the gate admits it at no
+    more than its creator holds on the namespace now, so its search is capped at the
+    lower of the two. A creator with no grant there (an org-readable repository) caps it
+    at viewer; a creator above the token leaves the token's own role."""
+    from server.auth import delegation
+
+    held: dict[str, Role | None] = {"clickgap-public": Role.VIEWER}
+
+    async def creator_role(org: str, namespace: str, creator: str) -> Role | None:
+        assert (org, creator) == ("clickhouse", "alice")
+        return held.get(namespace)
+
+    monkeypatch.setattr(delegation, "creator_role", creator_role)
+    bot = AuthInfo(
+        subject="sa:bot",
+        org="clickhouse",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        creator="alice",
+    )
+    current_auth_var.set(bot)
+    assert (await _apply_top_k_ceiling(_input(60)))[1] == 10
+    held["clickgap-public"] = None
+    assert (await _apply_top_k_ceiling(_input(60)))[1] == 10
+    held["clickgap-public"] = Role.ADMIN
+    assert (await _apply_top_k_ceiling(_input(60)))[1] == 30
+    # A token with no creator keeps its own role.
+    current_auth_var.set(_flat(Role.WRITER))
+    assert (await _apply_top_k_ceiling(_input(60)))[1] == 30
 
 
 def test_output_field_and_ledger_key_exist() -> None:
@@ -119,7 +154,7 @@ async def test_a_read_your_writes_reread_reports_the_ceiling_the_first_pass_appl
         # what the re-entered handler reports: its own ceiling check on the capped input
         reread_top_k.append(inp.top_k)
         return MemorySearchOutput(
-            results=[], embedding_model="fake", top_k_ceiling=_apply_top_k_ceiling(inp)[1]
+            results=[], embedding_model="fake", top_k_ceiling=(await _apply_top_k_ceiling(inp))[1]
         )
 
     monkeypatch.setattr(pkg, "handle_memory_search", reread)

@@ -65,10 +65,12 @@ class AccountClient:
         agent, the server's default for any other client); a setup, never a grant.
         An answer that does not echo it raises `NotAppliedError` whose `answer` holds
         the token. `personal`: a "My coding agent" token that acts as you, made from
-        the sign-in `loom.login()` stores (a token from elsewhere is refused); with
-        "*" it reads every namespace you read at your role in each. `live_accounts`:
-        whether that token searches your connected accounts live as you (None: the
-        server's default, on); a Standard token never does, and ignores it."""
+        the sign-in `loom.login()` stores (a token from elsewhere is refused).
+        `live_accounts`: whether that token searches your connected accounts live as
+        you (None: the server's default, on); only a `personal` token takes it, and
+        `ValueError` refuses it on any other before anything is sent."""
+        if live_accounts is not None and not personal:
+            raise ValueError("live_accounts applies to a personal token only")
         body: dict[str, Any] = {"namespaces": namespaces, "ttl_days": ttl_days}
         if name is not None:
             body["name"] = name

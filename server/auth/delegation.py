@@ -4,7 +4,7 @@ A child gets requested ∩ the parent token's ceiling ∩ the creator's live
 grants, never more; for a per-namespace child of a primary flat parent the
 ceiling on a standard namespace is the grant itself (`is_primary`). On a
 collection the creator's grants are read as the gate's creator cap reads them
-(`_creator_role`). The rules and the recheck on every request are in
+(`creator_role`). The rules and the recheck on every request are in
 docs/guides/tokens-and-grants.md (Delegated tokens). `loom mint-token` holds
 the signing secret and is not a delegation.
 """
@@ -235,7 +235,6 @@ async def delegate(
     ttl_seconds: int | None,
     is_service_account: bool,
     ends_with_session: bool = False,
-    creator_roles: bool = False,
 ) -> Delegated:
     """The child `parent` may mint in `org`. `requested` maps each namespace,
     in read-priority order, to the role asked for there; None asks for the
@@ -247,14 +246,8 @@ async def delegate(
     it (`loom.service_accounts`). `ends_with_session` also names a first-party
     sign-in session among the child's `parents`, so the child ends at sign-out as
     a third-party client's always does (the assistant's per-answer token). A list
-    child that may write its parent's `saves_to` namespace saves there too.
-    `creator_roles` (a personal agent token): a flat `*` child of a primary parent
-    counts the parent's ceiling as the creator's grant on each standard namespace, as a
-    per-namespace child of it already does (`is_primary`), so its one role is admin and
-    the creator's live grant alone sets its role on each namespace on every request; a
-    restricted namespace it names still reads through the token's own grant there, which
-    a token never holds above writer (`token_grants.restricted_grant_role`). Raises 403
-    AUTH_INSUFFICIENT naming what was refused."""
+    child that may write its parent's `saves_to` namespace saves there too. Raises
+    403 AUTH_INSUFFICIENT naming what was refused."""
     child_org = _child_org(parent, org)
     if parent.is_service_account and not is_service_account:
         raise _refuse("a service-account token can only mint service-account tokens")
@@ -276,14 +269,13 @@ async def delegate(
         raise _refuse("the parent token carries no issue time")
     await _refuse_a_revoked_parent(parent, parent.issued_at, parents)
     creator = parent.creator or parent.subject
-    ceiling = _at_creator_roles(parent) if creator_roles and not scoped else parent
-    roles = await _allowed_roles(ceiling, child_org, creator, requested, scoped)
+    roles = await _allowed_roles(parent, child_org, creator, requested, scoped)
     if scoped:
         ns_roles: dict[str, str] | None = {ns: r.name.lower() for ns, r in roles.items()}
         flat: list[str] = []
     else:
         ns_roles = None
-        flat = [_flat_role(ceiling, child_org, requested, roles).name.lower()]
+        flat = [_flat_role(parent, child_org, requested, roles).name.lower()]
     child = Delegated(
         org=child_org,
         namespaces=list(roles),
@@ -310,17 +302,6 @@ async def delegate(
     if parent.saves_to and "*" not in child.namespaces and child.writes(parent.saves_to):
         return replace(child, saves_to=parent.saves_to)
     return child
-
-
-def _at_creator_roles(parent: AuthInfo) -> AuthInfo:
-    """`parent` as a flat child's ceiling where the creator's grant is the cap: a primary
-    parent (a person's own sign-in) counted at admin, the highest delegable role, which the
-    gate admits on a standard namespace by the person's grant whatever its flat role
-    (`is_primary`). Any other parent, whose own role is a cap the gate reads, is its own
-    ceiling."""
-    if not is_primary(parent):
-        return parent
-    return replace(parent, roles=(Role.ADMIN,))
 
 
 def _flat_role(
@@ -395,7 +376,7 @@ async def _allowed_roles(
         writes = scoped and want is not None and want >= Role.WRITER
         allowed = ceiling_role(parent, org, ns, write=writes)
         if ns != "*":
-            grant = await _creator_role(org, ns, creator)
+            grant = await creator_role(org, ns, creator)
             if scoped and is_primary(parent) and not await authz.may_be_restricted(org, ns):
                 allowed = grant
             else:
@@ -416,7 +397,7 @@ async def _allowed_roles(
     return out
 
 
-async def _creator_role(org: str, namespace: str, creator: str) -> Role | None:
+async def creator_role(org: str, namespace: str, creator: str) -> Role | None:
     """The role `creator` holds on `namespace` through grants alone, no token counted. On a
     collection, the rule the gate's creator cap reads (`authz.subject_grant_role`): its own,
     its groups' and everyone's grants there or on a collection above, and a public grant
