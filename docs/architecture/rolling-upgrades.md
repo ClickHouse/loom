@@ -785,7 +785,14 @@ in ClickHouse as before.
     `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
     head ClickHouse holds no row of except that of a document whose privacy removal is
     purged
-    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11). N
+    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11).
+    N's publication sends no delivery of a document whose privacy removal record reads
+    `purged` and parks it (`not published: a purged privacy removal at its address`);
+    N-1's delivery worker publishes every delivery it claims, so after a Postgres
+    restore the applied reconcile runs with N and ends before an N-1 process starts, and
+    a delivery parked with that text is removed, not retried
+    ([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
+    N
     refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
     authority (unset it first, step 2) and puts no namespace retention TTL on
     `loom.documents` or `loom.chunks`; while an N-1 replica leads the

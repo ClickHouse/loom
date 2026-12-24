@@ -173,7 +173,9 @@ def _discussion(row: DocumentRow, maps: list[Any], **over: Any) -> tuple[Any, An
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(discussion_hits, "turn_map_of", turn_map_of)
-        found, turn_map = asyncio.run(document_reads._discussion(_get_input(row, **over), row, 0))
+        found, turn_map = asyncio.run(
+            document_reads._discussion(_get_input(row, **over), row, 0, persons=True)
+        )
     return found, turn_map, reads
 
 
