@@ -1849,18 +1849,16 @@ def document_hold_fields(
     return bool(nos), [hold_label(n) for n in nos]
 
 
-async def fill_document_rows(
-    org: str, rows: Sequence[Any], *, namespace: str | None = None
-) -> None:
-    """Set `on_hold` and `hold_ids` on each row (its `namespace`, or `namespace`, its
-    `source_uri` and `tags`) of a namespace the caller administers: one admin check and
-    at most one held set per namespace of the page."""
+async def fill_document_rows(org: str, rows: Sequence[Any]) -> None:
+    """Set `on_hold` and `hold_ids` on each row (its `namespace`, `source_uri` and `tags`)
+    of a namespace the caller administers: one admin check and at most one held set per
+    namespace of the page."""
     if not rows:
         return
-    held = await admin_held_sets(org, [namespace or r.namespace for r in rows])
+    held = await admin_held_sets(org, [r.namespace for r in rows])
     for r in rows:
         r.on_hold, r.hold_ids = document_hold_fields(
-            held.get(namespace or r.namespace), r.source_uri, r.tags or ()
+            held.get(r.namespace), r.source_uri, r.tags or ()
         )
 
 

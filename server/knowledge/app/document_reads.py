@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain import units
-from server.core import ifc, invisible_chars, label_scope
+from server.core import ifc, invisible_chars, label_scope, pg
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -1158,17 +1158,22 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             draft_id=input.draft_id,
         )
     )
-    # Beside the mirrors' plan, which only a missing own document needs (`_fetched`).
-    own_task = asyncio.create_task(_ordinary_get_row(input))
+    # Beside the mirrors' plan, which marks the call whatever answers; only a missing own
+    # document reads a copy from it. Under the Postgres authority both take a pooled
+    # connection, so the own document is read after the plan rather than hold a second one.
+    own_task = None if pg.enabled() else asyncio.create_task(_ordinary_get_row(input))
     held_task: asyncio.Task[dict[str, HeldSet]] | None = None
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
-        row, output, mirrored = await _fetched(input, plan, await own_task)
+        row = await (own_task or _ordinary_get_row(input))
+        row, output, mirrored = await _fetched(input, plan, row)
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
-        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
-            held_task = asyncio.create_task(legal_holds.admin_held_sets(input.org, [row.namespace]))
+        if row is not None and not mirrored:  # the own document; a mirrored copy is held by none
+            held_task = asyncio.create_task(
+                legal_holds.admin_held_sets(input.org, [input.namespace])
+            )
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
         # The turn map is read beside the marks or the replacers, and a live document's
         # source evidence beside the marks, not after them.
@@ -1213,8 +1218,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _drop(rules_task)
         _drop(drafts_task)
         _drop(own_task)
-        if held_task is not None:
-            _drop(held_task)
+        _drop(held_task)
 
 
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
@@ -1337,9 +1341,9 @@ def _graph_room(
 
 
 async def _fetched(
-    input: KnowledgeGetInput, plan: ReadPlan, own: DocumentRow | None
+    input: KnowledgeGetInput, plan: ReadPlan, row: DocumentRow | None
 ) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:
-    """The row `knowledge.get` answers and its output: `own`, the namespace's own document
+    """The row `knowledge.get` answers and its output: `row`, the namespace's own document
     (`_ordinary_get_row`), else, where a mirror is marked, the source's admitted copy; and
     whether it is a copy. With `fresh`, a copy is read from its source before it is retained
     or receipted, and one the source no longer lets its reader open answers as no document
@@ -1348,7 +1352,6 @@ async def _fetched(
     (`_source_copy`)."""
     from server.knowledge.app import source_documents
 
-    row = own
     if row is not None or not plan.marked:
         if row is not None:
             note_document(
@@ -1707,8 +1710,10 @@ def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
         raise ValidationError(discussion_hits.TURNS_CURSOR_ALONE, reason="turns_cursor_alone")
 
 
-def _drop(task: asyncio.Task[Any]) -> None:
+def _drop(task: asyncio.Task[Any] | None) -> None:
     """Cancel a read no answer awaits; a finished one's error is retrieved, unread."""
+    if task is None:
+        return
     if not task.done():
         task.cancel()
     elif not task.cancelled():

@@ -5,6 +5,7 @@ another would wait for each in turn."""
 from __future__ import annotations
 
 import asyncio
+import gc
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import document_reads, legal_holds, source_access
+from server.knowledge.app import discussion_hits, document_reads, legal_holds, source_access
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.store import documents
 
@@ -38,14 +39,19 @@ def _get() -> KnowledgeGetInput:
     return KnowledgeGetInput(org="acme", namespace="team", source_uri=URI)
 
 
-def _both_started(first: asyncio.Event, second: asyncio.Event) -> Any:
-    """A wait that marks `first` started and returns once `second` has started too."""
+async def _meet(mine: asyncio.Event, other: asyncio.Event) -> None:
+    """Mark `mine` started and wait until `other` has started too."""
+    mine.set()
+    await asyncio.wait_for(other.wait(), 1)
 
-    async def wait() -> None:
-        first.set()
-        await asyncio.wait_for(second.wait(), 1)
 
-    return wait
+async def _plan(*_: Any, **__: Any) -> Any:
+    """A mirrors' plan that marks no mirror."""
+    return SimpleNamespace(marked=False)
+
+
+async def _own_row(*_: Any, **__: Any) -> documents.DocumentRow:
+    return _row()
 
 
 async def test_the_own_document_is_read_beside_the_mirrors_plan(
@@ -53,21 +59,99 @@ async def test_the_own_document_is_read_beside_the_mirrors_plan(
 ) -> None:
     """Each read waits until the other has started."""
     plan_started, own_started = asyncio.Event(), asyncio.Event()
-    wait_for_own = _both_started(plan_started, own_started)
-    wait_for_plan = _both_started(own_started, plan_started)
 
     async def prepare(*_: Any, **__: Any) -> Any:
-        await wait_for_own()
+        await _meet(plan_started, own_started)
         return SimpleNamespace(marked=False)
 
     async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
-        await wait_for_plan()
+        await _meet(own_started, plan_started)
         return _row()
 
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(documents, "get_one", get_one)
     out = await document_reads.handle_knowledge_get(_get())
-    assert out.found and out.content == "Check the gauge, then the valve."
+    assert out.found
+    assert out.content == "Check the gauge, then the valve."
+
+
+async def test_under_the_postgres_authority_the_own_document_is_read_after_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both reads take a pooled connection there, so a get holds one at a time."""
+    order: list[str] = []
+
+    async def prepare(*_: Any, **__: Any) -> Any:
+        order.append("plan started")
+        await asyncio.sleep(0)  # an own read started beside the plan would run here
+        order.append("plan read")
+        return SimpleNamespace(marked=False)
+
+    async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
+        order.append("own document read")
+        return _row()
+
+    monkeypatch.setattr(document_reads, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(documents, "get_one", get_one)
+    out = await document_reads.handle_knowledge_get(_get())
+    assert out.found
+    assert order == ["plan started", "plan read", "own document read"]
+
+
+async def test_a_failed_plan_fails_the_get_and_takes_the_own_reads_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan's error is the get's. The own read that failed first leaves no error
+    nobody retrieved."""
+    own_failed = asyncio.Event()
+
+    async def prepare(*_: Any, **__: Any) -> Any:
+        await asyncio.wait_for(own_failed.wait(), 1)
+        raise RuntimeError("the plan failed")
+
+    async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
+        own_failed.set()
+        raise RuntimeError("the own read failed")
+
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(documents, "get_one", get_one)
+    unretrieved: list[dict[str, Any]] = []
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _, context: unretrieved.append(context))
+    try:
+        with pytest.raises(RuntimeError, match="the plan failed"):
+            await document_reads.handle_knowledge_get(_get())
+        gc.collect()  # a task whose error nobody retrieved reports it when collected
+    finally:
+        loop.set_exception_handler(previous)
+    assert unretrieved == []
+
+
+async def test_a_failed_plan_cancels_the_own_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    own_started = asyncio.Event()
+    cancelled: list[str] = []
+
+    async def prepare(*_: Any, **__: Any) -> Any:
+        await asyncio.wait_for(own_started.wait(), 1)
+        raise RuntimeError("the plan failed")
+
+    async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
+        own_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append("own document read")
+            raise
+        return _row()
+
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(documents, "get_one", get_one)
+    with pytest.raises(RuntimeError, match="the plan failed"):
+        await document_reads.handle_knowledge_get(_get())
+    await asyncio.sleep(0)  # the cancellation is delivered on the read's next step
+    assert cancelled == ["own document read"]
 
 
 async def test_the_legal_holds_are_read_beside_the_answers_other_reads(
@@ -76,31 +160,74 @@ async def test_the_legal_holds_are_read_beside_the_answers_other_reads(
     """The holds read and the discussion read each wait until the other has started, and
     the answer still carries the hold fields an admin of the namespace reads."""
     holds_started, discussion_started = asyncio.Event(), asyncio.Event()
-    wait_for_discussion = _both_started(holds_started, discussion_started)
-    wait_for_holds = _both_started(discussion_started, holds_started)
     asked: list[list[str]] = []
 
     async def admin_held_sets(org: str, namespaces: Any) -> dict[str, HeldSet]:
         asked.append(list(namespaces))
-        await wait_for_discussion()
+        await _meet(holds_started, discussion_started)
         return {"team": HeldSet(sources={}, docs={URI: (9,)})}
 
     async def discussion(*_: Any) -> tuple[None, None]:
-        await wait_for_holds()
+        await _meet(discussion_started, holds_started)
         return None, None
 
-    async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
-        return _row()
-
-    monkeypatch.setattr(
-        source_access, "prepare", lambda *_, **__: asyncio.sleep(0, SimpleNamespace(marked=False))
-    )
-    monkeypatch.setattr(documents, "get_one", get_one)
+    monkeypatch.setattr(source_access, "prepare", _plan)
+    monkeypatch.setattr(documents, "get_one", _own_row)
     monkeypatch.setattr(legal_holds, "admin_held_sets", admin_held_sets)
     monkeypatch.setattr(document_reads, "_discussion", discussion)
     out = await document_reads.handle_knowledge_get(_get())
     assert asked == [["team"]]
     assert (out.on_hold, out.hold_ids) == (True, ["H-9"])
+
+
+async def test_a_failed_read_of_the_answer_cancels_the_legal_holds_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    holds_started = asyncio.Event()
+    cancelled: list[str] = []
+
+    async def admin_held_sets(org: str, namespaces: Any) -> dict[str, HeldSet]:
+        holds_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append("legal holds read")
+            raise
+        return {}
+
+    async def discussion(*_: Any) -> tuple[None, None]:
+        await asyncio.wait_for(holds_started.wait(), 1)
+        raise RuntimeError("the discussion read failed")
+
+    monkeypatch.setattr(source_access, "prepare", _plan)
+    monkeypatch.setattr(documents, "get_one", _own_row)
+    monkeypatch.setattr(legal_holds, "admin_held_sets", admin_held_sets)
+    monkeypatch.setattr(document_reads, "_discussion", discussion)
+    with pytest.raises(RuntimeError, match="the discussion read failed"):
+        await document_reads.handle_knowledge_get(_get())
+    await asyncio.sleep(0)  # the cancellation is delivered on the read's next step
+    assert cancelled == ["legal holds read"]
+
+
+async def test_a_stale_turns_cursor_is_refused_before_the_legal_holds_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[Any] = []
+
+    async def admin_held_sets(org: str, namespaces: Any) -> dict[str, HeldSet]:
+        asked.append(namespaces)
+        return {}
+
+    def turns_start(*_: Any) -> int:
+        raise ValueError("stale turns cursor")
+
+    monkeypatch.setattr(source_access, "prepare", _plan)
+    monkeypatch.setattr(documents, "get_one", _own_row)
+    monkeypatch.setattr(legal_holds, "admin_held_sets", admin_held_sets)
+    monkeypatch.setattr(discussion_hits, "turns_start", turns_start)
+    with pytest.raises(ValueError, match="stale turns cursor"):
+        await document_reads.handle_knowledge_get(_get())
+    assert asked == []
 
 
 async def test_an_address_the_namespace_holds_nothing_at_reads_no_legal_holds(
@@ -115,10 +242,9 @@ async def test_an_address_the_namespace_holds_nothing_at_reads_no_legal_holds(
     async def get_one(*_: Any, **__: Any) -> None:
         return None
 
-    monkeypatch.setattr(
-        source_access, "prepare", lambda *_, **__: asyncio.sleep(0, SimpleNamespace(marked=False))
-    )
+    monkeypatch.setattr(source_access, "prepare", _plan)
     monkeypatch.setattr(documents, "get_one", get_one)
     monkeypatch.setattr(legal_holds, "admin_held_sets", admin_held_sets)
     out = await document_reads.handle_knowledge_get(_get())
-    assert not out.found and asked == []
+    assert not out.found
+    assert asked == []
