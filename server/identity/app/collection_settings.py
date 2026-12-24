@@ -1,13 +1,15 @@
 """A collection's settings stored in its directory row: its archive (the date it is
 archived from, the namespaces that replace it, the down-rank factor of its hits), its
 attribution opt-out list (`attribution_settings`) and whether reads may group by its
-person facets (`facet_grouping`)."""
+person facets (`facet_grouping`); and in its label settings, whether people's writes into
+it are labelled from their runs' reads (`namespace_labels.label_person_writes`), which the
+write-label path reads by the collection's name as it does a namespace's."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.auth import namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, sharing
 from server.auth.grant_claims import account_change
 from server.core import pg_registry
 from server.core.ch import get_client, own_write_reads
@@ -39,6 +41,7 @@ async def handle_collection_settings_set(
     if (
         not patch
         and grouping is None
+        and input.label_person_writes is None
         and not attribution_settings.changes(input)
         and not input.dry_run
     ):
@@ -58,6 +61,16 @@ async def handle_collection_settings_set(
             return await _answer(input, row, False, opt_out)
         grouped_was = facet_grouping.policy_of(row)
         regrouped = await facet_grouping.admit(grouping, row, ch)
+        relabelled = False
+        if input.label_person_writes is not None:
+            # Before the directory row: a failure here leaves a confirmed opt-out list
+            # unstored for the same `preview_sha256`; a retry after a later failure writes nothing.
+            relabelled = await namespace_labels.put_settings(
+                org,
+                namespace,
+                set_by=writer_actor() or "",
+                label_person_writes=input.label_person_writes,
+            )
         held = namespace_lifecycle.stored(row)
         changed = regrouped or any(held[key] != value for key, value in patch.items())
         if regrouped:
@@ -83,7 +96,7 @@ async def handle_collection_settings_set(
                 )
     if opt_out is not None:
         await attribution_settings.after_write(org, namespace, opt_out, actor=writer_actor())
-    return await _answer(input, row, changed, opt_out)
+    return await _answer(input, row, changed or relabelled, opt_out)
 
 
 async def _answer(
@@ -102,4 +115,5 @@ async def _answer(
         ),
         archived_down_rank_factor=float32_shown(served["archived_down_rank_factor"]),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
