@@ -78,9 +78,6 @@ ADMITTED = (1, True, "active", "")
 # The stage that turns a namespace's review policy on. The server turns the policy on
 # only where it requires sign-in, so the stage's runs are sent to a second server.
 REVIEW_POLICY = "review-policy"
-# A test that starts that server: the Lite harness skips it while a second process on
-# its store cannot prove its session.
-SECOND_SERVER = pytest.mark.lite_zero_server_uuid
 # The curator's writes of new keys sent one after another while the policy turns on,
 # and how many of them are answered before the reviewer sends the set.
 WRITES_WHILE_TURNING_ON = 40
@@ -121,10 +118,7 @@ def not_passed(result: dict[str, Any]) -> list[tuple[str, str, str]]:
     ]
 
 
-@pytest.mark.parametrize(
-    "name",
-    [pytest.param(name, marks=SECOND_SERVER) if name == REVIEW_POLICY else name for name in STAGES],
-)
+@pytest.mark.parametrize("name", STAGES)
 async def test_the_stage_passes_against_a_live_server(
     example: ModuleType,
     control_plane_url: str,
@@ -628,7 +622,6 @@ async def test_two_results_for_one_text_sent_at_once_leave_one_state(
     assert row["status"] == ("active" if state == "satisfied" else "proposed")
 
 
-@SECOND_SERVER
 async def test_every_opt_in_stage_together_passes_against_a_live_server(
     example: ModuleType, signed_in: str, results: Path
 ) -> None:
@@ -652,7 +645,6 @@ async def test_every_opt_in_stage_together_passes_against_a_live_server(
     assert code == 0 and cleaned["cleanup"] == "completed", cleaned["erasures"]
 
 
-@SECOND_SERVER
 async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
     example: ModuleType, signed_in: str, results: Path
 ) -> None:

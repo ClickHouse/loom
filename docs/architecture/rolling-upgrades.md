@@ -785,7 +785,14 @@ in ClickHouse as before.
     `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
     head ClickHouse holds no row of except that of a document whose privacy removal is
     purged
-    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11). N
+    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11).
+    N's publication sends no delivery of a document whose privacy removal record reads
+    `purged` and parks it (`not published: a purged privacy removal at its address`);
+    N-1's delivery worker publishes every delivery it claims, so after a Postgres
+    restore the applied reconcile runs with N and ends before an N-1 process starts, and
+    a delivery parked with that text is removed, not retried
+    ([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
+    N
     refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
     authority (unset it first, step 2) and puts no namespace retention TTL on
     `loom.documents` or `loom.chunks`; while an N-1 replica leads the
@@ -18959,7 +18966,23 @@ in ClickHouse as before.
      `tests/unit/test_delegated_role.py` and `tests/unit/test_tracker_source_add.py` check
      N's side.
 
-793. **The byte step of a user's erasure keeps each original that an open ingestion job
+793. **A model without its key is refused, not answered by the fake** (no migration; no
+     stored form, wire field or setting differs). While the main model is real and has its
+     key, N leaves out a `LOOM_LLM_FALLBACK_MODEL` whose provider has no key or that names
+     the fake, and refuses each call of a job's own model without its key. N-1 answers both
+     with the fake's echo and stores it as the model's answer, on each replica and worker
+     until it is replaced. So while both serve, a `memory.ask` or `knowledge.synthesize`
+     whose `LOOM_MEMORY_ASK_SYNTH_MODEL` has no key answers 503 `PROVIDER_REFUSED` on N and
+     an echo on N-1, and an extraction the main model cannot serve fails and waits on N and
+     stores echoed sentences on N-1. The echoes N-1 cached in `loom.llm_response_cache` are
+     keyed by the fake's label (`fake-echo-1[<model>]`), which N never reads for that
+     model, and they expire by the table's TTL. A `code.ask` answer N-1 cached from a
+     fallback's echo is served by N until a file it shows changes. N removes nothing N-1 stored. A
+     rollback needs no step and brings the echoes back.
+     `tests/unit/test_llm_missing_key.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+794. **The byte step of a user's erasure keeps each original that an open ingestion job
      of another writer names as its file, its transcript or its artifact**
      (`steps_memory.erase_blobs_by_user`; no migration, no stored form, no step name).
      N's byte step, in a user's erasure and in a user's release runner under its filter,

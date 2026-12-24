@@ -7847,6 +7847,8 @@ pub struct DiscussionParticipant {
     pub name: String,
     #[serde(default = "default_discussion_participant_email")]
     pub email: Option<String>,
+    #[serde(default = "default_discussion_participant_person")]
+    pub person: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153267,6 +153269,9 @@ fn default_discussion_document_transcribed_by() -> Option<TranscribedByOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_discussion_participant_email() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_discussion_participant_person() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_discussion_document_participants() -> Vec<DiscussionParticipant> {

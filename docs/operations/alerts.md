@@ -1619,7 +1619,8 @@ then ClickHouse reachability. In `GET /v1/health?include=postgres`,
 ## LoomDeliveryParked
 
 A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, a restore
-reconcile holds a knowledge delivery, or a delivery has nothing to send.
+reconcile holds a knowledge delivery, a publication withheld a knowledge delivery at an
+address with a purged privacy removal, or a delivery has nothing to send.
 
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
@@ -1628,7 +1629,11 @@ First step: the delivery's `last_error`, which says which
 stays parked until a reconcile run completes: with none running, run it again whole
 ([restoring one store](backup-and-recovery.md#restoring-one-store)). A delivery parked with
 `payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row
-is deleted ([parked deliveries](postgres.md#what-the-boot-checks)). With
+is deleted ([parked deliveries](postgres.md#what-the-boot-checks)).
+A knowledge delivery parked with `not published: a purged privacy removal at its address`
+was not sent and is not retried:
+[parked deliveries](postgres.md#what-the-boot-checks) says what removes it.
+With
 `source="task_outbox"` it is a task event, logged by the `task_event_send` worker with its
 org, inbox, task and seq; its row in `loom.task_outbox` carries the `last_error`, and a
 cursor of its scope may have passed it
