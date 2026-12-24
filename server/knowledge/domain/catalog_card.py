@@ -27,6 +27,7 @@ from server.core.evidence import Authority
 from server.core.input_bounds import ClosedModel
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
 from server.core.read_envelope import SourceState
+from server.knowledge.domain.linear_address import ADDRESS_PREFIX as TRACKER_PREFIX
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 
 DESCRIPTION_MAX = 500  # not a setting: the card wire contract
@@ -63,28 +64,34 @@ RESERVED_PREFIX_START = "prop-"  # a page property's facet prefix
 # provides, and no example filters by one.
 LOOM_FIELDS = frozenset({"source", "source-kind", "source-id", "repo", "repository"})
 # Item keys whose copies carry the key, so an item's tags reach them.
-TAGGABLE_ITEM_TYPES = ("channel",)
+TAGGABLE_ITEM_TYPES = ("channel", "team")
 CHANNEL_ITEM = "channel:"  # a chat channel's item key: `channel:<id>`
+TEAM_ITEM = "team:"  # a tracker team's item key: `team:<id>`
 # An item row's `confirmation`: read, or a followed channel waiting for its notice.
 CONFIRMED = "confirmed"
 PENDING_NOTICE = "pending_notice"
 
 
-def item_key_of(uri: str) -> str:
-    """The item key a copy's address names: `channel:<id>` for a chat thread or day, in
-    its namespace or its mirrored form, else ''. Read off the address's text alone."""
-    if not uri.startswith(CHAT_PREFIX):
-        return ""
-    parts = uri.removeprefix(CHAT_PREFIX).split("/")
-    channel = parts[1] if len(parts) > 1 else ""
-    return CHANNEL_ITEM + channel if channel else ""
+def item_key_of(uri: str, container: str = "") -> str:
+    """The item key of a copy at `uri` whose metadata names `container`
+    (`source_container`): `channel:<id>` for a chat thread or day and `team:<id>` for a
+    tracker issue, in its namespace or its mirrored form, else ''. Read off the address's
+    text and the container alone; `ITEM_KEY_SQL` is the same rule."""
+    if uri.startswith(CHAT_PREFIX):
+        parts = uri.removeprefix(CHAT_PREFIX).split("/")
+        channel = parts[1] if len(parts) > 1 else ""
+        return CHANNEL_ITEM + channel if channel else ""
+    if container and uri.startswith(TRACKER_PREFIX):
+        parts = uri.removeprefix(TRACKER_PREFIX).split("/")
+        return TEAM_ITEM + container if len(parts) > 1 and parts[1] == "issue" else ""
+    return ""
 
 
 def counted_per_item(key: str) -> bool:
-    """Whether an item's copies are counted under its key: only an item a copy's address
-    names (`item_key_of`), a chat channel. Any other item's copies count toward its source
-    alone, under the key ''."""
-    return key.startswith(CHANNEL_ITEM)
+    """Whether an item's copies are counted under its key: only an item a copy names
+    (`item_key_of`), a chat channel or a tracker team. Any other item's copies count
+    toward its source alone, under the key ''."""
+    return key.startswith((CHANNEL_ITEM, TEAM_ITEM))
 
 
 LintRule = Literal[
@@ -730,10 +737,11 @@ class Viewer:
 def private_item(*, mirrored: bool, private_source: bool, held: bool) -> bool:
     """Whether some reader of a source's namespace is kept from an item (`visible_item`'s
     `item_private`): every item of a mirrored source, whose copies each admit their own
-    list, and on a source of private channels each channel whose copies it does not keep
-    (`held` false: a followed channel waiting for its notice, left out by the follow limit
-    before it was read, read by an older source, or stopped), which it does not read for
-    the namespace's readers."""
+    list, and on a `private_source` each item whose copies it does not keep for the
+    namespace's readers (`held` false): on a source of private channels, a followed channel
+    waiting for its notice, left out by the follow limit before it was read, read by an
+    older source, or stopped; on a tracker source of teams, a private team whose issues it
+    withholds or no longer sees (`linear.team_held`)."""
     return mirrored or (private_source and not held)
 
 

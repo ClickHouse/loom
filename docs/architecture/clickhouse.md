@@ -14,13 +14,13 @@ table families, how Loom uses engines, indexes and views, and how migrations run
 
 ## Goals and non-goals
 
-| Goals                                                                                     | Non-goals                                                                                   |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| One engine for every plane (ClickHouse authority), so a read never joins across stores.   | Cross-table transactions. A primary row lands first; derived rows follow.                   |
-| Every row names its tenant, writer (`actor`) and content (`content_sha256`).              | Transaction-time history on every table. The version mirror covers `loom.memory`.           |
-| Mutable state as append-only versions: a write is an INSERT, a read is deterministic.     | In-place updates on the request path. Updates are new versions or batched background folds. |
-| Nothing that holds memory content expires unless its writer or the operator asked for it. | Default retention on facts, documents, conversations or the graph.                          |
-| Every table classified for erasure.                                                       | A compliance guarantee.                                                                     |
+| Goals                                                                                     | Non-goals                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One engine for every plane (ClickHouse authority), so a read never joins across stores.   | Cross-table transactions. A primary row lands first; derived rows follow.                                                                                 |
+| Every row names its tenant, writer (`actor`) and content (`content_sha256`).              | Transaction-time history on every table. The version mirrors, which a past-time read reads, cover `loom.memory`, `loom.shared` and `loom.memory_records`. |
+| Mutable state as append-only versions: a write is an INSERT, a read is deterministic.     | In-place updates on the request path. Updates are new versions or batched background folds.                                                               |
+| Nothing that holds memory content expires unless its writer or the operator asked for it. | Default retention on facts, documents, conversations or the graph.                                                                                        |
+| Every table classified for erasure.                                                       | A compliance guarantee.                                                                                                                                   |
 
 ## Table families
 
@@ -3622,8 +3622,8 @@ published before the pass;
 `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
 [links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, four more: the read that drops a knowledge head ClickHouse no longer
-holds, the erasure's read of the document ids it refuses afterwards
+Postgres authority, four more: the read that confirms a knowledge head ClickHouse does
+not hold, the erasure's read of the document ids it refuses afterwards
 ([storage authority](storage-authority.md#knowledge-documents)), the originals sweep's
 ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
@@ -3772,10 +3772,11 @@ is built, tasks spawned inside it included, or sends `ch.decision_settings()` it
 funnels that do are the erasure residue census, the speaker erasure's census, its copy of
 the preview record under the erasure's id, which every step erases by, and the reads of the
 record's marker and the copy's that say whether it copies a namespace or fails
-`preview_stale` (`_copy_preview`, `_preview_held`), its reads of the passages its preview
-showed in a listed document whose head holds none of the person's selected turns, or that
-has no head, and of the copies below that head, which decide whether the rewrite records
-the document `erased` or `already_removed` (`_copies_holding`), its judgement of the
+`preview_stale` (`_copy_preview`, `_preview_held`) and whether a journal replay lists the
+erasure for re-issue (`preview_lost`), its reads of the passages its preview showed in a
+listed document whose head holds none of the person's selected turns, or that has no
+head, and of the document's stored copies, which decide whether the rewrite records it
+`erased` or `already_removed` (`_copies_holding`), its judgement of the
 decisions mined from a document's versions (`_judged_decisions` in
 `server/erasure/app/speaker_saga.py`, which its steps, the release runner and
 `after_mined` share), its read of a namespace's selection and the labels its preview

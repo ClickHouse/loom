@@ -92,8 +92,8 @@ def _failed(e: Exception) -> int | None:
     its cause on the next line, and REFUSED; a store's failure on one line and FAILED; None
     for any other error, which is raised, and for a shutdown that failed after the command's
     work returned (`retirement.unfinished`), which `_dispatch` reports with its remedy. The
-    text goes through `error_line`, whose `cut_passwords` cuts the password a quoted
-    statement holds: a syntax error quotes a CREATE USER or ALTER USER as sent."""
+    text goes through `error_line` to redact passwords in a quoted CREATE USER
+    or ALTER USER statement."""
     import asyncpg
     from clickhouse_connect.driver.exceptions import DatabaseError
 

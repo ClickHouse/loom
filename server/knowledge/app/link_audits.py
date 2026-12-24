@@ -68,7 +68,7 @@ from server.knowledge.app.item_links_read import (
 )
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_corpus import Proofs
-from server.knowledge.domain import extraction, reference_rules
+from server.knowledge.domain import extraction, hidden_text, reference_rules
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
 from server.knowledge.domain.extraction import CompiledExtractor
@@ -896,7 +896,9 @@ def _asserted(
     """Each link the extractor asserts in `doc` as the write path stores it (`_link_of`:
     its relation under its registered name, its ends in their stored form, swapped for an
     inverse spelling), with the characters of its first match. The extractor runs on the
-    title and on the body as the derive runs it; the characters count in the two joined
+    title and on the body as the derive runs it, over the text a read serves
+    (`item_links_write.served_text`), so a link only a passage a read leaves out states
+    is not found; the characters count in the stored title and body joined
     (`_TITLE_GAP`). Empty when the owner's address has no stored form, so no link of the
     extractor starts from it. Pure."""
     src = cut.src
@@ -905,6 +907,7 @@ def _asserted(
         f, _ = stored_address(owner)
     except ValueError:
         return {}
+    served = item_links_write.served_text(doc)
     inp = DeriveInput(
         item=ItemRef(
             src.org,
@@ -916,7 +919,7 @@ def _asserted(
         ),
         owner_address=owner,
         title=doc.title,
-        text=doc.content,
+        text=served.text,
         tags=tuple(doc.tags),
         metadata=domain.json_object(doc.metadata),
         profile=cut.stored,
@@ -935,8 +938,13 @@ def _asserted(
         n = item_links_write.normalised(cut.relations, relation, f, t)
         if isinstance(n, Refusal):
             continue
-        offset = 0 if fld == "title" else len(doc.title) + len(_TITLE_GAP)
-        out.setdefault((n.relation, n.from_address, n.to_address), (start + offset, end + offset))
+        if fld == "title":
+            at = (start, end)
+        else:
+            offset = len(doc.title) + len(_TITLE_GAP)
+            a, b = hidden_text.stored_span(served.cuts, start, end)
+            at = (a + offset, b + offset)
+        out.setdefault((n.relation, n.from_address, n.to_address), at)
     return out
 
 

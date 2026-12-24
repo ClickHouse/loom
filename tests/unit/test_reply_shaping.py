@@ -14,12 +14,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from server.core.errors import ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import NextCall, ReplyBudget, lists_at
-from server.knowledge.api.models_docset import TABLE_KEYS
+from server.knowledge.api.models_docset import FIELDS_MAX, TABLE_KEYS
 from server.knowledge.api.models_knowledge import (
     KNOWLEDGE_HIT_FIELDS,
+    KNOWLEDGE_HIT_MODELS,
+    FetchItemOut,
     KnowledgeGetOutput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -28,10 +31,12 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.api.models_live_search import KnowledgeLiveHit, KnowledgeLiveResults
 from server.memory.api.models_loom_search import (
     SEARCH_HIT_FIELDS,
+    SEARCH_HIT_MODELS,
     LiveRowHit,
     LiveSearchHit,
     LiveSearchResults,
     SearchInput,
+    SearchSectionHit,
 )
 from server.memory.app import read_receipts
 from server.memory.domain import prompt_fence
@@ -207,6 +212,27 @@ def test_a_live_result_keeps_its_address_on_both_ops():
     # The live results' field names are names knowledge.search serves.
     assert set(KnowledgeLiveHit.model_fields) <= KNOWLEDGE_HIT_FIELDS
     assert set(LiveSearchHit.model_fields) <= SEARCH_HIT_FIELDS
+
+
+# Each item a `fields` list projects, by op, with the keys it carries beside its model's:
+# a search.query hit is counted with `SearchSectionHit`'s, which a memory or knowledge
+# section's hit carries, an upper bound for the other sections' hits.
+_SECTION_KEYS = frozenset(SearchSectionHit.__annotations__)
+_PROJECTED = [
+    *(pytest.param(m, _SECTION_KEYS, id=f"search.query:{m.__name__}") for m in SEARCH_HIT_MODELS),
+    *(
+        pytest.param(m, frozenset(), id=f"knowledge.search:{m.__name__}")
+        for m in KNOWLEDGE_HIT_MODELS
+    ),
+    pytest.param(FetchItemOut, frozenset(), id="knowledge.get:FetchItemOut"),
+]
+
+
+@pytest.mark.parametrize(("model", "beside"), _PROJECTED)
+def test_fields_can_name_every_field_of_one_item(model: type[BaseModel], beside: frozenset[str]):
+    """Fails when one hit or one document a `fields` list projects has more fields than the
+    list takes names: a call could not ask for all of them, or for all but its text."""
+    assert len(set(model.model_fields) | beside) <= FIELDS_MAX
 
 
 def test_shaping_copies_rather_than_changes_the_reply():

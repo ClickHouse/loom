@@ -1222,10 +1222,11 @@ class KnowledgeSearchOutput(AudienceEcho):
         return omit_none(data, TABLE_KEYS)  # set by the transport, for a table
 
 
-# The hit fields `fields` may name on `knowledge.search`: a document hit's, and a live
-# source's result's.
-KNOWLEDGE_HIT_FIELDS: frozenset[str] = frozenset(_SearchHit.model_fields) | frozenset(
-    KnowledgeLiveHit.model_fields
+# The hits `fields` projects on `knowledge.search`: a document hit, and a live source's
+# result; the fields it may name are theirs.
+KNOWLEDGE_HIT_MODELS: tuple[type[BaseModel], ...] = (_SearchHit, KnowledgeLiveHit)
+KNOWLEDGE_HIT_FIELDS: frozenset[str] = frozenset().union(
+    *(m.model_fields for m in KNOWLEDGE_HIT_MODELS)
 )
 
 
@@ -1536,8 +1537,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
     # Linked items, hop by hop: relations, direction, depth, limit per node and cursor;
-    # strong links unless authority says otherwise. With `items`, one graph walks from
-    # every item. The answer's `graph` holds them; unset reads none.
+    # strong links unless authority says otherwise; derived: links computed at read from
+    # the namespace's rules. With `items`, one graph walks from every item. The answer's
+    # `graph` holds them; unset reads none.
     links: LinksRequest | None = None
     # `facets`: each of the item's facet values also names its rule and where it came
     # from (a metadata path, the title or the text with its span, a map entry, a template
@@ -2157,8 +2159,8 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # `knowledge_links_traverse_max_hops` is walked at that depth.
     applied: list[Applied] = Field(default_factory=list)
     # The request fields this answer did not apply: `links` and `explain` on a read at a
-    # past time, `links` on a read of a catalogue card, and `links.derived`, which this
-    # server does not serve.
+    # past time, `links` on a read of a catalogue card, and `links.derived` on a read of
+    # several documents, which serves no derived link.
     ignored_args: list[str] | None = None
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)

@@ -91,6 +91,63 @@ def test_served_keeps_a_labelled_passage_and_re_offsets_it() -> None:
     )
 
 
+def test_a_span_of_the_served_text_maps_to_the_stored_text() -> None:
+    """Each end of a served span moves past the cuts before it, and a span across the
+    place a cut was made covers the cut."""
+    content, spans = _joined(Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."))
+    s = served(content, spans)
+    assert s.text == "Alpha one.\n\nBeta two."
+    beta = s.text.index("Beta")
+    stored = hidden_text.stored_span(s.cuts, beta, beta + 4)
+    assert content[slice(*stored)] == "Beta"
+    one = s.text.index("one")
+    across = hidden_text.stored_span(s.cuts, one, beta + 4)
+    assert content[slice(*across)] == "one.\n\nHidden.\n\nBeta"
+    assert hidden_text.stored_span((), 3, 5) == (3, 5)
+
+
+def test_spans_map_past_two_adjacent_cut_passages() -> None:
+    """Two passages side by side are two cuts with no text between them: both join the
+    served text at one place, and a span past them moves by both."""
+    content, spans = _joined(
+        Part("Alpha."), Part("First.", "vanish"), Part("Second.", "vanish"), Part("Beta.")
+    )
+    s = served(content, spans)
+    assert s.text == "Alpha.\n\nBeta."
+    join = len("Alpha.")
+    assert hidden_text.cut_points(s.cuts) == (join, join)
+    beta = s.text.index("Beta")
+    stored = hidden_text.stored_span(s.cuts, beta, beta + 4)
+    assert content[slice(*stored)] == "Beta"
+    across = hidden_text.stored_span(s.cuts, 0, beta + 4)
+    assert content[slice(*across)] == content[: content.index("Beta") + 4]
+
+
+def test_a_passage_at_the_start_takes_the_separator_after_it() -> None:
+    """With no separator before it, the cut takes the one after: the served text starts
+    with what followed, and its offsets map back past the passage and that separator."""
+    content, spans = _joined(Part("Hidden.", "vanish"), Part("Alpha one."))
+    s = served(content, spans)
+    assert s.text == "Alpha one."
+    assert s.cuts == ((0, len("Hidden.\n\n")),)
+    assert hidden_text.cut_points(s.cuts) == (0,)
+    one = s.text.index("one")
+    stored = hidden_text.stored_span(s.cuts, one, one + 3)
+    assert content[slice(*stored)] == "one"
+    # A span from the start of the served text starts past the cut, not inside it.
+    assert content[slice(*hidden_text.stored_span(s.cuts, 0, 5))] == "Alpha"
+
+
+def test_served_spans_serves_verified_spans_as_served_does() -> None:
+    content, spans = _joined(Part("A."), Part("Hidden.", "vanish"), Part("Slide.", "hidden_slide"))
+    s = served(content, spans)
+    assert hidden_text.served_spans(content, hidden_text.spans_of(spans)) == s
+    shown = hidden_text.served_spans(
+        content, hidden_text.spans_of(spans), [hidden_text.passage_sha256("Hidden.")]
+    )
+    assert shown.text == content and shown.omitted == 0
+
+
 def test_include_lists_every_passage_over_the_stored_text() -> None:
     content, spans = _joined(Part("A."), Part("Hidden.", "vanish"), Part("Slide.", "hidden_slide"))
     s = served(content, spans, include=True)

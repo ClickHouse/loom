@@ -2335,7 +2335,7 @@ async def _recut_rows(
         content=live.content,
         metadata=json_object(live.metadata),
         chunks=chunks,
-        hidden=[(sp.start, sp.end) for sp in r.rendered.spans],
+        spans=r.rendered.spans,
     )
     chunks = keyed.chunks
     ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]

@@ -108,8 +108,9 @@ class AssistantSettings(BaseModel):
     # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
     # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
     assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
-    # Characters of the source catalogue in a corpus answer's system block; past it, item
-    # descriptions, then item names, then counts and dates are left out, and a line says so.
+    # Characters of the source catalogue in a corpus answer's system block. A facet-fields
+    # line takes up to a quarter of it first; past the rest, item descriptions, then item
+    # names, then counts and dates are left out, and a line says so.
     assistant_catalog_chars: Annotated[int, LIVE] = Field(default=12000, ge=1000, le=64000)
     # Characters of the namespace guide in a corpus answer's system block, its heading and
     # fence included, cut at a line break with a note when longer; 0, or a bound too small
@@ -3256,6 +3257,14 @@ FACET_COUNT_FIELDS_CEILING: Final = 32
 # The most sample addresses one group of a source's unresolved-reference report may ever
 # list: the wire bound of `samples` and knowledge_unresolved_samples_max's ceiling.
 UNRESOLVED_SAMPLES_CEILING: Final = 200
+# The most parts one composite read may ever declare: the wire bound of
+# `knowledge.composite.set`'s `parts`, the bound a stored declaration is read back under, and
+# knowledge_composite_max_parts's ceiling, so N-1 and N accept the same declarations and a
+# lowered setting never hides a stored one.
+COMPOSITE_PARTS_CEILING: Final = 64
+# The most relation steps a derived rule's path may ever hold: the wire bound of
+# `derived.path` and knowledge_derived_rule_max_path's ceiling.
+DERIVED_PATH_CEILING: Final = 4
 
 
 class KnowledgeSettings(BaseModel):
@@ -3347,7 +3356,9 @@ class KnowledgeSettings(BaseModel):
     # The most parts, 1 to 64, one composite read may declare; a declaration with more is
     # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
     # live.query call of a composite run more reads.
-    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
+    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(
+        default=16, ge=1, le=COMPOSITE_PARTS_CEILING
+    )
     # How many top per-item hits, 0 to 50, a search may ask to recheck live with
     # `recheck_permissions`; a larger request is served at this many and `applied` names
     # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
@@ -3887,6 +3898,11 @@ class KnowledgeSettings(BaseModel):
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
+    # Days between whole comment listings of a tracker team: a comment deleted upstream with
+    # no other change to its issue leaves the issue's copy within this many days.
+    knowledge_source_linear_comment_reconcile_days: Annotated[int, LIVE] = Field(
+        default=7, ge=1, le=30
+    )
     # Enable optional source push setup, callbacks and Drive renewal; false keeps polling only.
     knowledge_source_push_enabled: bool = False
     # Seconds between bounded channel-renewal pages; channels renew a day before expiry.
@@ -4061,9 +4077,10 @@ class KnowledgeSettings(BaseModel):
     # write keeps its strong links first; the rest are counted in the source's
     # `links_capped`, not stored.
     knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
-    # The visible links past which a node a links read reaches is a hub, listed and not
-    # walked through (an item read is always walked), and the links one read page takes per
-    # address key past the links a read wants, 10 to 100,000.
+    # The visible links past which a node a links read reaches is a hub: listed, not
+    # walked through, and passed by no derived rule's path (an item read is always
+    # walked). Also the links one read page takes per address key past the links a read
+    # wants, 10 to 100,000.
     knowledge_links_hub_degree: Annotated[int, LIVE] = Field(default=200, ge=10, le=100_000)
     # The most nodes one links read answers, the items read included, 100 to 20,000; past
     # it the graph is cut with reason `nodes` and a `next` that reads on.
@@ -4096,9 +4113,16 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
     # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
     # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-    # naming this setting.
+    # naming this setting. A step of a derived rule from more items stops the rule's walk
+    # with warning `seeds`.
     knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
         default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
+    # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
+    # refused at register with 422 `derived_path_too_long`, and a rule stored longer
+    # before the limit was lowered is skipped at read with warning `rule_too_long`.
+    knowledge_derived_rule_max_path: Annotated[int, LIVE] = Field(
+        default=3, ge=1, le=DERIVED_PATH_CEILING
     )
     # The reference extractors one source profile runs, Loom's defaults it names included,
     # 1 to 512; a profile past it is refused with 422 `extractors_max`.
@@ -4113,6 +4137,9 @@ class KnowledgeSettings(BaseModel):
     # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
     # rest are dropped and counted under their rule (`cap`).
     knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
+    # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
+    # 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`.
+    knowledge_change_alias_commits_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=5_000)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
@@ -4136,7 +4163,7 @@ class KnowledgeSettings(BaseModel):
     )
     # The Wilson lower bound an extractor version's audited precision must reach to serve
     # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
-    # default one once its labels show it below.
+    # default one once its labels put it under the floor.
     knowledge_extractor_precision_floor: Annotated[float, LIVE] = Field(
         default=0.95, ge=0.5, le=1.0
     )
@@ -4928,8 +4955,8 @@ class MemorySettings(BaseModel):
     # UTC day in each namespace that turned it on (`clean_up_auto`).
     memory_clean_up_interval_s: int = Field(default=86400, ge=3600)
     # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a
-    # pass that left namespaces for the next one: 500 done, or the pass's time over (1 to
-    # 3600).
+    # pass that stopped with namespaces left: more than its page of 500, or too little time
+    # before its deadline to take another (1 to 3600).
     memory_clean_up_behind_interval_s: int = Field(default=300, ge=1, le=3600)
     # `demote` multiplies confidence by this factor, never below
     # `memory_expiry_demote_floor`.
@@ -8616,9 +8643,7 @@ class StorageSettings(BaseModel):
     # erasure holding one answers it 503 at once. It is also how long a read that judges a
     # head once it settles (a write whose commit answer was lost, a sensitivity relabel's
     # close of its owed facts, by the sweep or the projection repair) waits on each head's
-    # lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits
-    # for each lock it takes (its namespace's, its org's rows) before it leaves the head to
-    # a later read.
+    # lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -10001,6 +10026,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # checks, and one insert. The first sample of a source each hour also reads its item
     # addresses in hash order (20 to 35 ms over 1,000,000 items on clickhouse-local).
     "knowledge.links.audit": 500,
+    # A person's confirmation of a finding: one schema read, one relations read (cached),
+    # the owner lease, one head read and one live links read under it, one insert and the
+    # live links read again. Not measured.
+    "knowledge.links.confirm": 300,
     "knowledge.list": 150,
     "knowledge.outline": 80,
     # Each source's live document and each dataset's catalog row read twice (before and
@@ -10910,6 +10939,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # the item's, up to `knowledge_links_traverse_max_nodes` nodes. Priced at the bound
     # bench/link_reads.py holds a 3-hop walk to at p95; not measured at p99. A read of
     # several documents with `links` is priced as "items".
+    # "derived": a read of one document with `links.derived` that walks its rules: the
+    # links read, then each derived rule of the namespace walked step by step, up to 16
+    # rules in waves of 4, each step one alias read and one paged end read with its head
+    # and reach reads, each rule one source kind read of the items it serves, and a rule
+    # that projects a facet one keyed read of its ends' values. A later page of a
+    # paged read, and a read of an item no link can name, walk nothing and are priced as
+    # the links read they are. Not measured.
     "knowledge.get": {
         "discussion": 50,
         "turns": 60,
@@ -10917,6 +10953,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "fresh": 5100,
         "links": 300,
         "links_walk": 1000,
+        "derived": 1000,
     },
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
@@ -11015,6 +11052,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.link": {"evidence": 1240},
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
+    # "finding": a record of a schema that declares a link also reads the relations, then
+    # under the finding's lease the head, the owner's live links, and writes the link row.
+    # Not measured.
+    "memory.record.write": {"finding": 400},
     "memory.evidence": {"audited": 200},
     # "decision": the row is a decision and its trust fields were read side by side: its
     # review records, the caller's spellings and write grant on its namespace (for the
@@ -11131,10 +11172,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "namespace.list_mine": {"review_counts": 180},
     # "document_rules": a call that sets the namespace's document rules, which takes the
     # rules lease, reads the stored rules, waits for its insert to be committed and
-    # queues a reconcile focus item. "review_policy": a call that changes the namespace's
-    # review rule, which reads the fleet's schema versions and waits for its insert to be
-    # committed. Neither is measured.
-    "namespace.register": {"document_rules": 150, "review_policy": 150},
+    # queues a reconcile focus item. "review_policy" and "person_grouping": a call that
+    # changes the namespace's review rule or its person grouping, which reads the fleet's
+    # schema versions and waits for its insert to be committed. None is measured.
+    "namespace.register": {"document_rules": 150, "person_grouping": 150, "review_policy": 150},
     # "model": `draft_entity_types` waited for the model, up to
     # `namespace_tune_types_timeout_s` (default 20 s), on top of the op's 8 s.
     "namespace.tune": {"model": 28000},

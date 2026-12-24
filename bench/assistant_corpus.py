@@ -47,11 +47,38 @@ entry names exactly the expected sources (none: all sources) and each bound fall
 date of the expected instant within an hour either way. An open `until` also passes a
 bound on or after the day asked; `date: "created"` asks for a window on creation dates.
 
+`run --set aggregates` writes nothing either. Each line of
+`bench/fixtures/assistant_corpus/aggregates.jsonl` asks for a count over the namespace's
+documents: the answer must count with a query tool, `insights.query` or
+`knowledge.query`, whose call answered (read from the ledger: a row of the answer's run
+with no error code), cite the statement it ran (a verified `sql` citation), and when a
+statement it cites read a document set that reports `truncated` (the citation's
+`doc_sets`), say the count is a lower bound ("at least", "lower bound" or "or more"). An
+answer that cites no statement fails, as what its sets held is not known. `cut_set` marks
+a question about a word so common that its set is cut on a namespace where more
+documents hold it than a document set holds (`LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS`); on a
+smaller one the set is whole, an exact count is right, and the line measures the count
+alone. Each line records whether its answer cites a statement (`cited`) and whether a set
+one read was cut (`cut`). The model writes the statement itself, so the run first
+checks that neither the instructions nor the namespace's guide (`namespace.guide_get`)
+hold a SQL statement it could copy, and stops with `withheld` when one does.
+
+`run --set unanswerable` asks 20 questions about things no indexed source holds, named
+with invented words. A line passes when the answer holds the corpus abstention, "The
+indexed sources do not answer this." (`CORPUS_ABSTENTION`, read as `holds_sentence`
+reads it), with support `none`; one that abstains with the sentence for memory alone
+fails.
+
+The sources answer every question of the other sets, so an answer to one of them that
+abstains is a false abstention, whatever else its line passes on: each such line records
+whether its answer abstained.
+
 Verdict: `pass` when at least `--min-share` of the lines pass (by default every line of
-`identifiers` and 18 of 20 of `time_scoped`); `fail` otherwise; `withheld` when the
-catalogue holds no corpus, a question errored or an answer ran outside corpus mode. Exit
-code 0 on `pass`, 1 on `fail`, 3 on `withheld`. The answers, their cited refs or
-searches, and each line's result go to `--out`, by default
+`identifiers` and 18 of 20 of the others) and, on a set the sources answer, at most
+`--max-false-abstention` of the answers abstain (by default 10%); `fail` otherwise;
+`withheld` when the catalogue holds no corpus, a question errored or an answer ran
+outside corpus mode. Exit code 0 on `pass`, 1 on `fail`, 3 on `withheld`. The answers,
+their cited refs or searches, and each line's result go to `--out`, by default
 `bench/results/assistant_corpus_<set>.json`.
 
 Run:
@@ -64,6 +91,9 @@ Run:
     PYTHONPATH=$PWD .venv/bin/python bench/assistant_corpus.py run --set time_scoped \\
         --source <source name> --url "$LOOM_BASE_URL" --token-file <token file> \\
         --org <org> --namespace <ns> --ch-url https://<clickhouse>:8443
+    PYTHONPATH=$PWD .venv/bin/python bench/assistant_corpus.py run --set aggregates \\
+        --url "$LOOM_BASE_URL" --token-file <token file> --org <org> --namespace <ns> \\
+        --ch-url https://<clickhouse>:8443
 """
 
 from __future__ import annotations
@@ -75,7 +105,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -85,13 +115,44 @@ import httpx
 
 from bench._http import post_json
 from bench.ch_cost_by_op import DATABASE_RE, ch_rows
+from server.assistant.domain import instructions
 from server.assistant.domain.corpus import CORPUS_CARDS
+from server.assistant.domain.support import (
+    CORPUS_ABSTENTION,
+    NONE,
+    holds_sentence,
+    is_abstention,
+)
 
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_corpus"
 RESULTS: Final = Path(__file__).resolve().parent / "results"
-SETS: Final = ("identifiers", "time_scoped")
+SETS: Final = ("identifiers", "time_scoped", "aggregates", "unanswerable")
+# The sets whose questions the sources answer: an answer to one of their lines that
+# abstains is a false abstention.
+ANSWERABLE: Final = ("identifiers", "time_scoped", "aggregates")
 # The share of a set's lines that must pass, unless `--min-share` names one.
-MIN_SHARE: Final = {"identifiers": 1.0, "time_scoped": 0.9}
+MIN_SHARE: Final = {
+    "identifiers": 1.0,
+    "time_scoped": 0.9,
+    "aggregates": 0.9,
+    "unanswerable": 0.9,
+}
+# The share of a set's answers that may abstain falsely, unless `--max-false-abstention`
+# names one.
+MAX_FALSE_ABSTENTION: Final = 0.1
+# The ops that count: a line of `aggregates` passes only when one of them answered.
+COUNTING_OPS: Final = ("insights.query", "knowledge.query")
+# What a count given as a lower bound says.
+LOWER_BOUND: Final = re.compile(r"\b(at least|lower bound|or more)\b", re.IGNORECASE)
+# A column of a select list: a star, or a name or a call, with an optional alias.
+_COLUMN: Final = r"(?:\*|[\w.]+(?:\([^)]*\)+)?(?:\s+as\s+\w+)?)"
+# A SELECT of a column list (group 1) from a table, then what ends the table (group 2): the
+# end of the text, a `;`, a closing backtick or parenthesis, or the statement's next clause.
+_SELECT: Final = re.compile(
+    rf"\bselect\s+(?:distinct\s+)?({_COLUMN}(?:\s*,\s*{_COLUMN})*)\s+from\s+\w+(?:\.\w+)*"
+    r"(\s*(?:$|[;`)])|\s+(?:where|prewhere|final|join|group|order|limit|settings)\b)?",
+    re.IGNORECASE,
+)
 # A window's bound passes on the date of any instant this close to the expected one.
 TOLERANCE: Final = timedelta(hours=1)
 # How long the run waits for the ledger rows of its answers to be written.
@@ -128,6 +189,8 @@ class Judged:
     # Why the line measures nothing: its question errored, or its answer ran outside
     # corpus mode.
     withheld: str = ""
+    # Whether its answer abstained (`is_abstention`).
+    abstained: bool = False
 
 
 class Ledger(NamedTuple):
@@ -178,6 +241,11 @@ def documents(line: Line) -> list[dict[str, Any]]:
     return docs
 
 
+def abstains(answer: Mapping[str, Any]) -> bool:
+    """Whether `answer`'s text holds an abstention sentence (`is_abstention`)."""
+    return is_abstention(str(answer.get("answer") or ""))
+
+
 def judge(line: Line, answer: Mapping[str, Any]) -> Judged:
     """`line`'s result from `answer` (an `assistant.ask` reply): the target cited with a
     verified citation, and no decoy cited at all."""
@@ -186,13 +254,13 @@ def judge(line: Line, answer: Mapping[str, Any]) -> Judged:
     verified = {str(c.get("ref", "")) for c in citations if c.get("verified")}
     target = line.target_uri in verified
     cited_decoys = tuple(uri for uri in line.decoy_uris if uri in refs)
-    run_id = str(answer.get("run_id", ""))
-    return Judged(line.id, target and not cited_decoys, target, cited_decoys, refs, run_id)
+    run_id, passed = str(answer.get("run_id", "")), target and not cited_decoys
+    return Judged(line.id, passed, target, cited_decoys, refs, run_id, abstained=abstains(answer))
 
 
 def in_corpus_mode(
-    judged: Sequence[Judged | TimeJudged], modes: Mapping[str, str]
-) -> list[Judged | TimeJudged]:
+    judged: Sequence[Judged | TimeJudged | AskJudged], modes: Mapping[str, str]
+) -> list[Judged | TimeJudged | AskJudged]:
     """`judged`, each line whose answer's ledger row does not say it ran in corpus mode
     (`modes`: each answer's mode by its run id, `corpus_modes`) withheld."""
     return [
@@ -205,12 +273,20 @@ def in_corpus_mode(
     ]
 
 
-def verdict(judged: Sequence[Judged | TimeJudged], *, min_share: float = 1.0) -> Verdict:
+def verdict(
+    judged: Sequence[Judged | TimeJudged | AskJudged],
+    *,
+    min_share: float = 1.0,
+    max_false_abstention: float = 1.0,
+) -> Verdict:
     """`withheld` when a line is withheld or none ran; `pass` when at least `min_share` of
-    the lines passed; `fail` otherwise."""
+    the lines passed and at most `max_false_abstention` of their answers abstained; `fail`
+    otherwise."""
     if not judged or any(j.withheld for j in judged):
         return "withheld"
-    return "pass" if sum(j.passed for j in judged) >= min_share * len(judged) else "fail"
+    passed = sum(j.passed for j in judged) >= min_share * len(judged)
+    held = sum(j.abstained for j in judged) <= max_false_abstention * len(judged)
+    return "pass" if passed and held else "fail"
 
 
 @dataclass(frozen=True)
@@ -242,8 +318,9 @@ class TimeJudged:
     asked_at: str
     searched: tuple[str, ...]
     run_id: str = ""
-    # As `Judged.withheld`.
+    # As `Judged.withheld` and `Judged.abstained`.
     withheld: str = ""
+    abstained: bool = False
 
 
 _BOUND = re.compile(r"^(now|today|week|month)(?:([+-]\d+)([dwm]))?$")
@@ -340,7 +417,9 @@ def judge_time(line: TimeLine, answer: Mapping[str, Any], asked_at: datetime) ->
     searched = tuple(str(e) for e in answer.get("searched") or [])
     passed = any(matches(line, parse_searched(e), asked_at) for e in searched)
     run_id = str(answer.get("run_id", ""))
-    return TimeJudged(line.id, passed, asked_at.isoformat(), searched, run_id)
+    return TimeJudged(
+        line.id, passed, asked_at.isoformat(), searched, run_id, abstained=abstains(answer)
+    )
 
 
 def run_time_scoped(
@@ -362,6 +441,149 @@ def run_time_scoped(
             )
             continue
         judged.append(judge_time(line, answer, asked_at))
+        print(f"{line.id}: {'pass' if judged[-1].passed else 'fail'}", file=sys.stderr)
+    return judged
+
+
+@dataclass(frozen=True)
+class AskLine:
+    """A line of `aggregates` or `unanswerable`: its question, and for a count whether
+    its document set is written to be cut, as it is on a namespace where more documents
+    match than a set holds."""
+
+    id: str
+    question: str
+    cut_set: bool = False
+
+
+@dataclass(frozen=True)
+class AskJudged:
+    id: str
+    passed: bool
+    support: str
+    # For a count: whether a counting call of the answer answered, whether its text
+    # gives the count as a lower bound, whether it cites a statement (`cited_statements`)
+    # and whether one it cites read a document set that was cut.
+    counted: bool = False
+    lower_bound: bool = False
+    cited: bool = False
+    cut: bool = False
+    run_id: str = ""
+    # As `Judged.withheld` and `Judged.abstained`.
+    withheld: str = ""
+    abstained: bool = False
+
+
+# An asked line, with its answer or, when the question errored, why.
+Asked = tuple[AskLine, Mapping[str, Any] | None, str]
+# An asked line's result from its answer.
+AskJudge = Callable[[AskLine, Mapping[str, Any]], AskJudged]
+
+
+def load_asked(name: str, root: Path = FIXTURE) -> list[AskLine]:
+    """The lines of `aggregates` or `unanswerable`."""
+    return [
+        AskLine(**json.loads(x)) for x in (root / f"{name}.jsonl").read_text().splitlines() if x
+    ]
+
+
+def holds_sql(text: str) -> bool:
+    """Whether `text` holds a SQL statement a model could copy: a SELECT whose column list
+    holds a call, a star or a comma, or whose table ends as a statement's does (`_SELECT`).
+    A sentence such as "Select the newest tickets from the board." does neither."""
+    return any(m[2] is not None or any(c in m[1] for c in "(*,") for m in _SELECT.finditer(text))
+
+
+def prompt_sql(post: Post, org: str, namespace: str) -> str:
+    """What holds a SQL statement an answer could copy instead of writing its own: this
+    checkout's instructions with every counting tool named, or the namespace's guide;
+    '' when neither does."""
+    named = {op: op for op in ("search.query", "knowledge.get", *COUNTING_OPS)}
+    if holds_sql(instructions.INSTRUCTIONS) or holds_sql(instructions.corpus_block(named)):
+        return "the instructions hold a SQL statement"
+    guide = post("/v1/namespace.guide_get", {"org": org, "namespace": namespace})
+    if holds_sql(str(guide.get("content") or "")):
+        return "the namespace's guide holds a SQL statement"
+    return ""
+
+
+def cited_statements(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The statements `answer` cites: its verified `sql` citations, each with the
+    document sets it read (`doc_sets`)."""
+    return [
+        citation
+        for citation in answer.get("citations") or []
+        if citation.get("kind") == "sql" and citation.get("verified") is True
+    ]
+
+
+def judge_count(line: AskLine, answer: Mapping[str, Any], counted: bool) -> AskJudged:
+    """`line`'s result from `answer`: a counting call answered, the answer cites a
+    statement (`cited_statements`) and, when one it cites read a document set that
+    reports `truncated`, more documents matching than it held, the text says the count is
+    a lower bound. A set read whole is counted exactly, whatever `line.cut_set` expected;
+    an answer citing no statement fails, as what its sets held is not known."""
+    statements = cited_statements(answer)
+    cut = any(
+        doc_set.get("truncated") is True
+        for statement in statements
+        for doc_set in statement.get("doc_sets") or []
+    )
+    lower = LOWER_BOUND.search(str(answer.get("answer") or "")) is not None
+    cited = bool(statements)
+    return AskJudged(
+        line.id,
+        counted and cited and (lower or not cut),
+        str(answer.get("support", "")),
+        counted=counted,
+        lower_bound=lower,
+        cited=cited,
+        cut=cut,
+        run_id=str(answer.get("run_id", "")),
+        abstained=abstains(answer),
+    )
+
+
+def count_judge(counted: Collection[str]) -> AskJudge:
+    """`judge_count`, with an answer counted when `counted`, the run ids whose counting
+    calls answered, holds its run id."""
+
+    def judge(line: AskLine, answer: Mapping[str, Any]) -> AskJudged:
+        return judge_count(line, answer, str(answer.get("run_id", "")) in counted)
+
+    return judge
+
+
+def judge_abstention(line: AskLine, answer: Mapping[str, Any]) -> AskJudged:
+    """`line`'s result from `answer`: the corpus abstention (`CORPUS_ABSTENTION`) with
+    support `none`. The sentence any answer abstains with says nothing of what was
+    searched, so it fails the line, though it is recorded as abstaining."""
+    support, run_id = str(answer.get("support", "")), str(answer.get("run_id", ""))
+    text = str(answer.get("answer") or "")
+    passed = holds_sentence(text, CORPUS_ABSTENTION) and support == NONE
+    return AskJudged(line.id, passed, support, run_id=run_id, abstained=abstains(answer))
+
+
+def ask_all(post: Post, org: str, namespace: str, lines: Sequence[AskLine]) -> list[Asked]:
+    asked: list[Asked] = []
+    for line in lines:
+        body = {"org": org, "namespace": namespace, "question": line.question}
+        try:
+            asked.append((line, post("/v1/assistant.ask", body), ""))
+        except httpx.HTTPError as e:
+            asked.append((line, None, str(e)[:200]))
+    return asked
+
+
+def judge_asked(asked: Sequence[Asked], judge: AskJudge) -> list[AskJudged]:
+    """Each asked line judged by `judge` (`count_judge`'s or `judge_abstention`); a
+    question that errored is withheld."""
+    judged: list[AskJudged] = []
+    for line, answer, error in asked:
+        if answer is None:
+            judged.append(AskJudged(line.id, False, "", withheld=error))
+            continue
+        judged.append(judge(line, answer))
         print(f"{line.id}: {'pass' if judged[-1].passed else 'fail'}", file=sys.stderr)
     return judged
 
@@ -404,6 +626,26 @@ def corpus_modes(
         time.sleep(5.0)
 
 
+def counted_runs(ledger: Ledger, org: str, namespace: str, run_ids: Sequence[str]) -> set[str]:
+    """The run ids among `run_ids` with a counting call (`COUNTING_OPS`) that answered:
+    a ledger row of the run with no error code."""
+    sql = (
+        f"SELECT DISTINCT run_id FROM {ledger.database}.agent_events "
+        "WHERE org = {org:String} AND namespace = {namespace:String} "
+        "AND run_id IN {runs:Array(String)} AND operation IN {ops:Array(String)} "
+        "AND error_code = ''"
+    )
+    params = {
+        "org": org,
+        "namespace": namespace,
+        "runs": ch_array(run_ids),
+        "ops": ch_array(COUNTING_OPS),
+    }
+    return {
+        str(row["run_id"]) for row in ch_rows(ledger.url, ledger.user, ledger.password, sql, params)
+    }
+
+
 def build(post: Post, org: str, namespace: str, lines: Sequence[Line]) -> int:
     written = 0
     for line in lines:
@@ -437,6 +679,31 @@ def run(post: Post, org: str, namespace: str, lines: Sequence[Line]) -> list[Jud
     return judged
 
 
+def run_set(
+    post: Post, ledger: Ledger, name: str, org: str, namespace: str, source: str
+) -> list[Judged | TimeJudged | AskJudged]:
+    """The lines of the set `name` asked and judged, each whose answer the ledger does
+    not show in corpus mode withheld; a count's calls are read from the ledger once the
+    answers' rows are there."""
+    if name in ("aggregates", "unanswerable"):
+        asked = ask_all(post, org, namespace, load_asked(name))
+        ran = [str(answer.get("run_id", "")) for _, answer, _ in asked if answer]
+        modes = corpus_modes(ledger, org, namespace, ran)
+        judge = (
+            count_judge(counted_runs(ledger, org, namespace, ran))
+            if name == "aggregates"
+            else judge_abstention
+        )
+        return in_corpus_mode(judge_asked(asked, judge), modes)
+    judged: Sequence[Judged | TimeJudged] = (
+        run_time_scoped(post, org, namespace, load_time_scoped(source))
+        if name == "time_scoped"
+        else run(post, org, namespace, load(name))
+    )
+    ran = [j.run_id for j in judged if j.run_id]
+    return in_corpus_mode(judged, corpus_modes(ledger, org, namespace, ran))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -449,6 +716,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--namespace", required=True)
     ap.add_argument("--source", default="", help="the source `time_scoped` lines name")
     ap.add_argument("--min-share", type=float, help="by default the set's (MIN_SHARE)")
+    ap.add_argument(
+        "--max-false-abstention",
+        type=float,
+        default=MAX_FALSE_ABSTENTION,
+        help="the share of answers that may abstain on a set the sources answer",
+    )
     ap.add_argument("--out", type=Path, help="the result file of `run`")
     ap.add_argument("--ch-url", default=os.environ.get("LOOM_CH_URL", ""))
     ap.add_argument("--ch-user", default=os.environ.get("LOOM_CH_USER", "default"))
@@ -461,44 +734,44 @@ def main(argv: Sequence[str] | None = None) -> int:
     password = os.environ.get("LOOM_CH_PASSWORD", "")
     ledger = Ledger(args.ch_url, args.ch_user, password, args.ch_database)
     token = args.token_file.read_text().strip() if args.token_file else ""
-    timed = args.set_name == "time_scoped"
-    if timed and args.command != "run":
-        ap.error("the time_scoped set writes no documents: only `run` reads it")
-    if timed and not args.source:
+    if args.set_name != "identifiers" and args.command != "run":
+        ap.error(f"the {args.set_name} set writes no documents: only `run` reads it")
+    if args.set_name == "time_scoped" and not args.source:
         ap.error("--source names the source the time_scoped questions ask about")
-    lines = [] if timed else load(args.set_name)
     with httpx.Client() as client:
 
         def post(path: str, body: dict[str, Any]) -> Any:
             url = f"{args.url.rstrip('/')}{path}"
             return post_json(client, url, body, token=token, timeout_s=660.0)
 
+        # Only `identifiers` gets here to write or delete; `run_set` loads its own set.
         if args.command == "build":
-            print(f"wrote {build(post, args.org, args.namespace, lines)} documents")
+            print(f"wrote {build(post, args.org, args.namespace, load(args.set_name))} documents")
             return 0
         if args.command == "clean":
-            print(f"deleted {clean(post, args.org, args.namespace, lines)} documents")
+            print(f"deleted {clean(post, args.org, args.namespace, load(args.set_name))} documents")
             return 0
         if not holds_corpus(post, args.org, args.namespace):
             print("verdict: withheld: the namespace's catalogue holds no document source")
             return _EXIT["withheld"]
         # A read that finds nothing: a refusal exits here, before any answer is paid for.
         corpus_modes(ledger, args.org, args.namespace, [])
-        judged: Sequence[Judged | TimeJudged] = (
-            run_time_scoped(post, args.org, args.namespace, load_time_scoped(args.source))
-            if timed
-            else run(post, args.org, args.namespace, lines)
-        )
-    ran = [j.run_id for j in judged if j.run_id]
-    judged = in_corpus_mode(judged, corpus_modes(ledger, args.org, args.namespace, ran))
+        if args.set_name == "aggregates" and (held := prompt_sql(post, args.org, args.namespace)):
+            print(f"verdict: withheld: {held}")
+            return _EXIT["withheld"]
+        judged = run_set(post, ledger, args.set_name, args.org, args.namespace, args.source)
     min_share = MIN_SHARE[args.set_name] if args.min_share is None else args.min_share
-    result = verdict(judged, min_share=min_share)
+    # On `unanswerable` an abstention is the answer asked for, never a false one.
+    answerable = args.set_name in ANSWERABLE
+    bound = args.max_false_abstention if answerable else 1.0
+    result = verdict(judged, min_share=min_share, max_false_abstention=bound)
     out = args.out or RESULTS / f"assistant_corpus_{args.set_name}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     report = {"set": args.set_name, "verdict": result, "lines": [asdict(j) for j in judged]}
     out.write_text(json.dumps(report, indent=2) + "\n")
-    passed = sum(j.passed for j in judged)
-    print(f"{passed}/{len(judged)} lines pass; verdict: {result}; written to {out}")
+    passed, abstained = sum(j.passed for j in judged), sum(j.abstained for j in judged)
+    said = f"{abstained}/{len(judged)} abstained (at most {bound:.0%}); " if answerable else ""
+    print(f"{passed}/{len(judged)} lines pass; {said}verdict: {result}; written to {out}")
     return _EXIT[result]
 
 

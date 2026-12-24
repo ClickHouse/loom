@@ -156,9 +156,17 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis` or `experiment`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.
-- `dry_run=true` runs the whole check and writes nothing.
+- `dry_run=true` runs the whole check and writes nothing. A text the
+  [blacklist or an earlier deletion](#refusal-the-blacklist) refuses answers the write's
+  422 in place of a verdict.
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
+- A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts
+  with `okf:`) reinforces the row it merges into once: the `evidence` usage event is
+  recorded only while the write's agent has none on that row, since the import sends a
+  merged concept again on every run. In `memory.bulk_set` this holds for a batch whose
+  every entry carries such a trace, and also for the rows that its identity duplicates and
+  restatements reinforce.
 
 ### Namespace conflict policy
 
@@ -271,9 +279,10 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 A person who administers the namespace turns it on and off under **Protected memories** in
 the namespace's [settings](../dashboard.md), or on their own call, with
 `loom namespace set <namespace> memory_protection=people --apply` or
-`namespace.register`; MCP refuses the field. `people` needs a server that requires sign-in
-(422, `reason: "signed_out"`), and every replica on a build that keeps it (503,
-`reason: "rollout_incomplete"`, until then; `namespace.get` answers
+`namespace.register`; MCP refuses the field. The `loom` command asks at the terminal before
+it sends the change, and without a terminal sends nothing and exits 2. `people` needs a
+server that requires sign-in (422, `reason: "signed_out"`), and every replica on a build
+that keeps it (503, `reason: "rollout_incomplete"`, until then; `namespace.get` answers
 `memory_protection_ready`). `off` waits for neither. The change leaves an audit row
 `namespace.memory_protection` with the two values. `namespace.get` with
 `protected_counts: true` tells an administrator how many memories `people` covers: those a
@@ -285,14 +294,23 @@ again once sign-in is required. After a rollback to a build that does not keep t
 check it and set it again
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
-An agent with a shell and a person's login acts as that person.
+An agent with a shell and a person's login acts as that person. The question the `loom`
+command asks before a person's act stops a call sent without a terminal; it authorizes
+nothing.
 
 ### Asking for a change
 
 An agent refused on a pinned (409 `PINNED_CONFLICT`) or protected (423 `LOCKED`) memory
 gets a `next` with the refusal: a `memory.suggest_change` call that is complete as it
 stands. Sending it unchanged, over HTTP or MCP, files the request. The memory keeps its
-text, its pin and its protection until a person decides.
+text, its pin and its protection until a person decides. `loom call` prints it under the
+refusal as a command to run:
+
+```text
+loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
+  reason: memory_protected
+  to suggest the change instead: loom call memory.suggest_change --data '{"org": "acme", "namespace": "support", "memory_id": "...", "action": "text", "if_version": "...", "value": "No deploys on Fridays."}'
+```
 
 - **What it asks.** `next` names the memory, the refused `action` (`text`, `delete`,
   `retire`, `move`, `unpin`, `unverify`, `lower`, `reject` or `expire`), the new text for
@@ -330,8 +348,9 @@ for**, where a person accepts or rejects each
 ([the Review queue](../dashboard.md#the-review-queue)).
 
 `memory.change_request_decide` is a person's own HTTP call with the writer role; an agent's
-answers 403, and MCP does not serve it. It takes the change's `fingerprint` and the
-memory's `current.version_text`:
+answers 403, and MCP does not serve it. `loom call memory.change_request_decide` asks at
+the terminal before it sends the decision, and without a terminal sends nothing and exits 2.
+The op takes the change's `fingerprint` and the memory's `current.version_text`:
 
 - `accept` writes the suggested text as that person's revision and keeps the pin and the
   protection. It takes `text` alone, and not one that is withheld: any other change is made
@@ -728,10 +747,16 @@ change unseen, so it is decided with a token that reads the whole namespace. The
 reads the namespace's `memory.restates_flagged` audit rows once per visit; without them,
 every row shows the usual view.
 
-**Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
-lists the flagged pairs it judged an update of one entity and attribute whose rows still hold
-the judged values. An admin accepts a page of them with `conflicts.bulk_accept` (up to 100
-pairs). Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
+Open either memory key on a conflict to inspect the memory under its writer, user and session.
+**Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
+the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
+For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as
+`before_version` to preserve every digit even when the reader rounds large numbers.
+Only a flagged update of the same entity and attribute with both judged values still current
+is a candidate. A contradiction needs a person's decision. When the selected memory has no
+update suggestion, the queue also checks the pins and keys of its peers for a rule-based
+suggestion. This check changes nothing. An admin accepts up to 100 resolver updates
+at a time with `conflicts.bulk_accept`. Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
 and only while both rows hold the revisions the person reviewed and are still flagged against
 each other. A pair the resolver would not retire itself (the peer's statement is the newer,
 both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
@@ -920,6 +945,22 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
 | `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
 
+On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
+loaded groups. Keep the canonical memory or choose the newest by first write time
+(`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
+times for individual review. Only groups with a `bulk_revision` can be selected.
+These have an active canonical with a key the resolver accepts, every copy listed and
+no pinned, locked or sensitive member. A group containing text verified by a person
+needs individual review. The same applies to copies that other memories redirect to
+and groups with any expiry or validity end date, since that date could pass during cleanup.
+Under Postgres, bulk review waits until the namespace's memory changes have reached
+ClickHouse and delivery is confirmed.
+Under that authority, `memory.dedup_list` returns 503 if Postgres is unavailable.
+The preview names each memory to keep and delete. After confirmation, the dashboard
+checks each member’s version and eligibility again and skips changed groups. It settles each pair
+with `memory.dedup_resolve`, replacing the canonical last. A failure
+stops that group. Earlier decisions stand. Documents and model-assisted merges are separate.
+
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.restore` brings back the side that `keep_canonical` or `keep_duplicate` deleted,
 within 14 days. A restored duplicate is a duplicate of its canonical again, back in
@@ -983,7 +1024,8 @@ bulk and extraction paths skip the entry and count it.
 A value its writer deleted is refused without a pattern
 ([delete is not erase](./retention-and-erasure.md#delete-is-not-erase)). `memory.set` and
 `memory.bulk_set` answer 422 `VALIDATION_FAILED` with `reason: "forgotten"` for a value
-that is, or contains, the deleted one. An extraction skips such a fact:
+that is, or contains, the deleted one, and a `memory.set` with `dry_run=true` and a
+`memory.import` dry run answer the same. An extraction skips such a fact:
 `memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
 the other facts.
 

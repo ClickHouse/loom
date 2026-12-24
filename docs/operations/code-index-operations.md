@@ -26,7 +26,12 @@ docker exec loom-workers loom code stats --namespace code-myrepo
 ```
 
 `--org` / `--namespace` default to `LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`. Pass both
-when the deployment indexes more than one repository.
+when the deployment indexes more than one repository. A command that reads an entry, as
+`init`, `backfill` and `scip-full` do, runs the entry of the org and namespace it
+addresses and exits when no configured entry holds them: it runs no other entry in
+their place. The exit gives the reason the configuration holds no such entry, or the
+flags of the entries the command can mean; where those are more than four it names
+`loom code entries`, which lists every entry.
 
 ## Prerequisites
 
@@ -2438,9 +2443,12 @@ of a local remote:
   entry's read runs there as a plain process, with the network and the disk of the
   account that runs the server, unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which
   refuses it.
-- The server's git reads a mirror outside any job, as a plain process. A program that
-  ran inside a clone or a fetch could leave configuration or a hook in the mirror,
-  which would run there.
+- The server's git reads and maintains a mirror outside any job, as a plain process.
+  Loom disables hooks and the file system monitor for these commands and for jobs.
+  It selects the SSH command, disables signature programs and advertises no alternate
+  tips during fetch. A fetch can transfer more objects as a result. History and diff
+  reads ignore external diff drivers and text conversion. Keep the mirror writable
+  only by trusted accounts because Git still reads its local configuration.
 - What keeps the repository's config from starting a program inside the job is git's
   own behaviour: the host's git must be a release whose `upload-pack` fetches no
   object the repository lacks from a promisor remote. Each such job also sets

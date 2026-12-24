@@ -703,7 +703,13 @@ each original a stored version of it names, unless a stored version of another d
 under an active hold names the original, a held head not yet published names it, a
 version stored or not yet settled at such a head's address names it, or a stored version
 of another document the user wrote names it. Another document the user wrote is read
-from the document versions ClickHouse stores. The bytes and the catalog row go with the
+from the document versions ClickHouse stores and, before them, from the user's writes of
+the namespace that are not a stored version yet: an unexpired upload, an open ingestion
+job and, under the Postgres authority, a delivery not yet settled. An original one of
+them names stays, with the user's upload record of it, its catalog row and its bytes.
+For an open ingestion job these are the file it was uploaded with, the transcript it
+reads and the artifact it stored.
+The bytes and the catalog row go with the
 record only where a user's erasure with no hold deletes them: where no other writer's
 live document, unexpired upload or open job names them.
 The release leg
@@ -719,11 +725,12 @@ entry of the erasure's `waiting_on_holds`, with a null `hold_id` where no active
 keeps the document, and `postgres.parked_knowledge_deliveries` of
 `GET /v1/health?include=postgres` counts the delivery.
 A record the release keeps, since a document that came under a hold after the erasure
-names its original or no stored version of the released documents names it (the version
-merged away while the hold was active, or the released document was removed before the
-leg ran), stays until the originals sweep deletes the original with its upload records
-or the user's erasure is requested again, which waits at a document still held and
-deletes the record with none. The census counts a user's upload records in
+names its original, a write of the user's not yet stored names it, or no stored version
+of the released documents names it (the version merged away while the hold was active,
+or the released document was removed before the leg ran), stays until the originals
+sweep deletes the original with its upload records or the user's erasure is requested
+again, which waits at a document still held and deletes the record with none.
+The census counts a user's upload records in
 a held namespace but those of
 the kept originals, so a record the step left fails the erasure. Its counts of the
 document tables leave out the documents ClickHouse lists as held: while a document is
@@ -878,7 +885,11 @@ namespace's removal from a `loom authority migrate` pre-copy under the ClickHous
 version of its documents names, but one a stored version of another document under an
 active hold names, one a held head not yet published names or a version stored or not yet
 settled at such a head's address names, and one a stored version of another document the
-user wrote names. Under the filter it deletes the user's upload records of those
+user wrote names, and one a write of the user's in the namespace names that is not a
+stored version yet (an unexpired upload, an open ingestion job, under the Postgres
+authority a delivery not yet settled). For such a job of the user's these are the file
+it was uploaded with, the transcript it reads and the artifact it stored.
+Under the filter it deletes the user's upload records of those
 originals, and their bytes and catalog rows where no other writer's live document,
 unexpired upload or open job names them.
 A namespace's runner erases the originals the heads of its documents name and no other

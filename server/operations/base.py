@@ -103,7 +103,8 @@ class _LedgerHidden:
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
 # `grants.resolve` call asks about, an alias's person and address, a removal's requester,
-# a rule change's rules, a suite's cases, a crawl's people. The op's audit row holds an
+# a rule change's rules, a suite's cases, a crawl's people, and an id that is an unkeyed
+# hash of such a value (an alias's, `alias_rows.alias_id`). The op's audit row holds an
 # address or a text of such a field only as a hash keyed by the root secret; a principal
 # requester (`user:<id>`) it names in clear, as it names its actor. The ledger row has
 # other readers and a longer life than the records that hold the value: a
@@ -280,7 +281,8 @@ class Operation:
     # call acted in (a bundle's part, a transfer of another org's rows), and for one that
     # carries a credential, a challenge, a live claim, a read under the caller's access
     # now, the role an invitation's accepter holds now or a status that asks for a retry
-    # (`overloaded`). A read-only op stores no answer whatever it declares.
+    # (`overloaded`), and for a `row_scoped` op whose handler notes no single namespace a
+    # repeat could be checked on. A read-only op stores no answer whatever it declares.
     replays: bool = True
     # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
     # true. Such a call changes nothing and answers a read under the caller's access now,

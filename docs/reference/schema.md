@@ -121,9 +121,9 @@ These hold across the schema; a new table follows them.
   mirror: `loom.memory_versions`, filled by `memory_versions_mv` on every insert
   into `loom.memory`. A column added to `loom.memory` is added to the mirror and
   the view in the same migration.
-- **Time.** `created_at` and `updated_at` are server time; `valid_at`,
-  `valid_to` and `invalid_at` are the fact's own validity (valid time, not
-  transaction time).
+- **Time.** `created_at`, `updated_at`, `version` and `invalid_at` are server
+  time (record time); `valid_at` and `valid_to` are the fact's own validity
+  (world time). A past-time read asks about either clock.
 - **Derived columns** are `MATERIALIZED` (`value_preview`, `value_len` on
   `loom.memory`), computed at insert and never written by the application.
 

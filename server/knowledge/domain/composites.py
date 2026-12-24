@@ -20,8 +20,10 @@ from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
+from server.core.listed_names import quoted_name, shown_name
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX
+from server.settings.catalog import COMPOSITE_PARTS_CEILING
 
 PartKind = Literal["search", "fetch", "query", "live"]
 # The op each part kind runs, with its own input model and handler.
@@ -44,16 +46,14 @@ SELECT_PATTERN: Final = r"^(addresses|column:[A-Za-z_][A-Za-z0-9_]{0,63})$"
 PARAMS_MAX: Final = 16  # not a setting: parameters fit one form and one card
 PARAM_DESCRIPTION_MAX: Final = 300  # not a setting: one parameter's line on the card
 BINDINGS_MAX: Final = 16  # not a setting: bindings of one part
-# The most parts the wire takes: the setting's ceiling, so N-1 and N accept the same
-# requests whatever the setting says.
-PARTS_WIRE_MAX: Final = 64
 REQUEST_CHARS_MAX: Final = 16_000  # not a setting: canonical JSON of one part's request
 STRING_PARAM_MAX: Final = 1_000  # not a setting: one string parameter value
 STRINGS_PARAM_MAX: Final = 100  # not a setting: items of a `strings` parameter
 COMPOSITES_PER_NAMESPACE_MAX: Final = 200  # not a setting: names one namespace holds
 # The address a declaration's check puts where a part's answer will bind addresses.
 PLACEHOLDER_ADDRESS: Final = "doc://composite/placeholder"
-# Supplied from the caller's call, never declared: identity, tenancy and budgets.
+# Supplied from the caller's call, never declared: identity, tenancy, budgets and the
+# per-item scope the transport binds for the call (`server.core.per_item_scope`).
 RESERVED_FIELDS: Final = frozenset(
     {
         "org",
@@ -65,6 +65,7 @@ RESERVED_FIELDS: Final = frozenset(
         "run_id",
         "deadline_ms",
         "reply_chars",
+        "include_per_item",
     }
 )
 # A live part is one named-operation call: no ad hoc statement, paging or estimate.
@@ -200,11 +201,12 @@ def _check_request(part_id: str, kind: PartKind, request: Mapping[str, Any]) -> 
         return
     for key in sorted(request):
         if key not in LIVE_PART_FIELDS:
+            # A caller's key: the sentence holds it escaped, and `field` only one it can show.
             raise _invalid(
-                f"Part {part_id} sets request.{key}; a live part takes only "
+                f"Part {part_id} sets {quoted_name(f'request.{key}')}; a live part takes only "
                 f"{', '.join(sorted(LIVE_PART_FIELDS))}.",
                 part=part_id,
-                field=f"request.{key}",
+                field=f"request.{key}" if shown_name(key) else "request",
             )
     op = request.get("op")
     names = op.split("/") if isinstance(op, str) else []
@@ -418,7 +420,9 @@ def from_json(name: str, description: str, raw: str) -> Declaration | None:
     absent."""
     try:
         body = json.loads(raw)
-        return parse({"name": name, "description": description, **body}, max_parts=PARTS_WIRE_MAX)
+        return parse(
+            {"name": name, "description": description, **body}, max_parts=COMPOSITE_PARTS_CEILING
+        )
     except (ValidationError, ValueError, KeyError, TypeError, AttributeError):
         return None
 

@@ -6,18 +6,19 @@ and body, `container` reads an item's own container and number from its address,
 `facets` read typed field values of each item (`server.knowledge.domain.facets`),
 `blocks` read marked machine blocks (`server.knowledge.domain.machine_blocks`),
 `boilerplate` strips template text before an item is stored, `trust` names the origins
-whose links are strong, and `unresolvable_schemes` the schemes whose link targets the
-link target check never looks up (`link_checks`).
+whose links are strong, `unresolvable_schemes` the schemes whose link targets the link
+target check never looks up (`link_checks`), and `backports` name the pull requests a
+`github` source's pull requests carry to an older line.
 
 A profile is stored as rows of the source's rules table under the kinds
 `PROFILE_RULE_KINDS` reserves (docs/architecture/source-governance.md#profile-rows): one
-`profile` row (`PROFILE_ROW_ID`) holding the switches, the field rules and the container
-rule, one `trust` row per entry, one `reference` row per extractor, one `facet` row
-per facet rule, one `machine_block` row per block rule and one `boilerplate` row per
-strip rule. A build reads and writes only the kinds it runs (`RUN_KINDS`): a row of
-another kind, a key of the `profile` row and a facet rule of a kind it does not know are
-a later build's, kept as stored, the facet rule's position moved only to keep its place
-among the rules this build reads. Pure: no I/O."""
+`profile` row (`PROFILE_ROW_ID`) holding the switches, the field rules, the container
+rule and the backport rules, one `trust` row per entry, one `reference` row per
+extractor, one `facet` row per facet rule, one `machine_block` row per block rule and
+one `boilerplate` row per strip rule. A build reads and writes only the kinds it runs
+(`RUN_KINDS`): a row of another kind, a key of the `profile` row and a facet rule of a
+kind it does not know are a later build's, kept as stored, the facet rule's position
+moved only to keep its place among the rules this build reads. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -100,6 +101,8 @@ PROFILE_ROWS_MAX: Final = (
     + _BOILERPLATE_RULES_CEILING
 )
 FIELD_VALUES_MAX: Final = 100  # not a setting: the values one field rule reads of one item
+BACKPORT_RULES_MAX: Final = 16  # not a setting: the backport rules one profile row holds
+BACKPORT_LABELS_MAX: Final = 8  # not a setting: the labels one backport rule requires
 # The keys of the profile row beside the profile's own: its version, its digest and the
 # key kinds its extractors declare (`key_kinds`), which a search's source filter reads.
 _ROW_KEYS: Final = ("profile_version", "digest", "key_kinds")
@@ -108,7 +111,7 @@ _ROW_KEYS: Final = ("profile_version", "digest", "key_kinds")
 # and the container rule (`_extractors_covered`), the `keys` class those with a key
 # output and the container rule (`_keys_covered`).
 CLASS_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
-    "links": ("link_edges", "person_edges", "links"),
+    "links": ("link_edges", "person_edges", "links", "backports"),
 }
 EXTRACTORS_CLASS: Final = "extractors"
 KEYS_CLASS: Final = "keys"
@@ -118,6 +121,12 @@ BLOCKS_CLASS: Final = "blocks"
 # that class keeps a rule of these kinds as stored and runs none (`unread_facets`), so
 # its `facets` digest, over the rules it runs, is this build's.
 BLOCKS_FACET_KINDS: Final = frozenset({"block", "stack_signature", "dictionary"})
+# The part of a derivation record that names the text its derive read: SERVED_TEXT, the
+# text a read serves (`item_links_write.served_text`). No profile field drives it, so it
+# is no class of `class_digests`; a record an earlier build wrote holds none
+# (`with_text`).
+TEXT_CLASS: Final = "text"
+SERVED_TEXT: Final = "served"
 _CLASS_DIGEST_CHARS: Final = 16
 # The characters of a strip rule's digest in a stored item's `stripped_by` entries.
 _STRIP_DIGEST_CHARS: Final = 8
@@ -128,7 +137,7 @@ STRIPPED_BY_KEY: Final = "stripped_by"
 STRIP_PROFILE_KEY: Final = "strip_profile"
 STRIP_CAPPED_KEY: Final = "strip_capped"
 # The profile fields a digest and the profile row carry only when set.
-_DIGESTED_WHEN_SET: Final = ("unresolvable_schemes",)
+_DIGESTED_WHEN_SET: Final[tuple[str, ...]] = ("unresolvable_schemes", "backports")
 
 RuleId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
 
@@ -223,6 +232,28 @@ class TrustEntry(ClosedModel):
         if (self.rule, self.field, self.container, self.author) == (None, None, None, None):
             raise ValueError("a trust entry sets at least one of rule, field, container, author")
         return self
+
+
+class BackportRule(ClosedModel):
+    """A rule naming a `github` source's pull requests that carry another to an older line:
+    those whose head branch matches `head_branch` whole and whose title, without its
+    `#<n> ` prefix, holds a match of `title` (each when set), and that carry every one of
+    `labels`. The group `n` of the pattern `reference` names gives the original's number."""
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    # RE2, matched against the whole head branch name.
+    head_branch: str | None = Field(None, min_length=1, max_length=512)
+    # RE2, searched in the title.
+    title: str | None = Field(None, min_length=1, max_length=512)
+    labels: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=BACKPORT_LABELS_MAX
+    )
+    # The pattern whose group `n` is the original pull request's number.
+    reference: Literal["head_branch", "title"]
+
+    @property
+    def id(self) -> str:
+        return self.name
 
 
 class DefaultExtractor(ClosedModel):
@@ -374,13 +405,16 @@ class SourceProfile(ClosedModel):
     unresolvable_schemes: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
         default_factory=list, max_length=UNRESOLVABLE_SCHEMES_MAX
     )
+    # The pull requests a `github` source's pull requests backport, in this order: the
+    # first rule that matches decides.
+    backports: list[BackportRule] = Field(default_factory=list, max_length=BACKPORT_RULES_MAX)
 
     @model_validator(mode="after")
     def _ids_unique(self) -> Self:
-        # An extractor's id repeated is the profile check's (`extractor_duplicate`), which
-        # names the entry at fault.
+        # An extractor's id or a backport rule's name repeated is the profile check's
+        # (`extractor_duplicate`, `backport_rule_invalid`), which names the entry at fault.
         for key in list_keys(self):
-            if key == "extractors":
+            if key in ("extractors", "backports"):
                 continue
             ids = [entry_id(e) for e in getattr(self, key)]
             if len(ids) != len(set(ids)):
@@ -484,15 +518,19 @@ def extractor_specs(
     return tuple(out)
 
 
-def digest(p: SourceProfile) -> str:
-    """The whole profile's SHA-256 hex over its canonical JSON, a field of
-    `_DIGESTED_WHEN_SET` left out while empty: a stored profile keeps the digest a build
-    without the field gave it."""
+def _dumped(p: SourceProfile) -> dict[str, Any]:
+    """The profile's JSON, a field of `_DIGESTED_WHEN_SET` left out while empty, so a
+    profile without one digests alike on a build that predates it."""
     dump = p.model_dump(mode="json")
     for name in _DIGESTED_WHEN_SET:
         if not dump[name]:
             del dump[name]
-    return sha256_value(dump)
+    return dump
+
+
+def digest(p: SourceProfile) -> str:
+    """The whole profile's SHA-256 hex over its canonical JSON (`_dumped`)."""
+    return sha256_value(_dumped(p))
 
 
 def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
@@ -501,8 +539,9 @@ def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
     does not know, for the `extractors` class of a profile whose derive runs no extractor,
     for the `keys` class of one with no key output, for the `facets` class of one with no
     facet rule outside BLOCKS_FACET_KINDS and for the `blocks` class of one with no block
-    rule, strip rule or facet rule of those kinds, so no rule of this profile drives it."""
-    dump = p.model_dump(mode="json")
+    rule, strip rule or facet rule of those kinds, so no rule of this profile drives it.
+    The `links` class covers `backports` only while the profile holds one (`_dumped`)."""
+    dump = _dumped(p)
     facets, blocks_facets = _facets_split(dump["facets"])
     out: dict[str, str] = {}
     for c in classes:
@@ -524,7 +563,7 @@ def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
                 else None
             )
         elif (fields := CLASS_FIELDS.get(c)) is not None:
-            covered = {f: dump[f] for f in (*fields, "trust")}
+            covered = {f: dump[f] for f in (*fields, "trust") if f in dump}
         else:
             covered = None
         out[c] = sha256_value(covered)[:_CLASS_DIGEST_CHARS] if covered is not None else ""
@@ -620,6 +659,15 @@ def key_kinds(p: SourceProfile) -> list[str]:
     return sorted({o.kind for s in specs for o in s.rule.output if o.type == "key"})
 
 
+def with_text(digests: Mapping[str, str], served: bool) -> dict[str, str]:
+    """`digests` with the `text` part at SERVED_TEXT when `served`: what every derive of
+    this build stamps, and what a record must hold to be current once every live replica
+    derives from the text a read serves. Before that the part is not compared, so a
+    record a build that derives from the stored text wrote, which holds none, reads as
+    current as one this build wrote."""
+    return {**digests, TEXT_CLASS: SERVED_TEXT} if served else dict(digests)
+
+
 def digest_text(classes: Mapping[str, str]) -> str:
     """`class=hex;class=hex`, sorted by class, '' parts left out: a derivation record's."""
     return ";".join(f"{c}={d}" for c, d in sorted(classes.items()) if d)
@@ -683,24 +731,46 @@ def default_facets(
     return [r for r in defaults.facets if r.id not in ids and r.field not in fields]
 
 
-def with_defaults(stored: StoredProfile, defaults: SourceProfile | None) -> StoredProfile:
-    """`stored` as a derive applies it: the default facet rules of its kind it applies
-    (`default_facets`) first, then its own. A change of the defaults changes the facets
-    digest, which derives the source's copies again."""
-    if defaults is None or not defaults.facets:
+def with_defaults(
+    stored: StoredProfile, defaults: SourceProfile | None, *, links: bool
+) -> StoredProfile:
+    """`stored` as a derive applies it, with its kind's default rules (`defaults`, never
+    stored). The default facet rules it applies (`default_facets`) come first, then its
+    own. With `links`, the default field rules and extractors whose id no field rule or
+    extractor of its own takes, in either list, follow its own, so one id keeps one
+    origin, then the default trust entries whose id no trust entry of its own takes, and
+    the default container rule applies while it states none. A default trust entry whose
+    rule a field rule or extractor of its own replaces is left out with that rule, so the
+    replacement's links are strong only by its own trust. A change of the defaults
+    changes the digests of their classes, which derives the source's copies again."""
+    if defaults is None:
         return stored
-    own = stored.profile.facets
+    p = stored.profile
+    update: dict[str, Any] = {}
     unread = stored.unread_facets.values()
-    added = default_facets(
+    if facets := default_facets(
         defaults,
-        {r.id for r in own} | stored.unread_facet_rules(),
-        {r.field for r in own} | {str(v.get("field") or "") for v in unread},
-    )
-    if not added:
+        {r.id for r in p.facets} | stored.unread_facet_rules(),
+        {r.field for r in p.facets} | {str(v.get("field") or "") for v in unread},
+    ):
+        update["facets"] = [*facets, *p.facets]
+    if links:
+        replaced = {entry_id(e) for e in (*p.links, *p.extractors)}
+        trusted = {t.id for t in p.trust}
+        offered: dict[str, Sequence[Any]] = {
+            "links": [r for r in defaults.links if r.id not in replaced],
+            "trust": [t for t in defaults.trust if t.rule not in replaced and t.id not in trusted],
+            "extractors": [e for e in defaults.extractors if entry_id(e) not in replaced],
+        }
+        for key, added in offered.items():
+            if added:
+                update[key] = [*getattr(p, key), *added]
+        if p.container is None and defaults.container is not None:
+            update["container"] = defaults.container
+    if not update:
         return stored
     # Not validated again: the defaults are never stored, and the stored bound is not theirs.
-    profile = stored.profile.model_copy(update={"facets": [*added, *own]})
-    return replace(stored, profile=profile)
+    return replace(stored, profile=p.model_copy(update=update))
 
 
 def rule_changes(before: SourceProfile, after: SourceProfile) -> dict[str, RuleChanges]:
@@ -750,8 +820,9 @@ def encode(
     row per strip rule, each the rule's own keys and its `position`. Over the profile as
     `stored`, the stored facet rules of a kind this build does not read keep their place
     among the rules it reads (`_facet_rows`), so a later build reads every rule in the
-    order it stored them."""
-    dump = p.model_dump(mode="json")
+    order it stored them. A field of `_DIGESTED_WHEN_SET`, the backport rules among them,
+    rides the profile row while it is set."""
+    dump = _dumped(p)
     row = {
         **extra,
         "profile_version": version,
@@ -761,7 +832,7 @@ def encode(
         "container": dump["container"],
         "digest": digest(p),
         "key_kinds": key_kinds(p),
-        **{name: dump[name] for name in _DIGESTED_WHEN_SET if dump[name]},
+        **{name: dump[name] for name in _DIGESTED_WHEN_SET if name in dump},
     }
     trust = [
         (TRUST_KIND, trust_row_id(entry["id"]), {**entry, "position": i})

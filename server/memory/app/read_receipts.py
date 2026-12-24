@@ -958,20 +958,20 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         )
 
 
-# Why a catch-up position was not kept.
-NotKept = Literal["", "receipts_off", "replicas_behind", "already_past", "write_failed"]
+# Why the answer did not confirm a catch-up position.
+NotConfirmed = Literal["", "receipts_off", "replicas_behind", "already_past", "write_failed"]
 
 
 async def note_catch_up(
     input: Any, org: str, namespace: str, item_key: str, watermark: int, *, past_kept: bool
-) -> tuple[bool, NotKept]:
+) -> tuple[bool, NotConfirmed]:
     """Keep `watermark` as the caller's catch-up position for the scope `item_key` in the
     code namespace: one receipt row, its `actor` the token's subject (the column user
     erasure matches) and its run `-`, so no run's reads list it. The insert is waited on,
     never queued with the read batch, which can drop rows under load: a caller told the
     position is kept reads it back next. A position not past the kept one is not written
     (`already_past`), since the read takes the highest; `past_kept` says the caller listed
-    from the kept position, so its newest is past it without a read. (kept, why not):
+    from the kept position, so its newest is past it without a read. (confirmed, why not):
     `receipts_off`, `replicas_behind`, `already_past` or `write_failed`."""
     if not settings.read_receipts_enabled:
         return False, "receipts_off"
@@ -986,7 +986,8 @@ async def note_catch_up(
     except Exception as e:  # noqa: BLE001 — the list is served; an insert whose acknowledgement was lost may still have kept the position
         degradations.partial("code_catch_up", "cursor_write_failed", e)
         log.warning(
-            "catch-up position of %s not confirmed, it may have been kept (non-fatal): %s",
+            "catch-up position of %s not confirmed; a write that was sent may have kept it "
+            "(non-fatal): %s",
             namespace,
             e,
         )

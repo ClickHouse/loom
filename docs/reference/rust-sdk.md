@@ -257,6 +257,13 @@ metadata keeps the answer's `ignored_args`. For an operation whose checked field
 include `audience`, an answer that does not echo the audience the request sent
 is not applied either.
 
+`Error::PastTimeNotAnswered { op, fields }` reports an answer with no past-time
+`coverage` block to a request that carried a time field (`known_as_of`, `as_of`):
+the server that answered did not read the field and served today's state, as an
+older build does during a rolling upgrade. `fields` names the time fields sent.
+It is `Dependency` and retryable
+([past-time reads](../features/memory/past-time-reads.md#a-client-checks-the-coverage)).
+
 The default timeout is 60 seconds per HTTP attempt, including the response
 body. Call options override client defaults for one call. Retries after
 dispatch require declared idempotence. Declared idempotent writes reuse one
@@ -437,6 +444,16 @@ It reports missing operations, missing request fields and server operations
 unknown to the SDK. Probe does not run automatically at
 construction; see the
 [probe contract](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#capability-probe).
+
+`client.tools()` runs a model's tool calls. A memory `loom_recall` returns carries the marks
+that say how far it holds, and the caller's private notes are among the memories
+([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
+
+`client.start_run(...)` returns a run handle: `run.used(keys)` names the memories the run
+used, and `RunFinishOptions::memories_misled(keys)` those that sent it the wrong way, both
+sent in the one completion ([served is not used](../features/runs.md#served-is-not-used)).
+A server that predates `memories_misled` refuses a completion that carries it with 422
+`UNKNOWN_ARGUMENT` and closes nothing: the handle stays active, so finish again without it.
 
 The [examples guide](https://github.com/ClickHouse/loom/blob/main/sdk/rust/examples/README.md)
 covers async and blocking memory, document search, code lookup and multi-agent

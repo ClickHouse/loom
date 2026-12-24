@@ -225,6 +225,13 @@ class SpeakerDeliveriesOwed(Exception):
     """More documents of a namespace wait for delivery to ClickHouse than one read lists."""
 
 
+class SpeakerHeadsUnpublished(Exception):
+    """Listed documents of a namespace have a head ClickHouse does not hold at its
+    version: the step waits for the reconcile after a ClickHouse restore to publish them
+    or, for a document whose privacy removal is purged, for the reconcile after a Postgres
+    restore to delete its head."""
+
+
 # ============================================================
 # The run
 # ============================================================
@@ -784,8 +791,9 @@ async def _copy_preview(run: SpeakerRun) -> None:
             raise PreconditionFailedError(_record_lost(ns), reason="preview_stale", namespace=ns)
         if marker is None:  # the saga's copy holds it
             continue
-        # Decision reads: a short page ends the namespace's copy, and the marker added after
-        # it makes every step erase by a record without the documents that page left out.
+        # Decision reads: a short page ends that kind's copy, and the marker added after the
+        # namespace's rows makes every step erase by a record without the documents that
+        # page left out.
         with decision_reads():
             for kind in speaker_items.PREVIEW_ROWS:
                 limit = speaker_items.RUNS_PAGE if kind == speaker_items.PREVIEW_RUNS else ITEM_PAGE
@@ -808,7 +816,8 @@ async def _preview_held(
     """Whether the saga can erase the namespace by its preview record, with the record's
     marker when it is young enough to copy (PREVIEW_COPYABLE). Otherwise the saga's copy
     holds it when it holds the copy's marker, copied last: held, with no marker. Decision
-    reads: a marker they miss fails the saga `preview_stale` while a record holds it."""
+    reads: a marker they miss fails the saga `preview_stale`, or lists the erasure for
+    re-issue in a journal replay (`preview_lost`), while a record holds it."""
     with decision_reads():
         marker = await speaker_items.preview_marker(
             org, preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE
@@ -1673,6 +1682,8 @@ async def _rewrite_page(
             wait_turns[uri] = len(p.m.turn_ids)
             continue
         plans.append((d, p))
+    # The row the page read may be an older one under a head ClickHouse does not hold.
+    await _refuse_unpublished(run, ns, sorted(left))
     await _record_gone(run, ns, left, deleted=False)
     await run.record(titles)
     await _hold_waits(run, ns, waits, wait_turns, {u: loaded[u].source_name for u in waits})
@@ -1759,6 +1770,25 @@ async def _purge_found(
     await _drop_answer_caches(run.org, {ns, *(k[0] for k in keys)})
 
 
+async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> None:
+    """Fail the step while a document of `uris`, listed and about to be recorded as gone
+    or for removal, has a head the full read leaves out
+    (`speaker_documents.unpublished_heads`): the person's turns are in that head, so the
+    address is not recorded as gone, whether the read answers no row of it or an older
+    live row without those turns, and an older deleted row ClickHouse holds under it is
+    not recorded for removal. No read for no address."""
+    if not uris:
+        return
+    waiting = await speaker_documents.unpublished_heads(run.org, ns, uris)
+    if waiting:
+        raise SpeakerHeadsUnpublished(
+            f"{len(waiting):,} documents of {quoted_name(ns)} have a head ClickHouse does not "
+            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them "
+            "or, for a document whose privacy removal is purged, "
+            "`loom reconcile --restored postgres --point <time> --apply` deletes its head"
+        )
+
+
 async def _remove_deleted(
     run: SpeakerRun,
     ns: str,
@@ -1773,10 +1803,14 @@ async def _remove_deleted(
     head holds none of the person's turns, or that has no head at all, is judged gone
     (`_record_gone`), the deleted head to go with it; a deleted head past the preview's
     that names them by a name alone is kept as a live one is, since another person may
-    share the name, and only the rows below it go."""
+    share the name, and only the rows below it go. A document whose head ClickHouse does
+    not hold at its version fails the step (`_refuse_unpublished`), whether the read
+    answers no row of it or an older deleted one."""
     loaded = await speaker_documents.load_deleted(run.org, ns, page)
     plans: dict[str, Plan] = {}
-    left: dict[str, LoadedDoc | None] = {u: None for u in page if u in not_live and u not in loaded}
+    unread = [u for u in page if u in not_live and u not in loaded]
+    await _refuse_unpublished(run, ns, [*unread, *loaded])
+    left: dict[str, LoadedDoc | None] = dict.fromkeys(unread)
     named: dict[str, LoadedDoc | None] = {}
     for u, d in loaded.items():
         p = plan_document(run, ns, d, sel)
@@ -2790,10 +2824,11 @@ async def erase_released(
     good, and every row of a document recorded `erased` with no head left purged. Below
     any other deleted head, such as one written during the hold, one an `erased` record
     does not name, or a mirror's that names the person by a name alone, only the rows go
-    (`_release_deleted`). ReleaseLeft for those still held, written again as their removal
-    ran, deleted or purged as their rewrite ran, conflicted twice, leaky, still holding the
-    person, or with a decision not confirmed purged. Decision statements: a short read
-    reports a document erased with the person still stored."""
+    (`_release_deleted`). ReleaseLeft for those still held, with a head ClickHouse does
+    not hold at its version (`speaker_documents.unpublished_heads`), written again as
+    their removal ran, deleted or purged as their rewrite ran, conflicted twice, leaky,
+    still holding the person, or with a decision not confirmed purged. Decision
+    statements: a short read reports a document erased with the person still stored."""
     with decision_reads():
         await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
 
@@ -2837,7 +2872,12 @@ async def _erase_released(
         newly = await legal_holds.held_documents(
             org, namespace, sorted({*loaded, *tomb}), held=held
         )
-        left |= {u for u, ids in newly.items() if ids}
+        # A head ClickHouse does not hold at its version may hold the person's turns, and
+        # the loads answer an older row of its address or none: its row waits as a held
+        # one's does, with every row and decision of the address.
+        left |= {u for u, ids in newly.items() if ids} | set(
+            await speaker_documents.unpublished_heads(org, namespace, page)
+        )
         for uri, d in loaded.items():
             if uri in left:
                 continue

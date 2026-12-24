@@ -1036,15 +1036,16 @@ form, which keeps what was typed. A server that does not serve the op answers 40
 error code, and the dialog then says that reports are not available on the deployment.
 
 **Report missing knowledge…** is offered under a Recall search whose ranked answer
-abstained, or that found no row by meaning or by words. It opens the same dialog with no
-item: the dialog asks what is missing, reads nothing and sends one
-`knowledge.reports.submit` with `kind` `missing`, no target, and [`search`](#the-search-a-report-names)
-built from that answer: the `X-Request-Id` of the search's response, `op` `memory.search`,
-the answer's `abstain_code`, `term_leg`, `retrieval_risk` and up to 8 `degraded` entries,
-and up to 20 of the memories the answer served, each with the `version_text` the search
-read. The query is in no field. The report is filed in the namespace the search read. No
-entry is offered for a search at another time, for a ranked search that failed, or for an
-answer whose response carried no request id.
+abstained, or that found no row by meaning or by words, unless the caller's private
+notes are its only rows. It opens the same dialog with no item: the dialog asks what is
+missing, reads nothing and sends one `knowledge.reports.submit` with `kind` `missing`,
+no target, and [`search`](#the-search-a-report-names) built from that answer: the
+`X-Request-Id` of the search's response, `op` `memory.search`, the answer's
+`abstain_code`, `term_leg`, `retrieval_risk` and up to 8 `degraded` entries, and up to
+20 of the memories the answer served, each with the `version_text` the search read. The
+query is in no field. The report is filed in the namespace the search read. No entry is
+offered for a search at another time, for a ranked search that failed, or for an answer
+whose response carried no request id.
 
 The Documents page's **Find a passage** offers the same control beside the count of a passage
 search whose answer is on screen and whose response carried a request id, with passages
@@ -1127,8 +1128,9 @@ identity tuple the read answered, and a document the caller reads opens on the D
 
 Under the related reports the dialog lists the corrections opened on the report, read
 with `knowledge.corrections.list` (`report_id`, 20 rows) under the caller's token, so an
-admin reads the namespace's and anyone else their own. An id opens the correction on the
-Corrections tab, and past 20 a link opens that tab filtered to the report (`for_report`).
+admin reads the namespace's and anyone else their own. An id opens the correction under
+**Reports** → **Corrections**. Past 20 a link opens that view filtered to the report
+(`for_report`).
 A failed read says so with Retry and never reads as none, and below `writer` the section
 names the role and reads nothing. The resolve dialog and the dismiss form say when a
 listed correction is open. The run and a `run:` evidence reference link to the Runs page.
