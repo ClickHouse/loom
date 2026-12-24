@@ -20,6 +20,7 @@ import pytest
 from server.auth import machines
 from server.clients import notion
 from server.code.app.index.pass_budget import PassBudget
+from server.core.datetimes import iso_utc_ms
 from server.knowledge.api.models_sources import KnowledgeSourceKindOptions
 from server.knowledge.app import source_sync
 from server.knowledge.app import sources as app
@@ -142,17 +143,17 @@ def test_the_bound_counts_from_the_start_of_the_last_pass(world: Workspace) -> N
     world.answers[f"/pages/{hidden}"] = httpx.Response(503)
     _turns(world, 2)
     began = world.now
-    assert (_pass(world)["step"], _pass(world)["started_at"]) == ("lookup", began.isoformat())
+    assert (_pass(world)["step"], _pass(world)["started_at"]) == ("lookup", iso_utc_ms(began))
     world.unshared.add(gone)
     del world.answers[f"/pages/{hidden}"]
     _turns(world, 1)
     held = _pass(world)
     assert (held["step"], held["covered_from"], held["done_at"]) == (
         "done",
-        began.isoformat(),
-        world.now.isoformat(),
+        iso_utc_ms(began),
+        iso_utc_ms(world.now),
     )
-    assert held["due_by"] == (began + timedelta(seconds=BOUND)).isoformat()
+    assert held["due_by"] == iso_utc_ms(began + timedelta(seconds=BOUND))
     assert gone in world.written()
     _turns(world, 1)
     assert world.now == began + timedelta(seconds=BOUND // 2) == t0 + timedelta(minutes=60)
@@ -251,7 +252,7 @@ def test_pages_past_the_lookup_cap_wait_their_turn_and_count_once_late(
             # Three stored pages: a pass looks up one of them, and leaves the rest.
             assert (_pass(world)["deferred"], _pass(world)["deferred_since"]) == (
                 1,
-                t0.isoformat(),
+                iso_utc_ms(t0),
             )
             shown = kind.unshare_shown(world.detail(), BOUND, world.now)
             assert shown is not None and shown["deferred"] == 1
@@ -289,7 +290,7 @@ def test_pages_the_search_keeps_leaving_out_past_the_cap_hold_the_bound_round_af
     # the end of that pass, never from the first that left one.
     assert _overdue_each_turn(world, 16) == [0] * 16
     assert _pass(world)["deferred"] == 1
-    assert _pass(world)["deferred_since"] == (world.now - timedelta(minutes=30)).isoformat()
+    assert _pass(world)["deferred_since"] == iso_utc_ms(world.now - timedelta(minutes=30))
     # A page unshared now leaves within the bound and is not counted late.
     t0 = world.now
     world.unshared.add(oid(3))
@@ -362,7 +363,7 @@ def test_a_page_the_store_keeps_failing_holds_back_no_other_page(
     left = _pass(world)
     # Then left to a later pass, the bound counting for it from the pass before.
     assert left["step"] == "done" and "missing" not in left
-    assert left["failing"] == {stuck: t0.isoformat()}
+    assert left["failing"] == {stuck: iso_utc_ms(t0)}
     # A page unshared now has the next pass's lookup, and leaves within the bound.
     world.unshared.add(gone)
     unshared_at = world.now
@@ -396,7 +397,7 @@ def test_pages_the_store_keeps_failing_leave_the_turn_s_lookups_to_the_pages_not
     monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
     before = _pass(world)["started_at"]
     began = world.now + timedelta(seconds=BOUND // 2)
-    while _pass(world).get("started_at") != began.isoformat():
+    while _pass(world).get("started_at") != iso_utc_ms(began):
         _turns(world, 1)
     # Each failed page goes behind the pages not yet asked.
     assert _pass(world)["missing"] == [stuck[1], gone, stuck[0]]
@@ -442,7 +443,7 @@ def test_a_page_whose_lookup_fails_beside_a_copy_waiting_on_a_hold_is_left_faili
     assert (_pass(world)["step"], _pass(world)["missing"]) == ("lookup", [page])
     _turns(world, 1)
     left = _pass(world)
-    assert left["step"] == "done" and left["failing"] == {page: t0.isoformat()}
+    assert left["step"] == "done" and left["failing"] == {page: iso_utc_ms(t0)}
     assert world.uri(page) in world.docs and world.removals == []
 
 
@@ -634,7 +635,7 @@ def test_a_turn_that_stops_before_its_id_pass_still_measures_the_source(
     assert world.detail()["status"] == "credential_invalid" and world.ledger == []
     stored = _pass(world)
     assert (stored["step"], stored["covered_from"]) == ("done", held.covered_from)
-    assert stored["due_by"] == (since + timedelta(seconds=2 * BOUND)).isoformat()
+    assert stored["due_by"] == iso_utc_ms(since + timedelta(seconds=2 * BOUND))
     assert [r.getMessage() for r in caplog.records if "overdue" in r.getMessage()] == [
         "unshare pass of acme/eng-acme/wiki overdue: 300 s past the bound"
     ]
@@ -834,15 +835,15 @@ def test_a_stored_pass_reads_back_whatever_the_state_holds() -> None:
     now = datetime(2026, 12, 15, 12, tzinfo=UTC)
     # Due half a bound after the last pass started, however long ago it ended.
     done = UnsharePass(
-        covered_from=(now - timedelta(minutes=29)).isoformat(),
-        done_at=(now - timedelta(minutes=5)).isoformat(),
+        covered_from=iso_utc_ms(now - timedelta(minutes=29)),
+        done_at=iso_utc_ms(now - timedelta(minutes=5)),
     )
     assert not kind.unshare_due(done, BOUND, now)
     assert kind.unshare_due(done, BOUND, now + timedelta(minutes=1))
     assert kind.unshare_due(dataclasses.replace(done, step="pages"), BOUND, now)
     assert kind.unshare_overdue_s(done, BOUND, now + timedelta(minutes=32)) == 60
     # A page a pass left undecided counts from its own time, when that is earlier.
-    failing = {"a": (now - timedelta(minutes=59)).isoformat()}
+    failing = {"a": iso_utc_ms(now - timedelta(minutes=59))}
     left_one = dataclasses.replace(done, failing=failing)
     assert kind.unshare_overdue_s(left_one, BOUND, now + timedelta(minutes=2)) == 60
 
@@ -979,7 +980,7 @@ def test_the_gauge_reads_the_furthest_source_past_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime(2026, 12, 15, 12, tzinfo=UTC)
-    dues = ["2026-12-15T11:00:00+00:00", "2026-12-15T13:00:00+00:00", "", "not a time"]
+    dues = ["2026-12-15T11:00:00.000Z", "2026-12-15T13:00:00.000Z", "", "not a time"]
     assert otel_probes._unshare_series(dues, now) == [(3600.0, {})]
     assert otel_probes._unshare_series(dues[1:], now) == [(0.0, {})]
     assert otel_probes._unshare_series(["", "2026-12-15T11:00:00"], now) == []
@@ -1010,7 +1011,7 @@ def test_under_postgres_a_sync_pass_feeds_the_gauge(monkeypatch: pytest.MonkeyPa
         raise AssertionError("a read of ClickHouse's frozen copy")
 
     async def _dues(consumer: str, *, limit: int) -> list[str]:
-        return ["2026-12-15T11:30:00+00:00", "", "not a time"]
+        return ["2026-12-15T11:30:00.000Z", "", "not a time"]
 
     async def _no_details(consumer: str, *, limit: int) -> list[str]:
         return []
@@ -1043,7 +1044,7 @@ def test_under_postgres_the_gauge_reads_the_time_as_the_sync_writer_spells_it() 
     from server.knowledge.store import pg_sources
     from server.knowledge.store import sources as store
 
-    due = "2026-12-15T11:30:00+00:00"
+    due = "2026-12-15T11:30:00.000Z"
     held = UnsharePass(covered_from=due, failing={oid(2): due}, due_by=due).state()
     written = store.state_row(oid(1), "", {"queue": ["a\x00b"], kind.UNSHARE: held}).detail
     assert [m.group(1) for m in re.finditer(pg_sources._DUE_BY, written)] == [due]

@@ -1425,6 +1425,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "source document count": lambda c: source_store.count_documents(
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
+    "source item count": lambda c: source_store.count_items("acme", "docs", "source:pages", ch=c),  # type: ignore[arg-type]
     "source container counts": lambda c: source_store.container_counts(
         "acme", "docs", "source:tracker", ch=c
     ),  # type: ignore[arg-type]

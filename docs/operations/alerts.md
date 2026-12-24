@@ -625,7 +625,17 @@ Causes and remedies:
    are those of [LoomSourceSyncBehind](#loomsourcesyncbehind). A paused source still
    serves its copies, so it stays counted, unlike in that alert: resume it, or expect the
    alert while it is paused, since a page unshared then is served past the bound.
-6. A lookup that fails on every turn: a pass asks a failed lookup again each turn, after
+6. More sources than the sync passes turn: each workers pod runs up to
+   `knowledge_source_sync_concurrency` turns at once, a pass stops starting sources at
+   three quarters of `knowledge_source_sync_max_pass_seconds`, and the next pass resumes
+   at the first source that did not start. A source's next turn can then end later than
+   the sync interval plus twice the longest pass, the gap its smallest bound allows for,
+   so it falls past its bound while its `status`, smallest bound and `deferred` pages look
+   healthy; its `last_synced_at` falls further behind than one pass plus the sync
+   interval. Raise `knowledge_source_sync_concurrency`, add a workers pod, or raise
+   `knowledge_source_sync_max_pass_seconds`, which also raises the smallest bound the sync
+   turns hold.
+7. A lookup that fails on every turn: a pass asks a failed lookup again each turn, after
    the pages not yet asked, until the next pass is due, then leaves the page to a later
    pass; it counts in the `deferred` pages of `inspect`. The bound counts for that page
    from what it counted from when its lookup first failed, so the source falls past its

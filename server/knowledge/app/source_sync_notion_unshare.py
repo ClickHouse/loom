@@ -45,7 +45,7 @@ from typing import Any, Literal
 
 from server.clients import notion
 from server.clients._checked_access import Credential
-from server.core.datetimes import parse_iso_aware
+from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.app import document_removals, source_draw
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import kinds
@@ -61,10 +61,6 @@ Answer = Literal["gone", "kept", "failed"]
 
 def _now() -> datetime:
     return datetime.now(UTC)
-
-
-def _iso(at: datetime) -> str:
-    return at.replace(microsecond=0).isoformat()
 
 
 def _runs(src: KnowledgeSource) -> bool:
@@ -123,7 +119,7 @@ async def _advance_pass(t: _PassTurn, stored: set[str], now: datetime) -> bool:
     source that stores no page has nothing to look up, and asks nothing."""
     p = t.p
     if p.step == "done":
-        p.step, p.started_at, p.cursor, p.listing = "pages", _iso(now), "", 0
+        p.step, p.started_at, p.cursor, p.listing = "pages", iso_utc_ms(now), "", 0
     if not stored:
         p.missing, p.deferred, p.failing, t.seen = [], 0, {}, set()
         return True
@@ -140,11 +136,10 @@ def _done(p: UnsharePass) -> None:
     if not p.deferred:
         p.deferred_since = p.round_from = p.round_since = ""
     elif p.starts_round:
-        before = p.decided_since()
-        p.deferred_since = p.round_since or (_iso(before) if before else "")
+        p.deferred_since = p.round_since or iso_utc_ms(p.decided_since())
         p.round_since = p.started_at
     p.starts_round = False
-    p.step, p.covered_from, p.done_at = "done", p.started_at, _iso(_now())
+    p.step, p.covered_from, p.done_at = "done", p.started_at, iso_utc_ms(_now())
     p.cursor, p.missing = "", []
 
 
@@ -158,7 +153,7 @@ def _record(src: KnowledgeSource, p: UnsharePass, bound: int, result: sync.TurnR
     """The pass into the turn's state, with when the source passes its bound; and the
     WARNING of a source past it."""
     since = p.since()
-    p.due_by = _iso(since + timedelta(seconds=bound)) if since is not None else ""
+    p.due_by = iso_utc_ms(since + timedelta(seconds=bound)) if since is not None else ""
     if (over := kind.unshare_overdue_s(p, bound, _now())) > 0:
         log.warning(
             "unshare pass of %s/%s/%s overdue: %d s past the bound",
@@ -310,7 +305,7 @@ async def _look_up(t: _PassTurn, now: datetime) -> bool:
         p.failing.pop(i, None)
     p.missing = [i for i in p.missing if i not in decided]
     # A page whose lookup failed keeps the time of its first failure.
-    left_at = _iso(p.decided_since() or now)
+    left_at = iso_utc_ms(p.decided_since() or now)
     p.failing = {i: left_at for i in p.missing if t.answers.get(i) == "failed"} | p.failing
     # The pages not yet asked first, then those a lookup failed on, this turn's last.
     p.missing.sort(key=lambda i: (i in p.failing, t.answers.get(i) == "failed"))

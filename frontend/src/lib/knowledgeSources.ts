@@ -1003,7 +1003,7 @@ export interface KnowledgeSourceUnshare {
   binds: UnshareBinds;
   /** Stored pages left to a later pass: past the last pass's lookups, or after a failed lookup. */
   deferred: number;
-  /** Pages retired more than the bound after the pass before started. */
+  /** Pages retired past the bound, every pass counted. */
   missed: number;
 }
 
