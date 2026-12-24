@@ -44,6 +44,8 @@ def _limit(monkeypatch: pytest.MonkeyPatch, value: object) -> list[tuple[str, di
         # One byte under the least whole MiB that passes: the two values printed differ.
         (3686 * MIB - 1, doctor.WARN, "max_server_memory_usage is 3685 MiB, below the 3686 MiB"),
         (0, doctor.PASS, "no memory limit"),
+        # A value that is no number is not a limit of 0: the read failed.
+        ("auto", doctor.WARN, "could not read system.server_settings"),
     ],
 )
 def test_the_memory_line(
@@ -127,3 +129,21 @@ def test_an_engine_with_no_limit_configured_answers_the_limit_it_applies() -> No
     memory it sees where its configuration sets none, and not the configuration's 0."""
     [row] = clickhouse_local.run([], doctor._CH_MEMORY_SQL)
     assert int(row["bytes"]) > 0
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_statement_sends_a_value_that_is_no_number_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement turns a value it cannot parse into 0, which the line
+    would read as a server that sets no limit."""
+    setting = "(SELECT 'max_server_memory_usage' AS name, 'auto' AS value)"
+    rows = clickhouse_local.run(
+        [], doctor._CH_MEMORY_SQL.replace("system.server_settings", setting)
+    )
+    monkeypatch.setattr(doctor, "_doctor_ch_query", lambda *_: rows)
+
+    name, grade, detail = doctor._doctor_clickhouse_memory_check(_SERVER)
+
+    assert (name, grade) == ("clickhouse_memory", doctor.WARN)
+    assert detail.startswith("could not read system.server_settings")

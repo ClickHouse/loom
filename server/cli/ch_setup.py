@@ -151,8 +151,8 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
 
 def _sql_surface_grants(user: str) -> list[str]:
     """Under the Postgres authority the SQL surface reads its grants from Postgres through
-    a named collection and PostgreSQL-engine tables the server makes, after reading each
-    replica's collection storage (server/insights/app/sql_surface_pg.py)."""
+    a named collection and PostgreSQL-engine tables the server makes
+    (server/insights/app/sql_surface_pg.py)."""
     from server.core import pg
 
     if not pg.enabled():

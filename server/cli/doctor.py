@@ -643,14 +643,11 @@ _CH_MEMORY_MIN_GIB = 4
 # not a setting: ClickHouse's default `max_server_memory_usage_to_ram_ratio`, the share
 # of the memory it sees that a server limits itself to by default
 _CH_MEMORY_SHARE = 0.9
-# `system.server_settings` answers the limit in force, not the configuration's 0: by
-# default that share of the memory the server sees, another share or a lower limit where
-# its configuration sets one, and less, on a server that recomputes the limit while it
-# runs, while other processes hold that memory. No row from a server that holds no such
-# setting, and a value that is no number fails the read.
+# `system.server_settings` answers the limit in force, not the configuration's 0, and no
+# row from a server that holds no such setting. The value is read as the server sends it,
+# so one that is no number fails the read and is never taken for a limit of 0.
 _CH_MEMORY_SQL = (
-    "SELECT toUInt64(value) AS bytes FROM system.server_settings "
-    "WHERE name = 'max_server_memory_usage'"
+    "SELECT value AS bytes FROM system.server_settings WHERE name = 'max_server_memory_usage'"
 )
 
 
