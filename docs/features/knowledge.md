@@ -1149,12 +1149,16 @@ dialog lists every profile the operator provisions for the organization by its w
 and profile ids, with the modes and team reads the operator allows and whether the
 collection approves it. The administrator ticks the modes, and team reads where the
 operator allows them, and presses **Save approval**; **Revoke approval** removes an
-approval, also one of a profile the operator no longer provisions. Each asks first. A
-change of an approval and a revoke say what the write does: every source already
-registered on the profile in the collection ends, its live reads are refused, and a
-source that keeps copies is retired and its copies are queued for removal. When the
-approval changed after the dialog read it, the dialog says so and shows the approval as
-it is
+approval, also one of a profile the operator no longer provisions. Each asks first,
+naming the worker and the profile. An approval that leaves live reads out says that no
+source can be added on the profile until the approval includes them, and one on a worker
+that enrolls no accounts says that no account can be connected until its operator
+configures enrollment. A change of an approval and a revoke say what the write does:
+every source already registered on the profile in the collection ends, its live reads
+are refused, and a source that keeps copies is retired and its copies are queued for
+removal. A revoke also says that accounts already connected stay connected at the worker
+until each person disconnects theirs. When the approval changed after the dialog read
+it, the dialog says so and shows the approval as it is
 ([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals)).
 
 From a terminal, `loom knowledge source worker-connect --namespace <ns>` prints one line

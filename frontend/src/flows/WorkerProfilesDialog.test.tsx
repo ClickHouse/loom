@@ -24,6 +24,10 @@ const digest = (pair: string) => pair.repeat(32);
 const ENDS =
   "Every source already registered on this profile in this collection ends, whatever you change: its live reads are refused, and a source that keeps copies is retired and its copies are queued for removal.";
 const NONE = "No worker profile is provisioned for this organization";
+const NO_SOURCE = "until the approval includes live reads.";
+const NO_ENROLLMENT = "No account can be connected on this profile until its operator configures enrollment.";
+/** What every confirmation opens with: the row's two ids, whole. */
+const named = (pair: string) => `Worker ${WORKER}, profile ${digest(pair)}.`;
 
 /** A provisioned profile the collection does not approve, as the list answers it. */
 function profile(pair: string, over: Partial<WorkerProfileChoice> = {}): WorkerProfileChoice {
@@ -76,16 +80,26 @@ const row = (pair: string): Promise<HTMLElement> =>
 const box = async (pair: string, name: string) => within(await row(pair)).getByRole("checkbox", { name });
 const button = async (pair: string, name: string) => within(await row(pair)).getByRole("button", { name });
 
+/** The dialog, while `shown`, beside the confirm dialog's place, which stays mounted. */
+const tree = (shown: boolean, onClose = vi.fn()) => (
+  <>
+    {shown && <WorkerProfilesDialog org="org-a" namespace="docs" onClose={onClose} />}
+    <ConfirmViewport />
+  </>
+);
+
 function open() {
   const onClose = vi.fn();
-  render(
-    <>
-      <WorkerProfilesDialog org="org-a" namespace="docs" onClose={onClose} />
-      <ConfirmViewport />
-    </>,
-  );
+  render(tree(true, onClose));
   return onClose;
 }
+
+/** Whether no row takes a tick or a press: every checkbox and button of every row is off. */
+const rowsOff = () =>
+  screen
+    .getAllByRole("group", { name: /^Worker / })
+    .flatMap((item) => [...within(item).queryAllByRole("checkbox"), ...within(item).getAllByRole("button")])
+    .every((control) => control.matches(":disabled"));
 
 /** Press a row's button, then the confirm dialog's button of the name `confirm`. */
 async function change(pair: string, press: string, title: string, confirm: string) {
@@ -147,8 +161,8 @@ describe("the Worker profiles dialog", () => {
   // the browser's storage.
   it("a first approval asks, then sends the ticked modes with the generation read", async () => {
     api.listWorkerProfiles
-      .mockResolvedValueOnce(page([profile("a1"), profile("b2")]))
-      .mockResolvedValue(page([approved("a1", "1"), profile("b2")]));
+      .mockResolvedValueOnce(page([profile("a1"), approved("b2", "1")]))
+      .mockResolvedValue(page([approved("a1", "2"), approved("b2", "1")]));
     let answer: (out: WorkerApprovalResult) => void = () => {};
     api.approveWorkerProfile.mockReturnValue(
       new Promise<WorkerApprovalResult>((resolve) => {
@@ -162,7 +176,7 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await button("a1", "Save approval"));
     const confirm = await screen.findByRole("dialog", { name: "Approve this profile?" });
     expect(confirm).toHaveTextContent(
-      "Members of this collection can then connect their own account on this profile, and its writers can add sources that read through it, for live reads.",
+      `${named("a1")} Members of this collection can then connect their own account on this profile, and its writers can add sources that read through it, for live reads.`,
     );
     expect(confirm).not.toHaveTextContent("Other members can read a live source");
     expect(api.approveWorkerProfile).not.toHaveBeenCalled();
@@ -175,13 +189,14 @@ describe("the Worker profiles dialog", () => {
       teamAccess: false,
       expectedGeneration: "0",
     });
-    // Unanswered: no row takes a tick or a second change.
+    // Unanswered: no row takes a tick or a second change, a revoke of another row included.
     for (const pair of ["a1", "b2"]) {
       for (const tick of within(await row(pair)).getAllByRole("checkbox")) expect(tick).toBeDisabled();
       expect(await button(pair, "Save approval")).toBeDisabled();
     }
+    expect(await button("b2", "Revoke approval")).toBeDisabled();
     expect(api.listWorkerProfiles).toHaveBeenCalledTimes(1);
-    answer({ status: "ok", approval_generation: "1" });
+    answer({ status: "ok", approval_generation: "2" });
     expect(await screen.findByText("Approval saved.")).toHaveAttribute("aria-live", "polite");
     await waitFor(() => expect(api.listWorkerProfiles).toHaveBeenCalledTimes(2));
     expect(api.listWorkerProfiles).toHaveBeenLastCalledWith(
@@ -200,9 +215,10 @@ describe("the Worker profiles dialog", () => {
   });
 
   // Fails when a change of an approval does not say that the profile's sources end, when
-  // Cancel sends it, or when the generation goes through a number, which reads the
+  // it names neither the row nor the modes it will allow, when Cancel sends it, or when
+  // the dialog hands the client a generation that went through a number, which reads the
   // largest one as 9223372036854776000.
-  it("a change names what ends, and Cancel sends nothing", async () => {
+  it("a change names its profile, what it will allow and what ends, and Cancel sends nothing", async () => {
     const generation = "9223372036854775807";
     api.listWorkerProfiles.mockResolvedValue(page([approved("a1", generation)]));
     api.approveWorkerProfile.mockResolvedValue({ status: "stale" });
@@ -210,7 +226,12 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await box("a1", "Snapshots"));
     await userEvent.click(await button("a1", "Save approval"));
     const confirm = await screen.findByRole("dialog", { name: "Change this approval?" });
-    expect(confirm).toHaveTextContent(`${ENDS} An owner adds the source again under the new approval.`);
+    expect(confirm).toHaveTextContent(
+      `${named("a1")} The approval will then allow live reads and snapshots. ${ENDS} An owner adds the source again under the new approval.`,
+    );
+    expect(confirm).not.toHaveTextContent("team reads");
+    // The digest has no place to break: the confirmation wraps inside it.
+    expect(confirm).toHaveClass("break-words");
     await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Change this approval?" })).toBeNull());
     expect(api.approveWorkerProfile).not.toHaveBeenCalled();
@@ -228,7 +249,8 @@ describe("the Worker profiles dialog", () => {
   });
 
   // Fails when a revoke sends a mode or team reads, promises a new approval to add the
-  // source under, or leaves out that the profile's sources end.
+  // source under, does not name its row, or leaves out that the profile's sources end or
+  // that the accounts people connected stay.
   it("revoke sends no mode and no team reads", async () => {
     const teamed = { provisioned_team_access: true, approved_team_access: true };
     api.listWorkerProfiles
@@ -239,7 +261,7 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await button("a1", "Revoke approval"));
     const confirm = await screen.findByRole("dialog", { name: "Revoke this approval?" });
     expect(confirm).toHaveTextContent(
-      `Members can no longer connect an account or add a source on this profile here. ${ENDS}`,
+      `${named("a1")} Members can no longer connect an account or add a source on this profile here. ${ENDS} Accounts already connected stay connected at the worker until each person disconnects theirs.`,
     );
     expect(confirm).not.toHaveTextContent("adds the source again");
     await userEvent.click(within(confirm).getByRole("button", { name: "Revoke approval" }));
@@ -280,6 +302,115 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(within(confirm).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(api.approveWorkerProfile).toHaveBeenCalledTimes(1));
     expect(api.approveWorkerProfile.mock.calls[0][2]).toMatchObject({ modes: ["live"], teamAccess: true });
+  });
+
+  // Fails when an approval that leaves live reads out says that sources can be added, that
+  // other members read through their accounts, or that an owner adds a source again: the
+  // server lets a source be previewed, registered or linked only under live reads.
+  it("an approval without live reads says that no source can be added, with team reads ticked too", async () => {
+    const teamed = { provisioned_team_access: true };
+    api.listWorkerProfiles.mockResolvedValue(
+      page([profile("a1", teamed), approved("b2", "2", { ...teamed, approved_team_access: true })]),
+    );
+    open();
+    await userEvent.click(await box("a1", "Snapshots"));
+    await userEvent.click(await box("a1", "Team reads"));
+    await userEvent.click(await button("a1", "Save approval"));
+    const first = await screen.findByRole("dialog", { name: "Approve this profile?" });
+    expect(first).toHaveTextContent(
+      `${named("a1")} Members of this collection can then connect their own account on this profile. No source can be added on it ${NO_SOURCE}`,
+    );
+    for (const untrue of ["can add sources", "Other members", "team reads"])
+      expect(first).not.toHaveTextContent(untrue);
+    await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    // A change that swaps live reads for snapshots, team reads still ticked.
+    await userEvent.click(await box("b2", "Live reads"));
+    await userEvent.click(await box("b2", "Snapshots"));
+    await userEvent.click(await box("b2", "Team reads"));
+    await userEvent.click(await button("b2", "Save approval"));
+    const change = await screen.findByRole("dialog", { name: "Change this approval?" });
+    expect(change).toHaveTextContent(
+      `${named("b2")} The approval will then allow snapshots. ${ENDS} No source can be added on this profile ${NO_SOURCE}`,
+    );
+    for (const untrue of ["adds the source again", "Other members", "team reads"])
+      expect(change).not.toHaveTextContent(untrue);
+    expect(api.approveWorkerProfile).not.toHaveBeenCalled();
+  });
+
+  // Fails when a change that keeps live reads does not say that team reads go with it.
+  it("a change that keeps live reads names team reads where they are ticked", async () => {
+    api.listWorkerProfiles.mockResolvedValue(page([approved("a1", "2", { provisioned_team_access: true })]));
+    open();
+    await userEvent.click(await box("a1", "Team reads"));
+    await userEvent.click(await button("a1", "Save approval"));
+    expect(await screen.findByRole("dialog", { name: "Change this approval?" })).toHaveTextContent(
+      `${named("a1")} The approval will then allow live reads, with team reads. ${ENDS} An owner adds the source again under the new approval.`,
+    );
+  });
+
+  // Fails when an approval on a worker that enrolls no account says that members can then
+  // connect theirs: the server answers neither an enrollment nor the start of a
+  // connection there.
+  it("an approval on a worker that cannot enroll accounts says that no account can be connected", async () => {
+    api.listWorkerProfiles.mockResolvedValue(page([profile("b2", { enrollment_configured: false })]));
+    open();
+    expect(await row("b2")).toHaveTextContent("This worker cannot enroll accounts.");
+    await userEvent.click(await box("b2", "Live reads"));
+    await userEvent.click(await button("b2", "Save approval"));
+    const withLive = await screen.findByRole("dialog", { name: "Approve this profile?" });
+    expect(withLive).toHaveTextContent(
+      `${named("b2")} ${NO_ENROLLMENT} A writer whose account is already connected on it can add sources that read through it, for live reads.`,
+    );
+    expect(withLive).not.toHaveTextContent("can then connect");
+    await userEvent.click(within(withLive).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Approve this profile?" })).toBeNull());
+    await userEvent.click(await box("b2", "Live reads"));
+    await userEvent.click(await box("b2", "Snapshots"));
+    await userEvent.click(await button("b2", "Save approval"));
+    const copies = await screen.findByRole("dialog", { name: "Approve this profile?" });
+    expect(copies).toHaveTextContent(`${named("b2")} ${NO_ENROLLMENT} No source can be added on it ${NO_SOURCE}`);
+    for (const untrue of ["can then connect", "can add sources"]) expect(copies).not.toHaveTextContent(untrue);
+  });
+
+  // Fails when a row takes a tick or a change between an answer and the read that follows
+  // it: the row still shows what was read before the change, so a change sent from it
+  // names the generation the answer moved.
+  it("from an answer to the end of the read that follows it, no row takes a tick or a change", async () => {
+    let answer: (out: WorkerProfilesPage) => void = () => {};
+    // What the rows showed at the moment the page was asked for again.
+    const asked: boolean[] = [];
+    api.listWorkerProfiles.mockResolvedValueOnce(page([approved("a1", "2"), profile("b2")])).mockImplementationOnce(
+      () =>
+        new Promise<WorkerProfilesPage>((resolve) => {
+          asked.push(rowsOff());
+          answer = resolve;
+        }),
+    );
+    api.approveWorkerProfile.mockResolvedValue({ status: "ok", approval_generation: "3" });
+    open();
+    await revoke("a1");
+    await waitFor(() => expect(api.listWorkerProfiles).toHaveBeenCalledTimes(2));
+    expect(asked).toEqual([true]);
+    expect(await screen.findByText("Approval revoked.")).toBeInTheDocument();
+    // Unanswered: the rows are those of the first read, and off.
+    expect(await button("a1", "Revoke approval")).toBeDisabled();
+    expect(rowsOff()).toBe(true);
+    answer(page([profile("a1", { approval_generation: "3" }), profile("b2")]));
+    await waitFor(async () => expect(await box("b2", "Snapshots")).toBeEnabled());
+    expect(within(await row("a1")).queryByRole("button", { name: "Revoke approval" })).toBeNull();
+  });
+
+  // Fails when a confirmation stays over the page after its dialog went away, or when its
+  // button then sends the change.
+  it("a confirmation left open goes away with the dialog, and nothing is sent", async () => {
+    api.listWorkerProfiles.mockResolvedValue(page([approved("a1", "2")]));
+    const view = render(tree(true));
+    await userEvent.click(await button("a1", "Revoke approval"));
+    expect(await screen.findByRole("dialog", { name: "Revoke this approval?" })).toBeInTheDocument();
+    view.rerender(tree(false));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Revoke this approval?" })).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "Worker profiles" })).toBeNull();
+    expect(api.approveWorkerProfile).not.toHaveBeenCalled();
   });
 
   // Fails when a row that changes nothing, or that approves no mode, can be saved, or
@@ -346,7 +477,7 @@ describe("the Worker profiles dialog", () => {
     [
       "stale",
       () => Promise.resolve({ status: "stale" }),
-      "This approval changed since it was shown. Check it and save again.",
+      "This approval changed since it was shown. Check it and try again.",
     ],
     ["denied", () => Promise.resolve({ status: "denied" }), "Loom refused the change and stored nothing."],
     ["unavailable", () => Promise.resolve({ status: "unavailable" }), "This deployment provisions no source workers."],

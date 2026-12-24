@@ -133,12 +133,19 @@ def test_a_reason_that_says_yet_opens_with_the_interim_constant():
     `NOT_YET_IN_DASHBOARD` and then names that control, so the change that adds the call
     site finds the entry it deletes. Fails for a reason that promises a view in its own
     words and names no control."""
+    opening = f"{NOT_YET_IN_DASHBOARD}:"
     promised = [
         name
         for name, reason in NOT_IN_DASHBOARD.items()
-        if re.search(r"\byet\b", reason) and not reason.startswith(f"{NOT_YET_IN_DASHBOARD}:")
+        if re.search(r"\byet\b", reason) and not reason.startswith(opening)
     ]
     assert promised == []
+    unnamed = [
+        name
+        for name, reason in NOT_IN_DASHBOARD.items()
+        if reason.startswith(opening) and not reason[len(opening) :].strip()
+    ]
+    assert unnamed == []
 
 
 def test_the_assistant_sql_tool_has_no_dashboard_call_site():

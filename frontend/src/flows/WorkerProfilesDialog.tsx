@@ -10,7 +10,7 @@
  * server decides who may read and who may change: the dialog checks nothing in its
  * place. Loaded on first use, behind `lazy()`.
  */
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -67,27 +67,53 @@ function approvalBadge(row: WorkerProfileChoice): { text: string; state: BadgeSt
   return { text: "Not approved", state: "neutral" };
 }
 
-/** What a change asks before it is sent: no mode is a revoke. */
+/** What a first approval of `modes` lets people do on the profile, as the server answers
+ *  them: an account is connected only where the worker enrolls accounts, and a source is
+ *  added, and read by other members, only while live reads is among the approved modes. */
+function allows(row: WorkerProfileChoice, modes: string[], team: boolean): string {
+  const enrolls = row.enrollment_configured;
+  const account = enrolls
+    ? "Members of this collection can then connect their own account on this profile"
+    : "No account can be connected on this profile until its operator configures enrollment";
+  if (!modes.includes("live"))
+    return `${account}. No source can be added on it until the approval includes live reads.`;
+  const adds = `can add sources that read through it, for ${modeWords(modes)}.`;
+  return (
+    (enrolls
+      ? `${account}, and its writers ${adds}`
+      : `${account}. A writer whose account is already connected on it ${adds}`) +
+    (team ? " Other members can read a live source through their own accounts." : "")
+  );
+}
+
+/** What a change asks before it is sent: no mode is a revoke. Each message opens with the
+ *  row's two ids, whole, and says only what the server then does. */
 function confirmation(row: WorkerProfileChoice, modes: string[], team: boolean) {
+  const named = `Worker ${row.worker_id}, profile ${row.profile_digest}.`;
   if (modes.length === 0)
     return {
       title: "Revoke this approval?",
-      message: `Members can no longer connect an account or add a source on this profile here. ${ENDS}`,
+      // The write changes the approval alone: an account stays until its person ends it.
+      message: `${named} Members can no longer connect an account or add a source on this profile here. ${ENDS} Accounts already connected stay connected at the worker until each person disconnects theirs.`,
       confirmLabel: "Revoke approval",
       danger: true,
     };
-  if (row.approval_active)
+  if (row.approval_active) {
+    const live = modes.includes("live");
     return {
       title: "Change this approval?",
-      message: `${ENDS} An owner adds the source again under the new approval.`,
+      message:
+        `${named} The approval will then allow ${modeWords(modes)}${live && team ? ", with team reads" : ""}. ${ENDS} ` +
+        (live
+          ? "An owner adds the source again under the new approval."
+          : "No source can be added on this profile until the approval includes live reads."),
       confirmLabel: "Change approval",
       danger: true,
     };
+  }
   return {
     title: "Approve this profile?",
-    message:
-      `Members of this collection can then connect their own account on this profile, and its writers can add sources that read through it, for ${modeWords(modes)}.` +
-      (team ? " Other members can read a live source through their own accounts." : ""),
+    message: `${named} ${allows(row, modes, team)}`,
     confirmLabel: "Approve",
   };
 }
@@ -116,6 +142,13 @@ export function WorkerProfilesDialog({
   // Unsaved ticks, by row. A tick is made against the generation shown, so every read's
   // answer drops them all.
   const [ticks, setTicks] = useState<ReadonlyMap<string, Ticks>>(new Map());
+  // Closed, the dialog dismisses its open confirmation, so none stays over another page.
+  const gone = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const leaving = new AbortController();
+    gone.current = leaving;
+    return () => leaving.abort();
+  }, []);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -146,7 +179,7 @@ export function WorkerProfilesDialog({
   );
 
   const send = async (row: WorkerProfileChoice, modes: string[], team: boolean) => {
-    if (!(await confirmAction(confirmation(row, modes, team)))) return;
+    if (!(await confirmAction({ ...confirmation(row, modes, team), signal: gone.current?.signal }))) return;
     if (!mounted.current) return;
     const revoking = modes.length === 0;
     setBusy({ key: rowKey(row), revoking });
@@ -169,7 +202,10 @@ export function WorkerProfilesDialog({
         setBusy(null);
         // Whatever the answer, the page is read again from its own cursor, and the change
         // is never sent again from here: the op is not idempotent, and a change whose
-        // answer was lost reads `stale` when the person saves again.
+        // answer was lost reads `stale` when the person tries again. The read is marked
+        // with the answer, so no row takes a tick or a change between the two: until its
+        // answer a row shows what was read before the change.
+        setReading(true);
         setNonce((n) => n + 1);
       }
     }

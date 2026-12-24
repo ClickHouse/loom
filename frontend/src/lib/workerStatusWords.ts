@@ -55,21 +55,23 @@ export function workerAccountStatusWords(status: string): string {
 
 // What the profile list or an approval answered instead of `ok`. `denied` is Loom's own
 // refusal, of the read or of the change. `unavailable` is about the deployment, which has
-// no routes file, and not about one worker's turn, as `workerStatusWords` reads it.
+// no routes file, and not about one worker's turn, as `workerStatusWords` reads it. A
+// stale change is tried again with the button that sent it, Save or Revoke.
 const APPROVAL_DENIED = {
   list: "You cannot approve worker profiles in this collection.",
   change: "Loom refused the change and stored nothing.",
 };
 const APPROVAL_STATUS_WORDS = new Map([
-  ["stale", "This approval changed since it was shown. Check it and save again."],
+  ["stale", "This approval changed since it was shown. Check it and try again."],
   ["unavailable", "This deployment provisions no source workers."],
 ]);
 
 /** The sentence for a status of the profile list (`list`) or of an approval's change
- *  (`change`); any other word as `workerStatusWords` words it. */
+ *  (`change`). Any other word is shown as sent: the sentences of `workerStatusWords` are
+ *  about a registration's turn, which neither call is. */
 export function workerApprovalStatusWords(status: string, call: "list" | "change"): string {
   if (status === "denied") return APPROVAL_DENIED[call];
-  return APPROVAL_STATUS_WORDS.get(status) ?? workerStatusWords(status);
+  return APPROVAL_STATUS_WORDS.get(status) ?? status;
 }
 
 // What a read of what a server supports answered instead of `ok`: a refusal is about the
