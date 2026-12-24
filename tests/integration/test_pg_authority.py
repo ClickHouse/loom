@@ -9128,7 +9128,10 @@ async def test_a_restore_leaves_out_the_memories_an_erasure_removed_while_eviden
 
 async def test_deleting_a_decision_retires_its_record(call: Any, org: str, ch_client: Any) -> None:
     """A decision's record goes with its writer's row, judged by the heads the authority
-    holds: the deleted writer's record is retired at once."""
+    holds: the deleted writer's record is retired. Under the ClickHouse authority the
+    delete retires it before it answers; under Postgres a publication lane retires it, and
+    the delete does not wait for that (`pg_publish.WAITED` leaves it out), so the read
+    polls."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     made = await call(
         "decision.record",
@@ -9145,13 +9148,23 @@ async def test_deleting_a_decision_retires_its_record(call: Any, org: str, ch_cl
     key = made.json()["memory_key"]
     gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": key})
     assert gone.status_code == 200 and gone.json()["tombstoned"] is True, gone.text
-    status = ch_client.query(
-        "SELECT status FROM loom.memory_records FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String}",
-        settings=_SEQUENTIAL,
-        parameters={"o": org, "n": ns, "k": key},
-    ).result_rows
-    assert [r[0] for r in status] == ["tombstoned"]
+
+    def statuses() -> list[str]:
+        status = ch_client.query(
+            "SELECT status FROM loom.memory_records FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String}",
+            settings=_SEQUENTIAL,
+            parameters={"o": org, "n": ns, "k": key},
+        ).result_rows
+        return [r[0] for r in status]
+
+    async def retired() -> bool:
+        return statuses() == ["tombstoned"]
+
+    # A record never retired fails on the read below, which names what it holds.
+    with contextlib.suppress(AssertionError):
+        await eventually(retired, description="the deleted decision's record retired")
+    assert statuses() == ["tombstoned"]
 
 
 async def test_a_decision_deleted_without_its_publish_loses_its_record_when_delivered(
