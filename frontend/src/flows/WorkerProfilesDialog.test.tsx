@@ -26,6 +26,15 @@ const ENDS =
 const NONE = "No worker profile is provisioned for this organization";
 const NO_SOURCE = "until the approval includes live reads.";
 const NO_ENROLLMENT = "No account can be connected on this profile until its operator configures enrollment.";
+// What a deployment serves only while its operator has turned it on, as a first approval
+// and a change say it: for a ticked mode that keeps copies, for team reads, and for both.
+const COPIES_SERVED =
+  "A source that keeps copies is served only where your operator has turned that on for this deployment.";
+const TEAM_SERVED = "Team reads are served only where your operator has turned them on for this deployment.";
+const BOTH_SERVED =
+  "Sources that keep copies, and team reads, are served only where your operator has turned them on for this deployment.";
+/** The words the three sentences share, and no other sentence of a confirmation holds. */
+const SERVED = "only where your operator has turned";
 /** What every confirmation opens with: the row's two ids, whole. */
 const named = (pair: string) => `Worker ${WORKER}, profile ${digest(pair)}.`;
 
@@ -227,7 +236,7 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await button("a1", "Save approval"));
     const confirm = await screen.findByRole("dialog", { name: "Change this approval?" });
     expect(confirm).toHaveTextContent(
-      `${named("a1")} The approval will then allow live reads and snapshots. ${ENDS} An owner adds the source again under the new approval.`,
+      `${named("a1")} The approval will then allow live reads and snapshots. ${ENDS} An owner adds the source again under the new approval. ${COPIES_SERVED}`,
     );
     expect(confirm).not.toHaveTextContent("team reads");
     // The digest has no place to break: the confirmation wraps inside it.
@@ -318,7 +327,7 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await button("a1", "Save approval"));
     const first = await screen.findByRole("dialog", { name: "Approve this profile?" });
     expect(first).toHaveTextContent(
-      `${named("a1")} Members of this collection can then connect their own account on this profile. No source can be added on it ${NO_SOURCE}`,
+      `${named("a1")} Members of this collection can then connect their own account on this profile. No source can be added on it ${NO_SOURCE} ${COPIES_SERVED}`,
     );
     for (const untrue of ["can add sources", "Other members", "team reads"])
       expect(first).not.toHaveTextContent(untrue);
@@ -330,7 +339,7 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await button("b2", "Save approval"));
     const change = await screen.findByRole("dialog", { name: "Change this approval?" });
     expect(change).toHaveTextContent(
-      `${named("b2")} The approval will then allow snapshots. ${ENDS} No source can be added on this profile ${NO_SOURCE}`,
+      `${named("b2")} The approval will then allow snapshots. ${ENDS} No source can be added on this profile ${NO_SOURCE} ${COPIES_SERVED}`,
     );
     for (const untrue of ["adds the source again", "Other members", "team reads"])
       expect(change).not.toHaveTextContent(untrue);
@@ -344,8 +353,95 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await box("a1", "Team reads"));
     await userEvent.click(await button("a1", "Save approval"));
     expect(await screen.findByRole("dialog", { name: "Change this approval?" })).toHaveTextContent(
-      `${named("a1")} The approval will then allow live reads, with team reads. ${ENDS} An owner adds the source again under the new approval.`,
+      `${named("a1")} The approval will then allow live reads, with team reads. ${ENDS} An owner adds the source again under the new approval. ${TEAM_SERVED}`,
     );
+  });
+
+  // Fails when a first approval promises a source that keeps copies, or team reads,
+  // without saying that a deployment serves each only while its operator has turned it
+  // on, or names the one the ticks leave out: the list answers neither switch.
+  it("a first approval says where sources that keep copies and team reads are served", async () => {
+    api.listWorkerProfiles.mockResolvedValue(page([profile("a1", { provisioned_team_access: true })]));
+    open();
+    const account = `${named("a1")} Members of this collection can then connect their own account on this profile, and its writers can add sources that read through it,`;
+    const others = "Other members can read a live source through their own accounts.";
+    const asked = async () => {
+      await userEvent.click(await button("a1", "Save approval"));
+      return screen.findByRole("dialog", { name: "Approve this profile?" });
+    };
+    const cancel = async (confirm: HTMLElement) => {
+      await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Approve this profile?" })).toBeNull());
+    };
+    await userEvent.click(await box("a1", "Live reads"));
+    await userEvent.click(await box("a1", "Snapshots"));
+    const copies = await asked();
+    expect(copies).toHaveTextContent(`${account} for live reads and snapshots. ${COPIES_SERVED}`);
+    expect(copies).not.toHaveTextContent("team reads");
+    await cancel(copies);
+    await userEvent.click(await box("a1", "Snapshots"));
+    await userEvent.click(await box("a1", "Team reads"));
+    const team = await asked();
+    expect(team).toHaveTextContent(`${account} for live reads. ${others} ${TEAM_SERVED}`);
+    expect(team).not.toHaveTextContent("keeps copies");
+    await cancel(team);
+    await userEvent.click(await box("a1", "Snapshots"));
+    const both = await asked();
+    expect(both).toHaveTextContent(`${account} for live reads and snapshots. ${others} ${BOTH_SERVED}`);
+    expect(api.approveWorkerProfile).not.toHaveBeenCalled();
+  });
+
+  // Fails when a change that will allow a mode that keeps copies, with team reads, leaves
+  // out that a deployment serves them only while its operator has turned them on.
+  it("a change says where sources that keep copies and team reads are served", async () => {
+    api.listWorkerProfiles.mockResolvedValue(page([approved("a1", "2", { provisioned_team_access: true })]));
+    open();
+    await userEvent.click(await box("a1", "Snapshots"));
+    await userEvent.click(await box("a1", "Team reads"));
+    await userEvent.click(await button("a1", "Save approval"));
+    expect(await screen.findByRole("dialog", { name: "Change this approval?" })).toHaveTextContent(
+      `${named("a1")} The approval will then allow live reads and snapshots, with team reads. ${ENDS} An owner adds the source again under the new approval. ${BOTH_SERVED}`,
+    );
+    expect(api.approveWorkerProfile).not.toHaveBeenCalled();
+  });
+
+  // Fails when the sentence on what the operator turns on is drawn whatever is ticked: an
+  // approval of live reads alone names nothing that waits on a switch, and a revoke
+  // approves nothing.
+  it("live reads alone and a revoke say nothing of what the operator turns on", async () => {
+    const teamed = { provisioned_team_access: true };
+    api.listWorkerProfiles.mockResolvedValue(
+      page([
+        profile("a1", teamed),
+        approved("b2", "2", { ...teamed, approved_modes: ["live", "snapshot"], approved_team_access: true }),
+      ]),
+    );
+    open();
+    const asked = async () => {
+      await userEvent.click(await button("a1", "Save approval"));
+      return screen.findByRole("dialog", { name: "Approve this profile?" });
+    };
+    // The same row says it once a mode that keeps copies is ticked.
+    await userEvent.click(await box("a1", "Live reads"));
+    await userEvent.click(await box("a1", "Snapshots"));
+    const copies = await asked();
+    expect(copies).toHaveTextContent(SERVED);
+    await userEvent.click(within(copies).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Approve this profile?" })).toBeNull());
+    await userEvent.click(await box("a1", "Snapshots"));
+    const alone = await asked();
+    expect(alone).toHaveTextContent(
+      `${named("a1")} Members of this collection can then connect their own account on this profile, and its writers can add sources that read through it, for live reads.`,
+    );
+    expect(alone).not.toHaveTextContent(SERVED);
+    await userEvent.click(within(alone).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Approve this profile?" })).toBeNull());
+    // A revoke of an approval that holds snapshots and team reads.
+    await userEvent.click(await button("b2", "Revoke approval"));
+    const revoked = await screen.findByRole("dialog", { name: "Revoke this approval?" });
+    expect(revoked).toHaveTextContent(`${named("b2")} Members can no longer connect an account`);
+    expect(revoked).not.toHaveTextContent(SERVED);
+    expect(api.approveWorkerProfile).not.toHaveBeenCalled();
   });
 
   // Fails when an approval on a worker that enrolls no account says that members can then
@@ -370,7 +466,7 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await button("b2", "Save approval"));
     const withTeam = await screen.findByRole("dialog", { name: "Approve this profile?" });
     expect(withTeam).toHaveTextContent(
-      `${writer} Other members whose accounts are already connected can read a live source through them.`,
+      `${writer} Other members whose accounts are already connected can read a live source through them. ${TEAM_SERVED}`,
     );
     for (const untrue of ["can then connect", "through their own accounts"])
       expect(withTeam).not.toHaveTextContent(untrue);
@@ -380,7 +476,9 @@ describe("the Worker profiles dialog", () => {
     await userEvent.click(await box("b2", "Snapshots"));
     await userEvent.click(await button("b2", "Save approval"));
     const copies = await screen.findByRole("dialog", { name: "Approve this profile?" });
-    expect(copies).toHaveTextContent(`${named("b2")} ${NO_ENROLLMENT} No source can be added on it ${NO_SOURCE}`);
+    expect(copies).toHaveTextContent(
+      `${named("b2")} ${NO_ENROLLMENT} No source can be added on it ${NO_SOURCE} ${COPIES_SERVED}`,
+    );
     for (const untrue of ["can then connect", "can add sources"]) expect(copies).not.toHaveTextContent(untrue);
   });
 

@@ -4608,9 +4608,9 @@ routes serve the dashboard; they are not an integration surface.
   worker source's selection, reads it when it is opened, searched or paged, for the
   person's own worker account, and keeps no answer.
 - `knowledge.source.worker_profiles` and `knowledge.source.worker_approve`: the **Worker
-  profiles** dialog reads a page of profiles when it opens, is paged or has sent a
-  change, with the admin role on the collection, and sends one approval for each
-  confirmed press, with the generation it read.
+  profiles** dialog reads a page of profiles when it opens, is paged, has sent a change
+  or **Retry** is pressed after a failed read, with the admin role on the collection, and
+  sends one approval for each confirmed press, with the generation it read.
 - `question.answer`: the **Answer a question** dialog of a question's panel on the Tasks
   page sends it, with the writer role on the question's namespace.
 - `decision.precedents`: a question's panel reads the precedents like it when it opens,

@@ -91,8 +91,22 @@ function allows(row: WorkerProfileChoice, modes: string[], team: boolean): strin
   );
 }
 
+/** What the deployment serves of an approval only while its operator has turned it on: a
+ *  source in a mode that keeps copies, which is every mode but live reads, and team reads
+ *  where the message names them. The list answers neither switch, so the sentence says
+ *  where each is served; live reads alone need neither, and the sentence is absent. */
+function servedWhere(modes: string[], team: boolean): string {
+  const copies = modes.some((mode) => mode !== "live");
+  if (copies && team)
+    return " Sources that keep copies, and team reads, are served only where your operator has turned them on for this deployment.";
+  if (copies)
+    return " A source that keeps copies is served only where your operator has turned that on for this deployment.";
+  return team ? " Team reads are served only where your operator has turned them on for this deployment." : "";
+}
+
 /** What a change asks before it is sent: no mode is a revoke. Each message opens with the
- *  row's two ids, whole, and says only what the server then does. */
+ *  row's two ids, whole, and says only what the server then does; an approval ends with
+ *  what of it the deployment serves only where its operator has turned it on. */
 function confirmation(row: WorkerProfileChoice, modes: string[], team: boolean) {
   const named = `Worker ${row.worker_id}, profile ${row.profile_digest}.`;
   if (modes.length === 0)
@@ -103,22 +117,24 @@ function confirmation(row: WorkerProfileChoice, modes: string[], team: boolean) 
       confirmLabel: "Revoke approval",
       danger: true,
     };
-  if (row.approval_active) {
-    const live = modes.includes("live");
+  const live = modes.includes("live");
+  // Team reads are named, and read, only with live reads.
+  const served = servedWhere(modes, live && team);
+  if (row.approval_active)
     return {
       title: "Change this approval?",
       message:
         `${named} The approval will then allow ${modeWords(modes)}${live && team ? ", with team reads" : ""}. ${ENDS} ` +
         (live
           ? "An owner adds the source again under the new approval."
-          : "No source can be added on this profile until the approval includes live reads."),
+          : "No source can be added on this profile until the approval includes live reads.") +
+        served,
       confirmLabel: "Change approval",
       danger: true,
     };
-  }
   return {
     title: "Approve this profile?",
-    message: `${named} ${allows(row, modes, team)}`,
+    message: `${named} ${allows(row, modes, team)}${served}`,
     confirmLabel: "Approve",
   };
 }
