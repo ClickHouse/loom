@@ -112,9 +112,11 @@ export function scopeOf(searched: unknown, legs: unknown, wrappedUp?: unknown, n
 
 /** One step of the answer (server/assistant/domain/steps.py): the op it called ("" for the
  *  server's own, such as starting the text), whether it succeeded, who started it, how long
- *  it took, its phase and its one-line label ("Searching Issues, Wiki", "A read failed"). A
- *  SQL query's step also holds the statement it ran, one comment line per document set
- *  leading it; absent on any other step and from a server before the field. */
+ *  it took, its phase and its one-line label ("Searching Issues, Wiki", "A read failed"). An
+ *  `insights.query` or `knowledge.query` step also holds the statement it ran: for
+ *  `insights.query` the SQL with one comment line per document set leading it, for
+ *  `knowledge.query` the statement its plan compiled to; absent on any other step and from
+ *  a server before the field. */
 export interface Step {
   op: string;
   ok: boolean;

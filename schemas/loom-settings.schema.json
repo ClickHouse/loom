@@ -113,7 +113,7 @@
           "maximum": 64000,
           "minimum": 1000,
           "type": "integer",
-          "description": "Characters of the source catalogue in a corpus answer's system block; past it, item descriptions, then item names, then counts and dates are left out, and a line says so."
+          "description": "Characters of the source catalogue in a corpus answer's system block. A facet-fields line takes up to a quarter of it first; past the rest, item descriptions, then item names, then counts and dates are left out, and a line says so."
         },
         "assistant_concurrent_answers": {
           "default": 2,

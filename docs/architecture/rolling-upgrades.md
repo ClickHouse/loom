@@ -17783,6 +17783,19 @@ in ClickHouse as before.
      (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
      side of the rest.
 
+757. **A schema declares a pattern within 1 MiB on N** (no migration; no stored form
+     differs). N compiles the `pattern` of a field at `memory_schema.register` and
+     `memory_schema.propose`, and of a property at `profile_schema.set`, within 1 MiB of
+     RE2 memory, and refuses one whose program passes it: `BAD_CONSTRAINT` for a record
+     schema, `VALIDATION_FAILED` for a profile schema, each naming the bound. N-1
+     compiles a declared pattern under RE2's own bound of 8 MiB, so for the length of a
+     rollout the same declaration is stored by N-1 and refused by N. N reads what N-1
+     stored: a record write compiles the pattern of the schema in force under RE2's own
+     bound, and a stored profile schema parses under it, so a schema N-1 accepted holds
+     on N as on N-1, and after a rollback N-1 holds every schema N accepted.
+     `tests/unit/test_record_constraints.py` and `tests/unit/test_profile_schema.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 757. **A page store source holds an unshare bound** (`384_notion_unshare_gate.sql`, no
      statement; `sources.NOTION_UNSHARE_MIGRATION`). N runs an id pass in each turn of a
      `notion` source that holds its own token and keeps it in the sync state's `unshare`
