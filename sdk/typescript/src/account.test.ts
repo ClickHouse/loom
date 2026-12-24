@@ -121,9 +121,12 @@ describe("AccountClient", () => {
   });
 
   it("sends a personal token's live accounts choice, on unless turned off", async () => {
-    const { loom, sent } = client(() => json({ token: "jwt", live_accounts: true }));
+    // The server echoes what it was sent.
+    const { loom, sent } = client((s) =>
+      json({ token: "jwt", live_accounts: (s.body as { live_accounts: boolean }).live_accounts }),
+    );
     const out = await loom.account.createToken("*", { personal: true, liveAccounts: false });
-    expect(out.live_accounts).toBe(true);
+    expect(out.live_accounts).toBe(false);
     expect(sent[0].body).toEqual({ namespaces: "*", ttl_days: 90, live_accounts: false });
     await loom.account.createToken("*", { personal: true });
     expect(sent[1].body).toEqual({ namespaces: "*", ttl_days: 90, live_accounts: true });
@@ -168,6 +171,15 @@ describe("AccountClient", () => {
       expect(e.answer).toEqual(answer);
     },
   );
+
+  it("a personal mint whose answer drops both its toolset and live accounts names both", async () => {
+    const { loom } = client(() => json({ token: "jwt" }));
+    const err = await loom.account
+      .createToken(["app"], { toolset: "coding+context", personal: true })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect((err as NotAppliedError).fields).toEqual(["toolset", "live_accounts"]);
+  });
 
   it("takes any toolset the answer names, since the server judges the name", async () => {
     const { loom } = client(() => json({ token: "jwt", toolset: "context+coding" }));
