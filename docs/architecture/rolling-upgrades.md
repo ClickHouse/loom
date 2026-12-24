@@ -1512,8 +1512,9 @@ in ClickHouse as before.
     withheld, skips it in its sync, refuses its other ops with `SOURCE_WORKER_OWNED`,
     and never writes it active: its only rewrite retires the row, which leaves
     `worker_subject` at the column's default `''`, a row that is assigned to nobody. So
-    `knowledge.source.worker_assign` and its preview answer 503 `OVERLOADED`
-    (`reason: rollout_incomplete`, `retry_after_s` 30) while
+    `knowledge.source.worker_assign`, its preview, and a `knowledge.source.update` that
+    pauses or resumes an assigned source or sets its `discover_org_wide`, on or off,
+    answer 503 `OVERLOADED` (`reason: rollout_incomplete`, `retry_after_s` 30) while
     any live process of any deployment that beats into the same `loom.instances`
     reports a schema version below the migration, or no heartbeat has been read; the gate reads the
     number from one constant, which `tests/unit/test_assigned_source.py` holds to the

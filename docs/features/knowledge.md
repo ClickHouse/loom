@@ -1589,7 +1589,9 @@ are deleted at the second; a source that holds no copy answers "Nothing is store
 this source." `--resume` answers "Stored copies are kept."; it needs the admin role on
 the namespace, as assigning the source does, where a pause needs writer. A paused source
 refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command that
-resumes it.
+resumes it. During a rolling upgrade a pause and a resume answer `OVERLOADED` (503,
+`retry_after_s` 30) as the assignment does, until every process runs the build that
+stores the assignment ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
 
 Only the subject that assigned a source changes its assignment, by sending all of it
 again from the API, the CLI or the dashboard. On the dashboard that subject, with the
@@ -3346,6 +3348,9 @@ source assigned to a worker changes only for the subject that assigned it
 (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration answers
 `SOURCE_WORKER_OWNED`. Turning it on answers 503 `OVERLOADED`
 (`rollout_incomplete`) until every live server reads it; turning it off does not wait.
+On a source assigned to a worker either change also waits, with the same answer, until
+every process runs the build that stores the assignment
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
 `knowledge.source.list` and `knowledge.source.inspect` answer each source's
 `discover_org_wide`. The dashboard has no control for it yet.
 
