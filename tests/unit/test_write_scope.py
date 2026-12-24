@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from datetime import UTC, datetime
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,7 +28,7 @@ from server.identity.domain.read_scope import (
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store.rows import MemoryRow
 
-# A stored row, as the store reads it: the write path reads its columns by name.
+# A stored row as the store returns it: naive UTC times, columns read by name.
 _V_ROW = MemoryRow(
     memory_id="00000000-0000-0000-0000-00000000000v",
     org="o",
@@ -42,7 +42,7 @@ _V_ROW = MemoryRow(
     confidence=1,
     version=1,
     pinned=False,
-    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    created_at=datetime(2026, 1, 1),
     expires_at=None,
 )
 
@@ -165,6 +165,7 @@ def test_touch_with_wildcard_agent_does_not_find_another_users_row(store) -> Non
 
 def test_if_match_probe_does_not_disclose_another_users_hash(store) -> None:
     from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.set_commit import _SetWrite
     from server.memory.app.write import _set_check_if_match
 
     inp = MemorySetInput(
@@ -176,7 +177,7 @@ def test_if_match_probe_does_not_disclose_another_users_hash(store) -> None:
         value="x",
         if_match_sha256="0" * 64,
     )
-    w = SimpleNamespace(input=inp, existing=None, head=None, target_head=None)
+    w = _SetWrite(input=inp, version=1, retyped_from="", existing=None, expires_at=None)
     with pytest.raises(HTTPException) as exc:
         _run_as(_pinned("U"), lambda: _set_check_if_match(w))
     assert exc.value.status_code == 409
@@ -188,6 +189,7 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
 ) -> None:
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import conflicts, write
+    from server.memory.app.set_commit import _SetWrite
     from tests.unit.test_memory_key_write_lock import FakeKeeper, _locks
 
     _locks(FakeKeeper(), monkeypatch)
@@ -195,14 +197,20 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
 
     async def checked(input):
         read = await write._set_fetch_existing(input, None)
-        # As `_memory_set_phases` builds the write: the caller's own live head is `existing`.
+        # As `_memory_set_once` builds the write: the caller's own live head is `existing`.
         own = write._own_head(input, read.head)
         existing = own if own is not None and own.tombstoned_at is None else None
-        await write._set_check_if_match(
-            SimpleNamespace(
-                input=input, existing=existing, head=read.head, target_head=read.target_head
-            )
+        w = _SetWrite(
+            input=input,
+            version=1,
+            retyped_from="",
+            existing=existing,
+            expires_at=None,
+            head=read.head,
+            target_head=read.target_head,
         )
+        await write._set_check_if_match(w)
+        return w
 
     monkeypatch.setattr(write, "_memory_set_phases", checked)
     present = MemorySetInput(
@@ -218,8 +226,8 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
         _run_as(None, lambda: write._handle_memory_set(present))
     assert exc.value.status_code == 409 and exc.value.detail["code"] == "PRECONDITION_FAILED"
     own = present.model_copy(update={"user_id": "U"})
-    _run_as(_pinned("U"), lambda: write._handle_memory_set(own))
-    assert store["writes"] == []
+    # V's row is outside U's scope: U's write holds no head and the precondition passes.
+    assert _run_as(_pinned("U"), lambda: write._handle_memory_set(own)).existing is None
 
 
 @pytest.mark.parametrize("by", ["id", "key"])

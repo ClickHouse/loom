@@ -83,6 +83,7 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
     """memory.set reduced to its `if_match_sha256` precondition (the real one) and its
     insert: the row lands under the input's identity with its value, above any version
     written so far. `before`, if given, runs first on each call. Returns the inputs."""
+    from server.memory.app.set_commit import _SetWrite
     from server.memory.app.write import _set_check_if_match
 
     seen: list[Any] = []
@@ -91,7 +92,9 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
         seen.append(inp)
         if before is not None:
             await before(len(seen))
-        await _set_check_if_match(SimpleNamespace(input=inp, existing=None))
+        await _set_check_if_match(
+            _SetWrite(input=inp, version=1, retyped_from="", existing=None, expires_at=None)
+        )
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(
             memory_key=inp.memory_key,
