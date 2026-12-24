@@ -20407,7 +20407,8 @@ class _NotedTeam(typing.NamedTuple):
 def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedTeam:
     """A team, a session of Pat's in it and a teammate's memory. When `noted`, Pat holds two
     private notes about the team: the session is served both, reports them as used and
-    repeats them in its turns and its report. Else it does the same without them."""
+    repeats them in its turns, its brief and its report. Else it does the same without
+    them."""
     s = _Seed(unique_org("leak-noted"), "payments", "-")
     person = {"org": s.org, "is_service_account": False}
     tokens = {
@@ -20486,6 +20487,9 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
             for role, turn in zip(("user", "assistant"), turns, strict=True)
         ],
     )
+    s.brief_key = "canary/brief"
+    brief = {"goal": turns[0], "next_steps": turns[1:]}
+    ok("owner", "session.brief_save", session_id=session, brief_key=s.brief_key, sections=brief)
     keys = [*(notes if noted else ()), _TEAMS_OWN]
     ok(
         "owner",
@@ -20532,12 +20536,16 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
     row of that namespace."""
     told: dict[str, set[str]] = {}
     failed: dict[str, int] = {}
+    exercised: set[str] = set()
     answered: set[str] = set()
     shows_the_teams: set[str] = set()
-    for op in _team_reads():
+    reads = _team_reads()
+    for op in reads:
         for body, r in _ask_team(control_plane_url, noted_team, who, op):
             if found := _tells_of_a_note(noted_team.seed, r, body):
                 told.setdefault(op.name, set()).update(found)
+            if r.status_code != 422:
+                exercised.add(op.name)
             if r.status_code >= 500:
                 failed[op.name] = r.status_code
             elif r.status_code == 200:
@@ -20552,6 +20560,8 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
         expected["memory.get_by_id"] = set(noted_team.seed.nonces[:1])
     assert told == expected
     assert not failed, f"{who}: a 5xx is a leak of a different kind"
+    missing_core = sorted(_CORE & {op.name for op in reads} - exercised)
+    assert not missing_core, f"{who}: core reads not exercised (body shape moved?): {missing_core}"
     # Not vacuous: the same bodies find the teammate's memory where they show Pat the notes.
     assert _SHOWS_NOTES - {"memory.get"} <= shows_the_teams, sorted(shows_the_teams)
 
@@ -20643,7 +20653,7 @@ def test_counts_are_the_same_with_and_without_the_note(control_plane_url, mint_t
 _RESTATEMENTS = json.loads((ROOT / "tests/fixtures/private_restatements.json").read_text())
 # How many of the fixture's paraphrases are stored in the team. The filter compares words, and
 # these share under half of a note's, so it finds none of them: only a model could tell. A
-# change that finds one lowers the number.
+# change that finds one lowers the number, here and in `docs/architecture/security.md`.
 KNOWN_PARAPHRASE_MISSES = 4
 
 
@@ -20688,7 +20698,7 @@ async def test_a_capture_leaves_no_restatement(
     assert await tables_holding(team, TEAM, *by_words) == set()
     missed = [text for text in paraphrases if await tables_holding(team, TEAM, text)]
     print(f"{len(missed)} of {len(paraphrases)} paraphrases of a private note are in the team")
-    assert len(missed) <= KNOWN_PARAPHRASE_MISSES
+    assert len(missed) == KNOWN_PARAPHRASE_MISSES, missed
 
 
 # ---- a memory a person pinned or verified, under every op an agent may call ----
@@ -20750,9 +20760,10 @@ class _Row(typing.NamedTuple):
         row = self.stored()
         op, body = "memory.verify", {"memory_id": row["memory_id"]}
         if mark == "pinned":
-            same = {name: row[name] for name in ("value", "memory_type", "tags")}
-            # `labels: []`: a bot's pin says that its content is from outside Loom.
-            op, body = "memory.pin", {"memory_key": self.key, **same, "labels": []}
+            op, body = "memory.pin", {k: row[k] for k in ("value", "memory_type", "tags")}
+            # `labels: []`: a bot's pin says that its content is from outside Loom. The run is
+            # the one `_closed` closes.
+            body |= {"memory_key": self.key, "labels": [], "run_id": self.holder}
         r = self.space.send(who, op, body)
         assert r.status_code == 200, r.text[:400]
 
@@ -20764,8 +20775,9 @@ def _fact(holder: str, **more: Any) -> tuple[str, dict[str, Any]]:
 
 class _Change(typing.NamedTuple):
     """A call that changes the memory `body` is made for. `answer` is what an agent is told
-    when a person stands behind the memory: `kept` is any answer. `made` makes the memory, and
-    `as_of` is the date the change is read at, when it is of the past."""
+    when a person stands behind the memory: `skipped` is a 200 that counts it, `kept` one that
+    says nothing of it. `made` makes the memory, and `as_of` is the date the change is read
+    at, when it is of the past."""
 
     op: str
     answer: typing.Literal["refused", "skipped", "kept"]
@@ -20792,6 +20804,18 @@ def _ran(row: _Row) -> dict[str, Any]:
     """A run of the procedure is recorded, which its next evolution counts."""
     row.space.ask("procedure.record_run", memory_key=row.key, path=["open the ledger"])
     return {"memory_key": row.key}
+
+
+def _observed(holder: str, **more: Any) -> tuple[str, dict[str, Any]]:
+    """A tool call, whose key is made from what it ran and what that answered."""
+    call = {"tool_name": "Bash", "tool_input": {"command": _HELD[holder]}, "tool_output": "done"}
+    return "observe.record", {**call, **more}
+
+
+def _closed(row: _Row, **more: Any) -> dict[str, Any]:
+    """The close of the run named as the row's holder."""
+    row.space.ask("run.begin", run_id=row.holder, goal="settle it")
+    return {"run_id": row.holder, "status": "completed", **more}
 
 
 def _question(holder: str) -> tuple[str, dict[str, Any]]:
@@ -21021,6 +21045,19 @@ _CHANGES = (
     ),
     _Change("namespace.rollback", "skipped", _rolled_back),
     _Change("namespace.restore", "skipped", _restored),
+    _Change(
+        "observe.record",
+        "refused",
+        lambda row: _observed(row.holder, tags=["again"], metadata={"duration_ms": 5})[1],
+        _observed,
+    ),
+    # A refused lesson does not stop the close.
+    _Change(
+        "run.complete",
+        "kept",
+        lambda row: _closed(row, reflection={"what_worked": [_REWORDED]}),
+        lambda holder: _fact(holder, memory_key=f"reflection:{holder}", memory_type="reflection"),
+    ),
     # out of use
     _by_key("memory.delete"),
     _Change(
@@ -21042,13 +21079,19 @@ _CHANGES = (
     _applied("delete"),
     _applied("expire", expire={"ttl_seconds": 60}),
     _applied("demote", demote={"confidence_factor": 0.5}),
+    _Change(
+        "run.complete",
+        "kept",
+        lambda row: _closed(row, retain="demote"),
+        lambda holder: _fact(holder, run_id=holder),
+    ),
     _Change("memory.clear", "skipped", lambda row: {"confirm_subject": "a"}),
     _Change("blacklist.add", "skipped", lambda row: {"pattern": _HELD[row.holder], "sweep": True}),
     _Change("blacklist.sweep", "skipped", _swept),
     _Change("conflicts.resolve", "refused", _contracted),
-    _Change("conflicts.bulk_accept", "kept", _superseded),
-    _Change("memory.consolidate", "kept", lambda row: _MERGE if _clusters(row) else {}),
-    _Change("memory.consolidate_apply", "kept", lambda row: {"clusters": _clusters(row)}),
+    _Change("conflicts.bulk_accept", "skipped", _superseded),
+    _Change("memory.consolidate", "skipped", lambda row: _MERGE if _clusters(row) else {}),
+    _Change("memory.consolidate_apply", "skipped", lambda row: {"clusters": _clusters(row)}),
 )
 # The ops that act on one of the two alone. No merge takes a pinned memory, whoever asks.
 _ACTS_ON = {
@@ -21065,15 +21108,16 @@ _NO_CHANGE: dict[str, tuple[str, ...]] = {
     "writes a text under a key made for it, or pins the memory that says it": (
         "memory.import",
         "memory.user_corrections.accept",
-        "observe.record",
     ),
     "refuses a key that holds a memory": (
         "memory.append_batch",
         "memory.move_to_team",
         "procedure.fork",
     ),
-    "takes its keys from a model or a file, and writes them as `memory.bulk_set` does": (
+    "takes its key from a candidate, and writes it as `memory.set` or `memory.promote` does": (
         "learnings.review",
+    ),
+    "takes its keys from a model or a file, and writes them as `memory.bulk_set` does": (
         "memory.extraction_retry_mine",
         "memory.import_curated",
         "memory.set_from_messages",
@@ -21100,13 +21144,13 @@ _NO_CHANGE: dict[str, tuple[str, ...]] = {
         "namespace.guide_set",
         "namespace.tune_apply",
     ),
+    "rejects a memory only where `LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD` is above 0, and leaves "
+    "a protected one": ("memory.outcome",),
     "says what an agent may of any memory: a use, an outcome, a link, a confirmation, a lock": (
         "decision.review",
         "memory.link",
-        "memory.outcome",
         "memory.outcome_run",
         "observe.crystallize",
-        "run.complete",
         "run.grade",
         "run.retract_credit",
         "memory.unlock",
@@ -21150,10 +21194,9 @@ def _told_so(change: _Change, row: _Row, r: httpx.Response) -> bool:
         by_pin = r.status_code == 409 and said["code"] == "PINNED_CONFLICT"
         by_rule = r.status_code == 423 and said["reason"] == "memory_protected"
         return by_rule or (by_pin and row.holder == "pinned")
-    if change.answer == "skipped":
-        counts = said.get("counts") or said
-        return r.status_code == 200 and bool(counts["skipped_protected"])
-    return r.status_code < 500
+    if r.status_code != 200:
+        return False
+    return change.answer == "kept" or bool((said.get("counts") or said)["skipped_protected"])
 
 
 def test_every_op_the_rule_judges_is_in_a_table() -> None:
