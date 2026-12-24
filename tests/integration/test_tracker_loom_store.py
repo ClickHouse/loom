@@ -7,10 +7,11 @@ a release table, with no external database. `tracker.item`, `.links`, `.release`
 `.answer` then answer from the store: items with their facets, the strong links between
 them in contract form (a moved item's link followed through its alias, a lead link no
 edge), and release blockers from a facet. What each caller reads is its own reach: a
-namespace it does not view gives no item and no edge, a restricted read namespace's items
-reach only a restricted tracker namespace whose audience names their repository, a derived
-shadow's item only a reader whose label scope holds its set, and another org's caller
-reads the binding as a namespace nobody configured.
+namespace it does not view, or that a narrowed audience does not read, gives no item and
+no edge, a restricted read namespace's items reach only a restricted tracker namespace
+whose audience names their repository, a derived shadow's item only a reader whose label
+scope holds its set, and another org's caller reads the binding as a namespace nobody
+configured.
 """
 
 from __future__ import annotations
@@ -250,6 +251,36 @@ async def test_a_reader_reads_only_the_namespaces_it_views(bound: Bound) -> None
     with _as(corpus, ns, corpus.a):
         out = await _items(org, ns, [2, 1])
         assert [i["number"] for i in out.items] == [2] and out.unknown == [1]
+
+
+async def test_a_narrowed_audience_reads_only_its_namespaces(
+    bound: Bound, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delegated token that views every read namespace, narrowed to an audience that
+    reads `a` and `b` alone, reads nothing of `c`: its item is unknown, the link it states
+    is no edge, and no answer holds its text."""
+    from server.auth import reach
+
+    corpus = bound.corpus
+    org, ns = corpus.org, bound.public
+    readable = frozenset({ns, corpus.a, corpus.b})
+
+    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return readable
+
+    monkeypatch.setattr(reach, "_namespaces", audience_reads)
+    audience = reach.Audience("group", name="triage", sent="group:triage")
+    narrowed = reach.Reach(org=org, mode="delegated", person="dana", audience=audience)
+    unread = (tsc.ref(tsc.NAMES_UNREAD), "duplicate_of", tsc.ref(tsc.UNREAD), "in")
+    with _as(corpus, ns, corpus.a, corpus.b, corpus.c), reach.bound(narrowed):
+        out = await _items(org, ns, [tsc.NAMES_UNREAD, tsc.UNREAD])
+        edges = await _edges(org, ns, tsc.NAMES_UNREAD)
+        assert corpus.c in reach.withheld_namespaces()
+    assert [i["number"] for i in out.items] == [tsc.NAMES_UNREAD]
+    assert out.unknown == [tsc.UNREAD]
+    assert unread not in edges
+    for answer in (out.model_dump_json(), json.dumps(sorted(edges))):
+        assert corpus.canary not in answer and tsc.title(tsc.UNREAD) not in answer
 
 
 async def test_a_shadow_item_reaches_only_a_holder_of_its_label_set(bound: Bound) -> None:

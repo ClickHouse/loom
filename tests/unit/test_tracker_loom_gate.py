@@ -1,8 +1,10 @@
 """The gate of a tracker binding on Loom's store: what a caller reads of it is the read
-namespaces it may view, their shadows its label scope admits and the restricted ones
-among them, fixed once per request and hashed into the rows cache's key; a grant that
-could not be verified refuses the read; the statement runs on Loom's own client, tagged after
-the request's operation."""
+namespaces it may view (under a narrowed audience, of those the audience reads), their
+shadows its label scope admits and the restricted ones among them, fixed once per request
+and hashed into the rows cache's key; a grant that could not be verified refuses the read;
+the statement runs on Loom's own client, tagged after the request's operation. What comes
+from item bodies is kept no longer than the rows, and a duplicate check that read the
+binding is never replayed."""
 
 from __future__ import annotations
 
@@ -10,8 +12,10 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
 from server.core import ch, label_scope, naming
 from server.core.label_scope import LabelScope
+from server.operations.base import Role
 from server.settings import settings
 from server.tracker.app import loom_gate
 from server.tracker.domain import store_loom
@@ -22,6 +26,8 @@ from server.tracker.store.source import TrackerSource
 from tests.unit import _tracker_loom as tl
 
 SPEC = store_loom.default_spec(["team", "vault", "other"])
+# The gate's own verdict, before a fixture stands in for it.
+_ROW_REACH = authz.row_reach
 
 
 def _cfg() -> Any:
@@ -95,6 +101,48 @@ async def test_a_capped_shadow_the_condition_admits_is_read_and_private(
     assert scope.shadows == (vault,)
     assert scope.params["lg_ns_all"] == ["team", "vault", vault]
     assert scope.params["lg_restricted"] == sorted(["vault", vault])
+
+
+async def test_a_narrowed_audience_leaves_out_a_read_namespace_it_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each read namespace's verdict is the gate's, which applies the request's audience:
+    under a narrowed one, a read namespace the caller views and the audience does not read
+    is left out, as one the caller cannot read."""
+    from server.auth import namespace_labels, reach
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+
+    async def admitted(*args: Any, **kw: Any) -> None:
+        return None  # the caller's own grants and labels admit every read namespace
+
+    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({"team"})
+
+    monkeypatch.setattr(authz, "row_reach", _ROW_REACH)
+    monkeypatch.setattr(authz, "_check_caller", admitted)
+    monkeypatch.setattr(namespace_labels, "filter_reach", admitted)
+    monkeypatch.setattr(reach, "_namespaces", audience_reads)
+    group = reach.Audience("group", name="g", sent="group:g")
+    set_current_auth(
+        AuthInfo(
+            subject="sa:reader",
+            org=tl.ORG,
+            namespaces=tuple(SPEC.read_namespaces),
+            roles=(Role.VIEWER,),
+            is_service_account=True,
+        )
+    )
+    try:
+        own = await loom_gate.read_scope(_cfg())
+        with reach.bound(reach.Reach(org=tl.ORG, audience=group)):
+            narrowed = await loom_gate.read_scope(_cfg())
+            assert reach.withheld_namespaces() == {"vault", "other"}
+    finally:
+        set_current_auth(None)
+    assert own.namespaces == ("other", "team", "vault")
+    assert narrowed.namespaces == ("team",) and narrowed.restricted == ()
+    assert narrowed.params["lg_ns_all"] == ["team"] and narrowed.digest != own.digest
 
 
 async def test_a_grant_that_could_not_be_verified_refuses_the_read(
@@ -215,3 +263,43 @@ async def test_an_external_report_cached_under_the_name_never_rewrites_a_loom_re
     gate = tl.install(monkeypatch, tl.LoomGate())
     await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
     assert gate.statements and all("FROM loom.documents" in s.sql for s in gate.statements)
+
+
+async def test_the_error_names_of_a_binding_on_loom_keep_no_longer_than_its_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """They come from item bodies an erasure removes, so the rows' cache bound caps them:
+    at 0 each read reads them again."""
+    from server.tracker.store.source import embed
+
+    embed._ERROR_NAMES.clear()
+    monkeypatch.setattr(settings, "tracker_loom_store_cache_ttl_s", 0.0)
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    source = TrackerSource(tl.ORG, tl.NAMESPACE)
+    await source.error_name_codes(tl.ORG, tl.NAMESPACE)
+    await source.error_name_codes(tl.ORG, tl.NAMESPACE)
+    assert len(gate.statements) == 2
+    embed._ERROR_NAMES.clear()
+
+
+def test_a_duplicate_check_that_read_a_binding_on_loom_is_never_replayed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its answer follows the caller's read scope and the documents an erasure removes,
+    which no remembered digest records: it is not kept, and one kept before its tracker
+    namespace read Loom's store is not replayed."""
+    from server.tracker.app import dupcheck
+
+    monkeypatch.setattr("server.auth.context.current_caller", lambda: ("alice", tl.ORG))
+    draft = "reader crash after the widget upgrade"
+    dupcheck._RECENT.clear()
+    try:
+        dupcheck.remember_answer(tl.ORG, "code-a", draft, "answer", read=[tl.NAMESPACE])
+        assert dupcheck.recent_answer(tl.ORG, "code-a", draft, "") is None
+        tl.bind(monkeypatch, tl.loom_row(namespace="qa-elsewhere"))  # no binding reads it
+        dupcheck.remember_answer(tl.ORG, "code-a", draft, "answer", read=[tl.NAMESPACE])
+        assert dupcheck.recent_answer(tl.ORG, "code-a", draft, "") == "answer"
+        tl.bind(monkeypatch, tl.loom_row())
+        assert dupcheck.recent_answer(tl.ORG, "code-a", draft, "") is None
+    finally:
+        dupcheck._RECENT.clear()

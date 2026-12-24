@@ -152,7 +152,9 @@ async def _edges(
     reach: ItemReach,
 ) -> list[dict[str, Any]]:
     """The edges of one chunk of refs: their items found in the read namespaces the
-    caller reads (`seed_refs`), then one link read of all of them."""
+    caller reads (`seed_refs`), then one link read of all of them. A derived shadow's
+    item is no seed: a links read admits no shadow row (the reach check refuses its
+    reserved name), so its links are no edges, from either end."""
     items = [
         (ns, address)
         for ref in refs

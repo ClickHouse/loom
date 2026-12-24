@@ -662,10 +662,23 @@ class SourceBase:
     ) -> list[dict[str, Any]]:
         """The rows of `tables` that `refs` name and the namespace reads, each with `id`,
         `source_id`, `upstream_id`, its `family`, the extra columns `cols` and, when the
-        source holds `item_aliases`, its earlier `source_id`s (`earlier`), in one statement."""
+        source holds `item_aliases`, its earlier `source_id`s (`earlier`), in one statement;
+        over Loom's store one per `BOUND_REFS_MAX` refs, read side by side, so each stays a
+        bound read."""
         wanted = sorted(set(refs))
         if not wanted:
             return []
+        step = store_loom.BOUND_REFS_MAX
+        if self.on_loom and len(wanted) > step:
+            parts = await asyncio.gather(
+                *(
+                    self._item_rows(
+                        tag, wanted[i : i + step], tables=tables, cols=cols, budget_ms=budget_ms
+                    )
+                    for i in range(0, len(wanted), step)
+                )
+            )
+            return [row for part in parts for row in part]
         scope = self._item_scope()
         select = ", ".join(("id", "source_id", "upstream_id", *cols))
         sql = " UNION ALL ".join(

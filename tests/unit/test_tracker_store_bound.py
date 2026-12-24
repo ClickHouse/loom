@@ -159,3 +159,17 @@ async def test_a_reader_that_follows_links_reads_the_items_own(gate, reader: str
     await _run(reader, *EDGE_READERS[reader])
     assert gate.edge_calls, reader
     assert not any("FROM loom.item_links" in s.sql for s in gate.statements), reader
+
+
+async def test_far_ends_past_a_bound_s_size_are_read_in_bound_parts(gate) -> None:
+    """An issue fixed by more changes than one bound names reads them in parts, each
+    bound, never the whole projection."""
+    many = store_loom.BOUND_REFS_MAX + 10
+    gate.edge_rows = [
+        {**gate.edge_rows[0], "dst_ref": f"{tl.REPO}#{1000 + n}"} for n in range(many)
+    ]
+    await TrackerSource(tl.ORG, tl.NAMESPACE).fix_prs_of_issue(tl.ORG, tl.NAMESPACE, 7)
+    reads = [s for s in gate.statements if s.tag == "issue_fixes"]
+    assert len(reads) == 2
+    assert all("lg_bound" in s.params for s in reads)
+    assert sorted(len(s.params["refs"]) for s in reads) == [10, store_loom.BOUND_REFS_MAX]

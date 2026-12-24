@@ -26,7 +26,7 @@ import re
 import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from threading import Lock
 from typing import Any, Final
@@ -91,7 +91,9 @@ DERIVABLE: Final = (
     }
 )
 # Refs a bound read renders into addresses; past it the statement reads the full
-# projection. Not a setting: the readers' own caps (64 refs x families, 512 far ends).
+# projection, so a read of more refs by key (`SourceBase._item_rows`, which an edge read's
+# far ends take) runs in parts of this size. Not a setting: it bounds one statement's
+# parameters.
 BOUND_REFS_MAX: Final = 512
 # The refusal of a binding on Loom's store sent without the namespaces it reads.
 NEEDS_READ_NAMESPACES: Final = (
@@ -99,8 +101,6 @@ NEEDS_READ_NAMESPACES: Final = (
     'least that field, for example store_spec:=\'{"read_namespaces":["team"]}\'; kinds, '
     "columns and relations default to the github kind's"
 )
-# A namespace name, a mirror's or a derived shadow's: the handler names why the last two
-# cannot be read namespaces.
 _NAME_MAX: Final = 128
 _PLACEHOLDERS: Final = ("{container}", "{number}")
 _LITERAL_RE: Final = re.compile(r"[A-Za-z0-9:/._~-]*")
@@ -190,6 +190,8 @@ class StoreSpec(ClosedModel):
     @field_validator("read_namespaces")
     @classmethod
     def _names(cls, v: list[str]) -> list[str]:
+        # a mirror's or a derived shadow's name passes: the handler names why neither can
+        # be a read namespace
         names = [str(n).strip() for n in v]
         for n in names:
             if (
@@ -386,6 +388,11 @@ def report(spec: StoreSpec) -> ContractReport:
     columns it holds, for `provides`, `has_column` and the templates' readiness. Its
     projections are rendered per request (`rewrite`), never through this report."""
     return _report(spec_json(spec))
+
+
+def report_for(spec: StoreSpec, source: str, *, checked_at: float = 0.0) -> ContractReport:
+    """`report(spec)` as the binding `source`'s, checked at `checked_at` (a monotonic time)."""
+    return replace(report(spec), source=source, checked_at=checked_at)
 
 
 @lru_cache(maxsize=256)
@@ -889,6 +896,7 @@ __all__ = [
     "ref_of_address",
     "referenced",
     "report",
+    "report_for",
     "rewrite",
     "spec_digest",
     "spec_json",

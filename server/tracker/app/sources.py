@@ -20,7 +20,7 @@ import dataclasses
 import logging
 import re
 import time
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
@@ -418,8 +418,7 @@ def _loom_contract_view(name: str, spec: store_loom.StoreSpec | None) -> dict[st
     cached or published, so its card is never unchecked."""
     if spec is None:
         return {**_no_verdict(_SPEC_UNPARSED), "ok": False}
-    rep = dataclasses.replace(store_loom.report(spec), source=name, checked_at=time.monotonic())
-    return _verdict_view(rep)
+    return _verdict_view(store_loom.report_for(spec, name, checked_at=time.monotonic()))
 
 
 _SPEC_UNPARSED = "store_spec does not parse"
@@ -1210,11 +1209,11 @@ async def _write_source(
     input: TrackerSourceAddInput,
     name: str,
     specs: list[dict[str, Any]],
-    src: Any,
+    src: DbSource,
     subject: str,
     *,
     password: str | None,
-    after_store: Any = None,
+    after_store: Callable[[], None] | None = None,
 ) -> dict[str, dict[str, Any] | None]:
     """Store an add's source and its namespaces under the account claims sign-up and
     register hold and the source's claim, checking the names again (the checks before
@@ -2139,8 +2138,9 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     if key is not None and await _read_again_past_an_unopened([key]):
         key = sources.key_for(input.org, name)
     ep = sources.endpoint(key) if key is not None else None
+    entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
     if ep is not None and ep.store == "loom":
-        return _check_on_loom(name, store_loom.parse_spec(ep.store_spec_json))
+        return _check_on_loom(name, store_loom.parse_spec(ep.store_spec_json), entries)
     if key is None or ep is None or not sources.credential_configured(key):
         raise ValidationError(
             f"{name!r} is not a configured tracker source (endpoint or credential missing)",
@@ -2152,7 +2152,6 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
         raise SealingUnavailable()
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
-    entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
     admin = await _administered(input.org, entries)
     try:
         rep = await asyncio.wait_for(
@@ -2196,20 +2195,33 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     )
 
 
-def _check_on_loom(name: str, spec: store_loom.StoreSpec | None) -> TrackerSourceCheckOutput:
+def _check_on_loom(
+    name: str, spec: store_loom.StoreSpec | None, entries: Iterable[NamespaceEntry]
+) -> TrackerSourceCheckOutput:
     """`tracker.source.check` of a binding on Loom's store: its report from its stored
-    spec, with no external client and no credential."""
-    if spec is None:
+    spec and the audience check of each restricted namespace of `entries` against it, with
+    no external client and no credential."""
+    rep = (
+        store_loom.report_for(spec, name, checked_at=time.monotonic()) if spec is not None else None
+    )
+    restricted = sorted((e for e in entries if e.restricted), key=lambda e: e.namespace)
+    # no container is sampled, so no check lists one an admin alone may read
+    audiences = [
+        _audience_verdict(rep, e.namespace, e.audience, admin=False, present=_LOOM_UNSAMPLED)
+        for e in restricted
+    ]
+    if rep is None:
         return TrackerSourceCheckOutput(
             name=name,
             contract={"ok": False, "summary": _SPEC_UNPARSED},
+            audiences=audiences,
             readiness=template_readiness(None),
             store="loom",
         )
-    rep = dataclasses.replace(store_loom.report(spec), source=name, checked_at=time.monotonic())
     return TrackerSourceCheckOutput(
         name=name,
         contract=_contract_shown(rep, name),
+        audiences=audiences,
         readiness=template_readiness(rep),
         store="loom",
     )

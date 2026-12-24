@@ -3195,9 +3195,15 @@ async def test_an_audience_on_loom_is_checked_against_its_spec_with_no_external_
     await handle_tracker_source_add(_loom_input(namespaces=[private]))
     monkeypatch.setattr(sources_app.contract, "check_shared", no_external_read)
     monkeypatch.setattr(source_health, "containers_present", no_external_read)
+    check = TrackerSourceCheckInput(org=ORG, name="clickstack")
+    (undeclared,) = (await handle_tracker_source_check(check)).audiences
+    assert (undeclared.namespace, undeclared.declared, undeclared.ok) == (PRIVATE, False, False)
+    assert undeclared.problem == sources_app._NO_AUDIENCE.format(ns=PRIVATE)
     out = await _audience_change(PRIVATE, "ClickHouse/stack-private")
     assert out.written and out.check.declared and out.check.ok
     assert out.check.notes == [sources_app._LOOM_UNSAMPLED]
+    (declared,) = (await handle_tracker_source_check(check)).audiences
+    assert declared == out.check
     added, written = ch.inserted["loom.qa_sources"]
     assert (written["store"], written["store_spec"]) == ("loom", added["store_spec"])
     stored = json.loads(written["namespaces_json"])[PRIVATE]

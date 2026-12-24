@@ -4,7 +4,6 @@ duplicate-check fit and embedding reset."""
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import pathlib
 import sys
@@ -448,7 +447,7 @@ def _loom_check(key: str, ep: Any, reports: dict[str, Any], *, json_out: bool) -
     if spec is None:
         print(f"{key} (Loom's store): FAIL — store_spec does not parse", file=sys.stderr)
         return 1
-    rep = dataclasses.replace(store_loom.report(spec), source=key)
+    rep = store_loom.report_for(spec, key)
     out = rep.to_dict()
     if json_out:
         out["readiness"] = [r.model_dump() for r in template_readiness(rep)]
