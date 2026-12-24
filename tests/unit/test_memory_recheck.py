@@ -1593,6 +1593,43 @@ async def test_an_ask_marks_a_memory_set_passage_by_the_heads_of_its_parent_key(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "due"), [("active", True), ("superseded", False)])
+async def test_a_search_hit_of_a_passage_alone_is_due_only_while_its_head_is_current(
+    monkeypatch: pytest.MonkeyPatch, status: str, due: bool
+) -> None:
+    """Fails when a search hit that shows only a passage of a fact's memory.set chunks, and
+    so carries no status of its own, reads as due from a superseded head that
+    `include_superseded` serves, or carries the head's review onto the passage."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import guidance
+
+    key = ("o", "ns", "a", "u", "s", "incident")
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        assert keys == [key]
+        head = {
+            "version": 3,
+            "status": status,
+            "source_class": "asserted",
+            "verified_by": "human:reviewer",
+            "content_sha256": "c" * 64,
+            "recheck_at": _NOW - timedelta(days=1),
+        }
+        return {key: head}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit(memory_key="incident", version=3, status="")
+    hit._row_identity, hit._row_chunk = ("a", "u", "s"), ("a", "u", 2, "d" * 64)
+    hit._chunk_typed = True
+    search = MemorySearchInput(org="o", namespace="ns", query="race", include_superseded=True)
+    assert await guidance.attach_search_guidance(search, [hit]) == [hit]
+    assert hit.use_guidance is not None
+    assert hit.recheck_due is due
+    assert (hit.use_guidance.next_step == "recheck_source") is due
+    assert hit.use_guidance.review != "human"
+
+
+@pytest.mark.asyncio
 async def test_memory_get_of_a_memory_set_passage_reads_the_heads_of_its_parent_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

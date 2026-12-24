@@ -39,7 +39,7 @@ from server.memory.app.search.user_contradicted import (
 from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.app.upstream import RowRef
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import fact_scope, memory_stage, record_kinds
+from server.memory.domain import fact_scope, memory_stage, recheck, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.promotion_source import promotion_keys
@@ -397,6 +397,19 @@ async def _hit_trust(
     return by_hit
 
 
+def _hit_row(hit: _MemorySearchHit, head: dict[str, Any]) -> dict[str, Any]:
+    """The fields the guidance of a hit reads when the head did not serve its body (a
+    passage, an older body): the hit's own, and the recheck time of `head`, its key's head.
+    That time falls due only while the head is current: a hit that shows a passage alone
+    has no status of its own, and takes none of the head's review."""
+    current = recheck.current(head, naive_utc_now())
+    return {
+        "status": hit.status,
+        "source_class": hit.source_class,
+        "recheck_at": head.get("recheck_at") if current else None,
+    }
+
+
 def _settle_recheck(hit: _MemorySearchHit, head: dict[str, Any] | None) -> None:
     """`recheck_due` from the hit's guidance, and the recheck time of `head`, the head this
     search read for it. Settled only from such a head: a hit whose head read failed keeps
@@ -545,12 +558,7 @@ async def attach_search_guidance(
         if _fact_row(hit):
             hit_trust = trust.get(i)
             apply_trust(hit, hit_trust)
-            row = usable.get(i) or {
-                "status": hit.status,
-                "source_class": hit.source_class,
-                # The head's recheck time is its key's, whichever body the hit served.
-                "recheck_at": evidence.get(i, {}).get("recheck_at"),
-            }
+            row = usable.get(i) or _hit_row(hit, evidence.get(i, {}))
             # The stage is the row's, whatever passage of it the hit shows.
             attach_stage(hit, evidence.get(i, row))
             if i in undecided_copies:
