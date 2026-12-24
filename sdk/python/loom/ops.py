@@ -12664,6 +12664,8 @@ class CodeEditContextTarget(TypedDict, total=False):
     documented_in: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
     picked_by: NotRequired[str]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
 
 
 class CodeEditReadSource(TypedDict, total=False):
@@ -13235,6 +13237,9 @@ class CodeImpactOutput(TypedDict, total=False):
     resolved_by: NotRequired[str]
     verdict: NotRequired[str]
     paths_seen: NotRequired[list[dict[str, str]]]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
+    note: NotRequired[str]
     overlay: NotRequired[bool]
     overlay_head_sha: NotRequired[str]
     overlay_added: NotRequired[int]
@@ -15708,6 +15713,8 @@ class CodeVerifyOutput(TypedDict, total=False):
     evidence: NotRequired[list[dict[str, Any]]]
     floors: NotRequired[dict[str, Any]]
     index_verdict: NotRequired[str]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
     trace_run_id: NotRequired[str]
 
 
@@ -26946,6 +26953,9 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     audience_attested: NotRequired[Optional[bool]]
     private_repositories_attested: NotRequired[Optional[bool]]
     unshare_bound_s: NotRequired[Optional[int]]
+    archived: NotRequired[Optional[Literal["keep", "retire"]]]
+    private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
+    private_teams_attested: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -28047,6 +28057,8 @@ class KnowledgeSourceTeam(TypedDict, total=False):
     private: NotRequired[bool]
     withheld: NotRequired[Optional[int]]
     documents: NotRequired[Optional[int]]
+    listing_state: NotRequired[str]
+    acl_state: NotRequired[str]
 
 
 class KnowledgeSourceFollow(TypedDict, total=False):

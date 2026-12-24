@@ -204,9 +204,10 @@ test("codeResponsePaths covers every code op response shape", () => {
     candidates: at("n"),
     hierarchy: { supertypes: at("up"), subtypes: at("down") },
     documented_in: at("doc"),
+    registrations: at("table"),
   };
-  assert.deepEqual(codeResponsePaths(beside), ["n", "up", "down", "doc"]);
-  assert.deepEqual(codeResponsePaths({ edit_targets: [beside] }), ["n", "up", "down", "doc"]);
+  assert.deepEqual(codeResponsePaths(beside), ["n", "up", "down", "doc", "table"]);
+  assert.deepEqual(codeResponsePaths({ edit_targets: [beside] }), ["n", "up", "down", "doc", "table"]);
   assert.deepEqual(codeResponsePaths({ edges: [], candidates: ["Auth::refresh"] }), [], "names, not files");
   assert.deepEqual(codeResponsePaths({ hops: at("hop") }), ["hop"]);
   assert.deepEqual(codeResponsePaths({ symbol: { path: "def" } }), ["def"]);

@@ -6,13 +6,14 @@ and `server.knowledge.domain.kinds` gathers them.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Literal
 
-from server.core.datetimes import parse_iso_aware
+from server.core.datetimes import parse_iso_aware, utc_now
+from server.core.hashing import sha256_text
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.source_contract import WORDS, Terms, Word
@@ -66,6 +67,8 @@ class OptionSpec:
     gate: int = 0
     # The stored value as a source's entry answers it.
     answer: Callable[[Any], Any] = _same
+    # Whether a source of these items takes it; None for a source of any items.
+    for_items: Callable[[Sequence[Mapping[str, Any]]], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,11 +171,39 @@ def answer_attested(stored: Any) -> bool | None:
     return True if isinstance(stored, Mapping) and stored.get("at") else None
 
 
+def attestation_parser(statement: str) -> Callable[[Any], dict[str, str]]:
+    """The parse of a person's attestation of `statement`: true is stored as when it was
+    given and the statement's SHA-256, so a later change of the words is told apart;
+    ValueError for any other value."""
+
+    def parse(value: Any) -> dict[str, str]:
+        if value is not True:
+            raise ValueError
+        return {"at": utc_now().isoformat(), "sha256": sha256_text(statement)}
+
+    return parse
+
+
 def parse_bool(value: Any) -> bool:
     """An option's boolean as sent; ValueError for any other value."""
     if type(value) is not bool:
         raise ValueError
     return value
+
+
+# Who reads the copies of a source's private containers (a chat source's channels, a
+# tracker source's teams): each container's current members, or every reader of the
+# namespace.
+PRIVATE_ACCESS = ("members", "namespace")
+
+
+def parse_private_access(value: Any) -> dict[str, str]:
+    """`{"access": "members" | "namespace"}` as sent; ValueError for any other value."""
+    if not isinstance(value, Mapping) or set(value) != {"access"}:
+        raise ValueError
+    if value["access"] not in PRIVATE_ACCESS:
+        raise ValueError
+    return {"access": str(value["access"])}
 
 
 # Whether a source's documents are tagged `author:<name>`: every native kind takes it,
@@ -188,12 +219,15 @@ __all__ = [
     "KindSpec",
     "NativeDocument",
     "OptionSpec",
+    "PRIVATE_ACCESS",
     "Stage",
     "Status",
     "Support",
     "answer_attested",
+    "attestation_parser",
     "by_item_id",
     "capabilities",
     "last_complete",
     "parse_bool",
+    "parse_private_access",
 ]

@@ -9,7 +9,10 @@ project document lives at its own link, as a project item's documents do. An iss
 discussion document whose turns are its body and its comments, each author keyed by the
 tracker's user id; the other data sets are plain documents that name people by display
 name alone. A team's privacy is read from its `visibility`, and anything but `public` is
-private: a private team's issues are left out and counted.
+private: a private team's issues are left out and counted, unless the source was added to
+read them (`private_teams`): for each team's members, in the namespace's mirror, or for
+every reader of the namespace, which a person attests (`private_teams_attested`). An
+archived issue is kept, marked archived, or retired (`archived`).
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 from server.core.datetimes import parse_iso_aware, utc_now
+from server.knowledge.domain.access_list import UNREAD, AccessList
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     FACET_PREFIXES,
@@ -28,9 +32,13 @@ from server.knowledge.domain.kinds.base import (
     KindLag,
     KindSpec,
     NativeDocument,
+    OptionSpec,
+    answer_attested,
+    attestation_parser,
     by_item_id,
     capabilities,
     last_complete,
+    parse_private_access,
 )
 from server.knowledge.domain.kinds.issues import (
     IgnoreLists,
@@ -38,17 +46,21 @@ from server.knowledge.domain.kinds.issues import (
     IssueRecord,
     compose_issue,
 )
+from server.knowledge.domain.linear_address import ADDRESS_PREFIX
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.sources import (
     ITEM_FIELDS,
     LINEAR_DATA_SETS,
+    LINEAR_LIFECYCLE_MIGRATION,
+    MIRRORED_ACCESS,
     KnowledgeSource,
     item_data_sets,
+    names_teams,
+    private_access,
 )
 
 # The data sets a turn reads besides issues, each by its own stream.
 OTHER_SETS: Final = LINEAR_DATA_SETS[1:]
-ADDRESS_PREFIX: Final = "linear://"
 ISSUE_TYPE: Final = "issue_thread"
 TEAM_TAG, PROJECT_TAG, STATE_TAG, LABEL_TAG, PRIORITY_TAG = (
     "team:",
@@ -76,6 +88,16 @@ TEAM_OK, TEAM_PRIVATE, TEAM_NOT_VISIBLE, TEAM_ARCHIVED = (
     "not_visible",
     "archived",
 )
+
+
+def team_held(status: str, private: bool) -> bool:
+    """Whether a source keeps a team's issues for the readers of its namespace
+    (`catalog_card.private_item`'s `held`): a public team's, and a private team's whose
+    issues it reads (ok or archived); not a private team's it withholds or no longer sees,
+    which a listing shows to an admin alone."""
+    return not private or status in (TEAM_OK, TEAM_ARCHIVED)
+
+
 AddressKind = Literal["issue", "project", "project-update", "customer-request"]
 # The address kind each data set's copies live under; documents live at their own link.
 ADDRESS_KIND: Final[Mapping[str, AddressKind]] = {
@@ -455,9 +477,16 @@ def comment_filter(team_ids: Sequence[str] | None, since: str) -> dict[str, Any]
     return _scope(team_ids, ("issue", "team")) | _since(since)
 
 
+def issue_comment_filter(issue_ids: Sequence[str]) -> dict[str, Any]:
+    """The comments on the issues of `issue_ids`, whatever their team."""
+    return {"issue": ids_filter(issue_ids)}
+
+
 def outside_filter(team_ids: Sequence[str], since: str = "") -> dict[str, Any]:
-    """The issues of every team but `team_ids` changed after `since`."""
-    return {"team": {"id": {"nin": list(team_ids)}}} | _since(since)
+    """The issues of every team but `team_ids` (every team's, when none) changed after
+    `since`."""
+    outside = {"team": {"id": {"nin": list(team_ids)}}} if team_ids else {}
+    return outside | _since(since)
 
 
 def ids_filter(ids: Sequence[str]) -> dict[str, Any]:
@@ -509,11 +538,101 @@ def issue_teams(src: KnowledgeSource) -> list[str] | None:
     ]
 
 
+def comment_counts_differ(stored: Mapping[str, int], listed: Mapping[str, int]) -> list[str]:
+    """The ids of the stored issues, sorted, whose comment count (`stored`, as their copies
+    record it) differs from a whole listing's (`listed`): an issue the listing lacks has
+    none left, so one stored with comments differs."""
+    return sorted(i for i, n in stored.items() if listed.get(i, 0) != n)
+
+
+def access_for(team_private: bool, members: Sequence[str] | None) -> AccessList:
+    """The access list a mirrored copy of a team's issue is written with: `anyone` for a
+    public team, never an empty list, which would read as unread and hide it; a private
+    team's members, or unread, which admits nobody, when they could not be read or there
+    are none (an empty list is stored as unread)."""
+    if not team_private:
+        return AccessList(anyone=True)
+    return AccessList(emails=tuple(members)) if members else UNREAD
+
+
+# The statement a person attests for `private_teams` access `namespace`; the stored
+# attestation holds its SHA-256, so a later change of the words is told apart.
+PRIVATE_TEAMS_ATTESTATION: Final = (
+    "Every reader of this namespace may read the issues of the tracker's private teams this "
+    "source reads."
+)
+# Why an update never changes the attestation, and how to withdraw it: no turn would take
+# the namespace-wide copies back, while removing the source retires them.
+WITHDRAW_HINT: Final = (
+    "private_teams_attested: set when the source is added; to withdraw it, remove the source "
+    "(its copies retire), then add a new source with private_teams: members to keep the "
+    "private teams for their members"
+)
+
+
+def parse_archived(value: Any) -> str:
+    """`keep` or `retire` as sent; ValueError for any other value."""
+    if value not in ("keep", "retire"):
+        raise ValueError
+    return str(value)
+
+
+# Whether an archived issue is kept, marked archived (`keep`), or retired (`retire`).
+# Only a source of team or workspace items takes it and the two below (`for_items`): a
+# source of project items reads no issues.
+ARCHIVED = OptionSpec(
+    key="archived",
+    default="keep",
+    parse=parse_archived,
+    expects="keep or retire",
+    gate=LINEAR_LIFECYCLE_MIGRATION,
+    for_items=names_teams,
+)
+# Who reads the copies of the private teams' issues the source reads; absent leaves them
+# out. Set when the source is added.
+PRIVATE_TEAMS = OptionSpec(
+    key="private_teams",
+    default=None,
+    parse=parse_private_access,
+    expects='{"access": "members"} or {"access": "namespace"}',
+    gate=LINEAR_LIFECYCLE_MIGRATION,
+    for_items=names_teams,
+)
+# A person's statement that every reader of the namespace may read the private teams'
+# issues, which `private_teams` access `namespace` needs. Set when the source is added.
+PRIVATE_TEAMS_ATTESTED = OptionSpec(
+    key="private_teams_attested",
+    default=None,
+    parse=attestation_parser(PRIVATE_TEAMS_ATTESTATION),
+    expects="true",
+    person_only=True,
+    gate=LINEAR_LIFECYCLE_MIGRATION,
+    answer=answer_attested,
+    for_items=names_teams,
+)
+
+
+def private_reads(src: KnowledgeSource) -> Literal["members", "namespace", ""]:
+    """Who reads the copies of the private teams' issues `src` reads: `members`, each
+    team's, on a source kept in the namespace's mirror; `namespace`, every reader of the
+    namespace, once a person attested it; '' when private teams stay withheld."""
+    access = private_access("linear", src.kind_options)
+    if access == "members" and src.access == MIRRORED_ACCESS:
+        return "members"
+    attested = answer_attested(src.kind_options.get(PRIVATE_TEAMS_ATTESTED.key)) is True
+    return "namespace" if access == "namespace" and attested else ""
+
+
+def retires_archived(src: KnowledgeSource) -> bool:
+    """Whether the source retires an archived issue rather than keeping it marked."""
+    return str(src.kind_options.get(ARCHIVED.key, ARCHIVED.default)) == "retire"
+
+
 SPEC = KindSpec(
     kind="linear",
     item_types=tuple(ITEM_FIELDS["linear"]),
     document_item_types=frozenset({ISSUE_TYPE, ""}),
-    options=(AUTHOR_TAGS,),
+    options=(AUTHOR_TAGS, ARCHIVED, PRIVATE_TEAMS, PRIVATE_TEAMS_ATTESTED),
     author_tags_default=frozenset({ISSUE_TYPE}),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -545,11 +664,14 @@ SPEC = KindSpec(
 
 __all__ = [
     "ADDRESS_KIND",
-    "ADDRESS_PREFIX",
+    "ARCHIVED",
     "ISSUE_TYPE",
     "MOVES_STATE",
     "ORG_STATE",
     "OTHER_SETS",
+    "PRIVATE_TEAMS",
+    "PRIVATE_TEAMS_ATTESTATION",
+    "PRIVATE_TEAMS_ATTESTED",
     "REMOVALS_STATE",
     "SETS_STATE",
     "SET_DOCUMENTS",
@@ -560,12 +682,16 @@ __all__ = [
     "TEAM_NOT_VISIBLE",
     "TEAM_OK",
     "TEAM_PRIVATE",
+    "WITHDRAW_HINT",
     "LinearAddress",
+    "access_for",
     "address",
+    "comment_counts_differ",
     "comment_filter",
     "customer_request_document",
     "document_id",
     "ids_filter",
+    "issue_comment_filter",
     "issue_document",
     "issue_filter",
     "issue_record",
@@ -574,13 +700,17 @@ __all__ = [
     "non_human",
     "outside_filter",
     "parse_address",
+    "parse_archived",
+    "private_reads",
     "project_doc",
     "project_document",
     "project_document_file",
     "project_update_document",
+    "retires_archived",
     "revision_of",
     "set_filter",
     "synced_at",
+    "team_held",
     "team_ids",
     "team_private",
 ]

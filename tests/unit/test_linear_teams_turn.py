@@ -7,8 +7,11 @@ issue and comment is made up here."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
+import time
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,18 +21,26 @@ import pytest
 from server.auth.directory import ClassificationUnavailable
 from server.clients import linear
 from server.code.app.index.pass_budget import PassBudget
+from server.core.errors import ChecksRequiredError, LegalHoldError, ValidationError
+from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     document_state,
     legal_holds,
     source_sync,
+    source_sync_connected,
     source_sync_linear_teams,
+    writes,
 )
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain import access_list
+from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import linear as kind
-from server.knowledge.domain.legal_holds import HeldSet, held_set_of
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
+from server.memory.domain.provenance import pipeline_actor
+from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.linear_fake import ORG_ID, FakeTracker, at, uid
 from tests.unit.test_knowledge_source_sync import _detail, _source, _World
@@ -602,13 +613,16 @@ def test_a_rate_limited_comment_page_keeps_the_comment_run_s_cursor(
 def test_a_listing_cut_by_the_pass_retires_for_the_teams_it_listed_whole(
     world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    eng, ops, web = tracker.team(1, "ENG"), tracker.team(2, "OPS"), tracker.team(3, "WEB")
     for n, team in ((1, eng), (2, eng), (3, ops), (4, ops)):
         tracker.issue(n, team, updated=10 + n)
     world.sources = [_teams_source(_team(eng), _team(ops))]
     _sync()
+    # Moved to a public team the source does not read: no stream of its teams shows them,
+    # and a full listing's lookup finds them gone.
+    moved = {k: tracker.teams[web][k] for k in ("id", "key", "name", "visibility")}
     for n in (2, 4):
-        tracker.issues[uid(n)]["trashed"] = True
+        tracker.issues[uid(n)]["team"] = moved
     cut = [False]
     monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
 
@@ -1178,3 +1192,1138 @@ def test_a_refused_mint_ends_the_turn_with_the_credential_invalid(
     assert detail["status"] == "credential_invalid" and result.changed == 0
     assert tracker.requests == [] and world.docs == {}
     assert "app-client-secret" not in str(detail)
+
+
+# Trashed and archived issues.
+
+
+@pytest.fixture
+def decided(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The mechanism of each removal record the turn's retirements write."""
+    mechanisms: list[str] = []
+    real = source_sync_linear_teams.document_removals.decided_for
+
+    def _decided(src: KnowledgeSource, mechanism: str, **kw: Any) -> Any:
+        mechanisms.append(mechanism)
+        return real(src, mechanism, **kw)  # type: ignore[arg-type]  # a known mechanism
+
+    monkeypatch.setattr(source_sync_linear_teams.document_removals, "decided_for", _decided)
+    monkeypatch.setattr(source_sync.document_removals, "decided_for", _decided)
+    return mechanisms
+
+
+def test_a_trashed_issue_a_stream_shows_is_retired_by_its_lookup_and_comes_back_restored(
+    world: _World, tracker: FakeTracker, decided: list[str]
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    tracker.issues[uid(2)].update(trashed=True, updatedAt=at(30))
+    result = _sync()  # incremental: no full listing
+    assert result.removed == 1 and _uri(2) not in world.docs and decided == ["lookup"]
+    tracker.issues[uid(2)].update(trashed=False, updatedAt=at(40))
+    assert _sync().changed == 1 and _uri(2) in world.docs
+
+
+def test_a_held_trashed_copy_stays_and_the_next_full_listing_defers_its_retirement(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+
+    async def _held_set(org: str, ns: str) -> HeldSet:
+        return HeldSet({}, {_uri(2): (1,)}, {})
+
+    deleting = writes.handle_knowledge_delete
+
+    async def _delete(inp: Any, **kw: Any) -> Any:
+        if inp.source_uri == _uri(2):  # the store keeps a held document
+            raise LegalHoldError("held", held_count=1)
+        return await deleting(inp, **kw)
+
+    deferred: list[tuple[list[str], str]] = []
+
+    async def _defer(org: str, ns: str, docs: Any, **kw: Any) -> int:
+        deferred.append((list(docs), kw["cause"]))
+        return len(docs)
+
+    monkeypatch.setattr(legal_holds, "held_set", _held_set)
+    monkeypatch.setattr(writes, "handle_knowledge_delete", _delete)
+    monkeypatch.setattr(source_sync.document_removals, "defer_restorable", _defer)
+    tracker.issues[uid(2)].update(trashed=True, updatedAt=at(30))
+    assert _sync().removed == 0 and _uri(2) in world.docs  # the store keeps it
+    _full(world)
+    result = _sync()
+    assert (result.removed, result.deferred) == (0, 1) and _uri(2) in world.docs
+    assert deferred == [([_uri(2)], "store_retired")]
+
+
+@pytest.mark.parametrize("archived", ["keep", "retire"])
+def test_an_archived_issue_a_stream_shows_follows_the_source_s_choice(
+    world: _World, tracker: FakeTracker, decided: list[str], archived: str
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [
+        dataclasses.replace(_teams_source(_team(eng)), kind_options={"archived": archived})
+    ]
+    _sync()
+    tracker.issues[uid(2)].update(archivedAt=at(29), updatedAt=at(30))
+    result = _sync()
+    if archived == "retire":
+        assert result.removed == 1 and _uri(2) not in world.docs and decided == ["rule"]
+    else:
+        assert result.removed == 0
+        assert world.docs[_uri(2)]["metadata"]["source_status"] == "archived"
+
+
+def test_a_full_listing_retires_an_archived_issue_by_the_source_s_rule(
+    world: _World, tracker: FakeTracker, decided: list[str]
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [
+        dataclasses.replace(_teams_source(_team(eng)), kind_options={"archived": "retire"})
+    ]
+    _sync()
+    tracker.issues[uid(1)]["archivedAt"] = at(20)  # its time unchanged: no stream shows it
+    assert _sync().removed == 0
+    _full(world)
+    assert _sync().removed == 1 and set(world.docs) == {_uri(2)}
+    # Decided by the source's rule, not by the listing ("lookup" is a moved copy's).
+    assert "rule" in decided and "listing" not in decided
+
+
+# The comment reconcile.
+
+
+def test_a_deleted_comment_leaves_its_issue_at_the_team_s_reconcile(
+    world: _World, tracker: FakeTracker, clock: ManualClock
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11, body="Keep this one.")
+    tracker.comment(1, 2, updated=12, body="Deleted later.")
+    tracker.issue(2, eng, updated=13)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    started = _teams(world)[eng]["reconciled_at"]
+    assert started == NOW.isoformat()  # the period starts at the first turn
+    del tracker.comments[uid(1)][1]  # moves neither the issue nor the comment stream
+    tracker.requests.clear()
+    _sync()
+    assert tracker.ops("CommentIds") == []  # not due
+    assert "Deleted later." in world.docs[_uri(1)]["content"]
+    clock.t += timedelta(days=7).total_seconds()
+    _sync()
+    assert "Deleted later." not in world.docs[_uri(1)]["content"]
+    assert world.docs[_uri(1)]["metadata"]["source_comment_count"] == 1
+    # Only the issue whose count differs is fetched again.
+    assert [v["id"] for v in tracker.ops("IssueComments")] == [uid(1)]
+    assert _teams(world)[eng]["reconciled_at"] == (NOW + timedelta(days=7)).isoformat()
+
+
+def test_a_failed_comment_listing_leaves_the_team_due(
+    world: _World, tracker: FakeTracker, clock: ManualClock
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    del tracker.comments[uid(1)][0]
+    clock.t += timedelta(days=8).total_seconds()
+    _once(tracker, "CommentIds", lambda v: True, httpx.Response(500))
+    _sync()
+    assert _teams(world)[eng]["reconciled_at"] == NOW.isoformat()
+    assert world.docs[_uri(1)]["metadata"]["source_comment_count"] == 1
+    _sync()
+    assert world.docs[_uri(1)]["metadata"]["source_comment_count"] == 0
+    assert _teams(world)[eng]["reconciled_at"] == (NOW + timedelta(days=8)).isoformat()
+
+
+def test_a_reconcile_whose_refetch_cannot_be_read_leaves_the_team_due(
+    world: _World, tracker: FakeTracker, clock: ManualClock
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    del tracker.comments[uid(1)][0]
+    clock.t += timedelta(days=8).total_seconds()
+    _once(
+        tracker, "IssueStream", lambda v: "in" in (v["filter"].get("id") or {}), httpx.Response(500)
+    )
+    _sync()
+    assert _teams(world)[eng]["reconciled_at"] == NOW.isoformat()
+    assert world.docs[_uri(1)]["metadata"]["source_comment_count"] == 1
+    _sync()
+    assert world.docs[_uri(1)]["metadata"]["source_comment_count"] == 0
+    assert _teams(world)[eng]["reconciled_at"] == (NOW + timedelta(days=8)).isoformat()
+
+
+def _listed_issues(tracker: FakeTracker) -> list[list[str]]:
+    """The issues each comment id listing named."""
+    return [v["filter"]["issue"]["id"]["in"] for v in tracker.ops("CommentIds")]
+
+
+def _comment_teams(tracker: FakeTracker) -> list[str]:
+    """The team of each comment id listing's issues."""
+    return [tracker.issues[ids[0]]["team"]["id"] for ids in _listed_issues(tracker)]
+
+
+def test_a_team_the_pass_ends_in_goes_behind_the_other_due_teams(
+    world: _World, tracker: FakeTracker, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11)
+    tracker.comment(1, 2, updated=12)
+    tracker.issue(2, ops, updated=13)
+    tracker.comment(2, 3, updated=14)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    clock.t += timedelta(days=8).total_seconds()
+    tracker.page_size = 1  # a team's comments take more than one page
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def ids(request: httpx.Request) -> httpx.Response:
+        cut[0] = True  # the pass runs out within the first due team's listing
+        return tracker.default(request)
+
+    tracker.answers["CommentIds"] = ids
+    tracker.requests.clear()
+    _sync()
+    [first] = set(_comment_teams(tracker))
+    assert _teams(world)[first]["reconciled_at"] == NOW.isoformat()
+    cut[0] = False
+    del tracker.answers["CommentIds"]
+    tracker.requests.clear()
+    _sync()
+    listed = _comment_teams(tracker)
+    assert listed[0] != first and set(listed) == {eng, ops}
+    later = (NOW + timedelta(days=8)).isoformat()
+    assert all(_teams(world)[t]["reconciled_at"] == later for t in (eng, ops))
+    assert "reconcile_cut" not in _teams(world)[first]
+
+
+def test_a_team_s_reconcile_the_pass_ends_in_resumes_after_its_last_whole_slice(
+    world: _World, tracker: FakeTracker, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = tracker.team(1, "ENG")
+    for n in (1, 2, 3):
+        tracker.issue(n, eng, updated=10 + n)
+        tracker.comment(n, n, updated=20 + n, body=f"Deleted later {n}.")
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    del tracker.comments[uid(1)][0], tracker.comments[uid(3)][0]
+    clock.t += timedelta(days=8).total_seconds()
+    monkeypatch.setattr(linear, "ID_PAGE_SIZE", 1)  # a slice of one issue
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def ids(request: httpx.Request) -> httpx.Response:
+        cut[0] = len(tracker.ops("CommentIds")) == 2  # the pass ends in the second slice
+        return tracker.default(request)
+
+    tracker.answers["CommentIds"] = ids
+    tracker.requests.clear()
+    afters: list[str] = []
+    addresses_in = source_sync_linear_teams.store.addresses_in
+
+    async def _addresses_in(*a: Any, after: str = "", **kw: Any) -> list[str]:
+        afters.append(after)
+        return await addresses_in(*a, after=after, **kw)
+
+    monkeypatch.setattr(source_sync_linear_teams.store, "addresses_in", _addresses_in)
+    _sync()
+    assert _listed_issues(tracker) == [[uid(1)], [uid(2)]]
+    assert afters == ["", _uri(1)]  # a slice at a time: none read past the cut
+    assert "Deleted later 1." not in world.docs[_uri(1)]["content"]
+    assert "Deleted later 3." in world.docs[_uri(3)]["content"]
+    entry = _teams(world)[eng]
+    assert entry["reconcile_after"] == _uri(2) and entry["reconciled_at"] == NOW.isoformat()
+    cut[0] = False
+    del tracker.answers["CommentIds"]
+    tracker.requests.clear()
+    afters.clear()
+    _sync()
+    # The team's copies are read from past the cut, once: the read looks one address past
+    # the slice and finds none.
+    assert afters == [_uri(2)]
+    assert _listed_issues(tracker) == [[uid(3)]]  # the slices done are not listed again
+    assert "Deleted later 3." not in world.docs[_uri(3)]["content"]
+    entry = _teams(world)[eng]
+    assert entry["reconciled_at"] == (NOW + timedelta(days=8)).isoformat()
+    assert "reconcile_after" not in entry and "reconcile_cut" not in entry
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_a_reconcile_the_pass_ends_with_its_last_slice_is_done(
+    world: _World,
+    tracker: FakeTracker,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    full: bool,
+) -> None:
+    """Fails when a team whose last slice the pass ends with is marked cut and stays due,
+    so a later turn spends a pass on a reconcile that finds nothing: slices from the read
+    of every copy (a full turn) and slices read a slice at a time alike."""
+    eng = tracker.team(1, "ENG")
+    for n in (1, 2):
+        tracker.issue(n, eng, updated=10 + n)
+        tracker.comment(n, n, updated=20 + n, body=f"Deleted later {n}.")
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    del tracker.comments[uid(1)][0]
+    clock.t += timedelta(days=8).total_seconds()
+    monkeypatch.setattr(linear, "ID_PAGE_SIZE", 1)  # a slice of one issue
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def ids(request: httpx.Request) -> httpx.Response:
+        # The pass ends with the last slice, whose counts all match.
+        cut[0] = len(tracker.ops("CommentIds")) == 2
+        return tracker.default(request)
+
+    tracker.answers["CommentIds"] = ids
+    if full:
+        _full(world)
+    tracker.requests.clear()
+    _sync()
+    assert _listed_issues(tracker) == [[uid(1)], [uid(2)]]
+    assert "Deleted later 1." not in world.docs[_uri(1)]["content"]
+    entry = _teams(world)[eng]
+    assert entry["reconciled_at"] == (NOW + timedelta(days=8)).isoformat()
+    assert "reconcile_after" not in entry and "reconcile_cut" not in entry
+
+
+# Private teams.
+
+
+MIRROR = "acl-" + "c" * 24
+MEMBERS = {"private_teams": {"access": "members"}}
+
+
+class _Lists:
+    """What a turn of a source in the mirror rewrites of its copies' lists, and the starts
+    its listing rows carry."""
+
+    def __init__(self, world: _World) -> None:
+        self.world = world
+        self.written: list[dict[str, access_list.AccessList]] = []
+        self.unwritten: set[str] = set()
+        self.listings: list[datetime] = []
+
+    async def record_listing(
+        self, org: str, namespace: str, source_id: str, name: str, started: datetime
+    ) -> None:
+        assert namespace == MIRROR
+        self.listings.append(started)
+
+    async def write_lists(self, src: KnowledgeSource, lists: dict[str, Any]) -> set[str]:
+        assert src.mirror == MIRROR
+        self.written.append(dict(lists))
+        if not self.unwritten:
+            for uri, acl in lists.items():
+                self.world.docs[uri]["access_json"] = access_list.to_json(acl)
+        return set(self.unwritten)
+
+
+@pytest.fixture
+def lists(world: _World, monkeypatch: pytest.MonkeyPatch, draw_scope: Any) -> _Lists:
+    """The lists the turn writes, applied to the world's copies, and its listing rows; a
+    direct turn draws on the test's upstream budget (`draw_scope`)."""
+    found = _Lists(world)
+    mirror = source_sync_linear_teams.source_sync_mirror
+    monkeypatch.setattr(mirror, "write_lists", found.write_lists)
+    monkeypatch.setattr(mirror.mirror_store, "record_listing", found.record_listing)
+
+    async def _committed(org: str, namespace: str, uris: Any) -> dict[str, str]:
+        assert namespace == MIRROR
+        return {}
+
+    monkeypatch.setattr(source_sync_linear_teams.documents, "committed_lists", _committed)
+    return found
+
+
+def _mirrored(*items: dict[str, Any]) -> KnowledgeSource:
+    return dataclasses.replace(
+        _teams_source(*items), access="mirrored", kind_options=MEMBERS, mirror=MIRROR
+    )
+
+
+def _turn(world: _World) -> source_sync.TurnResult:
+    """One team turn of the source, from the state the last one left."""
+    src = world.sources[0]
+    now = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(started=now, stop_after=now + 600), left=100)
+    state = world.states.get("mirror-state", {})
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        result = asyncio.run(source_sync_linear_teams.turn(src, state, run))
+    detail = {**json.loads(state.get("detail") or "{}"), **result.kind_state}
+    world.states["mirror-state"] = {"detail": json.dumps(detail)}
+    return result
+
+
+def _bound(n: int) -> str:
+    return mirror_uri(_uri(n), _mirrored().source_id)
+
+
+def _list(world: _World, n: int) -> access_list.AccessList:
+    return access_list.from_json(world.docs[_bound(n)]["access_json"])
+
+
+def _listed_in_full(world: _World) -> None:
+    """Record a full listing as done now, as a pass does, so the next turns are not full."""
+    state = world.states["mirror-state"]
+    detail = {**json.loads(state["detail"]), "full_listed_at": datetime.now(UTC).isoformat()}
+    state["detail"] = json.dumps(detail)
+
+
+def test_a_source_in_the_mirror_keeps_each_private_team_s_issues_for_its_members(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, sec, updated=11)
+    member = tracker.member(sec, 1)
+    tracker.member(sec, 2, active=False)  # a disabled account admits no one
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    result = _turn(world)
+    assert result.status == "ok" and len(lists.listings) == 1
+    assert set(world.docs) == {_bound(1), _bound(2)}
+    assert all(world.docs[u]["namespace"] == MIRROR for u in world.docs)
+    assert _list(world, 1) == access_list.AccessList(anyone=True)
+    assert _list(world, 2) == access_list.AccessList(emails=(member,))
+    teams = result.kind_state[kind.TEAMS_STATE]
+    assert teams[sec]["status"] == kind.TEAM_OK and teams[sec]["acl_state"] == "ok"
+    assert "acl_state" not in teams[eng]
+
+
+def test_a_member_who_leaves_is_dropped_from_the_list_without_writing_the_issue_again(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    sec = tracker.team(2, "SEC", visibility="private")
+    tracker.issue(2, sec, updated=11)
+    tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(sec))]
+    _turn(world)
+    upserts = len(world.upserts)
+    tracker.members[sec] = []
+    stays = tracker.member(sec, 3)
+    _turn(world)
+    assert len(world.upserts) == upserts  # no new embedding
+    assert lists.written[-1] == {_bound(2): access_list.AccessList(emails=(stays,))}
+    assert _list(world, 2).emails == (stays,) and len(lists.listings) == 2
+
+
+def test_a_turn_cut_in_its_streams_drops_who_left_and_admits_no_one_new(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn whose streams did not run to their end widens a list or writes
+    the listing row: an issue they did not reach may have left the team its copy names."""
+    sec = tracker.team(2, "SEC", visibility="private")
+    tracker.issue(2, sec, updated=11)
+    leaves, stays = tracker.member(sec, 1), tracker.member(sec, 2)
+    world.sources = [_mirrored(_team(sec))]
+    _turn(world)
+    tracker.members[sec] = [m for m in tracker.members[sec] if m["email"] != leaves]
+    joins = tracker.member(sec, 3)
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def comments(request: httpx.Request) -> httpx.Response:
+        cut[0] = True  # the pass ends before the issue stream
+        return tracker.default(request)
+
+    tracker.answers["CommentStream"] = comments
+    result = _turn(world)
+    assert result.cut and _list(world, 2).emails == (stays,) and len(lists.listings) == 1
+    cut[0] = False
+    del tracker.answers["CommentStream"]
+    result = _turn(world)
+    assert not result.cut and set(_list(world, 2).emails) == {stays, joins}
+    assert len(lists.listings) == 2
+
+
+@pytest.mark.parametrize("ending", ["cut", "failed"])
+@pytest.mark.parametrize("left", ["public", "private"])
+def test_an_issue_moved_into_a_private_team_its_stream_did_not_reach_holds_the_listing_back(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+    left: str,
+) -> None:
+    """Fails when a turn whose shared issue stream the pass cut, or whose page failed,
+    writes the listing row: the moves stream reads none of the teams the shared stream
+    reads, so the copy of an issue moved between two of them keeps the list of the team
+    it left until the shared stream reaches it."""
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    ops = tracker.team(3, "OPS", visibility="private")
+    tracker.issue(1, eng if left == "public" else ops, updated=10)
+    tracker.member(ops, 1)
+    in_sec = tracker.member(sec, 2)
+    world.sources = [_mirrored(_team(eng), _team(sec), _team(ops))]
+    _turn(world)
+    before = _list(world, 1)
+    _move(tracker, 1, sec, updatedAt=LATER)
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def comments(request: httpx.Request) -> httpx.Response:
+        cut[0] = True  # the pass ends before the issue stream
+        return tracker.default(request)
+
+    op, answer = (
+        ("CommentStream", comments) if ending == "cut" else ("IssueStream", httpx.Response(500))
+    )
+    tracker.answers[op] = answer
+    result = _turn(world)
+    assert result.cut if ending == "cut" else result.status == "failed"
+    assert _list(world, 1) == before and len(lists.listings) == 1  # the first turn's
+    cut[0] = False
+    del tracker.answers[op]
+    _turn(world)
+    assert _list(world, 1) == access_list.AccessList(emails=(in_sec,))
+    assert len(lists.listings) == 2
+
+
+def _cut_in_own_stream(
+    tracker: FakeTracker, team_id: str, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[], None]:
+    """The pass ends on the second page a turn reads of `team_id`'s own issue stream, so
+    each turn writes the issue of one page; the answer starts the count again, and is
+    called before each turn."""
+    cut, pages = [False], [0]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def issues(request: httpx.Request) -> httpx.Response:
+        team = json.loads(request.content)["variables"]["filter"].get("team") or {}
+        if team.get("id") == {"in": [team_id]}:
+            pages[0] += 1
+            cut[0] = cut[0] or pages[0] == 2
+        return tracker.default(request)
+
+    def next_turn() -> None:
+        cut[0], pages[0] = False, 0
+
+    tracker.answers["IssueStream"] = issues
+    return next_turn
+
+
+def test_a_team_s_first_stream_over_several_passes_holds_back_no_listing_row(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the own stream of a team added to the source, which reads all its issues
+    and may take many passes, keeps the listing row from landing: once the row is stale,
+    every copy of the source admits nobody, the other teams' among them."""
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    ops = tracker.team(3, "OPS", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, sec, updated=11)
+    for n in (3, 4, 5):
+        tracker.issue(n, ops, updated=10 + n)
+    in_sec, in_ops = tracker.member(sec, 1), tracker.member(ops, 2)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    _turn(world)
+    world.sources = [_mirrored(_team(eng), _team(sec), _team(ops))]  # an admin adds a team
+    tracker.page_size = 1  # one of its issues a page
+    next_turn = _cut_in_own_stream(tracker, ops, monkeypatch)
+    for turn, written in ((2, {5}), (3, {4, 5})):
+        next_turn()
+        tracker.requests.clear()
+        result = _turn(world)
+        assert result.cut and len(lists.listings) == turn
+        assert {n for n in (3, 4, 5) if _bound(n) in world.docs} == written
+        # The moves stream reads every team but those the shared stream reads.
+        moves = tracker.ops("IssueTeams")
+        assert moves and all(v["filter"]["team"] == {"id": {"nin": [eng, sec]}} for v in moves)
+    assert _list(world, 1) == access_list.AccessList(anyone=True)
+    assert _list(world, 2).emails == (in_sec,) and _list(world, 5).emails == (in_ops,)
+    next_turn()
+    result = _turn(world)  # its last page: the team joins the shared stream
+    assert len(lists.listings) == 4 and _list(world, 3).emails == (in_ops,)
+    assert result.kind_state[kind.TEAMS_STATE][ops]["settled"] == "1"
+
+
+def test_an_issue_moved_into_a_team_whose_first_stream_goes_on_leaves_by_the_moves_stream(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    removals: list[dict[str, Any]],
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copy of an issue moved into a private team whose own stream has not
+    ended keeps the list of the team it left while the listing row lands: the moves stream
+    reads that team, so the copy goes to the privacy removal, and the team's streams write
+    it back for its members."""
+    eng, ops = tracker.team(1, "ENG"), tracker.team(3, "OPS", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    for n in (3, 4):
+        tracker.issue(n, ops, updated=10 + n)
+    in_ops = tracker.member(ops, 2)
+    world.sources = [_mirrored(_team(eng))]
+    _turn(world)
+    world.sources = [_mirrored(_team(eng), _team(ops))]
+    tracker.page_size = 1
+    next_turn = _cut_in_own_stream(tracker, ops, monkeypatch)
+    assert _turn(world).cut and _list(world, 1) == access_list.AccessList(anyone=True)
+    _move(tracker, 1, ops, updatedAt=LATER)  # past the run its own stream is in
+    next_turn()
+    result = _turn(world)
+    assert result.cut and len(lists.listings) == 3
+    (call,) = removals
+    assert call["uris"] == [_bound(1)] and _bound(1) not in world.docs
+    for _ in range(2):  # its stream ends, then the shared stream reads the issue
+        next_turn()
+        _turn(world)
+    assert _list(world, 1).emails == (in_ops,) and len(lists.listings) == 5
+    assert world.docs[_bound(1)]["metadata"]["source_container"] == ops
+
+
+def test_a_copy_a_full_listing_finds_behind_its_issue_takes_no_wider_list(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    """Fails when a copy the listing found older than its issue, which the turn could not
+    fetch again, takes its team's wider list: the issue may have left the team."""
+    sec = tracker.team(2, "SEC", visibility="private")
+    tracker.issue(2, sec, updated=11)
+    stays = tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(sec))]
+    _turn(world)
+    world.docs[_bound(2)]["metadata"]["source_revision"] = at(5)  # a change no stream showed
+    tracker.member(sec, 2)
+    _once(
+        tracker, "IssueStream", lambda v: "in" in (v["filter"].get("id") or {}), httpx.Response(500)
+    )
+    state = world.states["mirror-state"]
+    state["detail"] = json.dumps({**json.loads(state["detail"]), "full": True})
+    result = _turn(world)
+    assert result.full and _list(world, 2).emails == (stays,)
+
+
+@pytest.mark.parametrize("refusal", ["held", "given_up"])
+def test_a_copy_whose_issue_moved_into_a_private_team_and_was_not_written_is_removed(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    removals: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: str,
+) -> None:
+    """Fails when the copy of an issue moved into a private team the source reads keeps
+    the list of the public team it left because its write was held for checks or given
+    up: later turns skip that revision, so no list refresh would narrow it."""
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    _turn(world)
+    assert _list(world, 1) == access_list.AccessList(anyone=True)
+    _move(tracker, 1, sec, updatedAt=LATER)
+
+    async def _refused(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        if refusal == "held":
+            held = HeldDocument(doc.source_uri, "billing", 2, "missing", 0, 0, 0, "0" * 64)
+            raise ChecksRequiredError([held])
+        raise ValidationError("refused", code="TOO_LARGE")
+
+    monkeypatch.setattr(source_sync_linear_teams.native_write, "write_native", _refused)
+    result = _turn(world)
+    (call,) = removals
+    assert call["uris"] == [_bound(1)] and call["cause"] == "channel_change"
+    assert _bound(1) not in world.docs and len(lists.listings) == 2
+    assert not any(_bound(1) in written for written in lists.written)
+    assert result.kind_state[kind.TEAMS_STATE][eng]["documents"] == "0"
+    _turn(world)  # the revision is skipped from here on, and no copy is left to widen
+    assert _bound(1) not in world.docs and len(removals) == 1
+
+
+def test_a_moved_issue_whose_write_waits_is_removed_and_the_retry_writes_it_back(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    removals: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copy of an issue moved into a private team keeps the list of the
+    public team it left while its write waits: a retry may fail for many turns, so the
+    copy goes at once, and the write that succeeds puts the issue back for the members."""
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    member = tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    _turn(world)
+    _move(tracker, 1, sec, updatedAt=LATER)
+
+    async def _waits(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise RuntimeError("the store did not answer")
+
+    with monkeypatch.context() as m:
+        m.setattr(source_sync_linear_teams.native_write, "write_native", _waits)
+        _turn(world)
+    (call,) = removals
+    assert call["uris"] == [_bound(1)] and _bound(1) not in world.docs
+    _turn(world)
+    assert _list(world, 1) == access_list.AccessList(emails=(member,))
+    assert world.docs[_bound(1)]["metadata"]["source_container"] == sec
+
+
+@pytest.mark.parametrize("into", ["outside", "read"])
+def test_a_moved_issue_whose_privacy_removal_is_left_admits_nobody_until_it_goes(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    removals: list[dict[str, Any]],
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    into: str,
+) -> None:
+    """Fails when the copy of an issue moved into a private team keeps the list of the
+    public team it left because its privacy removal could not read the holds: the turn's
+    streams ran to their end, so the listing row lands, and the copy would admit the old
+    team's readers for as long as the holds stay unread."""
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    ops = tracker.team(3, "OPS", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    _turn(world)
+    assert _list(world, 1) == access_list.AccessList(anyone=True)
+    # Out of the teams the source reads (the moves stream), or into one it reads whose
+    # write is held for checks (the shared stream).
+    _move(tracker, 1, ops if into == "outside" else sec, updatedAt=LATER)
+
+    async def _held_for_checks(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        held = HeldDocument(doc.source_uri, "billing", 2, "missing", 0, 0, 0, "0" * 64)
+        raise ChecksRequiredError([held])
+
+    async def _unread(org: str, ns: str) -> HeldSet:
+        raise HoldsUnreadable("holds unread")
+
+    monkeypatch.setattr(source_sync_linear_teams.native_write, "write_native", _held_for_checks)
+    with monkeypatch.context() as m:
+        m.setattr(legal_holds, "held_set", _unread)
+        _turn(world)
+    assert removals == [] and _list(world, 1) == access_list.UNREAD
+    assert len(lists.listings) == 2  # the source's other copies stay readable
+    _turn(world)  # the holds are read again
+    (call,) = removals
+    assert call["uris"] == [_bound(1)] and _bound(1) not in world.docs
+
+
+@pytest.mark.parametrize("into", ["outside", "read"])
+def test_a_moved_copy_a_hold_defers_admits_no_one_who_joins_the_team_it_left(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    into: str,
+) -> None:
+    """Fails when the copy of an issue moved out of a private team, whose privacy removal
+    a hold deferred, takes that team's wider list on a later turn: no stream shows the
+    issue again, so only the deferral tells that the list may be a team's it left."""
+    sec, ops = (tracker.team(n, key, visibility="private") for n, key in ((2, "SEC"), (3, "OPS")))
+    tracker.issue(1, sec, updated=10)
+    stays = tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(sec), *([_team(ops)] if into == "read" else []))]
+    _turn(world)
+    _listed_in_full(world)  # a full listing would find the copy behind its issue
+    # Out of the teams the source reads (the moves stream), or into one it reads whose
+    # write is held for checks (the shared stream).
+    _move(tracker, 1, ops, updatedAt=LATER)
+    deferred: set[str] = set()
+
+    async def _held_set(org: str, ns: str) -> HeldSet:
+        return HeldSet({}, {_bound(1): (1,)}, {})
+
+    async def _deferred(org: str, ns: str, *, source_name: str) -> set[str]:
+        return set(deferred)
+
+    async def _heads(org: str, ns: str, uris: Any) -> dict[str, HeadFacts]:
+        return {u: HeadFacts(1, False, None, "-", "d", 1, {}, ()) for u in uris if u in world.docs}
+
+    async def _defer(org: str, ns: str, uris: Any, **kw: Any) -> RemoveResult:
+        deferred.update(uris)
+        return RemoveResult(deferred=list(uris))
+
+    async def _held_for_checks(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        held = HeldDocument(doc.source_uri, "billing", 2, "missing", 0, 0, 0, "0" * 64)
+        raise ChecksRequiredError([held])
+
+    removals = source_sync_linear_teams.document_removals
+    monkeypatch.setattr(legal_holds, "held_set", _held_set)
+    monkeypatch.setattr(removals, "deferred_uris", _deferred)
+    monkeypatch.setattr(removals, "privacy_remove", _defer)
+    monkeypatch.setattr(document_state, "head_facts", _heads)
+    monkeypatch.setattr(source_sync_linear_teams.native_write, "write_native", _held_for_checks)
+    clock.t += timedelta(days=2).total_seconds()  # past the move: later streams skip it
+    _turn(world)
+    assert deferred == {_bound(1)} and _list(world, 1).emails == (stays,)
+    tracker.member(sec, 2)  # joins the team the issue left
+    result = _turn(world)
+    assert result.status == "ok" and len(lists.listings) == 3
+    assert _list(world, 1).emails == (stays,)
+
+
+def test_a_turn_that_cannot_read_the_deferrals_widens_no_list(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn whose read of the deferred removals failed widens a list: any
+    copy may be one a hold deferred, whose list may be a team's its issue left."""
+    sec = tracker.team(2, "SEC", visibility="private")
+    tracker.issue(2, sec, updated=11)
+    stays = tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(sec))]
+    _turn(world)
+    _listed_in_full(world)
+    joins = tracker.member(sec, 2)
+
+    async def _unread(org: str, ns: str, *, source_name: str) -> set[str]:
+        raise RuntimeError("the store did not answer")
+
+    with monkeypatch.context() as m:
+        m.setattr(source_sync_linear_teams.document_removals, "deferred_uris", _unread)
+        _turn(world)
+    assert _list(world, 2).emails == (stays,)
+    _turn(world)  # the deferrals are read again
+    assert set(_list(world, 2).emails) == {stays, joins}
+
+
+@pytest.mark.parametrize("ending", ["cut", "failed"])
+def test_a_comment_reconcile_cut_or_failed_after_the_streams_still_records_the_listing(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    """Fails when a comment reconcile the pass cuts, or whose page fails, keeps the
+    listing row from landing: it changes no list, and a team whose reconcile spans
+    several passes would leave every copy of the source unread once the row is stale."""
+    sec = tracker.team(2, "SEC", visibility="private")
+    tracker.issue(2, sec, updated=11)
+    tracker.comment(2, 1, updated=12)
+    tracker.comment(2, 2, updated=13)
+    tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(sec))]
+    _turn(world)
+    clock.t += timedelta(days=8).total_seconds()  # the team's reconcile is due
+    tracker.page_size = 1  # its comments take more than one page
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def ids(request: httpx.Request) -> httpx.Response:
+        if ending == "failed":
+            return httpx.Response(500)
+        cut[0] = True  # the pass runs out within the team's comment listing
+        return tracker.default(request)
+
+    tracker.answers["CommentIds"] = ids
+    result = _turn(world)
+    assert tracker.ops("CommentIds")
+    assert result.cut if ending == "cut" else result.status == "failed"
+    assert len(lists.listings) == 2
+
+
+def test_a_list_left_unwritten_fails_the_turn_and_vouches_for_nothing(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    sec = tracker.team(2, "SEC", visibility="private")
+    tracker.issue(2, sec, updated=11)
+    tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(sec))]
+    _turn(world)
+    tracker.members[sec] = []
+    tracker.member(sec, 3)
+    lists.unwritten = {"busy"}
+    result = _turn(world)
+    assert result.status == "failed" and len(lists.listings) == 1  # the first turn's
+    assert "written next turn" in result.error
+
+
+@pytest.mark.parametrize("failure", ["unread", "members_over_limit"])
+def test_members_that_cannot_be_read_admit_nobody_and_fail_no_turn(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, sec, updated=11)
+    tracker.member(sec, 1)
+    tracker.member(sec, 2)
+    if failure == "unread":
+        tracker.answers["TeamMembers"] = httpx.Response(500)
+    else:
+        monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 1)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    result = _turn(world)
+    assert result.status == "ok"
+    assert result.kind_state[kind.TEAMS_STATE][sec]["acl_state"] == failure
+    assert _list(world, 2) == access_list.UNREAD
+    assert _list(world, 1) == access_list.AccessList(anyone=True)
+
+
+def test_a_rate_limited_member_read_ends_the_turn(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    sec = tracker.team(2, "SEC", visibility="private")
+    tracker.issue(2, sec, updated=11)
+    tracker.answers["TeamMembers"] = _limited()
+    world.sources = [_mirrored(_team(sec))]
+    result = _turn(world)
+    assert result.status == "rate_limited" and world.docs == {} and lists.listings == []
+
+
+def test_a_pass_that_ends_while_members_are_read_keeps_the_next_team_s_lists(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a team the member reads did not reach has its copies' lists taken to
+    unread, or when the turn vouches for them."""
+    sec, ops = (
+        tracker.team(2, "SEC", visibility="private"),
+        tracker.team(3, "OPS", visibility="private"),
+    )
+    tracker.issue(2, sec, updated=11)
+    tracker.issue(3, ops, updated=12)
+    tracker.member(sec, 1)
+    tracker.member(ops, 2)
+    world.sources = [_mirrored(_team(sec), _team(ops))]
+    _turn(world)
+    written = len(lists.written)
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def members(request: httpx.Request) -> httpx.Response:
+        cut[0] = True  # the pass runs out while the first team's members are read
+        return tracker.default(request)
+
+    tracker.answers["TeamMembers"] = members
+    tracker.requests.clear()
+    result = _turn(world)
+    assert len(tracker.ops("TeamMembers")) == 1  # the next team waits for the next turn
+    assert result.cut and len(lists.listings) == 1 and len(lists.written) == written
+    assert _list(world, 2).emails and _list(world, 3).emails  # no list taken to unread
+    assert result.kind_state["lists_cursor"] == ops
+
+
+def _members_spent_after_one_team(tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The member reads' share of each turn spent once it read one team's members."""
+    real = PassBudget.phase
+
+    class _Spent:
+        def __init__(self) -> None:
+            self.asked = len(tracker.ops("TeamMembers"))
+
+        def exhausted(self) -> bool:
+            return len(tracker.ops("TeamMembers")) > self.asked
+
+    def _phase(self: PassBudget, share_left: float) -> Any:
+        if share_left == source_sync_linear_teams.source_sync_mirror.MEMBERS_SHARE_LEFT:
+            return _Spent()
+        return real(self, share_left)
+
+    monkeypatch.setattr(PassBudget, "phase", _phase)
+
+
+def test_member_reads_past_their_share_go_on_next_turn_and_the_cycle_vouches_from_its_start(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn reads every private team's members whatever its share, or when
+    the listing vouches for lists a turn did not read: a team the reads did not reach
+    keeps its copies' lists, its issues written that turn admit nobody, the next turn
+    reads it first, and the turn that ends the cycle vouches from the cycle's start."""
+    sec, ops = (
+        tracker.team(2, "SEC", visibility="private"),
+        tracker.team(3, "OPS", visibility="private"),
+    )
+    tracker.issue(2, sec, updated=11)
+    tracker.issue(3, ops, updated=12)
+    in_sec, in_ops = tracker.member(sec, 1), tracker.member(ops, 2)
+    world.sources = [_mirrored(_team(sec), _team(ops))]
+    _members_spent_after_one_team(tracker, monkeypatch)
+    first = _turn(world)
+    assert [v["id"] for v in tracker.ops("TeamMembers")] == [sec]
+    assert first.status == "ok" and lists.listings == []
+    assert _list(world, 2).emails == (in_sec,) and _list(world, 3) == access_list.UNREAD
+    assert first.kind_state["lists_cursor"] == ops
+    tracker.requests.clear()
+    second = _turn(world)
+    assert [v["id"] for v in tracker.ops("TeamMembers")] == [ops]
+    assert _list(world, 3).emails == (in_ops,) and _list(world, 2).emails == (in_sec,)
+    assert lists.listings == [datetime.fromisoformat(first.kind_state["lists_since"])]
+    assert second.kind_state["lists_cursor"] == sec
+
+
+def test_a_cycle_ended_on_a_turn_whose_streams_were_cut_lands_on_the_next_that_ends_them(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the start a member cycle vouches for is dropped because the turn that
+    ended the cycle had its streams cut: a source whose cycle spans turns would then write
+    a row only when a cycle's last turn ran its streams to their end."""
+    sec, ops = (
+        tracker.team(2, "SEC", visibility="private"),
+        tracker.team(3, "OPS", visibility="private"),
+    )
+    tracker.issue(2, sec, updated=11)
+    tracker.issue(3, ops, updated=12)
+    tracker.member(sec, 1)
+    tracker.member(ops, 2)
+    world.sources = [_mirrored(_team(sec), _team(ops))]
+    _members_spent_after_one_team(tracker, monkeypatch)
+    first = _turn(world)
+    since = datetime.fromisoformat(first.kind_state["lists_since"])
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def comments(request: httpx.Request) -> httpx.Response:
+        cut[0] = True  # the pass ends before the shared issue stream
+        return tracker.default(request)
+
+    tracker.answers["CommentStream"] = comments
+    second = _turn(world)  # reads the second team's members: the cycle ends
+    assert second.cut and lists.listings == []
+    assert second.kind_state["lists_pending"] == since.isoformat()
+    cut[0] = False
+    del tracker.answers["CommentStream"]
+    third = _turn(world)  # reads one team of the next cycle, its streams run to their end
+    assert lists.listings == [since] and third.kind_state["lists_pending"] == ""
+
+
+@pytest.mark.parametrize("owed_at", ["read", "end"])
+def test_a_publication_owed_when_the_copies_are_read_or_the_turn_ends_records_no_listing(
+    world: _World,
+    tracker: FakeTracker,
+    lists: _Lists,
+    monkeypatch: pytest.MonkeyPatch,
+    owed_at: str,
+) -> None:
+    """Fails when the listing vouches for copies read while a head was not in ClickHouse
+    yet, which kept its list, or while one is owed as the turn ends."""
+    sec = tracker.team(2, "SEC", visibility="private")
+    tracker.issue(2, sec, updated=11)
+    tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(sec))]
+    answers = ["owed", ""] if owed_at == "read" else ["", "owed"]
+    asked: list[tuple[str, str]] = []
+
+    async def _owed(org: str, namespace: str, suffix: str) -> str:
+        asked.append((namespace, suffix))
+        return answers[len(asked) - 1]
+
+    monkeypatch.setattr(source_sync_linear_teams.documents, "publications_owed", _owed)
+    result = _turn(world)
+    assert result.status == "ok" and lists.listings == []
+    assert result.note.startswith("publication: a write is not in ClickHouse yet")
+    assert asked == [(MIRROR, "#" + _mirrored().source_id)] * 2
+
+
+def test_a_source_in_the_mirror_reads_the_other_data_sets_through_its_public_teams_alone(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.node("projects", 1, updated=10, teams=[eng])
+    tracker.node("projects", 2, updated=11, teams=[sec])
+    tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    _turn(world)
+    projects = {u: d for u, d in world.docs.items() if "/project/" in u}
+    assert [d["metadata"]["source_container"] for d in projects.values()] == ["projects"]
+    (shown,) = projects.values()
+    assert access_list.from_json(shown["access_json"]) == access_list.AccessList(anyone=True)
+
+
+def test_an_attested_source_reads_its_private_teams_for_the_whole_namespace(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, sec, updated=11)
+    attested = {"at": NOW.isoformat(), "sha256": sha256_text(kind.PRIVATE_TEAMS_ATTESTATION)}
+    options = {"private_teams": {"access": "namespace"}, "private_teams_attested": attested}
+    world.sources = [
+        dataclasses.replace(_teams_source(_team(eng), _team(sec)), kind_options=options)
+    ]
+    _sync()
+    assert set(world.docs) == {_uri(1), _uri(2)}
+    teams = _teams(world)
+    assert teams[sec]["status"] == kind.TEAM_OK and teams[sec]["private"] == "1"
+    assert tracker.ops("TeamMembers") == []
+
+
+# Where a source in the mirror's turn runs, and when its listing is recorded.
+
+
+def test_a_tracker_source_in_the_mirror_runs_in_the_mirror_and_another_in_its_namespace() -> None:
+    eng = _team(uid(9001))
+    assert source_sync._turn_of(_mirrored(eng)) is source_sync_connected.turn
+    assert source_sync._turn_of(_teams_source(eng)) is not source_sync_connected.turn
+
+
+@pytest.mark.parametrize(
+    ("item", "full", "recorded"),
+    [("team", True, False), ("project", True, True), ("project", False, False)],
+)
+def test_the_mirror_turn_records_a_full_listing_but_leaves_a_team_source_s_to_its_turn(
+    monkeypatch: pytest.MonkeyPatch, item: str, full: bool, recorded: bool
+) -> None:
+    """Fails when a full listing of a source of teams records the listing: it vouches for
+    no list, and its team turn writes the row once its member reads vouch for every one."""
+    listings: list[tuple[str, datetime]] = []
+
+    async def _current(src: KnowledgeSource) -> None:
+        return None
+
+    async def _mirror(org: str, namespace: str, **kw: Any) -> str:
+        return MIRROR
+
+    async def _state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
+        return {}
+
+    @contextlib.asynccontextmanager
+    async def _costs(*a: Any, **kw: Any) -> AsyncIterator[None]:
+        yield
+
+    async def _native(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        result = source_sync.TurnResult()
+        result.full = full
+        return result
+
+    async def _owed(org: str, namespace: str, suffix: str) -> str:
+        return ""
+
+    async def _record(org: str, namespace: str, source_id: str, name: str, started: Any) -> None:
+        listings.append((namespace, started))
+
+    connected = source_sync_connected
+    monkeypatch.setattr(connected.sync, "require_current", _current)
+    monkeypatch.setattr(connected.mirrors, "ensure_mirror", _mirror)
+    monkeypatch.setattr(connected.sync, "mirror_state", _state)
+    monkeypatch.setattr(connected.private_sync, "mirror_costs", _costs)
+    monkeypatch.setattr(connected.source_sync_linear, "turn", _native)
+    monkeypatch.setattr(connected.documents, "publications_owed", _owed)
+    monkeypatch.setattr(connected.mirror_store, "record_listing", _record)
+    now = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(started=now, stop_after=now + 600), left=10)
+    before = datetime.now(UTC)
+    asyncio.run(connected.turn(_mirrored({"type": item, "id": uid(9001)}), {}, run))
+    assert [ns for ns, _ in listings] == ([MIRROR] if recorded else [])
+    assert all(started >= before for _, started in listings)  # the turn's start
