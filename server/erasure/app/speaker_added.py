@@ -197,8 +197,8 @@ async def person_record(org: str, preview_id: str) -> PersonRecord | None:
 
 
 _GRANTS_UNREAD: Final = (
-    "A grant that decides whether you may read a row added from the identifier search "
-    "could not be read; nothing was stored. Send the same request again."
+    "A grant that decides whether you may read or erase a row added from the identifier "
+    "search could not be read; nothing was stored. Send the same request again."
 )
 
 
@@ -221,13 +221,14 @@ async def _reads(
         if refuse_unread:
             raise BackendUnavailableError(_GRANTS_UNREAD, reason="grants_unread", retryable=True)
         fail_closed.note_answered_unverified()
-        _note_unchecked()
+        note_unchecked()
     return {ns: v is True for ns, v in verdicts.items()}
 
 
-def _note_unchecked() -> None:
-    """The answer's `degraded` note that a grant deciding whether the caller reads an
-    added row could not be read: its key answered `missing`, or its row left out."""
+def note_unchecked() -> None:
+    """The answer's `degraded` note that a grant deciding whether the caller reads or may
+    erase an added row could not be read: its key answered `missing`, its row left out,
+    or its row labelled `not_erased_outside`."""
     degradations.partial("erasure", "added_rows_unchecked", "a grant could not be read")
 
 
@@ -395,13 +396,12 @@ class Resolver:
             page = ids[i : i + n]
             held, unverified = await id_namespace.namespaces_for_ids(self.org, page)
             if unverified:
-                _note_unchecked()
-            # A mirror, a code store or a derived shadow holds no row of the requester's
-            # own: such an id is answered as one no namespace holds.
-            found = {m: ns for m, ns in held.items() if not is_reserved_name(ns)}
-            self._unrecorded("", set(page) - found.keys(), "missing")
-            self.loose |= {(ns, m) for m, ns in found.items()}
-            pairs.update((ns, m) for m, ns in found.items())
+                note_unchecked()
+            # No caller reaches a mirror, a code store or a derived shadow, so an id only
+            # those hold is answered as one no namespace holds.
+            self._unrecorded("", set(page) - held.keys(), "missing")
+            self.loose |= {(ns, m) for m, ns in held.items()}
+            pairs.update((ns, m) for m, ns in held.items())
         await self._memories(sorted(pairs))
         await self.writer.close()
 
@@ -801,6 +801,7 @@ async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[S
                 kind=kind,
                 label=label,
                 words=ar.words_of(label, kind, synced=bool(v.get("synced"))),
+                erases=label in ar.ERASING,
                 synced=bool(v.get("synced")),
                 held=bool(v.get("held")),
                 repo_file=bool(v.get("repo_file")),
@@ -972,12 +973,17 @@ async def require_rollout(kept: int, left_out: Sequence[str]) -> None:
         await machines.require_fleet(ch.get_client(), PERSON_ADDED_MIGRATION)
 
 
-async def may_erase_outside(org: str, namespace: str, *, org_wide: bool) -> bool:
+async def may_erase_outside(org: str, namespace: str, *, org_wide: bool) -> bool | None:
     """Whether a request may erase an added row of a namespace its preview did not
     search: only an org-wide caller may, in a namespace it administers, a restricted one
-    only with its grant. A grant that could not be read answers no, the request marked
-    the server's failure (`row_in_scope`)."""
-    return org_wide and await authz.row_in_scope(org, namespace, Role.ADMIN)
+    only with its grant. None when that grant could not be read, the request marked the
+    server's failure: the caller tells it apart from a refusal."""
+    if not org_wide:
+        return False
+    verdict = await authz.row_reach(org, namespace, Role.ADMIN)
+    if verdict is None:
+        fail_closed.note_answered_unverified()
+    return verdict
 
 
 _NOT_YOURS: Final = (
@@ -990,9 +996,13 @@ async def check_reach(org: str, namespaces: Iterable[str], decisions_reach: Deci
     """403 when the confirming caller may not erase the kept added rows of a namespace
     the preview did not search (`may_erase_outside`, asked again of this caller: the
     record's labels are its previewer's, who may reach further, or did before a role
-    was withdrawn). The namespace is not named: the caller may not see it."""
+    was withdrawn). The namespace is not named: the caller may not see it. A grant that
+    could not be read refuses a retryable 503 `grants_unread` instead."""
     for ns in sorted(namespaces):
-        if not await may_erase_outside(org, ns, org_wide=decisions_reach == "org"):
+        verdict = await may_erase_outside(org, ns, org_wide=decisions_reach == "org")
+        if verdict is None:
+            raise BackendUnavailableError(_GRANTS_UNREAD, reason="grants_unread", retryable=True)
+        if not verdict:
             raise AuthInsufficientError(_NOT_YOURS)
 
 
@@ -1626,6 +1636,7 @@ __all__ = [
     "listing",
     "may_erase_outside",
     "next_call",
+    "note_unchecked",
     "person_record",
     "plan",
     "release_below",

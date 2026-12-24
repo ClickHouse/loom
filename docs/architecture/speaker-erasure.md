@@ -989,15 +989,19 @@ each `memory.list` answer memory ids, every other field ignored, in pages of at 
 keys a kind (`ADDED_PAGE_KEYS`). One call takes at most 20 pages; the next call names the
 answer's `preview_id` and adds its pages to the same record without previewing again,
 sending the identifiers the preview was asked with, by a caller who may still preview
-every namespace it searched (else 422 `preview_mismatch`). The script sends each form and
+every namespace it searched (else 422 `preview_mismatch`). Under `["*"]` that is each
+namespace the record answered, a repository whose change history alone named the person
+too, admitted by name through the first call's org scope and the caller's view, so a
+continuation reads no namespace list across the org. The script sends each form and
 cursor to `loom call` as JSON, since a text sent as `name=TEXT` that starts with `@` is
 read as a file name, and lists the namespaces with `namespace.list`, or, for a caller
 that may not list the org, `namespace.list_mine`.
 
 Each key is read again (`speaker_added.Resolver`): a document in its page's namespace, a
 memory id in the one namespace holding it that the caller reads
-(`id_namespace.namespaces_for_ids`), a mirror, code store or derived shadow answered as
-none. A document is read as `knowledge.get` serves it to the caller
+(`id_namespace.namespaces_for_ids`). No caller reaches a mirror, a code store or a derived
+shadow (`check_authorized` refuses each reserved name), so an id only those hold answers
+as one none holds. A document is read as `knowledge.get` serves it to the caller
 (`speaker_documents.served_heads`): a copy that every read of its namespace withholds
 while its source's connection is unverified (`copy_freshness`), and a row the caller's
 label scope leaves out, such as one carrying a removal the caller does not hold
@@ -1088,8 +1092,11 @@ confirmation never writes past its namespace. The label is the previewer's, so `
 asks the rule again of the confirming caller for each namespace the preview did not
 search that holds a kept row (`speaker_added.check_reach`) and refuses 403 without naming
 it: a preview saved by an org admin and confirmed by a namespace admin, or by an admin
-whose role was withdrawn since, erases nothing. A row in a namespace the preview did not
-search shows `not_searched_line`: the person's other items there are not erased. The
+whose role was withdrawn since, erases nothing. A grant that could not be read is told
+apart from a refusal: the preview labels the row `not_erased_outside` and its `degraded`
+notes say a grant went unread, and `prepare` refuses 503 `BACKEND_UNAVAILABLE`
+`grants_unread`, retryable. A row in a namespace the preview did not search shows
+`not_searched_line`: the person's other items there are not erased. The
 receipt names those namespaces in `scope.added_namespaces` under
 `ADDED_NAMESPACES_LABEL`, each one as the reader's view shows it, as the namespaces
 reached past the scope are. Every view's `scope_sentence` ends with the same two sentences
@@ -1106,8 +1113,10 @@ the CLI's `--skip-document` also leaves an added document out of the selection w
 namespace is one the preview searches, as a selection naming another is refused 422: one
 the preview names, or under `["*"]` one the saved answer answered. An `["*"]` preview
 whose answer covers a document a token leaves out runs again with it left out of the
-selection. The dashboard shows no leave-out on such a row. `prepare` reads each kept
-`erased_whole` or `matched_item` row's current text again and refuses 409
+selection. Each listed row says whether the erasure changes it (`erases`), and the
+dashboard shows a leave-out only on such a row; its confirm step counts the leave-outs of
+the listed rows that change. `prepare` reads each kept `erased_whole` or `matched_item`
+row's current text again and refuses 409
 `preview_stale`, naming it in `added_rows`, when a line the preview showed is no longer
 in it; a row deleted since is not stale. A kept row the list leaves out for the
 confirming caller, such as one another admin added through `preview_id` that carries a

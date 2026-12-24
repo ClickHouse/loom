@@ -1450,6 +1450,7 @@ describe("rows found by search", () => {
       kind: "document",
       label: "erased_whole",
       words: "erased whole, every author's text",
+      erases: true,
       synced: false,
       held: false,
       repo_file: false,
@@ -1819,14 +1820,20 @@ describe("rows found by search", () => {
   });
 
   // Fails when a row the preview's selection covers offers a leave-out, which would leave
-  // nothing out, or a carried one on it is counted as a row left out.
+  // nothing out, or a carried one on it, listed or past the rows listed, is counted as a
+  // row left out.
   it("offers no leave-out on a covered row and counts none", async () => {
-    const covered = added({ key: "notes/b.md", label: "covered_by_selection", not_searched: false });
+    const covered = added({
+      key: "notes/b.md",
+      label: "covered_by_selection",
+      erases: false,
+      not_searched: false,
+    });
     vi.mocked(speakerPreview).mockResolvedValueOnce({
       ...searchable(),
       added_rows: [added(), { ...covered, words: "covered by this preview's selection" }],
-      added_rows_total: 2,
-      added_left_out: ["wiki/notes/a.md", "wiki/notes/b.md"],
+      added_rows_total: 3,
+      added_left_out: ["wiki/notes/a.md", "wiki/notes/b.md", "wiki/notes/c.md"],
     });
     render(<SpeakerErasure onBack={() => undefined} start={{ namespaces: ["eng"], fromErasure: "e-0" }} />);
     await preview();
@@ -1836,7 +1843,7 @@ describe("rows found by search", () => {
     expect(screen.getByText(COVERED_LINE)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(
-      screen.getByText("2 rows added from the identifier search are changed as each label says, less 1 row left out."),
+      screen.getByText("3 rows added from the identifier search are changed as each label says, less 1 row left out."),
     ).toBeInTheDocument();
   });
 

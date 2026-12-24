@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import { CHANGED_LABELS, type FormKind, type SpeakerAddedRow, type SpeakerPreview } from "../../api/speakerErasure";
+import type { FormKind, SpeakerAddedRow, SpeakerPreview } from "../../api/speakerErasure";
 import { type AddedRowsPage, parseAddedFile, searchCommands } from "../../lib/addedRows";
 import { errorLine } from "../../lib/errorWords";
 import { toast } from "../../components/Toast";
@@ -209,7 +209,7 @@ function AddedRowItem({
   return (
     <li className="space-y-1">
       {/* A row the erasure does not change offers no leave-out, which would change nothing. */}
-      {CHANGED_LABELS.has(row.label) ? (
+      {row.erases ? (
         <Checkbox label={`Leave ${token}: ${row.words}`} checked={left} disabled={busy} onCheckedChange={onLeaveOut} />
       ) : (
         <p>

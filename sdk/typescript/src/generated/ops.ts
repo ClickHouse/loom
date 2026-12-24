@@ -7427,6 +7427,7 @@ export interface SpeakerAddedRow {
   kind: "document" | "memory";
   label: "covered_by_selection" | "matched_item" | "matched_name_only" | "not_erased_outside" | "head_kept" | "erased_whole";
   words: string;
+  erases?: boolean;
   synced?: boolean;
   held?: boolean;
   repo_file?: boolean;

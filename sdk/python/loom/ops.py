@@ -20138,6 +20138,7 @@ class SpeakerAddedRow(TypedDict, total=False):
         ]
     ]
     words: Required[str]
+    erases: NotRequired[bool]
     synced: NotRequired[bool]
     held: NotRequired[bool]
     repo_file: NotRequired[bool]

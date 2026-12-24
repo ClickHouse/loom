@@ -2,8 +2,8 @@
 namespace holding a live head of it that the caller reaches, by one read of the heads
 and one reach check a namespace; an id in none, in several, or behind a grant that could
 not be read answers nothing, as `memory.get_by_id` does, and a grant that could not be
-read is reported without naming its id; a derived shadow's head is answered under the
-shadow's own name. A page of added documents names its namespace."""
+read is reported without naming its id; an id held only under a reserved name answers
+nothing, since no caller reaches one. A page of added documents names its namespace."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ HEADS = [
     IdHead("eng", E, datetime(2026, 1, 1, tzinfo=UTC), "active", False),  # E: deleted
 ]
 REACH = {"eng": True, "ops": True, "vault": None, "hr": False}
+ROW_REACH = authz.row_reach  # the real check, before the fixture replaces it
 
 
 @pytest.fixture
@@ -98,21 +99,21 @@ async def test_an_id_in_a_namespace_the_caller_does_not_reach_answers_as_missing
     assert await id_namespace.namespaces_for_ids("acme", [C]) == ({}, True)
 
 
-async def test_a_shadow_holder_is_answered_under_its_own_name(
+async def test_a_holder_under_a_reserved_name_is_never_reached(
     calls: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Unlike `namespace_for_id`, which answers a shadow's head as its target's: the id
-    is answered under the shadow's reserved name, which a caller taking only its own rows
-    answers as missing, and the caller's reach is asked of that name."""
+    """`check_authorized` refuses every reserved name, so an id held only in a derived
+    shadow or a mirror answers nothing, as one no namespace holds, unlike
+    `namespace_for_id`, which answers a shadow's head as its target's."""
     shadow = naming.shadow_of("eng")
 
     async def live_heads(org: str, ids: Sequence[str], **kw: object) -> list[IdHead]:
         return [IdHead(shadow, C, None, "active", False)]
 
     monkeypatch.setattr(memory_repo, "live_heads", live_heads)
-    monkeypatch.setitem(REACH, shadow, True)
-    assert await id_namespace.namespaces_for_ids("acme", [C]) == ({C: shadow}, False)
-    assert f"reach:{shadow}:viewer" in calls
+    monkeypatch.setattr(authz, "row_reach", ROW_REACH)
+    assert await id_namespace.namespaces_for_ids("acme", [C]) == ({}, False)
+    assert "unverified" not in calls
 
 
 async def test_a_soft_deleted_holder_is_left_out(

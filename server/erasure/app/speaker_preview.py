@@ -165,7 +165,10 @@ class _Reach:
 
 
 async def _authorized_namespaces(
-    input: ErasureSpeakerPreviewInput, caller: AuthInfo | None
+    input: ErasureSpeakerPreviewInput,
+    caller: AuthInfo | None,
+    *,
+    recorded: Collection[str] | None = None,
 ) -> _Reach:
     """The namespaces the caller may search. An org admin admitted by the org-wide view
     alone is refused a named restricted namespace hidden from it, a repository its reach
@@ -176,7 +179,11 @@ async def _authorized_namespaces(
     failed read cut (`org_wide_view_read`) refuses as a view that cannot be told does, a
     named namespace it leaves out and `["*"]` alike, and so does an org scope a failed read
     cut under `["*"]` (`every_namespace_scope`); each refusal is marked the server's: what
-    a cut read leaves out may be a namespace the caller reads."""
+    a cut read leaves out may be a namespace the caller reads. `recorded`, for a call that
+    continues a preview: under `["*"]` those of the namespaces its record answered that
+    the same scope and view admit, by name alone, in place of S0. The first call's reach
+    also held repository histories and namespaces with no discussion document, which S0
+    does not read."""
     org, named = input.org, sorted(set(input.namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
@@ -213,6 +220,9 @@ async def _authorized_namespaces(
         raise AuthInsufficientError(
             f"cannot preview {quoted_name(org)}: namespace classification unavailable"
         )
+    if recorded is not None:
+        found = await auth_context.admitted(scope, sorted(recorded))
+        return _Reach(_in_view(found, view), scope, view, tuple(found))
     cap = settings.erasure_preview_org_max_namespaces
     found = await docs.discussion_namespaces(
         org, limit=cap + 1, where=scope.where, params=scope.params
@@ -829,12 +839,16 @@ async def _continue(
     """A call with `preview_id`: its pages, and the next rows of a completed erasure a
     `carried_cursor` names, added to that preview's record with the record's stamp, and
     the record's added rows listed from `added_cursor`, without previewing again. The
-    caller must still be allowed to preview every namespace the preview searched, and
-    send the identifiers it was asked for (else 422 `preview_mismatch`); the listing
-    shows only the rows this caller reads."""
+    caller must still be allowed to preview every namespace the preview searched, under
+    `["*"]` as the first call's scope and view admit them, and send the identifiers it
+    was asked for (else 422 `preview_mismatch`); the listing shows only the rows this
+    caller reads. The record is read before the caller is authorized, but a missing one
+    is answered only after."""
     org, preview_id = input.org, str(input.preview_id)
-    reach = await _authorized_namespaces(input, caller)
     record = await speaker_added.person_record(org, preview_id)
+    reach = await _authorized_namespaces(
+        input, caller, recorded=record.parts if record is not None else ()
+    )
     if record is None:
         raise PreconditionFailedError(_CONTINUE_GONE, reason="preview_stale")
     if record.digest != _digest(input) or not set(record.parts) <= set(reach.namespaces):
@@ -918,13 +932,18 @@ def _may_erase(
 ) -> Callable[[str], Awaitable[bool]]:
     """Whether a confirmation may erase an added row of a namespace: one the preview
     searched, or one `speaker_added.may_erase_outside` admits for this caller. Asked once
-    a namespace."""
+    a namespace. A grant that could not be read answers no, and the answer's `degraded`
+    notes say so: the row is labelled `not_erased_outside`, and a preview made once the
+    grant reads labels it again."""
     known: dict[str, bool] = dict.fromkeys(searched, True)
     org_wide = caller is None or authz.org_wide_admin(caller, org)
 
     async def may(ns: str) -> bool:
         if ns not in known:
-            known[ns] = await speaker_added.may_erase_outside(org, ns, org_wide=org_wide)
+            verdict = await speaker_added.may_erase_outside(org, ns, org_wide=org_wide)
+            if verdict is None:
+                speaker_added.note_unchecked()
+            known[ns] = verdict is True
         return known[ns]
 
     return may

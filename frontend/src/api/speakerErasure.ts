@@ -223,11 +223,6 @@ export type AddedLabel =
   | "head_kept"
   | "erased_whole";
 
-/** The labels whose rows an erasure changes (the server's `added_rows.ERASING`): leaving
- *  out a row of another label changes nothing, as a covered row goes or stays with the
- *  preview's own selection. */
-export const CHANGED_LABELS: ReadonlySet<AddedLabel> = new Set(["matched_item", "erased_whole", "head_kept"]);
-
 /** How a line writes the person: an identifier (an email, a login or a raw mention), a
  *  mention of a display name, or a name. */
 export type FormKind = "identifier" | "display_name" | "name";
@@ -241,6 +236,9 @@ export interface SpeakerAddedRow {
   label: AddedLabel;
   /** The label's fixed words, the same on every client. */
   words: string;
+  /** Whether the erasure changes the row by its label: leaving out any other row changes
+   *  nothing, as a covered row goes or stays with the preview's own selection. */
+  erases: boolean;
   synced: boolean;
   held: boolean;
   repo_file: boolean;
@@ -448,7 +446,7 @@ function added(values: string[], more: string[]): string[] {
  *  keeps both out of later syncs. Each mirror line is included (`mirrors`), its copies
  *  erased too, unless `leaveMirrors` names its code. An added row the answer or the
  *  choices leave out is named in `added_left_out`; every other one is erased by its label.
- *  Leaving out a row whose label is not in `CHANGED_LABELS` changes nothing: a covered
+ *  Leaving out a row the answer marks as not `erases` changes nothing: a covered
  *  document is left out of the preview's selection, then previewed again. Throws for a
  *  kept title or a left mirror the answer does not list, and for a preview that names no
  *  identifier. */

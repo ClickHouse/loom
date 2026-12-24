@@ -12,7 +12,8 @@ A defect these fail on: an added row erased without the hash covering it, a stal
 accepted, a row the confirming caller is not shown accepted or named, a reply refused, a
 leave-out of no recorded row accepted, a full namespace taking one more entry, an org
 admin's preview confirmed by a caller who does not reach its rows, a grant that could not
-be read refused as a stale preview, or a build before the step resuming the saga."""
+be read refused as a stale preview or as a caller who may not erase, or a build before the
+step resuming the saga."""
 
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ from server.erasure.domain.scopes import (
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
 from server.memory.app import id_namespace
+from server.operations.base import Role
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import DEMO, EMAIL, NS, ORG, PREVIEW_ID, SHIP, World
 
@@ -92,16 +94,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.fleet.append(migration)  # type: ignore[attr-defined]
         return True
 
-    async def row_in_scope(org: str, ns: str, role: Any = None, **kw: Any) -> bool:
+    reach = authz.row_reach
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
         admin_of = w.admin_of  # type: ignore[attr-defined]
-        return admin_of is None or ns in admin_of
+        if role == Role.ADMIN and admin_of is not None and ns not in admin_of:
+            return False
+        return await reach(org, ns, role)
 
     monkeypatch.setattr(speaker_entries, "active_count", active_count)
     monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
     monkeypatch.setattr(id_namespace, "heads_with_admission", heads_with_admission)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(speaker_added.ch, "get_client", lambda: None)
-    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
     _person(w)
     return w
 
@@ -380,6 +386,23 @@ async def test_a_caller_who_may_not_erase_an_unsearched_row_is_refused_unnamed(
     previewed.admin_of = {NS, "ops"}  # type: ignore[attr-defined]
     out = await speaker_saga.prepare(_body(sha), decisions_reach="org")
     assert parse_speaker_scope(out.scope_value).added_namespaces == ("ops",)
+
+
+async def test_an_unread_grant_to_erase_an_unsearched_row_refuses_retryably(
+    previewed: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether the confirming caller administers a namespace the preview did not search
+    could not be read: a retryable 503 with nothing stored, never the 403 of a caller who
+    does not administer it."""
+    reach = authz.row_reach
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return None if (ns, role) == ("ops", Role.ADMIN) else await reach(org, ns, role)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    with pytest.raises(BackendUnavailableError) as e:
+        await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
+    assert (e.value.extra["reason"], e.value.extra["retryable"]) == ("grants_unread", True)
 
 
 async def test_a_left_out_unsearched_row_asks_nothing_of_the_caller(previewed: World) -> None:

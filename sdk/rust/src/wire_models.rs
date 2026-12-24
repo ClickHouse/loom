@@ -49299,6 +49299,8 @@ pub struct SpeakerAddedRow {
     pub kind: SpeakerAddedRowKind,
     pub label: SpeakerAddedRowLabel,
     pub words: String,
+    #[serde(default = "default_speaker_added_row_erases")]
+    pub erases: bool,
     #[serde(default = "default_speaker_added_row_synced")]
     pub synced: bool,
     #[serde(default = "default_speaker_added_row_held")]
@@ -160897,6 +160899,9 @@ fn default_erasure_speaker_preview_output_outside_line() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_erasure_speaker_preview_output_continued() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_added_row_erases() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_speaker_added_row_synced() -> bool {

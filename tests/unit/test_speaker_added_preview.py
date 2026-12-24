@@ -13,13 +13,15 @@ listed, a document or memory carrying a removal the caller does not hold read or
 deleted since or not, a matched head read twice, an unreadable key told apart from a
 missing one, a carried key of a namespace the caller does not read named, a memory id of
 a mirror or code store left unanswered, a continuation with other identifiers or
-namespaces accepted, a row listed to a caller who no longer reads its namespace, a first
-call's added row labelled before the call's own rows are written, an added row the hash
-does not cover, a page that cannot be followed, a later page that reads the whole record
-again, a cursor or a carried leave-out that names a row its caller is not shown, a page
-of such rows that ends the list, an added document labelled while its namespace's holds
-cannot be read or refused as a bare server error, or a namespace or memory id whose grant
-could not be read left out or answered `missing` unsaid."""
+namespaces accepted, an org-wide continuation refused a namespace its first call answered
+or reading across the org again, a row listed to a caller who no longer reads its
+namespace, a first call's added row labelled before the call's own rows are written, an
+added row the hash does not cover, a page that cannot be followed, a later page that reads
+the whole record again, a cursor or a carried leave-out that names a row its caller is
+not shown, a page of such rows that ends the list, an added document labelled while its
+namespace's holds cannot be read or refused as a bare server error, or a namespace or
+memory id whose grant could not be read left out, answered `missing` or labelled
+`not_erased_outside` unsaid."""
 
 from __future__ import annotations
 
@@ -32,7 +34,11 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, fail_closed
+import server.memory.store as memory_repo
+from server.auth import authz, fail_closed, org_view
+from server.auth import context as auth_context
+from server.auth.jwt import AuthInfo
+from server.auth.org_view import OrgWideView
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.errors import HoldsUnreadableError, ValidationError
@@ -55,7 +61,9 @@ from server.knowledge.domain import hidden_text
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.memory.app import id_namespace
 from server.memory.store import reads as memory_reads
+from server.memory.store.rows import IdHead
 from server.observability import degradations
+from server.operations.base import Role
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import EMAIL, NS, ORG, PREVIEW_ID, World
 
@@ -64,8 +72,12 @@ MEMORY = "11111111-1111-4111-8111-111111111111"
 MIRRORED = "33333333-3333-4333-8333-333333333333"
 # A memory of the namespace carrying a removal, as REMOVED below.
 REMOVED_MEMORY = "55555555-5555-4555-8555-555555555555"
-# The namespace that holds each memory id: MIRRORED's is a mirror's.
-HOLDERS = {MEMORY: NS, MIRRORED: "acl-0123456789abcdef01234567", REMOVED_MEMORY: NS}
+# The namespace each memory id resolves to for the caller; MIRRORED is held in a mirror
+# alone, which no caller reaches.
+HOLDERS = {MEMORY: NS, REMOVED_MEMORY: NS}
+MIRROR = "acl-0123456789abcdef01234567"
+# The real resolver and reach check, before the fixture replaces them.
+NAMESPACES_FOR_IDS, ROW_REACH = id_namespace.namespaces_for_ids, authz.row_reach
 # A memory id whose holder's grant could not be read.
 UNVERIFIED = "66666666-6666-4666-8666-666666666666"
 UNREAD = {"hr"}
@@ -232,9 +244,9 @@ PAGES = [
 async def test_each_key_is_read_again_and_labelled_or_answered(world: World) -> None:
     out = await speaker_preview.speaker_preview(_input(added_rows=PAGES), caller=None)
     assert out.continued and out.namespaces == []
-    assert [(r.namespace, r.key, r.label, r.synced) for r in out.added_rows] == [
-        (NS, MEMORY, "erased_whole", False),
-        (NS, "drive://eng/sheet", "erased_whole", True),
+    assert [(r.namespace, r.key, r.label, r.erases, r.synced) for r in out.added_rows] == [
+        (NS, MEMORY, "erased_whole", True, False),
+        (NS, "drive://eng/sheet", "erased_whole", True, True),
     ]
     memory, sheet = out.added_rows
     assert [(x.line, x.text) for x in sheet.lines] == [(2, f"owner: {EMAIL}")]
@@ -253,7 +265,22 @@ async def test_each_key_is_read_again_and_labelled_or_answered(world: World) -> 
     assert total == out.added_rows_total == 2 and out.added_next is None
 
 
-async def test_a_memory_id_a_mirror_holds_is_answered_missing(world: World) -> None:
+async def test_a_memory_id_a_mirror_holds_is_answered_missing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No caller reaches a mirror (`check_authorized` refuses every reserved name), so an
+    id only a mirror holds resolves to no namespace and answers as one none holds."""
+
+    async def live_heads(org: str, ids: Sequence[str], **kw: Any) -> list[IdHead]:
+        return [IdHead(MIRROR, MIRRORED, None, "active", False)]
+
+    async def soft_deleted(org: str) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(id_namespace, "namespaces_for_ids", NAMESPACES_FOR_IDS)
+    monkeypatch.setattr(memory_repo, "live_heads", live_heads)
+    monkeypatch.setattr(id_namespace, "soft_deleted", soft_deleted)
+    monkeypatch.setattr(authz, "row_reach", ROW_REACH)
     page = AddedRowsPage(memories=[MIRRORED])
     out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
     assert out.added_rows == []
@@ -327,6 +354,30 @@ async def test_a_key_behind_a_grant_that_could_not_be_read_answers_missing_and_i
         page = AddedRowsPage(memories=["22222222-2222-4222-8222-222222222222"])
         await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
         assert not any("added_rows_unchecked" in n for n in degradations.current())
+
+
+async def test_a_row_whose_erase_grant_could_not_be_read_is_left_and_said(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether the caller may erase in a namespace the preview did not search could not be
+    read: its row is labelled `not_erased_outside`, as for a caller who may not, and the
+    answer's `degraded` notes say a grant went unread, so the requester previews again
+    rather than confirming a narrower erasure unaware."""
+    uri = "drive://ops/plan"
+    monkeypatch.setitem(TEXTS, ("ops", uri), f"owner: {EMAIL}")
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return None if role == Role.ADMIN else True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    page = AddedRowsPage(namespace="ops", documents=[uri])
+    with degradations.scoped():
+        out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+        notes = degradations.current()
+    assert [(r.key, r.label, r.erases) for r in out.added_rows] == [
+        (uri, "not_erased_outside", False)
+    ]
+    assert any("added_rows_unchecked" in n for n in notes)
 
 
 async def test_a_listed_line_is_the_current_text_never_the_files(world: World) -> None:
@@ -541,6 +592,68 @@ async def test_a_continuation_that_does_not_reach_every_searched_namespace_is_a_
 ) -> None:
     with pytest.raises(ValidationError) as e:
         await speaker_preview.speaker_preview(_input(namespaces=["sales"]), caller=None)
+    assert e.value.extra["reason"] == "preview_mismatch"
+
+
+async def test_an_org_wide_continuation_admits_the_namespaces_its_record_answered(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org-wide preview also answered a repository namespace whose change history holds
+    the person's rows and no discussion document, which S0 does not find: a continuation
+    admits each namespace the record answered by the first call's scope and the caller's
+    view, by name alone, reading no S0, takes added rows and lists the next page. A
+    namespace the caller's view hides since is a mismatch."""
+    code = "code-app"
+    record = speaker_added.PersonRecord(
+        at=naive_utc_now(),
+        digest=speaker_added.identifiers_digest(ORG, [EMAIL], [], [], []),
+        person=sm.HashedPerson(ORG, frozenset(), frozenset(), frozenset()),
+        forms=FORMS,
+        parts={NS: "p", code: "q"},
+    )
+    kind, ns, key, value = record.item()
+    world.item_store[(PREVIEW_ID, kind, ns, key)] = value
+    hidden: set[str] = set()
+    admitted: list[list[str]] = []
+
+    async def every_namespace_scope(org: str) -> auth_context.OrgScopeFilter:
+        return auth_context.OrgScopeFilter(accessible=True, where="", params={})
+
+    async def admit(scope: auth_context.OrgScopeFilter, names: Sequence[str]) -> list[str]:
+        admitted.append(list(names))
+        return list(names)
+
+    async def discussion_namespaces(org: str, **kw: Any) -> list[str]:
+        raise AssertionError("a continuation reads no S0")
+
+    async def view(auth: AuthInfo, org: str, **kw: Any) -> OrgWideView:
+        return OrgWideView(frozenset(hidden), None)
+
+    monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
+    monkeypatch.setattr(auth_context, "admitted", admit)
+    monkeypatch.setattr(docs, "discussion_namespaces", discussion_namespaces)
+    monkeypatch.setattr(org_view, "org_wide_view", view)
+    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
+    monkeypatch.setattr(ar, "ADDED_LISTED", 1)
+    admin = AuthInfo(
+        subject="dana",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    star = {"namespaces": ["*"]}
+    out = await speaker_preview.speaker_preview(_input(**star, added_rows=PAGES), caller=admin)
+    assert [r.key for r in out.added_rows] == [MEMORY] and out.added_next is not None
+    following = out.added_next.arguments
+    rest = await speaker_preview.speaker_preview(
+        _input(**star, added_cursor=following["added_cursor"]), caller=admin
+    )
+    assert [r.key for r in rest.added_rows] == ["drive://eng/sheet"]
+    assert admitted == [[code, NS], [code, NS]]
+    hidden.add(code)
+    with pytest.raises(ValidationError) as e:
+        await speaker_preview.speaker_preview(_input(**star), caller=admin)
     assert e.value.extra["reason"] == "preview_mismatch"
 
 
@@ -828,7 +941,8 @@ async def test_a_first_call_labels_its_added_rows_after_its_own_rows_are_written
         None,
     )
     [row] = out["added_rows"]
-    assert (row.key, row.label) == (sheet, "covered_by_selection")
+    # A leave-out of a covered row would change nothing: the row says it is not erased.
+    assert (row.key, row.label, row.erases) == (sheet, "covered_by_selection", False)
 
 
 async def test_documents_are_read_a_page_at_a_time(

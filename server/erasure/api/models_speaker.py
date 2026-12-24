@@ -533,6 +533,9 @@ class SpeakerAddedRow(BaseModel):
     label: AddedLabel
     # The label's fixed words: the same on the dashboard, the CLI and `loom call`.
     words: str
+    # Whether the erasure changes the row by its label (`added_rows.ERASING`): only such
+    # a row is worth leaving out with `added_left_out`.
+    erases: bool = False
     synced: bool = False  # a document a source syncs
     held: bool = False  # under a legal hold now: erased when the hold is released
     repo_file: bool = False  # a repository's document, which its repository writes again

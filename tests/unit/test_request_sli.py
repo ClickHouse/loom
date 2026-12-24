@@ -1406,6 +1406,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (the namespaces of rows a person erasure's requester added: an unverified verdict
         # marks, and `degraded` names it: `erasure: added_rows_unchecked`)
         ("server/erasure/app/speaker_added.py", "_reads", cond),
+        # (whether a person erasure may erase an added row past its preview's namespaces:
+        # an unverified verdict marks, and the preview names it in `degraded` while the
+        # confirmation refuses 503 `grants_unread`)
+        ("server/erasure/app/speaker_added.py", "may_erase_outside", cond),
         # (a polled question's settled answer, whose label is the decision's alone; the
         # verdict is also named in `degraded`: `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads_decisions", cond),

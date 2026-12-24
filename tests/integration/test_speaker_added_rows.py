@@ -16,17 +16,21 @@ leaves out, and Preview again from the completed erasure carries that row and it
 leave-out while the erased row is answered missing. One synced document past what an
 answer lists, and one memory past what a page of keys holds: the rows are added over
 four pages and listed across three answers, the request names none of them, and one
-confirmation erases every one, the receipt counting them all.
+confirmation erases every one, the receipt counting them all. A synced document under a
+legal hold is listed held, waits with the census leaving it out, and goes at the hold's
+release, counted erased only then.
 
 A defect these fail on: an added row erased from a stale text or labelled from the
 file's line, a row listed to a caller who does not read its namespace, a namespace
 admin's confirmation that writes past its namespace, an added row left in place or
 counted as left by the census, a receipt that does not name what it erased, a
 confirmation that erases a row whose line changed since the preview, a leave-out lost
-by Preview again, and a listing, request or erasure that stops at one page.
+by Preview again, a listing, request or erasure that stops at one page, and a held
+document erased before its release, counted before it, or left after it.
 
 CI runs the file under either memory authority (the ClickHouse parts and
-`integration-postgres`). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+`integration-postgres`). The release leg runs in this process (`hold_waits.run_released`),
+on the test's namespace only. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -42,9 +46,11 @@ import pytest
 from loom.erasure import parse_added_text, speaker_request_from_preview
 
 from server.core.background import bounded_gather
+from server.erasure.app import hold_waits, speaker_added
 from server.erasure.domain.added_rows import ADDED_LISTED, ADDED_PAGE_KEYS
+from server.erasure.store import speaker_items
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
-from server.knowledge.app import writes
+from server.knowledge.app import speaker_documents, writes
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import sources as sources_store
@@ -126,6 +132,34 @@ def _meeting(org: str, ns: str) -> None:
 
 def _namespaces() -> tuple[str, str]:
     return f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
+
+
+def _synced(org: str, ns: str, uris: list[str]) -> None:
+    """Documents of `ns` at `uris`, each naming the person, as the source SYNCED writes
+    them."""
+
+    async def write(uri: str) -> None:
+        body = KnowledgeUpsertInput(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            title=uri,
+            content=PAGE,
+            tags=[f"source:{SYNCED}"],
+            source_class="imported",
+        )
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            assert (await writes.handle_knowledge_upsert(body, duplicate_hints=False)).written
+
+    async def seed() -> None:
+        await bounded_gather(8, (write(u) for u in uris))
+
+    run(seed)
+
+
+def _live(url: str, token: str, org: str, ns: str, uri: str) -> bool:
+    got = _post(url, token, "knowledge.get", {"org": org, "namespace": ns, "source_uri": uri})
+    return bool(got.get("found")) and not got.get("superseded")
 
 
 def test_rows_added_from_the_search_are_erased_only_by_a_caller_who_reaches_them(
@@ -261,24 +295,7 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     seed_source(ch_client, org, o, SYNCED)
     tag = uuid.uuid4().hex[:6]
     uris = [f"drive://budget/{tag}-{i:04d}" for i in range(ADDED_LISTED + 1)]
-
-    async def write(uri: str) -> None:
-        body = KnowledgeUpsertInput(
-            org=org,
-            namespace=o,
-            source_uri=uri,
-            title=uri,
-            content=PAGE,
-            tags=[f"source:{SYNCED}"],
-            source_class="imported",
-        )
-        with pipeline_actor(SYNC_WORKER_ACTOR):
-            assert (await writes.handle_knowledge_upsert(body, duplicate_hints=False)).written
-
-    async def seed() -> None:
-        await bounded_gather(8, (write(u) for u in uris))
-
-    run(seed)
+    _synced(org, o, uris)
     org_admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
     # Random words beside the email, so no memory reads as a duplicate of another.
     facts = [
@@ -328,3 +345,79 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     assert (len(status["added_rows"]), status["added_rows_total"]) == (ADDED_LISTED, total)
     assert {r["outcome"] for r in status["added_rows"]} == {"erased"}
     assert parse_added_text(_search(url, org_admin, org, o)) == []
+
+
+@pytest.mark.slow
+def test_a_held_synced_document_waits_for_its_hold_and_goes_at_the_release(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    url = control_plane_url
+    org = unique_org("speaker-added-held")
+    e, o = _namespaces()
+    _meeting(org, e)
+    seed_source(ch_client, org, o, SYNCED)
+    uri = f"drive://budget/{uuid.uuid4().hex[:6]}-held"
+    _synced(org, o, [uri])
+    org_admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    hold = {"org": org, "namespace": o}
+    targets = [{"kind": "document", "value": uri}]
+    placed = _post(
+        url,
+        org_admin,
+        "knowledge.legal_hold.place",
+        {**hold, "reason": "Matter 2026-16", "targets": targets},
+    )
+    hold_id = placed["hold"]["hold_id"]
+
+    request = {"org": org, "namespaces": [e], "identifiers": {"emails": [EMAIL]}}
+    pages = parse_added_text(_search(url, org_admin, org, o))
+    answer = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
+    assert [(r["key"], r["label"], r["synced"], r["held"]) for r in answer["added_rows"]] == [
+        (uri, "erased_whole", True, True)
+    ]
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-6"
+    )
+    started = _post(url, org_admin, "erasure.request", {"org": org, **body})
+    erasure_id = started["erasure_id"]
+    status = _finished(url, org_admin, org, erasure_id)
+    # Named as waiting, not counted: the hold keeps the document whole, and the census
+    # leaves it out.
+    assert status["status"] == "completed", status
+    assert status["residue_count"] == 0, status
+    assert [(r["key"], r["outcome"]) for r in status["added_rows"]] == [(uri, "held")]
+    assert status["added_erased"] == {"document": 0, "memory": 0}
+    assert _live(url, org_admin, org, o, uri)
+
+    preview = _post(
+        url,
+        org_admin,
+        "knowledge.legal_hold.release",
+        {**hold, "hold_id": hold_id, "dry_run": True},
+    )
+    digest = preview["would_run"]["preview_sha256"]
+    _post(
+        url,
+        org_admin,
+        "knowledge.legal_hold.release",
+        {**hold, "hold_id": hold_id, "confirm": hold_id, "preview_sha256": digest},
+    )
+    released = run(lambda: hold_waits.run_released(org, o))
+    assert released.finished >= 1 and not released.left, released
+
+    after = _post(url, org_admin, "erasure.status", {"org": org, "erasure_id": erasure_id})
+    assert [(r["key"], r["outcome"]) for r in after["added_rows"]] == [(uri, "erased")]
+    assert after["added_erased"] == {"document": 1, "memory": 0}, after
+    assert after["residue_count"] == 0, after
+    assert not _live(url, org_admin, org, o, uri)
+    assert parse_added_text(_search(url, org_admin, org, o)) == []
+
+    async def left() -> dict[str, int]:
+        """What the released document's removal left, as the census counts an erased
+        added document."""
+        raw = await speaker_items.values(org, erasure_id, speaker_added.ITEM, o, [uri])
+        recorded = speaker_items.loads(raw.get(uri))
+        assert (recorded["outcome"], recorded["released"]) == ("held", "erased"), recorded
+        return await speaker_documents.deleted_residue(org, o, {uri: str(recorded["doc_id"])})
+
+    assert run(left) == {}

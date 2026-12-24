@@ -7,16 +7,16 @@ its every namespace.
 
 A defect these fail on: a runner hold_waits does not find, a document still held erased,
 a kept repository head purged, a clear one erased whole, a release that asks for an index
-rebuild of its own or leaves the cached answers, a release judged by a saga item
-that may have expired, a purge left reported done, a released row shown held or its
-erasure left uncounted, a released kept head counted as erased, a status call that reads
-the record past the pages its list needs, a row worded otherwise than its outcome (a
-clear head's by its label), a row of an unread namespace shown, a row behind a grant that could not be
-read shown or left out unsaid, a row whose head carried a removal the reader does not
-hold named, a namespace the reader's view hides named, or
-Preview again carrying an erasure of another org, a running or an old one, or one whose
-namespaces the caller does not administer in full, each answered otherwise than as a
-missing id."""
+rebuild of its own or leaves the cached answers, a release judged by a saga item that may
+have expired, a purge left reported done, a released row shown held or its erasure left
+uncounted, a released kept head counted as erased, a status call that reads the record
+past the pages its list needs or reads it for an erasure that kept no added row, a row
+worded otherwise than its outcome (a clear head's by its label), a row of an unread
+namespace shown, a row behind a grant that could not be read shown or left out unsaid, a
+row whose head carried a removal the reader does not hold named, a namespace the reader's
+view hides named, or Preview again carrying an erasure of another org, a running or an
+old one, or one whose namespaces the caller does not administer in full, each answered
+otherwise than as a missing id."""
 
 from __future__ import annotations
 
@@ -372,15 +372,16 @@ async def test_the_receipt_names_the_added_namespaces_only_as_the_readers_view_s
         narrowed={},
         decisions_reach="org",
         added_namespaces=["ops", "vault"],
+        added_sha256="a" * 64,
     )
-    names = scopes.parse_speaker_scope(stored).added_namespaces
+    scope = scopes.parse_speaker_scope(stored)
 
     async def status_fields(org: str, erasure_id: str, counts: Any) -> Any:
         return speaker_added.AddedFields(rows=[], total=0, erased={})
 
     async def added(auth: AuthInfo | None, view: OrgWideView | None) -> list[str] | None:
         out = ErasureStatusOutput(found=True, erasure_id=ERASURE)
-        await handlers._set_added_fields(out, ORG, names, handlers._shown_by(auth, view), {})
+        await handlers._set_added_fields(out, ORG, scope, handlers._shown_by(auth, view), {})
         assert out.added_namespaces_label == ADDED_NAMESPACES_LABEL
         return out.added_namespaces
 
@@ -388,6 +389,27 @@ async def test_the_receipt_names_the_added_namespaces_only_as_the_readers_view_s
     assert await added(reader, OrgWideView(frozenset({"vault"}), None)) == ["ops"]
     assert await added(None, None) == ["ops", "vault"]
     assert await added(reader, None) == []
+
+
+async def test_a_receipt_that_changed_no_added_row_reads_no_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scope with no `added_sha256` (a person erasure that kept no added row, or one
+    from before them) recorded none: its status reads nothing and answers none."""
+    from server.erasure.api.erasure import ErasureStatusOutput
+    from server.erasure.app import handlers
+    from server.erasure.domain import scopes
+
+    async def status_fields(*a: Any) -> Any:
+        raise AssertionError("a receipt with no kept added row reads no record")
+
+    monkeypatch.setattr(speaker_added, "status_fields", status_fields)
+    scope = scopes.parse_speaker_scope(json.dumps(sw.request(preview_id=sw.PREVIEW_ID)))
+    for kept in (scope, None):
+        out = ErasureStatusOutput(found=True, erasure_id=ERASURE)
+        await handlers._set_added_fields(out, ORG, kept, lambda ns: True, {})
+        assert (out.added_rows, out.added_rows_total, out.added_namespaces) == ([], 0, [])
+        assert out.added_erased == {"document": 0, "memory": 0}
 
 
 # ---------------------------------------------------------------- Preview again

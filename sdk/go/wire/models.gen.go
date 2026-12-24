@@ -27835,6 +27835,7 @@ type SpeakerAddedRow struct {
 	Kind          string              `json:"kind"`
 	Label         string              `json:"label"`
 	Words         string              `json:"words"`
+	Erases        *bool               `json:"erases,omitempty"`
 	Synced        *bool               `json:"synced,omitempty"`
 	Held          *bool               `json:"held,omitempty"`
 	RepoFile      *bool               `json:"repo_file,omitempty"`

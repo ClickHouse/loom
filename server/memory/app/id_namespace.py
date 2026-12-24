@@ -132,16 +132,15 @@ async def namespaces_for_ids(
     """Many ids resolved at once, each by `one_reached_holder`'s rule over the namespaces
     holding a live head of it, with no namespace noted for the call's ledger row: (memory
     id as given -> the one the caller reaches with `role`; whether a holder's grant or the
-    directory could not be read). Unlike `namespace_for_id`, a holder is answered under
-    the name its head is stored under: an id held in a derived shadow answers the shadow's
-    reserved name, never its target's, so a caller that takes only its own rows answers
-    it as missing (`naming.is_reserved_name`). An id reached in none or several
-    namespaces, or whose holder's grant could not be read, is absent, one answer for each;
-    when the directory could not be read every id is absent, logged as
-    `without_soft_deleted` logs it. Either failure is noted as the server's, and the flag
-    lets a caller that answers many ids say some went unchecked, naming none. One read of
-    the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current), and each namespace's reach
-    asked once."""
+    directory could not be read). Unlike `namespace_for_id`, a holder is asked under the
+    name its head is stored under, never its target's: `check_authorized` refuses every
+    reserved name, so an id held only in a derived shadow or a mirror is absent. An id
+    reached in none or several namespaces, or whose holder's grant could not be read, is
+    absent, one answer for each; when the directory could not be read every id is absent,
+    logged as `without_soft_deleted` logs it. Either failure is noted as the server's, and
+    the flag lets a caller that answers many ids say some went unchecked, naming none. One
+    read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current), and each
+    namespace's reach asked once."""
     import server.memory.store as memory_repo
 
     canonical: dict[str, str] = {}  # each spelling given -> the id its heads carry

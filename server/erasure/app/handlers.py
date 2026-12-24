@@ -1003,8 +1003,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     if scope_type == "speaker" and speaker_derived.ran(row.get("steps_completed") or ()):
         await _set_derived_fields(out, str(row["org"]), counts)
     if scope_type == "speaker":
-        added = speaker.added_namespaces if speaker else ()
-        await _set_added_fields(out, str(row["org"]), added, _shown_by(auth, view), counts)
+        await _set_added_fields(out, str(row["org"]), speaker, _shown_by(auth, view), counts)
     fields = (
         await _hold_fields(
             "erasure.status",
@@ -1273,17 +1272,23 @@ async def _set_derived_fields(
 async def _set_added_fields(
     out: ErasureStatusOutput,
     org: str,
-    names: Sequence[str],
+    scope: SpeakerScope | None,
     shown: Callable[[str], bool],
     counts: Mapping[str, int],
 ) -> None:
     """A person receipt's rows added from the identifier search, each one the caller
-    reads (`speaker_added.status_fields`), and the namespaces reached only for them
-    (`names`, as its stored scope names them) under their label, as the caller's view
-    shows them (`shown`); the rows are left out, noted in `degraded`, when they cannot be
-    read."""
+    reads (`speaker_added.status_fields`), and the namespaces reached only for them (as
+    its stored scope names them) under their label, as the caller's view shows them
+    (`shown`); the rows are left out, noted in `degraded`, when they cannot be read. An
+    erasure whose scope keeps no `added_sha256` changed no added row, so its step recorded
+    none: nothing is read."""
+    names = scope.added_namespaces if scope else ()
     out.added_namespaces = [ns for ns in names if shown(ns)]
     out.added_namespaces_label = ADDED_NAMESPACES_LABEL
+    if scope is None or not scope.added_sha256:
+        out.added_rows, out.added_rows_total = [], 0
+        out.added_erased = {"document": 0, "memory": 0}
+        return
     try:
         fields = await speaker_added.status_fields(org, out.erasure_id, counts)
     except Exception as e:  # noqa: BLE001 — an answer never fails on its added rows
