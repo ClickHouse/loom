@@ -280,9 +280,7 @@ class _FakeCH:
             return [
                 {
                     "memory_key": r["memory_key"],
-                    "agent": "a",
-                    "user_id": r["user_id"],
-                    "session_id": "-",
+                    "memory_id": r["memory_id"],
                     "support_type": r["support_type"],
                     "char_start": 0,
                     "char_end": 10 if r["scoped_span"] else 0,
@@ -307,11 +305,11 @@ def _row(
     scoped: bool,
     content: str,
     ts: str = "2026-01-01 00:00:00",
-    user_id: str = "alice",
+    memory_id: str = "",
 ):
     return {
         "memory_key": key,
-        "user_id": user_id,
+        "memory_id": memory_id or f"id-{key}",
         "support_type": support,
         "scoped_span": scoped,
         "role": "user",
@@ -339,7 +337,6 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
     assert ch.params == {
         "org": "o",
         "ns": "ns",
-        "keys": ["m1"],
         "rows": [("a", "alice", "-", "m1")],
         "lk_n": ["ns"],
     }
@@ -432,7 +429,7 @@ def test_join_orders_like_the_final_join_did_and_drops_dead_or_empty_evidence() 
         {"evidence_id": "e5", "role": "user", "observed_at": "2026-01-01 00:00:03", "content": "z"},
     ]
     out = join_links_to_evidence(links, evidence)
-    assert [(r["row"][0], r["content"]) for r in out] == [
+    assert [(r["memory_key"], r["content"]) for r in out] == [
         ("m1", "a"),  # scoped, oldest
         ("m1", "b"),  # scoped
         ("m1", "w"),  # extracted_from but a (0,0) span
@@ -481,14 +478,12 @@ async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_
     ch = _FakeCH([])
     await _fetch(ch, _search(user_id="alice"), _row_hit("home", "alice"))
     sql, params = ch.calls[0]
-    assert "USING (memory_id)" in sql
+    assert "AND (memory_key, memory_id) IN (" in sql
     assert "(agent, user_id, session_id, memory_key) IN {rows:" in sql
     assert params["rows"] == [("a", "alice", "-", "home")]
     assert "cited" not in params and "agentless" not in params
-    # Each link comes back with its row's identity, which one row keeps over a rewrite of a
-    # deleted key; the row's id does not.
-    head = sql.split("FROM", 1)[0]
-    assert "memory_key, agent, user_id, session_id" in head and "memory_id" not in head
+    # Of a row deleted and written again under a new id, the newest id alone.
+    assert "SELECT memory_key, argMax(memory_id, version) FROM loom.memory" in sql
 
 
 def _record_hit(key: str, *parent: str) -> _MemorySearchHit:
@@ -504,7 +499,6 @@ async def test_a_typed_record_opens_its_writers_row_of_its_key() -> None:
     await _fetch(ch, _search(), record, _row_hit("home", "alice"))
     sql, params = ch.calls[0]
     assert params["rows"] == [("a", "alice", "-", "home"), ("a", "bob", "s1", "record-key")]
-    assert params["keys"] == ["home", "record-key"]
     assert "memory_id IN" not in sql and "{agentless:" not in sql
 
 
@@ -526,6 +520,27 @@ async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests
     assert "rows" not in params
 
 
+async def test_a_cited_memorys_turns_carry_the_key_of_the_record_that_cites_it() -> None:
+    """The model is shown the record, so a citation of the cited memory's key names nothing."""
+    ch = _FakeCH(
+        [
+            _row("flat", "window", False, "the flat's turn", memory_id="id-flat"),
+            _row("home", "window", False, "home's own turn", memory_id="id-home"),
+        ]
+    )
+    turns = await fetch_raw_evidence(
+        search_input=_search(),
+        hits=[_record_hit("lease", "id-flat", "a", "bob", "-"), _row_hit("home", "alice")],
+        max_chars_per_memory=60,
+        max_chars_total=5000,
+        ch=ch,
+    )
+    assert {t.memory_key: t.content for t in turns} == {
+        "lease": "the flat's turn",
+        "home": "home's own turn",
+    }
+
+
 async def test_a_hit_that_is_no_memory_row_adds_nothing_to_the_read() -> None:
     computed = _hit("temporal_diff", "x").model_copy(update={"source": "computed"})
     ch = _FakeCH([_row("temporal_diff", "window", False, "a turn")])
@@ -533,7 +548,7 @@ async def test_a_hit_that_is_no_memory_row_adds_nothing_to_the_read() -> None:
     ch = _FakeCH([])
     await _fetch(ch, _search(), computed, _row_hit("home", "alice"))
     assert ch.params is not None
-    assert ch.params["keys"] == ["home"] and ch.params["rows"] == [("a", "alice", "-", "home")]
+    assert ch.params["rows"] == [("a", "alice", "-", "home")]
 
 
 async def test_a_hit_of_another_namespace_opens_no_row_of_this_one() -> None:
@@ -545,8 +560,8 @@ async def test_a_hit_of_another_namespace_opens_no_row_of_this_one() -> None:
 async def test_two_rows_of_one_key_keep_their_turns_and_their_caps_apart() -> None:
     ch = _FakeCH(
         [
-            _row("home", "extracted_from", True, "b" * 60, user_id="bob"),
-            _row("home", "window", False, "a" * 60, user_id="alice"),
+            _row("home", "extracted_from", True, "b" * 60, memory_id="id-bob"),
+            _row("home", "window", False, "a" * 60, memory_id="id-alice"),
         ]
     )
     hits = _row_hit("home", "alice"), _row_hit("home", "bob")

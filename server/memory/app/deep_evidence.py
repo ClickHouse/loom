@@ -178,14 +178,15 @@ async def select_candidates(
 
 def _row_terms(
     hits: Sequence[Any], search_input: MemorySearchInput, params: dict[str, Any]
-) -> list[str]:
+) -> tuple[list[str], dict[str, str]]:
     """The rows of loom.memory that `hits` are, as one condition for each way a hit names
     its row, so that each is read by its own index. A hit names its row by identity and key. A
     typed record stands for the memory it cites, else for its writer's row of its key. A
     cited id, and a writer that named no agent, do not say whose row the search could
-    serve, so there its own agent, user and session filters bind the read too."""
+    serve, so there its own agent, user and session filters bind the read too. Beside them,
+    each cited memory's id with the key of the record that cites it."""
     rows: set[tuple[str, ...]] = set()
-    cited: set[str] = set()
+    cited: dict[str, str] = {}
     agentless: set[tuple[str, ...]] = set()
     for h in hits:
         if names_row(h):
@@ -193,7 +194,7 @@ def _row_terms(
             continue
         memory_id, agent, *who = h._record_parent
         if memory_id:
-            cited.add(memory_id)
+            cited.setdefault(memory_id, h.memory_key)
         elif agent:
             rows.add((agent, *who, h.memory_key))
         else:
@@ -220,7 +221,7 @@ def _row_terms(
             "(user_id, session_id, memory_key) IN {agentless:Array(Tuple(String, String, String))}"
         )
         terms.append(" AND ".join([of_writer, *asked]))
-    return terms
+    return terms, cited
 
 
 # The link rows behind a set of memory rows. `memory_belief_sources` is a
@@ -230,29 +231,30 @@ def _row_terms(
 # the granules the primary key already selected. The tombstone filter sits
 # outside so a tombstoned latest version cannot let an older live one through.
 # A key repeats across users, agents and sessions and the link table has no identity
-# columns, so the read joins the links to the memory rows of `terms` (`_row_terms`), any
-# version of them, under `key`, the namespace names of the request's label condition, and
-# inside a narrowed read's predicates (`in_scope`). Each link carries its row's identity: a
-# row written again after its delete has a new `memory_id`, and both ids are that one row's.
+# columns, so the read keeps the links of the memory rows of `terms` (`_row_terms`), under
+# `key`, the namespace names of the request's label condition, and inside a narrowed read's
+# predicates (`in_scope`). Each memory is read under its own key, which a record that cites
+# it need not share. A row written again after its delete has a new `memory_id`: its newest
+# version names the memory it is, and the deleted one's links stay closed.
 def _links_sql(terms: Sequence[str], in_scope: str, key: str) -> str:
     memories = " UNION ALL ".join(
         f"""
-                SELECT memory_id, agent, user_id, session_id FROM loom.memory
-                WHERE org = {{org:String}} AND {key} AND {term}{in_scope}"""
+                  SELECT memory_key, argMax(memory_id, version) FROM loom.memory
+                  WHERE org = {{org:String}} AND {key} AND {term}{in_scope}
+                  GROUP BY namespace, agent, user_id, session_id, memory_key"""
         for term in terms
     )
     return f"""
-        SELECT memory_key, agent, user_id, session_id, support_type, char_start, char_end,
+        SELECT memory_key, toString(memory_id) AS memory_id, support_type, char_start, char_end,
                toString(evidence_id) AS evidence_id
         FROM (
-            SELECT memory_key, agent, user_id, session_id, support_type, char_start, char_end,
-                   evidence_id, tombstoned_at
+            SELECT memory_key, memory_id, support_type, char_start, char_end, evidence_id,
+                   tombstoned_at
             FROM loom.memory_belief_sources
-            LEFT SEMI JOIN ({memories}
-            ) AS m USING (memory_id)
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
-              AND memory_key IN {{keys:Array(String)}}
+              AND (memory_key, memory_id) IN ({memories}
+              )
             ORDER BY memory_key, evidence_id, created_at DESC
             LIMIT 1 BY memory_key, evidence_id
         )
@@ -290,8 +292,8 @@ def join_links_to_evidence(
 ) -> list[dict[str, Any]]:
     """The rows a one-statement FINAL JOIN FINAL would return, built from the two
     keyed reads: one row per live link whose evidence row is live and
-    non-empty, ordered by memory row (its key, then its identity), scoped support types
-    first, a real span before a (0,0) one, then oldest first, capped at `cap` rows."""
+    non-empty, ordered by memory (its key, then its id), scoped support types first, a
+    real span before a (0,0) one, then oldest first, capped at `cap` rows."""
 
     by_id = {str(e.get("evidence_id") or ""): e for e in evidence}
     out: list[dict[str, Any]] = []
@@ -303,9 +305,8 @@ def join_links_to_evidence(
         char_end = int(link.get("char_end") or 0)
         out.append(
             {
-                "row": tuple(
-                    str(link.get(c) or "") for c in ("memory_key", "agent", "user_id", "session_id")
-                ),
+                "memory_key": str(link.get("memory_key") or ""),
+                "memory_id": str(link.get("memory_id") or ""),
                 "support_type": str(link.get("support_type") or ""),
                 "scoped_span": char_end > char_start + 1,
                 "role": str(ev.get("role") or ""),
@@ -315,7 +316,8 @@ def join_links_to_evidence(
         )
     out.sort(
         key=lambda r: (
-            r["row"],
+            r["memory_key"],
+            r["memory_id"],
             r["support_type"] not in _SCOPED_SUPPORT,
             not r["scoped_span"],
             r["observed_at"],
@@ -362,8 +364,8 @@ async def fetch_raw_evidence(
     client = ch or get_client()
     base: dict[str, Any] = {"org": org, "ns": namespace}
     in_scope = scope_and(request_scope(), base)
-    linked = {**base, "keys": sorted({str(h.memory_key) for h in hits})}
-    terms = _row_terms(hits, search_input, linked)
+    linked = dict(base)
+    terms, cited = _row_terms(hits, search_input, linked)
     try:
         key = label_scope.key_sql(await label_scope.scope(org, [namespace]), linked)
         links = await client.query_all(_links_sql(terms, in_scope, key), params=linked)
@@ -380,15 +382,15 @@ async def fetch_raw_evidence(
     rows = join_links_to_evidence(links, evidence)
 
     out: list[EvidenceTurn] = []
-    # By row, not by key: two of the rows can share one.
-    used_per_row: dict[tuple[str, ...], int] = {}
-    seen: set[tuple[tuple[str, ...], str]] = set()
+    # By memory, not by key: two of the memories can share one.
+    used_per_memory: dict[str, int] = {}
+    seen: set[tuple[str, str]] = set()
     total = 0
     # A memory that has any scoped row never opens its window rows: the
     # window is the fallback and only worth reading when it is all
     # there is.
     has_scoped = {
-        r["row"]
+        r["memory_id"]
         for r in rows
         if str(r.get("support_type") or "") in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
     }
@@ -398,29 +400,30 @@ async def fetch_raw_evidence(
         without_high, rows, lambda r: str(r.get("content") or "").strip()
     )
     for r in rows:
-        row = r["row"]
+        memory_id = r["memory_id"]
         support = str(r.get("support_type") or "")
         scoped = support in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
-        if row in has_scoped and not scoped:
+        if memory_id in has_scoped and not scoped:
             continue
         content = str(r.get("content") or "").strip()
         if not content:
             continue
-        sig = (row, content[:120])
+        sig = (memory_id, content[:120])
         if sig in seen:
             continue
-        budget_left = max_chars_per_memory - used_per_row.get(row, 0)
+        budget_left = max_chars_per_memory - used_per_memory.get(memory_id, 0)
         if budget_left <= 0:
             continue
         if total >= max_chars_total:
             break
         piece = content[: min(budget_left, max_chars_total - total)]
-        used_per_row[row] = used_per_row.get(row, 0) + len(piece)
+        used_per_memory[memory_id] = used_per_memory.get(memory_id, 0) + len(piece)
         total += len(piece)
         seen.add(sig)
         out.append(
             EvidenceTurn(
-                memory_key=row[0],
+                # The model is shown the record that cites a memory, not always the memory.
+                memory_key=cited.get(memory_id, r["memory_key"]),
                 role=str(r.get("role") or ""),
                 observed_at=str(r.get("observed_at") or "")[:19],
                 content=piece,

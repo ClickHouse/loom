@@ -49,8 +49,9 @@ async def _remember(
     *,
     fact: str = "",
     turn: str = "",
+    key: str = KEY,
 ) -> str:
-    """One user's fact under the shared key, linked to the turn it came from, then revised:
+    """One user's fact under `key`, linked to the turn it came from, then revised:
     the revision keeps the row's id, so the link still names it. Answers that id."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app.evidence import EvidenceInput, link_belief_sources, write_evidence_rows
@@ -58,23 +59,24 @@ async def _remember(
 
     who: dict[str, str] = {"org": org, "namespace": ns, "agent": "a", "user_id": user}
     fact, turn = fact or FACTS[user], turn or TURNS[user]
-    row = MemorySetInput(**who, memory_key=KEY, value=f"Not settled: {fact}")
+    row = MemorySetInput(**who, memory_key=key, value=f"Not settled: {fact}")
     written = await handle_memory_set(row)
     [source] = await write_evidence_rows([EvidenceInput(**who, role="user", content=turn)])
     await link_belief_sources(
         org=org,
         namespace=ns,
-        memory_links=[(KEY, str(written.memory_id))],
+        memory_links=[(key, str(written.memory_id))],
         evidence_ids=[source.evidence_id],
-        evidence_spans_by_memory_key={KEY: [(source.evidence_id, 0, span)]},
+        evidence_spans_by_memory_key={key: [(source.evidence_id, 0, span)]},
         support_type=support_type,
     )
     await handle_memory_set(row.model_copy(update={"value": fact}))
     return str(written.memory_id)
 
 
-async def _opened(org: str, ns: str, hit: Any) -> list[str]:
-    """The turns the pass opens for one hit of a search that named nobody."""
+async def _opened(org: str, ns: str, hit: Any) -> list[tuple[str, str]]:
+    """The turns the pass opens for one hit of a search that named nobody, each with the
+    memory key the model is shown for it."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
@@ -84,7 +86,7 @@ async def _opened(org: str, ns: str, hit: Any) -> list[str]:
         max_chars_per_memory=1000,
         max_chars_total=5000,
     )
-    return [t.content for t in turns]
+    return [(t.memory_key, t.content) for t in turns]
 
 
 async def test_an_ask_opens_the_turns_of_the_rows_it_serves(
@@ -136,10 +138,17 @@ async def test_an_ask_opens_the_turns_of_the_rows_it_serves(
     assert await opened() == {"alice", "bob"}
 
 
-async def test_a_memory_written_again_after_its_delete_is_one_memory() -> None:
-    """The second write draws a new id and the first id's links stay: the cited turn of the
-    row as it is keeps the deleted one's window closed. The deleted version is put in an
-    earlier month's partition, where no merge meets the new one."""
+CITED, WINDOW = ("extracted_from", 20), ("window", 0)
+
+
+@pytest.mark.parametrize("deleted, current", [(WINDOW, CITED), (CITED, WINDOW)])
+async def test_a_memory_written_again_after_its_delete_opens_its_own_turns_alone(
+    deleted: tuple[str, int], current: tuple[str, int]
+) -> None:
+    """The second write draws a new id and the first id's links stay: neither the deleted
+    memory's window nor its cited turn is opened beside or instead of the turn of the memory
+    as it is. The deleted version is put in an earlier month's partition, where no merge
+    meets the new one."""
     from server.core.ch import get_client
     from server.memory.api.models_crud import MemoryDeleteInput
     from server.memory.app.handlers import handle_memory_delete
@@ -147,7 +156,7 @@ async def test_a_memory_written_again_after_its_delete_is_one_memory() -> None:
     ch = get_client()
     await ch.connect()
     org, ns = unique_org("deep-again"), f"deep-again-{os.urandom(3).hex()}"
-    first = await _remember(org, ns, "alice", "window", 0)
+    first = await _remember(org, ns, "alice", *deleted)
     await handle_memory_delete(
         MemoryDeleteInput(org=org, namespace=ns, agent="a", user_id="alice", memory_key=KEY)
     )
@@ -158,17 +167,18 @@ async def test_a_memory_written_again_after_its_delete_is_one_memory() -> None:
     )
     moved = "I left for Porto last week, close to the bridge"
     second = await _remember(
-        org, ns, "alice", "extracted_from", 20, fact="Porto is where alice lives now", turn=moved
+        org, ns, "alice", *current, fact="Porto is where alice lives now", turn=moved
     )
     assert second != first
     hit = SimpleNamespace(memory_key=KEY, _row_identity=("a", "alice", "-"))
-    assert await _opened(org, ns, hit) == [moved]
+    assert await _opened(org, ns, hit) == [(KEY, moved)]
 
 
-@pytest.mark.parametrize("cites", ["", "alice"])
+@pytest.mark.parametrize("cites", ["", "alice", "flat"])
 async def test_a_typed_record_opens_the_turns_of_its_own_memory(cites: str) -> None:
     """`bob`'s record under the shared key opens his turns, or those of the memory it cites,
-    though the search named no user."""
+    another user's of that key or his own under another key, though the search named no user.
+    They carry the record's key."""
     from server.core.ch import get_client
     from server.memory.api.models_records import (
         MemoryRecordWriteInput,
@@ -186,7 +196,11 @@ async def test_a_typed_record_opens_the_turns_of_its_own_memory(cites: str) -> N
 
     await get_client().connect()
     org, ns = unique_org("deep-record"), f"deep-record-{os.urandom(3).hex()}"
-    ids = {user: await _remember(org, ns, user, "extracted_from", 20) for user in TURNS}
+    turns = {**TURNS, "flat": "The flat I rent is on the third floor"}
+    ids = {user: await _remember(org, ns, user, *CITED) for user in TURNS}
+    ids["flat"] = await _remember(
+        org, ns, "bob", *CITED, fact="Rents on floor three", turn=turns["flat"], key="home/flat"
+    )
     await handle_memory_schema_register(
         MemorySchemaRegisterInput(
             org=org,
@@ -220,4 +234,4 @@ async def test_a_typed_record_opens_the_turns_of_its_own_memory(cites: str) -> N
     )
     [record] = await _search_memory_records(get_client(), search)
     hit = _stamp_row_fields(record, SimpleNamespace(memory_key=record.memory_key))
-    assert await _opened(org, ns, hit) == [TURNS[cites or "bob"]]
+    assert await _opened(org, ns, hit) == [(KEY, turns[cites or "bob"])]

@@ -795,7 +795,7 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
     )
     assert len(ch.calls) == 2
     # The links come only from the memory rows the scope reaches.
-    assert "USING (memory_id)" in ch.calls[0][0]
+    assert "(memory_key, memory_id) IN (" in ch.calls[0][0]
     _bound_to_u1(ch)
 
 
