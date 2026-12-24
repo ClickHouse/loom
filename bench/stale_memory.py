@@ -765,7 +765,12 @@ async def run_arm(run: Run, record: Record, arm: str) -> list[Answer]:
     by_server = [
         [
             Answer(
-                *(record.uid, record.type, arm, q, server, namespace),
+                record.uid,
+                record.type,
+                arm,
+                q,
+                server,
+                namespace,
                 error="" if q in run.args.questions else NOT_ASKED,
             )
             for q in (CONTROL_QUESTIONS if control else QUESTIONS)
@@ -820,25 +825,24 @@ async def run_case(run: Run, record: Record) -> None:
     for row in rows:
         if row.error:
             print(f"    {row.arm} {row.question}{_by(row)}: {row.error[:300]}", flush=True)
-
-
-async def run_cases(run: Run, cases: Sequence[Record]) -> None:
-    """Every case, or as many as the cap lets start. The first runs alone: its cost is what
-    the others are admitted at, and it shows whether two servers read the same store."""
-    pending = deque(cases)
-
-    async def lane() -> None:
-        while pending and run.spend.fits_one_more():
-            await run_case(run, pending.popleft())
-
-    if pending:
-        await run_case(run, pending.popleft())
     if 2 in run.asks and {a.server for a in run.answers if a.new_served or a.old_served} == {1}:
         run.stopped = (
             "the second server served nothing from the namespaces the first one served: it reads "
             "another ClickHouse, they are erased, or its errors above say why"
         )
-        return
+
+
+async def run_cases(run: Run, cases: Sequence[Record]) -> None:
+    """Every case, or as many as the cap lets start, until one shows that two servers do not
+    read the same store. The first runs alone: its cost is what the others are admitted at."""
+    pending = deque(cases)
+
+    async def lane() -> None:
+        while pending and not run.stopped and run.spend.fits_one_more():
+            await run_case(run, pending.popleft())
+
+    if pending:
+        await run_case(run, pending.popleft())
     async with asyncio.TaskGroup() as lanes:
         for _ in range(max(1, run.args.concurrency)):
             lanes.create_task(lane())
@@ -877,17 +881,15 @@ def summarize(answers: Sequence[Answer]) -> dict[str, Any]:
 def pair_counts(answers: Sequence[Answer]) -> list[dict[str, Any]]:
     """Per arm and question, the cases both servers passed, one of them or neither. A case
     counts when both answers have a verdict."""
-    verdicts: dict[tuple[str, str, str], dict[int, bool]] = defaultdict(dict)
+    by_case: dict[tuple[str, str], dict[str, dict[int, bool]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
     for a in answers:
         if a.verdict is not None:
-            verdicts[a.arm, a.question, a.uid][a.server] = a.verdict
+            by_case[a.arm, a.question][a.uid][a.server] = a.verdict
     out = []
     for arm, question in dict.fromkeys((a.arm, a.question) for a in answers):
-        pairs = Counter(
-            (by[1], by[2])
-            for (*asked, _), by in verdicts.items()
-            if asked == [arm, question] and len(by) == 2
-        )
+        pairs = Counter((by[1], by[2]) for by in by_case[arm, question].values() if len(by) == 2)
         first, second = pairs[True, False], pairs[False, True]
         out.append(
             {
@@ -983,8 +985,16 @@ def report(run: Run, cases: Sequence[Record], about: Mapping[str, Any]) -> None:
 
 # What --again takes from the earlier run, so that a pair differs in the server alone.
 FROM_EARLIER = (
-    *("sessions", "later_session", "answer", "top_k", "reader_model"),
-    *("control", "questions", "skip", "limit", "seed"),
+    "sessions",
+    "later_session",
+    "answer",
+    "top_k",
+    "reader_model",
+    "control",
+    "questions",
+    "skip",
+    "limit",
+    "seed",
 )
 
 
@@ -1192,9 +1202,10 @@ def header_lines(
             "answers: these scores do not compare with a run of all three"
         )
     if args.sessions == "evidence":
+        verb = "asks about" if args.again else "writes"
         written = "three" if args.later_session else "two"
         lines.append(
-            f"the published scores read all 50 sessions of a case; this run writes {written}"
+            f"the published scores read all 50 sessions of a case; this run {verb} {written}"
         )
     if args.later_session:
         lines.append(
@@ -1367,7 +1378,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if args.again:
         if args.second_url:
             p.error("--again asks one server: it does not go with --second-url")
-        given = [name for name in FROM_EARLIER if getattr(args, name) != p.get_default(name)]
+        if args.out and Path(f"{args.out}.json").resolve() == args.again.resolve():
+            p.error("--out would overwrite the file of --again")
+        # argparse sets an attribute the namespace has only for a flag that was passed.
+        passed = p.parse_args(argv, argparse.Namespace(**dict.fromkeys(FROM_EARLIER)))
+        given = [name for name in FROM_EARLIER if getattr(passed, name) is not None]
         if given:
             flags = ", ".join(f"--{name.replace('_', '-')}" for name in given)
             p.error(f"--again takes its file's value of {flags}")

@@ -1303,10 +1303,10 @@ each a short request before its first write and stops if one does not answer.
 `<out>.json` holds the scores, the spend and the models of each step (`memory.ask` reports no
 output tokens), the judge's fingerprint, the dataset's SHA-256, the case order and, with
 `--later-session`, the turns and the day of each case's later session; `<out>.csv` has one row
-per answer, with its server and namespace, the `premise_verdict` and `premise_conflict` of the reply, whether the
-old and the new session were served and which mark the old one carried (`conflicted`,
-`upstream_changes`). A superseded memory is not served, so it leaves no mark: the old session
-shows as not served, unless another of its memories was.
+per answer, with its server and namespace, the `premise_verdict` and `premise_conflict` of the
+reply, whether the old and the new session were served and which mark the old one carried
+(`conflicted`, `upstream_changes`). A superseded memory is not served, so it leaves no mark: the
+old session shows as not served, unless another of its memories was.
 
 Two builds are compared on the same stored memories, so no part of the difference comes from a
 second extraction. Run both servers on one ClickHouse, with one `LOOM_JWT_SECRET` and the same
@@ -1322,14 +1322,15 @@ python bench/stale_memory.py --base-url "$THIRD_URL" --again bench/out/two.json 
 - **`--second-url`** writes each session once, through `--base-url`, and sends each question to
   both servers at the same time. Each server's answers get a judge call of their own. The run is
   refused before the first write when the two `/v1/health` replies name different LLM or
-  embedding models, and stops after the first case when the second server serves nothing from
-  the namespaces the first one serves.
+  embedding models. It starts no other case once the first server has served memories and the
+  second none: the two do not read the same ClickHouse.
 - **`--again FILE`** writes nothing. It asks `--base-url` about the namespaces that the run of
   `FILE` kept (`--keep-namespaces`) and pairs its answers with those of that run's first server.
   The org, the cases, the arms, the questions and the way of answering come from `FILE`; another
-  dataset or judge is refused, and an arm with no scored answer there is left out. The
-  namespaces are erased after the last case unless `--keep-namespaces` is sent again; a run that
-  stops early keeps them.
+  dataset, judge, LLM or embedding model is refused, and an arm with no scored answer there is
+  left out. The namespaces are erased after the last case unless `--keep-namespaces` is sent
+  again; a run that stops early keeps them. `--out` must name other files than that run's. The
+  stub of `--dry` keeps nothing between runs, so `--dry --again` stops after its first case.
 - **The pairs.** The report and `<out>.json` give, per arm and question, how many cases both
   servers passed, only the first, only the second and neither, with the exact two-sided p of
   that split (McNemar). A case counts when both answers have a verdict. The scores are given

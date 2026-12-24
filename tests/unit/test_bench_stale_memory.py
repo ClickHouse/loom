@@ -263,6 +263,8 @@ def test_the_files_are_written_before_the_erasure(
         ("--dry --later-session --sessions full", "--later-session needs --sessions evidence"),
         ("--dry --again run.json --second-url http://two", "--again asks one server"),
         ("--dry --again run.json --limit 2 --later-session", "value of --later-session, --limit"),
+        ("--dry --again run.json --questions SR,PR,IPA --seed 0", "value of --questions, --seed"),
+        ("--dry --again run.json --out ./run", "--out would overwrite the file of --again"),
     ],
 )
 def test_flags_that_do_not_go_together_are_refused(
@@ -313,7 +315,9 @@ def _by_query(bodies: list[Any]) -> list[Any]:
     return sorted(bodies, key=lambda b: (b["namespace"], b["query"]))
 
 
-def test_two_servers_answer_from_sessions_written_once(tmp_path: Path) -> None:
+def test_two_servers_answer_from_sessions_written_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     world = Servers()
     state = _run(world, *TWO, "--out", str(tmp_path / "two"))
     assert len(world.bodies("memory.set_from_messages")) == 6
@@ -321,7 +325,9 @@ def test_two_servers_answer_from_sessions_written_once(tmp_path: Path) -> None:
     asked = _by_query(world.bodies("memory.ask", "one"))
     assert len(asked) == 10 and asked == _by_query(world.bodies("memory.ask", "two"))
     assert {name: step.calls for name, step in state.spend.steps.items()} == {
-        **{"write": 6, "answer": 10, "answer 2": 10},
+        "write": 6,
+        "answer": 10,
+        "answer 2": 10,
         "judge": 8,  # a call for each server's answers of an arm
     }
     result = json.loads((tmp_path / "two.json").read_text())
@@ -341,6 +347,13 @@ def test_two_servers_answer_from_sessions_written_once(tmp_path: Path) -> None:
     }
     assert premises == {(1, "", ""), (2, "unsupported", "s1")}
     assert {a["namespace"] for a in result["answers"]} == set(world.sent)
+    printed = capsys.readouterr().out
+    for part in (
+        "server 1: http://one (build build-one); server 2: http://two (build build-two)",
+        "passed by     both  1 only  2 only  neither        p",
+        "stale PR         0       0       2        0   0.5000",
+    ):
+        assert part in printed
 
 
 def test_a_pair_with_an_answer_that_has_no_score_does_not_count() -> None:
@@ -373,6 +386,27 @@ def test_a_second_server_on_another_store_stops_the_run_after_the_first_case(
     state = _run(world, "--base-url", "http://one", "--second-url", "http://lost")
     assert {a.uid for a in state.answers} == {_fixture()[0]["uid"]} and len(world.sent) == 2
     assert "stopped after 1 of 2 cases: the second server served nothing" in capsys.readouterr().out
+
+
+def test_a_first_case_that_stores_nothing_leaves_the_store_check_to_the_next(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first, second = _fixture()
+
+    class Unwritten(Servers):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if first["M_old"] in request.content.decode():
+                return httpx.Response(400)
+            return super().__call__(request)
+
+    data = tmp_path / "cases.json"
+    data.write_text(
+        json.dumps([{**r, "uid": f"{r['uid']}-{n}"} for r in (first, second) for n in range(2)])
+    )
+    flags = ("--dataset", str(data), "--concurrency", "1")
+    state = _run(Unwritten(), "--base-url", "http://one", "--second-url", "http://lost", *flags)
+    assert [a.type for a in state.answers if a.question == "IPA"] == ["T1", "T1", "T2", "T2"]
+    assert "stopped after 2 of 4 cases: the second server served nothing" in capsys.readouterr().out
 
 
 def test_a_question_that_is_not_asked_is_a_failed_answer_to_the_judge(
@@ -449,14 +483,18 @@ def _kept(world: DryWorld, out: Path, monkeypatch: pytest.MonkeyPatch) -> list[d
 
 
 def test_again_writes_nothing_and_pairs_with_the_first_servers_answers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     world, out = Servers(), tmp_path / "kept.json"
     before = [row for row in _kept(world, out, monkeypatch) if row["server"] == 1]
     written = len(world.sends)
     assert not world.bodies("erasure.request")
+    assert "this run writes two" in capsys.readouterr().out
     again = ("--again", str(out), "--base-url", "http://three", "--out", str(tmp_path / "again"))
     _run(world, *again, "--org", "elsewhere")
+    printed = capsys.readouterr().out
+    assert f"server 1: the answers of {out} (build build-one); server 2: http://three" in printed
+    assert "this run asks about two" in printed
     ops = {(host, op) for host, op, _ in world.sends[written:]}
     assert {op for host, op in ops if host == "three"} == {
         "health",
