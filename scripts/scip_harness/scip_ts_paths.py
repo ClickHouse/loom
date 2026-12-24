@@ -184,11 +184,13 @@ def package_scopes(
 
 class PackageTree(NamedTuple):
     """What a walk of a checkout finds (`package_tree`): its package scopes, each
-    directory that holds a `node_modules`, and each dot-directory it passes over."""
+    directory that holds a `node_modules`, each dot-directory it passes over, and each
+    link to a directory it passes over."""
 
     scopes: list[tuple[str, Path, dict]]
     linking: list[Path]
     hidden: list[Path]
+    directory_links: list[Path]
 
 
 def package_tree(
@@ -205,20 +207,26 @@ def package_tree(
     `fs.lstatSync(p).isFile()`). Also each directory the walk passes that holds a
     `node_modules`, from which a file below it can resolve a package's name, a link of
     that name among them whether it leads anywhere or not, as one that leads nowhere at
-    the head led to a copy the window deleted, and each dot-directory it passes over,
-    each list sorted."""
+    the head led to a copy the window deleted, each dot-directory it passes over, and
+    each link to a directory it passes over outside those, which the compiler reads a
+    file below as one below its directory, each list sorted. The walk tests each
+    directory it keeps for a link once, as `os.walk` does where it follows none."""
     found = []
     linking = []
     hidden = []
-    for top, dirs, files in os.walk(root):
+    directory_links = []
+    for top, dirs, files in os.walk(root, followlinks=True):
         # the walk lists a link that leads nowhere among the files
         if "node_modules" in dirs or (
             "node_modules" in files and os.path.islink(os.path.join(top, "node_modules"))
         ):
             linking.append(Path(top))
         hidden += [Path(top, d) for d in dirs if d.startswith(".")]
-        # the walk does not go into what the list leaves out
-        dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
+        # the walk does not go into what the list leaves out, nor into a link
+        kept = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
+        links = {d for d in kept if os.path.islink(os.path.join(top, d))}
+        directory_links += [Path(top, d) for d in links]
+        dirs[:] = [d for d in kept if d not in links]
         if "package.json" in files and (linked or not os.path.islink(Path(top, "package.json"))):
             found.append(Path(top) / "package.json")
     out = []
@@ -230,7 +238,7 @@ def package_tree(
         data = data if isinstance(data, dict) else {}
         name = data.get("name")
         out.append((name if isinstance(name, str) else "", pj.parent, data))
-    return PackageTree(out, sorted(linking), sorted(hidden))
+    return PackageTree(out, sorted(linking), sorted(hidden), sorted(directory_links))
 
 
 def _pattern_dirs(pkg_dir: Path, rel: str, files: Files) -> Iterator[tuple[Path, Iterator[str]]]:

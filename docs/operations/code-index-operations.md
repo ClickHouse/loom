@@ -1253,8 +1253,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   `package.json` beside it or not, and each package's, the whole workspace. Without the
   rewrite only a package a `node_modules/<name>` leads to counts, in or above a member's
   directory or a directory its `include` or `files` reach outside it, or below one of
-  those, as pnpm links a package into the `node_modules` of each package that depends on
-  it, since the compiler resolves a file's import from the file's own directory up; each
+  those or below what a link to a directory there leads to, whose files the compiler
+  reads by the link's path (though not past a link below that target), as pnpm links a
+  package into the `node_modules` of each package that depends on it, since the compiler
+  resolves a file's import from the file's own directory up; each
   `node_modules` is read once for every config. The compiler resolves such a package by
   the importing file's conditions, so the window moves its imports where it adds or
   deletes a file the compiler can take for one of the package's entries, or changes a link

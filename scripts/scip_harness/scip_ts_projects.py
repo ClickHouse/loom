@@ -2296,7 +2296,8 @@ def sources_moved_for(
     dotted = [pkg for pkg in dots.scopes(root) if pkg[0]]
     unaliased = {pkg_dir for _name, pkg_dir, _data in dotted}
     exporting = real | unaliased
-    links = _Links(root, tree.linking, [*packages, *dotted], dots)  # where node_modules lead
+    # where node_modules lead
+    links = _Links(root, tree.linking, [*packages, *dotted], dots, tree.directory_links)
     parent_reads: _ParentReads = {}  # what each node_modules gives an `extends` entry
     extended = _compiled_extends(parent_reads)
     patched = {
@@ -3280,9 +3281,11 @@ class _Links:
         linking: Iterable[Path],
         packages: list[tuple[str, Path, dict[str, Any]]],
         dots: _DotWalks,
+        directory_links: Iterable[Path] = (),
     ) -> None:
         self.root = str(root)
         self.linking = sorted(map(str, linking))
+        self.directory_links = sorted(map(str, directory_links))
         self.dots = dots
         # each name, with the package directory it names by the directory it resolves to
         self.named: dict[str, dict[Path, Path]] = {}
@@ -3372,12 +3375,23 @@ class _Links:
     def _below(self, directory: Path) -> list[str]:
         """The directories in or below `directory` that hold a `node_modules`, by its
         real path where it names a dot-directory, as `_DotWalks` reads it: a link on the
-        way to it can lead elsewhere in the checkout, whose walk holds what lies there."""
+        way to it can lead elsewhere in the checkout, whose walk holds what lies there. So
+        can a link to a directory below it, which that walk passes over
+        (`directory_links`): the compiler reads a file below it by the link's path, so a
+        `node_modules` below its target counts too, as `packages/app/src` linked to
+        `shared/appsrc` reads `shared/appsrc/node_modules`, but where the target lies in
+        `directory` or holds the link, which leads back, and below a link in the target,
+        which is not followed."""
         text = str(directory)
         if f"{os.sep}." in text:
             text = os.path.realpath(directory)
         dotted = sorted(str(d) for tree in self.dots.trees(directory) for d in tree.linking)
-        return [*_in_or_below(self.linking, text), *_in_or_below(dotted, text)]
+        found = [*_in_or_below(self.linking, text), *_in_or_below(dotted, text)]
+        for link in _in_or_below(self.directory_links, text):
+            real = self._directory(link)
+            if _under(self.root, real) and not (_under(text, real) or _under(real, link)):
+                found += _in_or_below(self.linking, real)
+        return found
 
     def reaching(self, config: Path, elsewhere: Iterable[Path]) -> frozenset[Path]:
         """The packages a file of the config in `config`, whose files can also lie in

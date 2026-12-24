@@ -7174,6 +7174,50 @@ def test_an_import_moves_by_the_manifest_of_a_package_in_a_dot_directory(tmp_pat
     assert [p for p in out.stdout.decode().split("\0") if p] == ["packages/app"]
 
 
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+def test_an_import_moves_by_a_copy_behind_a_node_modules_link_below_a_linked_source_directory(
+    tmp_path: Path, deletes: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and the root's
+    `node_modules/@x` is a link to `packages`. `app`'s `src` is a link to `shared/appsrc`,
+    whose `use.ts` imports `@x/lib` under Node10 and whose `node_modules/@x`, which git
+    ignores, is a link to `vendor`. The window adds or deletes `vendor/lib/index.ts`: the
+    compiler reads `src/use.ts` by the link's path and finds the nearer link there, so it
+    takes `vendor/lib/index.ts` at one end and `packages/lib/index.ts` at the other (tsc
+    5.9.3), which moves the import, though the walk of the package scopes, which follows
+    no link, finds that `node_modules` in `shared/appsrc` alone."""
+    _write(tmp_path, ".gitignore", "node_modules\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "shared/appsrc/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    (tmp_path / "packages/app/src").symlink_to("../../shared/appsrc")
+    (tmp_path / "shared/appsrc/node_modules").mkdir()
+    (tmp_path / "shared/appsrc/node_modules/@x").symlink_to("../../../vendor")
+    _write(tmp_path, "vendor/notes.txt", "notes\n")
+    copy = "vendor/lib/index.ts"
+    if deletes:
+        _write(tmp_path, copy, "export const f = 2;\n")
+    base = _commit(tmp_path, "base")
+    if deletes:
+        (tmp_path / copy).unlink()
+        (tmp_path / copy).parent.rmdir()
+    else:
+        _write(tmp_path, copy, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    added, deleted = ([], [copy]) if deletes else ([copy], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, ["packages/app"], paths=False)
+    assert moved == (True, frozenset())
+    listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
+    out = _run("has-config", tmp_path, copy, "--base", base, "packages/app", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
 @pytest.mark.parametrize(
     ("manifest", "link", "ends", "moves"),
