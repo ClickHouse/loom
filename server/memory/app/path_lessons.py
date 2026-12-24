@@ -328,8 +328,9 @@ async def lessons_for_paths(
     another path or symbol than the row was written against, when there are any;
     `dependencies_changed`, `dependencies_changed_more` and `dependencies_note`, what the
     code of those links calls or reads that changed (`code_change.dependencies`), when
-    something did and the rows leave room for it (`fit_dependencies`); and `supersedes_key`,
-    the key of the older row it replaces, when the conflict check linked one. `timeout_s`
+    something did and the rows leave room for it (`fit_dependencies`); `supersedes_key`,
+    the key of the older row it replaces, when the conflict check linked one; and
+    `source_class` (`imported` or `external`) for a memory copied from outside Loom. `timeout_s`
     bounds the file reads together;
     failed or unfinished reads leave the completed files' rows intact. A failed read is
     named in `degraded`, and so is one `timeout_s` cut when `cut_noted`. A nonempty `query`

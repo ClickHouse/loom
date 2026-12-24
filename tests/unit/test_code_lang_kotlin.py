@@ -146,7 +146,7 @@ def test_detects_kt_and_kts_as_kotlin() -> None:
     # a dotted scope: the name gate reads the symbols as a script language's
     assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}
     root = parse_kotlin("Main.kt", b"fun main() {}\n").symbols
-    assert [s.qualified_name for s in root] == ["root.Main::main"]
+    assert [s.qualified_name for s in root] == ["/.Main::main"]
 
 
 def test_class_kinds_and_signatures() -> None:

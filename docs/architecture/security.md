@@ -1102,11 +1102,16 @@ The handler authorizes the caller on the scope that holds the row, on one of two
 
 - **Before the read.** `memory.get_by_id`, `memory.update_by_id` and `memory.verify`
   (by id) resolve the id to the namespaces that hold it (`id_namespace.namespace_for_id`),
-  keep the ones the caller reaches (`authz.row_reach`), and read the row only when
-  exactly one remains.
+  leave out the soft-deleted ones, which hold no memory id
+  (`id_namespace.without_soft_deleted`), keep the ones the caller reaches
+  (`authz.row_reach`), and read the row only when exactly one remains. A handler that
+  calls `memory.get_by_id` or `memory.update_by_id` for a row it read in a namespace
+  names that namespace (`id_namespace.namespace_named`): the caller is checked on it
+  alone, at the op's role, whether or not it is soft-deleted.
 - **After the read.** `memory.redact`, `erasure.status` and `blacklist.remove` fetch the
   row and then check the caller on its scope: `authz.row_in_scope` for a row held in a
-  namespace. An erasure saga of a user needs the org-wide view, and a saga over several
+  namespace. `memory.redact` names a version, so it acts on the row of a soft-deleted
+  namespace too. An erasure saga of a user needs the org-wide view, and a saga over several
   namespaces needs flat membership of the org. An org blacklist pattern of the caller's
   own org needs `ORG_ADMIN` and a global pattern needs `PLATFORM_ADMIN`.
 
@@ -1197,7 +1202,9 @@ the second path above: it reads the consent, admits its person, an org admin who
 reaches a namespace the consent names, or an admin of one of those namespaces
 (`authz.row_reach`), and answers anyone else as for an unknown id. None of the three notes
 a row's namespace, so a call of one is filed under no namespace and judged by no
-namespace's history rules.
+namespace's history rules. None of the three keeps a stored answer, so a repeat of a
+keyed call is decided again: `delegation.list` is read-only, and `credentials.list` and
+`delegation.revoke` declare `replays=False`.
 
 The first-write registration of a namespace follows the transport's namespace check: the
 transport registers the namespace it authorized, so an op that skips the check registers
@@ -1665,13 +1672,20 @@ an OAuth refresh or a dashboard sign-in re-reads the role after the claim was re
 a role change alone never changes the names. The name serves calls that address it: no `all_mine`
 fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
 names none lands in one (the default namespace, `memory.instructions_sync` without
-namespaces), and `namespace.list_mine` does not list one, so once that list answers the
+namespaces, an op addressed by a memory id alone), and `namespace.list_mine` does not
+list one,
+so once that list answers the
 dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
 without its memories reaching an agent's recall. These read the namespace-kind directory
 (`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
-cached, nothing counts as deleted. A delete or a claim release reaches the server process
-that served it at once and every other process within 30 seconds, as a namespace brought
-back does.
+cached, nothing counts as deleted. An op addressed by a memory id alone reads it failing
+closed
+([row-scoped operations](#row-scoped-operations)): a holder kept on a guess could be a
+deleted namespace, which only a call that names it reads, so while the read fails the id
+answers as a missing one and the request counts as the server's failure. A delete or a
+claim release reaches the server process
+that served it at once and every other process within 30 seconds, as a namespace that
+`namespace.register` or `namespace.restore` brings back or soft-deletes does.
 `code.search`'s tie-break still reads the file paths of the caller's recent memories in
 every namespace they may read.
 
@@ -4052,9 +4066,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   and `memory.cross_promote` read a `high` row by key and copy it to another namespace
   with its label; each writes its own audit row (both are `audit=True` ops), which
   records the copy.
-  `memory.get` (with or without `as_of`), `memory.get_by_id` and `memory.bulk_get` never
-  serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
-  do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
+  `memory.get` (with or without a time field), `memory.get_by_id`, `memory.bulk_get` and
+  `memory.history` never serve a `high` row past its retention window, and a key labelled
+  `high` in any version is `high` over its whole history
+  ([past-time reads](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns));
+  `memory.evidence` still does until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
   `expires_at` until the expiry sweep.
   A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
   `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,

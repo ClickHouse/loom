@@ -221,6 +221,9 @@ type BacklinkRelated = wire.BacklinkRelated
 // BacklinkVersion is a model used by Loom operations.
 type BacklinkVersion = wire.BacklinkVersion
 
+// BackportRule is a model used by Loom operations.
+type BackportRule = wire.BackportRule
+
 // BindingIn is a model used by Loom operations.
 type BindingIn = wire.BindingIn
 
@@ -2186,6 +2189,9 @@ type FieldRule = wire.FieldRule
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
+// FindingLink is a model used by Loom operations.
+type FindingLink = wire.FindingLink
+
 // FindingSection is a model used by Loom operations.
 type FindingSection = wire.FindingSection
 
@@ -2869,6 +2875,12 @@ type KnowledgeLinksAuditInput = wire.KnowledgeLinksAuditInput
 
 // KnowledgeLinksAuditOutput is the response from knowledge.links.audit.
 type KnowledgeLinksAuditOutput = wire.KnowledgeLinksAuditOutput
+
+// KnowledgeLinksConfirmInput is the request to knowledge.links.confirm.
+type KnowledgeLinksConfirmInput = wire.KnowledgeLinksConfirmInput
+
+// KnowledgeLinksConfirmOutput is the response from knowledge.links.confirm.
+type KnowledgeLinksConfirmOutput = wire.KnowledgeLinksConfirmOutput
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry = wire.KnowledgeListEntry
@@ -5992,6 +6004,9 @@ type SchemaFieldInput = wire.SchemaFieldInput
 
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
+
+// SchemaLinkInput is a model used by Loom operations.
+type SchemaLinkInput = wire.SchemaLinkInput
 
 // ScopeStatus is a model used by Loom operations.
 type ScopeStatus = wire.ScopeStatus
@@ -10584,6 +10599,17 @@ func (s KnowledgeService) LinksAudit(ctx context.Context, in KnowledgeLinksAudit
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeLinksAuditOutput](s.client, ctx, "knowledge.links.audit", in)
+}
+
+// LinksConfirm calls knowledge.links.confirm.
+func (s KnowledgeService) LinksConfirm(ctx context.Context, in KnowledgeLinksConfirmInput) (*KnowledgeLinksConfirmOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLinksConfirmOutput](s.client, ctx, "knowledge.links.confirm", in)
 }
 
 // List calls knowledge.list.
@@ -15720,6 +15746,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.legal_hold.release":           {idempotent: false, readOnly: false, replays: true},
 	"knowledge.legal_hold.update":            {idempotent: false, readOnly: false, replays: true},
 	"knowledge.links.audit":                  {idempotent: false, readOnly: false, replays: true},
+	"knowledge.links.confirm":                {idempotent: true, readOnly: false, replays: true},
 	"knowledge.list":                         {idempotent: true, readOnly: true, replays: true},
 	"knowledge.move":                         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.outline":                      {idempotent: true, readOnly: true, replays: true},
@@ -16174,7 +16201,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
-	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
+	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
@@ -16183,7 +16210,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16231,6 +16258,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"facet_counts", ""}, {"facet_values", ""}, {"facets", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"not_linked", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"skill.decide":                           {{"dry_run", "dry_run"}, {"audience", "audience"}},
+	"stewardship.assign":                     {{"dry_run", "dry_run"}, {"audience", "audience"}},
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16490,7 +16518,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"skill.list":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"skill.save":                             {{"audience", "audience"}},
 	"skill.usage":                            {{"reply_offset", ""}},
-	"stewardship.assign":                     {{"audience", "audience"}},
 	"stewardship.get":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"stewardship.list":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"stewardship.review":                     {{"audience", "audience"}},

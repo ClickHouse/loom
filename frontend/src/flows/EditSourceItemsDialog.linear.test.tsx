@@ -1,15 +1,22 @@
 /**
  * A tracker source's teams in the edit dialog: each team, or the workspace, lists its own
  * data sets; Save sends a changed one again with its whole `include`, and customer
- * requests are offered only once `namespace.get` answers the place restricted.
+ * requests are offered only once `namespace.get` answers the place restricted. Its archived
+ * issues choice is sent once changed; who reads its private teams is shown with no control,
+ * since only a new source changes it.
  */
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getNamespace } from "../api";
 import { listKnowledgeSources, parseKnowledgeSourceLinks, updateKnowledgeSource } from "../api/knowledgeSources";
-import type { KnowledgeSource } from "../lib/knowledgeSources";
+import {
+  ARCHIVED_WORDS,
+  PRIVATE_TEAMS_WORDS,
+  type KnowledgeSource,
+  type KnowledgeSourceKindOptions,
+} from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
-import { unlabeledControls } from "../test/axe";
+import { axeViolations, unlabeledControls } from "../test/axe";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 
@@ -86,8 +93,16 @@ function classified(classification: "standard" | "restricted") {
   >);
 }
 
-function open() {
-  render(<EditSourceItemsDialog {...NS} source={SOURCE} canManage onClose={vi.fn()} onUpdated={vi.fn()} />);
+function open(source: KnowledgeSource = SOURCE) {
+  render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={vi.fn()} onUpdated={vi.fn()} />);
+}
+
+/** The source as an entry answers its options: archived issues kept, and `over`. */
+function withOptions(over: KnowledgeSourceKindOptions): KnowledgeSource {
+  return {
+    ...SOURCE,
+    kind_options: { author_tags: null, archived: "keep", private_teams: null, private_teams_attested: null, ...over },
+  };
 }
 
 const sets = (team: string) => within(screen.getByRole("group", { name: `Data sets of Team ${team}` }));
@@ -131,5 +146,46 @@ describe("EditSourceItemsDialog for a tracker source of teams", () => {
       await userEvent.click(eng.getByRole("checkbox", { name }));
     expect(screen.getByText("Each team or workspace reads at least one data set.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+  });
+});
+
+describe("EditSourceItemsDialog for a tracker source's lifecycle options", () => {
+  it("sends the archived issues choice once it changes", async () => {
+    classified("restricted");
+    open(withOptions({}));
+    expect(screen.getByRole("radio", { name: ARCHIVED_WORDS.keep })).toBeChecked();
+    await userEvent.click(screen.getByRole("radio", { name: ARCHIVED_WORDS.retire }));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(await screen.findByText(/archived issues retired/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "tracker", {
+      kind_options: { archived: "retire" },
+    });
+  });
+
+  it.each([
+    [null, PRIVATE_TEAMS_WORDS.leftOut, PRIVATE_TEAMS_WORDS.change],
+    [{ access: "members" as const }, PRIVATE_TEAMS_WORDS.members, PRIVATE_TEAMS_WORDS.change],
+    [{ access: "namespace" as const }, PRIVATE_TEAMS_WORDS.namespace, PRIVATE_TEAMS_WORDS.withdraw],
+  ])("shows private teams %j read-only, with how to change them", async (stored, words, how) => {
+    classified("restricted");
+    open(withOptions({ private_teams: stored, private_teams_attested: stored?.access === "namespace" ? true : null }));
+    expect(screen.getByText(words, { exact: false }).closest("p")).toHaveTextContent(
+      `${PRIVATE_TEAMS_WORDS.legend}: ${words}`,
+    );
+    expect(screen.getByText(how, { exact: false })).toBeVisible();
+    expect(screen.queryByText(PRIVATE_TEAMS_WORDS.fixed, { exact: false })).toBeNull();
+    for (const name of [PRIVATE_TEAMS_WORDS.leaveOut, PRIVATE_TEAMS_WORDS.members, PRIVATE_TEAMS_WORDS.namespace])
+      expect(screen.queryByRole("radio", { name })).toBeNull();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("shows neither for a source whose entry answers no lifecycle option", async () => {
+    classified("restricted");
+    open();
+    await waitFor(() => expect(getNamespace).toHaveBeenCalled());
+    expect(screen.queryByRole("radio", { name: ARCHIVED_WORDS.keep })).toBeNull();
+    expect(screen.queryByText(PRIVATE_TEAMS_WORDS.change)).toBeNull();
   });
 });

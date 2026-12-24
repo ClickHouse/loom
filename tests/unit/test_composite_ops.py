@@ -135,6 +135,15 @@ async def _stored(world: _World, **changes: Any) -> str:
     return out.digest
 
 
+def _audited(op_name: str, asked: Any, out: Any) -> dict[str, Any]:
+    """The audit subject `op_name` builds of `asked` and its answer `out`, which the
+    transport hands the builder dumped, never as the model."""
+    op = next(op for op in OPERATIONS if op.name == op_name)
+    assert op.audit_subject is not None
+    subject: dict[str, Any] = op.audit_subject(asked, out.model_dump(mode="json"))
+    return subject
+
+
 async def test_the_ops_are_declared_as_the_surface_needs() -> None:
     ops = {op.name: op for op in OPERATIONS}
     assert {n: op.required_role for n, op in ops.items()} == {
@@ -153,8 +162,16 @@ async def test_the_ops_are_declared_as_the_surface_needs() -> None:
 async def test_a_dry_run_answers_each_parts_errors_and_stores_nothing(world: _World) -> None:
     raw = composite_decl()
     raw["parts"][0]["request"]["top_k"] = 1000
-    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    asked = _set(parts=raw["parts"], dry_run=True)
+    out = await h.handle_set(asked)
     assert (out.state, out.stored) == (None, False)
+    assert _audited("knowledge.composite.set", asked, out) == {
+        "name": "blocker_fixes",
+        "digest": out.digest,
+        "state": None,
+        "dry_run": True,
+        "parts": 4,
+    }
     assert [(p.id, p.op, p.valid) for p in out.parts] == [
         ("blockers", "search.query", False),
         ("branches", "knowledge.query", True),
@@ -241,6 +258,51 @@ async def test_a_refusal_writes_a_parts_key_escaped(world: _World) -> None:
     assert world.written == []
 
 
+# The refusal of an unknown key under a closed request field.
+_EXTRA = "Extra inputs are not permitted"
+
+
+@pytest.mark.parametrize(
+    ("key", "msg"),
+    [
+        ("", f"{_EXTRA} (at a key whose name is not shown)"),
+        ("k" * 3000, f"{_EXTRA} (at a key whose name is not shown)"),
+        # A lone surrogate: the model refuses the field's keys before it reads any.
+        ("\ud800", "Input should be a valid string, unable to parse raw data as a unicode string"),
+    ],
+    ids=["empty", "past_the_bound", "lone_surrogate"],
+)
+async def test_a_nested_key_no_answer_can_show_is_not_named(
+    world: _World, key: str, msg: str
+) -> None:
+    """Fails when an error under a key the caller chose inside a request field, here a
+    fetch part's closed `links`, writes a key no answer can repeat (`shown_name`) into
+    the part's errors or the set's `field`: the place ends at the key's parent, as a
+    top-level key's ends at `request`."""
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[2].errors] == [("request.links", msg)]
+
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert (refused.value.extra["part"], refused.value.extra["field"]) == ("fixes", "request.links")
+    assert refused.value.message == mark_notes.refusal_text(
+        "composite_invalid_part", part="fixes", field="'request.links'"
+    )
+    [part] = refused.value.extra["parts"]
+    assert [(e["loc"], e["msg"]) for e in part["errors"]] == [("request.links", msg)]
+    assert world.written == []
+
+
+async def test_a_nested_key_an_answer_can_show_is_named(world: _World) -> None:
+    """Fails when the gate on a nested key hides one an answer can repeat."""
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"]["dept"] = 1
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[2].errors] == [("request.links.dept", _EXTRA)]
+
+
 def test_the_set_input_takes_a_clients_labels_and_refuses_a_parts_unknown_key() -> None:
     """Fails when the top level of `knowledge.composite.set` refuses the identity every
     SDK call carries, or when a part stops refusing a key it has no field for."""
@@ -304,6 +366,13 @@ async def test_a_set_writes_one_pending_row_under_the_namespaces_identity(world:
     again = await h.handle_set(_set())
     assert (again.digest, again.state, again.stored) == (digest, "pending", False)
     assert len(world.written) == 1
+    assert _audited("knowledge.composite.set", _set(), again) == {
+        "name": "blocker_fixes",
+        "digest": digest,
+        "state": "pending",
+        "dry_run": False,
+        "parts": 4,
+    }
 
 
 async def test_a_changed_set_supersedes_the_pending_version(world: _World) -> None:
@@ -492,10 +561,15 @@ async def test_an_approval_supersedes_the_serving_version_and_refreshes_the_inde
     world: _World,
 ) -> None:
     first = await _stored(world)
-    out = await h.handle_approve(
-        CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=first)
-    )
+    asked = CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=first)
+    out = await h.handle_approve(asked)
     assert (out.changed, out.superseded) == (True, None)
+    assert _audited("knowledge.composite.approve", asked, out) == {
+        "name": "blocker_fixes",
+        "digest": first,
+        "superseded": None,
+        "changed": True,
+    }
     assert world.refreshed == [(ORG, NS)]
     [approved] = [r for r in world.of(ORG, NS) if r.state == "approved"]
     assert approved.approved_at is not None
@@ -505,10 +579,15 @@ async def test_an_approval_supersedes_the_serving_version_and_refreshes_the_inde
     assert again.changed is False and world.refreshed == [(ORG, NS)]
 
     second = await _stored(world, description="Blocker issues and the changes that fix them.")
-    out = await h.handle_approve(
-        CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=second)
-    )
+    asked = CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=second)
+    out = await h.handle_approve(asked)
     assert (out.changed, out.superseded) == (True, first)
+    assert _audited("knowledge.composite.approve", asked, out) == {
+        "name": "blocker_fixes",
+        "digest": second,
+        "superseded": first,
+        "changed": True,
+    }
     assert world.state() == {first: "superseded", second: "approved"}
     # An older digest stays approvable.
     back = await h.handle_approve(
@@ -563,10 +642,10 @@ async def test_a_discard_writes_only_the_pending_version(world: _World) -> None:
     assert out.removed == [pending] and len(world.written) == written + 1
     assert world.state() == {serving: "approved", old: "superseded", pending: "removed"}
     assert world.refreshed == []
-    remove = next(op for op in OPERATIONS if op.name == "knowledge.composite.remove")
-    assert remove.audit_subject is not None
-    assert remove.audit_subject(
-        CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=pending), out
+    assert _audited(
+        "knowledge.composite.remove",
+        CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=pending),
+        out,
     ) == {"name": "blocker_fixes", "digest": pending, "removed": [pending]}
 
     with pytest.raises(NotFoundError):

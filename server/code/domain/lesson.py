@@ -6,8 +6,8 @@ from typing import Annotated, Any
 from pydantic import TypeAdapter
 from typing_extensions import TypedDict
 
+from server.core import ifc
 from server.core.content_tag import CONTENT
-from server.core.ifc import UNTRUSTED_CLASSES
 from server.memory.domain.code_change import DependencyChange
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -39,8 +39,6 @@ code_lessons = TypeAdapter(list[CodeLesson])
 
 
 def copied_class(row: Mapping[str, Any]) -> dict[str, str]:
-    """The `source_class` of a lesson of the memory `row`: the row's class when it was
-    copied from outside Loom (`UNTRUSTED_CLASSES`), else none, a lesson Loom's writer wrote
-    being served with no class."""
-    cls = row.get("source_class")
-    return {"source_class": cls} if cls in UNTRUSTED_CLASSES else {}
+    """A lesson's `source_class` from its memory `row`, sent for a copied one alone."""
+    cls = ifc.copied_class(str(row.get("source_class") or ""))
+    return {"source_class": cls} if cls else {}

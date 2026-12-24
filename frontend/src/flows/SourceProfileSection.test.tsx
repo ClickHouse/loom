@@ -555,6 +555,54 @@ describe("SourceProfileSection", () => {
     expect(apply()).toBeEnabled();
   });
 
+  it("holds backport rules for a github source alone, sends only them and shows a refusal under its row", async () => {
+    const template = {
+      name: "release-backport",
+      head_branch: "backport/[^/]+/(?P<n>[0-9]+)",
+      labels: [],
+      reference: "head_branch",
+    };
+    const text = "profile.backports[0].head_branch: holds no group named n for the original's number";
+    const shape = "String should match pattern '^[a-z][a-z0-9_-]{0,47}$'";
+    const calls = server(
+      undefined,
+      { name: "tickets", preview: PREVIEW },
+      refusal(422, "VALIDATION_FAILED", text, { field: "profile.backports[0].head_branch" }),
+      refusal(422, "VALIDATION_FAILED", "Input validation failed", {
+        errors: [{ type: "string_pattern_mismatch", loc: ["profile", "backports", 0, "name"], msg: shape }],
+      }),
+    );
+    render(section({ name: "tickets", kind: "github", profile: { ...STORED, backports: [] } }));
+    const list = await screen.findByRole("region", { name: "Backport rules" });
+    await userEvent.click(within(list).getByRole("button", { name: "Add rule to Backport rules" }));
+    const field = await screen.findByRole("textbox", { name: "Rule JSON" });
+    expect(JSON.parse((field as HTMLTextAreaElement).value)).toEqual(template);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const [row] = within(list).getAllByRole("listitem");
+    expect(row).toHaveTextContent("release-backport");
+    expect(row).toHaveTextContent(`head branch ${template.head_branch}; number from head_branch`);
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({ backports: [template] });
+    await userEvent.click(apply());
+    await screen.findByRole("alert");
+    expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent(text);
+    // A refusal of the input model shows its message under the row its `loc` names.
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent(shape));
+    expect(screen.getByRole("alert")).toHaveTextContent("field profile.backports[0].name");
+    cleanup();
+    // Another kind's source shows no list and no line for the key, and a github source on
+    // a server that does not run it reads it as an unserved key.
+    render(section({ name: "tickets", kind: "linear", profile: { ...STORED, backports: [] } }));
+    await screen.findByRole("heading", { name: "Link profile" });
+    expect(screen.queryByRole("region", { name: "Backport rules" })).not.toBeInTheDocument();
+    expect(screen.queryByText("This server does not run profile.backports yet")).not.toBeInTheDocument();
+    cleanup();
+    render(section({ name: "tickets", kind: "github", profile: STORED }));
+    expect(await screen.findByText("This server does not run profile.backports yet")).toBeInTheDocument();
+  });
+
   it("lists each item's facet values and its facet drops apart from the link drops", async () => {
     const faceted: ProfilePreview = {
       ...PREVIEW,
