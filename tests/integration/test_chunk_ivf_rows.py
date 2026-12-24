@@ -295,7 +295,9 @@ async def test_a_batch_of_thousands_of_chunks_has_one_copy_row_each() -> None:
 
     await steps_memory.delete_chunks_by_user(org, "alice")
     assert await _vector_index.delete_user_copies(org, "alice") == 1_500
-    residue = await census.table_residue(org, "user_id", "alice", spellings=["alice"])
+    residue = await census.table_residue(
+        org, "user_id", "alice", contact_keys=[], spellings=["alice"]
+    )
     assert (residue["loom.chunks"], residue[COPY]) == (0, 0)
     assert await _each_chunk_copied_once(org, "docs") == 1_500
     assert await _by_user(org, "docs") == {"bob": 1_500}
@@ -494,7 +496,9 @@ async def test_an_erasure_deletes_the_copy_rows_of_its_scope_alone() -> None:
     tag = f"test.chunk-ivf.{uuid.uuid4().hex[:8]}"
     with query_tag(tag):
         erased = await _vector_index.delete_user_copies(org, "alice")
-        residue = await census.table_residue(org, "user_id", "alice", spellings=["alice"])
+        residue = await census.table_residue(
+            org, "user_id", "alice", contact_keys=[], spellings=["alice"]
+        )
     assert erased == 5 and residue[COPY] == 0
     assert await _by_user(org, "team") == {"bob": 2}
     assert await _by_user(org, "kept") == {}

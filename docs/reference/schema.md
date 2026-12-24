@@ -279,7 +279,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `entity_hash_key` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `entity_name_keys` | `ReplacingMergeTree` | `(org, namespace, kind, key, clen, name)` |  |  |  |
 | `entity_pairs` | `ReplacingMergeTree(version)` | `(org, namespace, kind, left_address, right_address, decision_id)` |  |  | 4 skip index (bloom_filter) |
-| `entity_records` | `ReplacingMergeTree(version)` | `(org, namespace, kind, key)` |  |  | 4 skip index (bloom_filter, minmax) |
+| `entity_records` | `ReplacingMergeTree(version)` | `(org, namespace, kind, key)` |  |  | 5 skip index (bloom_filter, minmax) |
 | `entity_summaries` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, entity, embedding_model)` | `toYYYYMM(created_at)` |  |  |
 | `entity_triple_memories` | `ReplacingMergeTree(seen_at)` | `(org, namespace, subject, relation, object, memory_key)` | `toYYYYMM(seen_at)` |  |  |
 | `entity_triple_rows` | `ReplacingMergeTree` | `(org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred)` |  |  | 1 skip index (bloom_filter); 1 projection |

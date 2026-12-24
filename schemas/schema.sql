@@ -3364,7 +3364,8 @@ CREATE TABLE IF NOT EXISTS loom.entity_records
     INDEX idx_name_keys name_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_match_keys match_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX idx_version version TYPE minmax GRANULARITY 1
+    INDEX idx_version version TYPE minmax GRANULARITY 1,
+    INDEX idx_user user_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, kind, key)

@@ -718,7 +718,9 @@ async def test_a_user_census_counts_the_rows_of_the_keys_its_erasure_took(
     # The memories naming the user are read from the Postgres heads this test has none of.
     monkeypatch.setattr(memory_names, "named_memories", none_named)
     fake = _CountingCH()
-    counts = await census.table_residue("o", "user_id", "u", ch=fake, spellings=["u"])
+    counts = await census.table_residue(
+        "o", "user_id", "u", ch=fake, contact_keys=[], spellings=["u"]
+    )
     assert counts["loom.conversations"] == 4  # the saved key's rows and the released one's
     assert counts["loom.conversation_states"] == 2
     assert counts["loom.conversation_embeddings"] == 2

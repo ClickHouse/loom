@@ -36,7 +36,14 @@ _PREMISE_LINE_RE = re.compile(
 # the question takes as given, then the verdict, then the refusal sentence.
 # `Premise: Priya got new shoes — unsupported — The memories do not record …`
 _PREMISE_EXPLICIT_RE = re.compile(
-    r"^\s*\**\s*premise\s*\**\s*:\s*(.+?)\s*[—:\-–]+\s*\**\s*(supported|unsupported)\s*\**\s*(?:[—:\-–]+\s*(.*))?$",
+    r"^\s*\**\s*premise\s*\**\s*:\s*.+?\s*[—:\-–]+\s*\**\s*(supported|unsupported)\s*\**\s*(?:[—:\-–]+\s*(.*))?$",
+    re.IGNORECASE,
+)
+# The verdict with a note in parentheses, and what follows it: `… — supported (as of March)`.
+# A hyphen separates only after a space: `not-supported (…)` is neither verdict.
+_PREMISE_NOTED_RE = re.compile(
+    r"^\s*\**\s*premise\s*\**\s*:(?:.*?(?:[—:–]|\s-+))?\s*\**\s*(supported|unsupported)\s*\**\s*"
+    r"\([^()]*\)[\s*.,;—:\-–]*(.*)$",
     re.IGNORECASE,
 )
 
@@ -78,22 +85,19 @@ def instruction(infer_ok: bool = False) -> str:
 def split_premise(text: str) -> tuple[str, str | None, str]:
     """Strip a leading ``Premise:`` line. Returns (answer, verdict, sentence):
     verdict is "supported" / "unsupported" or None when no line is present;
-    sentence is the text after the dash on an unsupported line, or ""."""
-    if not text:
-        return text, None, ""
-    lines = text.split("\n")
-    m = _PREMISE_LINE_RE.match(lines[0])
-    if m:
-        verdict = m.group(1).lower()
-        sentence = (m.group(2) or "").strip().strip("*").strip()
-    else:
-        m2 = _PREMISE_EXPLICIT_RE.match(lines[0])
-        if not m2:
+    sentence is the text after the verdict, or after its note, on an unsupported
+    line, or "". A ``supported`` with a note in parentheses stays in the answer,
+    with no verdict, when more words follow the note or no answer is below."""
+    first, _, below = text.partition("\n")
+    rest = below.strip()
+    m = _PREMISE_LINE_RE.match(first) or _PREMISE_EXPLICIT_RE.match(first)
+    if not m:
+        m = _PREMISE_NOTED_RE.match(first)
+        # Words after the note may say what the answer below does not; without an answer
+        # below, the note is all there is to read.
+        if not m or (m[1].lower() == "supported" and (m[2] or not rest)):
             return text, None, ""
-        verdict = m2.group(2).lower()
-        sentence = (m2.group(3) or "").strip().strip("*").strip()
-    rest = "\n".join(lines[1:]).lstrip("\n").strip()
-    return rest, verdict, sentence
+    return rest, m[1].lower(), (m[2] or "").strip().strip("*").strip()
 
 
 def _as_refusal(sentence: str) -> str:

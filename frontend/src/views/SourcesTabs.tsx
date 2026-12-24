@@ -1,9 +1,12 @@
 import { lazy, Suspense, useReducer, useState, type ReactNode } from "react";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
+import { focusInMain } from "../components/ui/ListState";
 import { TabTrigger } from "../components/ui/TabTrigger";
+import type { PlaceNoun } from "../lib/knowledgeSources";
 import { oneOf } from "../lib/oneOf";
 import { setViewParam } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
+import type { WhoAdds } from "./Catalogue";
 import { LiveTab } from "./live/LiveTab";
 
 const Catalogue = lazy(() => import("./Catalogue").then((m) => ({ default: m.Catalogue })));
@@ -13,6 +16,7 @@ export type SourcesTab = "sources" | "catalogue" | "live";
 /** One name per tab of the Library's Sources panel. */
 export const SOURCES_TABS: Record<SourcesTab, string> = { sources: "Sources", catalogue: "Catalogue", live: "Live" };
 const TAB_IDS = Object.keys(SOURCES_TABS) as SourcesTab[];
+const TABS_LABEL = "Document sources";
 
 /** The tab an address's `sources_tab` value opens: an unknown value or none is Sources. */
 export function sourcesTabOf(value: string | null): SourcesTab {
@@ -32,6 +36,8 @@ export function SourcesTabs({
   org,
   namespace,
   admin,
+  noun,
+  whoAdds,
   onTabChange,
   onChanged,
 }: {
@@ -40,6 +46,9 @@ export function SourcesTabs({
   namespace: string;
   /** The caller administers the namespace: their cards carry spend, rate and lint. */
   admin: boolean;
+  noun: PlaceNoun;
+  /** Who the Sources tab lets add a source, for the empty Catalogue's words. */
+  whoAdds: WhoAdds;
   onTabChange?: (tab: SourcesTab) => void;
   /** The Catalogue changed a source, by applying a move of its card's mode advice: the
    *  Sources list reads again, so its Mode column shows the new mode. */
@@ -57,9 +66,19 @@ export function SourcesTabs({
     redraw();
     onTabChange?.(next);
   };
+  // The empty Catalogue's Show Sources leaves with the Catalogue: the focus goes to the
+  // Sources tab once it is drawn.
+  const showSources = () => {
+    select("sources");
+    requestAnimationFrame(() =>
+      focusInMain(
+        document.querySelector<HTMLElement>(`[aria-label="${TABS_LABEL}"] [role="tab"][data-state="active"]`),
+      ),
+    );
+  };
   return (
     <Tabs value={tab} onValueChange={(v) => select(sourcesTabOf(v))}>
-      <Tabs.TriggersList className="mb-3" aria-label="Document sources">
+      <Tabs.TriggersList className="mb-3" aria-label={TABS_LABEL}>
         {shown.map((id) => (
           <TabTrigger key={id} value={id}>
             {SOURCES_TABS[id]}
@@ -75,6 +94,9 @@ export function SourcesTabs({
               org={org}
               namespace={namespace}
               admin={admin}
+              noun={noun}
+              whoAdds={whoAdds}
+              onShowSources={showSources}
               onApplied={onChanged}
               onAbsent={() => {
                 setCatalogueAbsent(true);

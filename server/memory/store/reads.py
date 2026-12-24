@@ -650,7 +650,11 @@ async def get_by_id(
             return None
         hydrated = _hydrate(head)
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
-    params: dict[str, Any] = {"mid": memory_id, "org": org}
+    try:
+        mid = str(UUID(memory_id))
+    except ValueError:
+        return None  # a text that is no id names no row, as under the other authority
+    params: dict[str, Any] = {"mid": mid, "org": org}
     label = await label_scope.scope(org, [namespace])
     names = label_scope.key_sql(label, params)  # the namespace names alone
     org_pred = f"AND org = {{org:String}} AND {names}" + scope_and(scope, params)
