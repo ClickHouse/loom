@@ -2603,17 +2603,18 @@ cleared a row of that org. A session scope they cannot read reaches no block or 
 `heads_copied:working_memory` also leaves out, counted in the log, a block whose key
 Postgres cannot store, which no request can address, and one whose label entries or removal
 entries it cannot store: its copy's statement refuses them, and a block copied without its
-removal entries would reach the readers those entries exclude. The name of the run a block
-was derived in decides no read, so it is copied with U+FFFD for what Postgres cannot store,
-as the block's text is.
+removal entries would reach the readers those entries exclude. It copies the block's text
+and the name of the run it was derived in with U+FFFD for what Postgres cannot store, since
+neither decides a read.
 `heads_copied:label_sets` and `heads_copied:label_removals` leave `loom.label_sets` and
 `loom.label_removals` frozen, whose rows the sagas' ClickHouse steps and an org's deletion
 still delete. They copy every row, a removed set and a cleared entry too, so an entry stored
 again keeps its estimate; they leave out an unfinished saga's row by its target namespace,
 and a label set also by the person entry of the saga's user. Both leave out a row whose key
 Postgres cannot store, and `heads_copied:label_sets` a set whose entries it cannot store,
-counted in the log. Both refuse to run while the ledger holds a scope they cannot read, as
-`heads_copied:working_memory` does.
+counted in the log, and both copy an actor Postgres cannot store with U+FFFD. Both refuse
+to run while the ledger holds a scope they cannot read, as `heads_copied:working_memory`
+does.
 `table_copied:namespace_calibration_result` and `table_copied:embedder_calibration` leave
 `loom.namespace_calibration_result` and `loom.embedder_calibration` frozen and copy every
 row whose key Postgres can store, since no erasure deletes them in either store.
