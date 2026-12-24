@@ -12989,20 +12989,22 @@ in ClickHouse as before.
      table, so a row written beside it could outlive the namespace's erasure. Reads wait
      for the same mark, so before it `knowledge.source.list` and
      `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
-     `progress` and the catalogue's carry no rate. The listing
-     progress lives in the sync state (`listing`, `turn_started_at`, `turn_estimate`,
-     `listed_items`); N-1 copies keys it does not know when it rewrites a state and
-     never advances them, so while both builds run the progress counts the turns N runs,
-     and a worker turn N-1 claimed that lapses is dated by the last turn N claimed. N-1
-     rewrites a mirrored source's namespace row without `last_full_at` and
+     `progress` and the catalogue's carry no rate. The listing progress lives in the
+     sync state (`listing`, `turn_started_at`, `turn_estimate`, `listed_items`, and a
+     Slack channel entry's `walk_documents`); N-1 copies keys it does not know when it
+     rewrites a state and never advances them, so while both builds run the progress
+     counts the turns N runs, and a worker turn N-1 claimed that lapses is dated by the
+     last turn N claimed. A Slack channel walk N-1 starts keeps the count of the walk
+     before it, which N's turns of that walk add to until the channel's next walk starts
+     on N. N-1 rewrites a mirrored source's namespace row without `last_full_at` and
      `first_full_at`, which N's next turn copies back from the mirror row. A source
      worker sends `counts.pages`, `counts.passed` and the commit's `total_estimate`;
      N-1 drops the two counts and names `total_estimate` in `ignored_args`, and N reads
      a commit without them, from an older worker, as pages and an estimate unknown and
-     the documents it listed as the ones it passed. A rollback leaves rows nothing reads, which the table's 90-day TTL
-     removes; erasing a namespace on N-1 leaves its rows until then.
-     `tests/unit/test_source_passes.py` checks the gate; the mixed-version gate does not
-     check this rule.
+     the documents it listed as the ones it passed. A rollback leaves rows nothing
+     reads, which the table's 90-day TTL removes; erasing a namespace on N-1 leaves its
+     rows until then. `tests/unit/test_source_passes.py` checks the gate; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -1739,8 +1739,45 @@ def test_a_listing_adds_what_the_walks_read_and_counts_the_recent_days_once(
     ended, after = listings[2], listings[3]
     assert ended is not None and after is not None and ended.ended_at
     assert (ended.base_done, ended.relisted) == (len(old) + 3, 3)
-    # The next turn's listing holds only what it listed again, and ends with it.
-    assert (after.base_done, after.relisted, bool(after.ended_at)) == (2, 2, True)
+    # The next turn's listing holds the walk's days and what it listed again, and ends
+    # with it.
+    assert (after.base_done, after.relisted, bool(after.ended_at)) == (len(old) + 2, 2, True)
+
+
+@pytest.mark.parametrize("restart", ["full_request", "walk_due"])
+def test_a_walk_that_starts_again_inside_an_open_listing_counts_its_channel_once(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, restart: str
+) -> None:
+    """Fails when a channel whose walk finished starts it again while another channel's
+    walk keeps the listing open, on a full request or once its walk is due again, and the
+    listing adds that channel's history a second time."""
+    src = _added(world, links=_links(DESIGN, LEADERSHIP))
+    short = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in (4, 5)]
+    long = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in range(4, 14)]
+    world.slack.messages[DESIGN] = [_msg(d, f"design {i}") for i, d in enumerate(short)]
+    world.slack.messages[LEADERSHIP] = [_msg(d, f"leadership {i}") for i, d in enumerate(long)]
+    history = len(short) + len(long)
+    first = _turn(world, src, monkeypatch, left=3)
+    design, leadership = _entry(first, DESIGN), _entry(first, LEADERSHIP)
+    assert design["walked_at"] and not design["before"] and leadership["before"]
+    if restart == "full_request":
+        world.advance(60)
+        detail = _detail(world) | {"full": True, "requested_at": world.now[0].isoformat()}
+        world.store.states["eng-slack"]["detail"] = json.dumps(detail)
+    else:
+        monkeypatch.setattr(settings, "knowledge_source_sync_full_interval_seconds", 900)
+    restarted, ended = False, None
+    for _ in range(8):
+        world.advance(900)
+        result = _turn(world, src, monkeypatch, left=3)
+        restarted |= _entry(result, DESIGN)["walked_at"] != design["walked_at"]
+        listing = passes.ListingProgress.of(_detail(world))
+        assert listing is not None and listing.base_done - listing.relisted <= history
+        if listing.ended_at:
+            ended = listing
+            break
+    # Every channel's history counts once, as its newest walk read it.
+    assert restarted and ended is not None and ended.base_done - ended.relisted == history
 
 
 def test_a_finished_walk_starts_again_once_the_full_interval_has_passed(

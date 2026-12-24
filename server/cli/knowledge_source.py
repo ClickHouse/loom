@@ -1712,8 +1712,8 @@ _NO_PROGRESS = "This server does not report progress."
 def _print_progress(out: dict[str, Any]) -> None:
     """`list --progress`: one row a source, its engine, when its first and its last
     complete listing ended, how far its current listing has come (`_progress_words`), the
-    documents its passes wrote in the last hour and when its newest good pass ended;
-    dashes for what the answer leaves empty."""
+    documents its passes wrote in the last hour and when its newest good pass ended; '—'
+    for what the answer leaves empty."""
     sources = [s for s in out.get("sources") or [] if isinstance(s, dict)]
     if sources and not any("progress" in s for s in sources):
         print(_NO_PROGRESS, file=sys.stderr)
@@ -1755,9 +1755,10 @@ def _print_progress(out: dict[str, Any]) -> None:
 
 
 def _progress_words(progress: dict[str, Any]) -> str:
-    """A source's `progress` in words: its items and documents done, of the upstream's
-    estimate, and whether its listing runs or ended; only the documents the caller may
-    read of a mirrored source. '—' when it says nothing."""
+    """A source's `progress` in the words the dashboard shows without the rate: its items
+    and documents done, of the upstream's estimate, and the pages a worker committed, "so
+    far" while its listing runs; only the documents the caller may read of a mirrored
+    source. '—' when it says nothing."""
 
     def number(key: str) -> int | None:
         value = progress.get(key)
@@ -1776,8 +1777,7 @@ def _progress_words(progress: dict[str, Any]) -> str:
         parts.append(f"{pages:,} pages")
     if not parts:
         return "—"
-    ended = str(progress.get("listing_ended_at") or "")
-    return ", ".join(parts) + (f" (listed {ended})" if ended else " (listing)")
+    return ", ".join(parts) + ("" if progress.get("listing_ended_at") else " so far")
 
 
 _RECORDING_ITEMS = "a recording source takes --meeting-id, not --link, --item or --item-json"

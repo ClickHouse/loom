@@ -1255,10 +1255,14 @@ def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
 
 
 def _begin_walk(t: _Turn, cid: str, top: str) -> None:
-    """Start a channel's walk down from `top` (a ts); each of its given-up items gets one
-    more try."""
+    """Start a channel's walk down from `top` (a ts), counting its documents afresh; each
+    of its given-up items gets one more try."""
     t.entries[cid].update(
-        before=top, walk_top=top, walk_started_at=slack_domain.iso_second(t.now), walk_oldest=""
+        before=top,
+        walk_top=top,
+        walk_started_at=slack_domain.iso_second(t.now),
+        walk_oldest="",
+        walk_documents="0",
     )
     sync.grant_retries(
         t.result, lambda file_id, reason: file_id.startswith(f"{cid}/") and reason != "too_large"
@@ -1368,15 +1372,19 @@ async def _live_below(t: _Turn, cid: str) -> str:
         if why := await _check_thread(t, cid, ts, copy):
             return why
         entry["before"] = ts
-        counted = _walked(t, counted)
+        counted = _walked(t, cid, counted)
     return "done"
 
 
-def _walked(t: _Turn, counted: int) -> int:
-    """Count as walked what the turn saw since its `documents_seen` read `counted`, once the
-    walk's position moved below it: no later turn of the walk reads it again, while the
-    next walk lists a day this one was cut inside whole. The count to go on from."""
-    t.result.documents_walked += t.result.documents_seen - counted
+def _walked(t: _Turn, cid: str, counted: int) -> int:
+    """Count as walked, by the turn and by channel `cid`'s walk (`walk_documents`), what the
+    turn saw since its `documents_seen` read `counted`, once the walk's position moved below
+    it: no later turn of the walk reads it again, while the next walk lists a day this one
+    was cut inside whole. The count to go on from."""
+    walked = t.result.documents_seen - counted
+    t.result.documents_walked += walked
+    raw = t.entries[cid]["walk_documents"]
+    t.entries[cid]["walk_documents"] = str((int(raw) if raw.isdecimal() else 0) + walked)
     return t.result.documents_seen
 
 
@@ -1506,7 +1514,7 @@ class _Range:
                 return why
             self.committed = slack_domain.ts_of(max(slack_domain.day_start(d), self.lo))
             if self.walk:
-                self.counted = _walked(self.t, self.counted)
+                self.counted = _walked(self.t, self.cid, self.counted)
             self.day = d - timedelta(days=1)
         return ""
 

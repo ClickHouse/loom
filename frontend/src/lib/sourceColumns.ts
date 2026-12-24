@@ -37,9 +37,10 @@ function numberOf(value: number | null | undefined): number | null {
   return typeof value === "number" ? value : null;
 }
 
-/** How far a source's current listing has come, in words: the items it read whole and
- *  the documents it read, of the upstream's estimate when one was given, "so far" while
- *  the listing runs, then the documents its passes wrote in the last hour when the server
+/** How far a source's current listing has come, in the words `loom knowledge source list
+ *  --progress` prints: the items it read whole, the documents it read, of the upstream's
+ *  estimate when one was given, and the pages a worker committed, "so far" while the
+ *  listing runs, then the documents its passes wrote in the last hour when the server
  *  sends that rate; of a source shown `admitted`, only the documents the caller may read.
  *  "—" where the server sends nothing to word. */
 export function progressWords(p: KnowledgeSourceProgress | null | undefined): string {
@@ -52,8 +53,10 @@ export function progressWords(p: KnowledgeSourceProgress | null | undefined): st
   if (items !== null && total !== null) parts.push(`${counted(items)} of ${counted(total)} items`);
   const estimate = numberOf(p.documents_total_estimate);
   if (done !== null) {
-    parts.push(estimate ? `${counted(done)} of about ${counted(estimate)} documents` : `${counted(done)} documents`);
+    parts.push(estimate ? `${counted(done)} of ~${counted(estimate)} documents` : `${counted(done)} documents`);
   }
+  const pages = numberOf(p.pages_listed);
+  if (pages !== null) parts.push(`${counted(pages)} pages`);
   if (parts.length === 0) return ABSENT;
   const rate = numberOf(p.rate_per_hour);
   const written = rate === null ? "" : ` · ${counted(rate)}/h`;

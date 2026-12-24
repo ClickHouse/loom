@@ -2979,24 +2979,25 @@ started, the pages and documents its passes read, the upstream's estimate of its
 documents when the reader gives one (a table reader counts the scope's rows as a
 listing from the table's start begins), and when it ended. A listing that takes many
 passes, as a backfill does, adds what each pass read past where the last one stopped: a
-worker's pages after its checkpoint, a Slack source's channel history its walks read a
-stretch further down. What every pass lists again, a native kind's documents from its
-own stamp and a Slack source's recent days, counts once, as the most one pass listed.
-The first pass after a listing ended starts the next, and so does a worker pass that
-starts from no checkpoint, as one after the assignment changed. A Slack source's listing
-ends only once no channel's walk is open. A native pass that listed nothing and did not
-end `ok` leaves the listing as it was.
+worker's pages after its checkpoint, a Slack source's channel history as its walks read
+it a stretch further down, each channel's history once, as its newest walk counted it,
+even when a full sync or a due walk starts it again. What every pass lists again, a
+native kind's documents from its own stamp and a Slack source's recent days, counts
+once, as the most one pass listed. The first pass after a listing ended starts the next,
+and so does a worker pass that starts from no checkpoint, as one after the assignment
+changed. A Slack source's listing ends only once no walk of a channel it reads is open.
+A native pass that listed nothing and did not end `ok` leaves the listing as it was.
 `knowledge.source.list` and `knowledge.source.inspect` answer it as `progress`:
 
-| Field                                        | What it holds                                                                                                                                                                                                            |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine`                                     | How the source is read, as a record names it                                                                                                                                                                             |
-| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin; otherwise `admitted`, with every other figure null |
-| `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                            |
-| `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs counts as if it ended now                                                                         |
-| `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                          |
-| `items_done`, `items_total`                  | A Slack source's channels it reads and those a walk finished, none open since; a Notion source's listed pages and databases, and a Linear source's projects, and those its last pass read whole; null for any other kind |
-| `listing_started_at`, `listing_ended_at`     | When the listing started, and when it ended (`''` while it runs)                                                                                                                                                         |
+| Field                                        | What it holds                                                                                                                                                                                                                  |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                   |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin; otherwise `admitted`, with every other figure null       |
+| `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                  |
+| `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs counts as if it ended now                                                                               |
+| `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                |
+| `items_done`, `items_total`                  | A Slack source's channels its walks read and those a walk finished, none open since; a Notion source's listed pages and databases, and a Linear source's projects, and those its last pass read whole; null for any other kind |
+| `listing_started_at`, `listing_ended_at`     | When the listing started, and when it ended (`''` while it runs)                                                                                                                                                               |
 
 `last_good_pass` lists the source's newest pass of the last seven days that ended `ok`,
 one per engine, with its counts, to a caller shown the source's `sync`; where `progress`
@@ -3009,16 +3010,17 @@ and for a mirrored source the documents the caller may read.
 `loom knowledge source list --progress` prints one row a source:
 
 ```text
-SOURCE       ENGINE  FIRST COMPLETE             LAST COMPLETE              PROGRESS                                            WRITTEN/H  LAST GOOD PASS
-design-docs  native  2026-11-02T09:00:00+00:00  2026-12-01T09:30:00+00:00  1,204 documents (listed 2026-12-01T09:30:00+00:00)  12         2026-12-01T09:30:00+00:00
-orders       table   —                          —                          40 of ~120,000 documents, 2 pages (listing)         1,210      —
+SOURCE       ENGINE  FIRST COMPLETE             LAST COMPLETE              PROGRESS                                  WRITTEN/H  LAST GOOD PASS
+design-docs  native  2026-11-02T09:00:00+00:00  2026-12-01T09:30:00+00:00  1,204 documents                           12         2026-12-01T09:30:00+00:00
+orders       table   —                          —                          40 of ~120,000 documents, 2 pages so far  1,210      —
 ```
 
-An answer whose sources carry no `progress`, from a server that does not report it, makes
-the command say so on standard error. The dashboard words the same figures in the source
-list's Progress column and under Coverage in a source's details, the rate as `· 1,210/h`
-after the documents, with when the first and the last complete listing ended. The
-metric `loom.source.pass_records` counts the records by `result`.
+A listing that runs reads `so far`; one that ended keeps its count. An answer whose
+sources carry no `progress`, from a server that does not report it, makes the command say
+so on standard error. The dashboard shows the same words in the source list's Progress
+column and under Coverage in a source's details, with the rate after them as
+`· 1,210/h`, and when the first and the last complete listing ended. The metric
+`loom.source.pass_records` counts the records by `result`.
 
 ### Change notifications
 

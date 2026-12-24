@@ -3002,6 +3002,7 @@ def _advance_listing(
             src, seen=turn.documents_seen, walked=turn.documents_walked
         ),
         complete=ended,
+        walked=passes.walked_documents(src, detail),
     )
     detail[passes.LISTING] = listing.stored()
     return ended

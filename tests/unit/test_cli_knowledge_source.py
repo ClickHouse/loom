@@ -839,8 +839,9 @@ def test_list_progress_prints_a_row_a_source(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a source's complete listings, its progress, its rate or its newest good
-    pass leaves its row, a mirrored source's admitted documents read as the listing's, or
-    an older server's answer is printed as a table of dashes."""
+    pass leaves its row, a listing that ended reads as running, a mirrored source's
+    admitted documents read as the listing's, or an older server's answer is printed as a
+    table of dashes."""
     progress = {
         "engine": "table",
         "scope": "all",
@@ -860,16 +861,20 @@ def test_list_progress_prints_a_row_a_source(
         "name": "private",
         "progress": {"engine": "native", "scope": "admitted", "documents_done": 7},
     }
-    _answers(monkeypatch, 200, {"sources": [orders, private]})
+    ended = {"engine": "native", "documents_done": 1204, "listing_ended_at": sync["last_full_at"]}
+    wiki = {"name": "wiki", "sync": sync, "progress": ended}
+    _answers(monkeypatch, 200, {"sources": [orders, private, wiki]})
     assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
     printed = capsys.readouterr()
     assert printed.out.splitlines() == [
         "SOURCE   ENGINE  FIRST COMPLETE             LAST COMPLETE              "
-        "PROGRESS                                     WRITTEN/H  LAST GOOD PASS",
+        "PROGRESS                                  WRITTEN/H  LAST GOOD PASS",
         "orders   table   2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
-        "40 of ~120,000 documents, 2 pages (listing)  1,210      2026-03-01T12:00:00+00:00",
+        "40 of ~120,000 documents, 2 pages so far  1,210      2026-03-01T12:00:00+00:00",
         "private  native  —                          —                          "
-        "7 documents you can read                     —          —",
+        "7 documents you can read                  —          —",
+        "wiki     native  2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
+        "1,204 documents                           —          —",
     ]
     _answers(monkeypatch, 200, {"sources": [{"name": "older", "sync": {"status": "ok"}}]})
     assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0

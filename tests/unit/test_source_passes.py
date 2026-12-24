@@ -179,8 +179,8 @@ def test_a_worker_turn_is_folded_in_once() -> None:
 
 
 def test_a_kind_counts_the_items_its_listing_read_whole() -> None:
-    """Fails when a stopped or unfollowed channel counts, a channel whose walk is open
-    counts done, or an item listed by no turn counts done."""
+    """Fails when a stopped, archived or unfollowed channel, which no walk reads, counts, a
+    channel whose walk is open counts done, or an item listed by no turn counts done."""
     chat = _source(kind="slack")
     detail = {
         "slack_channels": {
@@ -189,6 +189,7 @@ def test_a_kind_counts_the_items_its_listing_read_whole() -> None:
             "C3": {"walked_at": T0, "status": "not_in_channel"},
             "C4": {"walked_at": T0, "follow": "waiting"},
             "C5": {"walked_at": T0, "status": "ok", "before": "1767225600.000000"},
+            "C6": {"status": "archived"},
         }
     }
     assert passes.kind_progress(chat, detail) == passes.KindProgress(1, 3)
@@ -308,8 +309,12 @@ def test_records_wait_for_the_fleet_and_never_fail_the_turn(
     assert counted[-1] == ("failed", 1)
 
 
-def _coverage_ch(monkeypatch: pytest.MonkeyPatch, good: list[dict[str, Any]]) -> RecordingCH:
-    ch = RecordingCH().on("max(ended_at) AS last_ended_at", good).on("sum(written)", [])
+def _coverage_ch(
+    monkeypatch: pytest.MonkeyPatch,
+    good: list[dict[str, Any]],
+    rates: list[dict[str, Any]] | None = None,
+) -> RecordingCH:
+    ch = RecordingCH().on("max(ended_at) AS last_ended_at", good).on("sum(written)", rates or [])
     ch.install(monkeypatch)
 
     async def ready(migration: int) -> bool:
@@ -418,6 +423,57 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
     assert ch.statements("last_ended_at") == ch.statements("sum(written)") == []
 
 
+def test_a_platform_admin_reads_a_mirrored_sources_progress_from_its_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a platform admin is shown a source whose copies live in the mirror with
+    its home namespace's listing, its home record's zero counts as its last good pass, or
+    a rate read under any namespace but the mirror's."""
+    from server.knowledge.app import mirrors
+
+    home_row = _good_row("sid-private") | {"listed": 0, "written": 0, "unchanged": 0}
+    rates = [
+        {"source_id": "sid-private", "namespace": "mirror-1", "written": 30},
+        {"source_id": "sid-private", "namespace": NS, "written": 0},
+    ]
+    ch = _coverage_ch(monkeypatch, [home_row, _good_row("sid-private", "mirror-1")], rates)
+    read: list[tuple[str, str, dict[str, str]]] = []
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        return "mirror-1"
+
+    async def read_states(org: str, namespace: str, names: dict[str, str]) -> dict[str, Any]:
+        read.append((org, namespace, names))
+        listing = passes.ListingProgress(T0, "", None, 40, None)
+        return {"sid-private": {"detail": json.dumps({passes.LISTING: listing.stored()})}}
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(app.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(app.source_store, "read_states", read_states)
+    mirrored = _source("private", access=MIRRORED_ACCESS)
+    # The home namespace's row holds no listing of the mirror's copies.
+    home = {passes.LISTING: passes.ListingProgress(T0, T1, None, 5, None).stored()}
+    covered = asyncio.run(
+        app.coverage(
+            ORG,
+            NS,
+            [mirrored],
+            {"private": home},
+            platform_admin=True,
+            op="knowledge.source.list",
+            sync_block_shown={"private"},
+        )
+    )
+    assert read == [(ORG, "mirror-1", {"sid-private": "sid-private"})]
+    progress = covered["private"].progress
+    assert (progress.scope, progress.documents_done, progress.listing_ended_at) == ("all", 40, "")
+    assert progress.rate_per_hour == 30
+    [good] = covered["private"].last_good_pass
+    assert (good.listed, good.written, good.unchanged) == (9, 4, 5)
+    [rows] = ch.statements("last_ended_at")
+    assert rows.params["nss"] == sorted([NS, "mirror-1"])
+
+
 def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -490,13 +546,12 @@ def test_a_chat_listing_goes_on_while_a_channel_walk_is_open() -> None:
     from server.knowledge.app import source_sync
 
     src = _source(kind="slack")
-    walking = {
-        "C1": {"walked_at": T0, "status": "ok"},
-        "C2": {"walked_at": "", "status": "ok", "before": "1767225600.000000"},
-    }
-    detail: dict[str, Any] = {"slack_channels": walking}
-    # Each turn lists the same 30 recent documents again and walks further down.
-    for started, walked in ((T0, 10), (T1, 15)):
+    done = {"walked_at": T0, "status": "ok", "walk_documents": "20"}
+    walking = {"walked_at": "", "status": "ok", "before": "1767225600.000000"}
+    detail: dict[str, Any] = {}
+    # Each turn lists the same 30 recent documents again and walks C2 further down.
+    for started, walked, counted in ((T0, 10, "10"), (T1, 15, "25")):
+        detail["slack_channels"] = {"C1": done, "C2": {**walking, "walk_documents": counted}}
         turn = source_sync.TurnResult(documents_seen=30 + walked, documents_walked=walked)
         turn.started_at = started
         assert turn.complete
@@ -504,13 +559,64 @@ def test_a_chat_listing_goes_on_while_a_channel_walk_is_open() -> None:
         record = source_sync._pass_record(src, {}, turn, T2, ended=False)
         assert (record.complete, record.status, record.listed) == (False, "partial", 30 + walked)
     assert passes.ListingProgress.of(detail) == passes.ListingProgress(
-        T0, "", None, 55, None, relisted=30
+        T0, "", None, 20 + 25 + 30, None, relisted=30
     )
-    detail["slack_channels"] = {**walking, "C2": {"walked_at": T2, "status": "ok"}}
+    finished = {"walked_at": T2, "status": "ok", "walk_documents": "30"}
+    detail["slack_channels"] = {"C1": done, "C2": finished}
     last = source_sync.TurnResult(documents_seen=37, documents_walked=5)
     assert source_sync._advance_listing(src, detail, last, T2)
     assert passes.ListingProgress.of(detail) == passes.ListingProgress(
-        T0, T2, None, 62, None, relisted=32
+        T0, T2, None, 20 + 30 + 32, None, relisted=32
     )
     record = source_sync._pass_record(src, {}, last, T2, ended=True)
     assert (record.complete, record.status) == (True, "ok")
+
+
+def test_a_chat_walk_that_starts_again_inside_a_listing_counts_its_channel_once() -> None:
+    """Fails when a channel walk that starts again while the listing is open, on a full
+    request or once its walk is due again, adds the channel's history to the listing a
+    second time, or the listing's documents fall while it runs."""
+    from server.knowledge.app import source_sync
+
+    src = _source(kind="slack")
+    detail: dict[str, Any] = {}
+    below = "1767225600.000000"
+
+    def turn(c1: dict[str, str], c2: dict[str, str], walked: int) -> passes.ListingProgress:
+        detail["slack_channels"] = {"C1": c1, "C2": c2}
+        result = source_sync.TurnResult(documents_seen=30 + walked, documents_walked=walked)
+        result.started_at = T0
+        ended = source_sync._advance_listing(src, detail, result, T2)
+        listing = passes.ListingProgress.of(detail)
+        assert listing is not None and bool(listing.ended_at) == ended
+        return listing
+
+    # C1's walk reached its floor with 8 documents; C2's walked 10 and goes on.
+    first = turn(
+        {"walked_at": T0, "walk_documents": "8"}, {"before": below, "walk_documents": "10"}, 18
+    )
+    assert (first.base_done, first.relisted) == (18 + 30, 30)
+    # A full request starts both walks again, each counted afresh: the listing keeps what
+    # it held until the new walks pass it.
+    again = turn(
+        {"walked_at": T0, "before": below, "walk_documents": "3"},
+        {"before": below, "walk_documents": "2"},
+        5,
+    )
+    assert again.base_done == first.base_done
+    more = turn(
+        {"walked_at": T1, "walk_documents": "8"}, {"before": below, "walk_documents": "22"}, 25
+    )
+    assert more.base_done == 8 + 22 + 30
+    # The listing ends with every channel's history counted once.
+    last = turn(
+        {"walked_at": T1, "walk_documents": "8"}, {"walked_at": T1, "walk_documents": "32"}, 10
+    )
+    assert last.ended_at and (last.base_done, last.relisted) == (8 + 32 + 30, 30)
+    # The next listing holds every channel's newest walk from its first turn.
+    after = turn(
+        {"walked_at": T1, "walk_documents": "8"}, {"walked_at": T1, "walk_documents": "32"}, 0
+    )
+    assert after.ended_at and (after.base_done, after.relisted) == (8 + 32 + 30, 30)
+    # Any other kind adds what its turns carried.
+    assert passes.walked_documents(_source(), detail) is None

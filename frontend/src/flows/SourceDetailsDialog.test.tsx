@@ -2151,7 +2151,7 @@ describe("the details' sections by role", () => {
     await screen.findByRole("heading", { name: "Overview" });
     const coverage = screen.getByRole("region", { name: "Coverage" });
     expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent(
-      "40 of about 120,000 documents so far · 1,210/h",
+      "40 of ~120,000 documents so far · 1,210/h",
     );
     expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
     expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
@@ -2166,7 +2166,7 @@ describe("the details' sections by role", () => {
     await screen.findByRole("heading", { name: "Overview" });
     expect(sectionHeadings()).toEqual(["Overview", "Coverage", "Contract", "Access", "Content", "Jobs"]);
     const coverage = screen.getByRole("region", { name: "Coverage" });
-    expect(coverage).toHaveTextContent("1,200 of about 3,000 documents so far");
+    expect(coverage).toHaveTextContent("1,200 of ~3,000 documents so far");
     expect(coverage).toHaveTextContent("First complete listing");
     expect(coverage).toHaveTextContent("Last complete listing");
     expect(screen.getByRole("region", { name: "Contract" })).toHaveTextContent(

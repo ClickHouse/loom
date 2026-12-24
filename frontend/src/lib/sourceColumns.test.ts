@@ -68,7 +68,7 @@ describe("a source's list columns", () => {
       },
     });
     expect(columns.mode).toBe("Indexed");
-    expect(columns.progress).toBe("1,200 of about 3,000 documents so far");
+    expect(columns.progress).toBe("1,200 of ~3,000 documents so far");
     expect(columns.who_reads).toBe("Per provider permissions");
   });
 
@@ -84,7 +84,11 @@ describe("a source's list columns", () => {
     // The documents its passes wrote in the last hour follow, once the server sends them.
     expect(
       progressWords({ engine: "table", documents_done: 1200, documents_total_estimate: 3000, rate_per_hour: 1210 }),
-    ).toBe("1,200 of about 3,000 documents so far · 1,210/h");
+    ).toBe("1,200 of ~3,000 documents so far · 1,210/h");
+    // A worker's listing counts the pages it committed, in the words the CLI prints.
+    expect(progressWords({ engine: "table", documents_done: 40, pages_listed: 2, rate_per_hour: 1210 })).toBe(
+      "40 documents, 2 pages so far · 1,210/h",
+    );
     expect(progressWords({ engine: "table", documents_done: 1200, rate_per_hour: null })).toBe(
       "1,200 documents so far",
     );

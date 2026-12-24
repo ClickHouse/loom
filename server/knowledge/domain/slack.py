@@ -64,12 +64,14 @@ TITLE_SEPARATOR = " · "
 # and the last completed one started, whether a stopped channel's documents are all
 # handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
 # last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), the
-# highest top the pending walk listed from (`walk_top`), and how many stored copies below
-# `oldest_seen` that walk kept (`beyond_api_window`, decimal). A channel a follow item
-# reads also holds its state there (`follow`, one of FOLLOW_STATES; '' for a channel item),
-# when the follow item first matched it (`followed_since`), when it began to wait for its
-# notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
-# notice's `notice_sha256`), and how many complete resolutions in a row missed it
+# highest top the pending walk listed from (`walk_top`), how many stored copies below
+# `oldest_seen` that walk kept (`beyond_api_window`, decimal), and how many documents the
+# pending walk, else the last completed one, counted as walked (`walk_documents`, decimal;
+# `source_passes.walked_documents`). A channel a follow item reads also holds its state
+# there (`follow`, one of FOLLOW_STATES; '' for a channel item), when the follow item
+# first matched it (`followed_since`), when it began to wait for its notice
+# (`pending_since`), the confirmation it is read under (`confirmed_at` and the notice's
+# `notice_sha256`), and how many complete resolutions in a row missed it
 # (`absent_resolutions`, decimal).
 ENTRY_DEFAULTS = {
     "read_from": "",
@@ -85,6 +87,7 @@ ENTRY_DEFAULTS = {
     "walk_oldest": "",
     "walk_top": "",
     "beyond_api_window": "",
+    "walk_documents": "0",
     "follow": "",
     "followed_since": "",
     "pending_since": "",

@@ -27,7 +27,6 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.mcp_worker_source import worker_copied
-from server.knowledge.domain.slack import STOPPED as CHANNEL_STOPPED
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -241,23 +240,31 @@ def advance_native(
     seen: int,
     carried: int,
     complete: bool,
+    walked: int | None = None,
 ) -> ListingProgress:
     """`advance` for a native turn that saw `seen` documents, `carried` of them read where
     the last turn stopped (`documents_carried`), which the listing adds. The rest each
     turn lists again from the same start, so the listing holds the most of them one of
-    its turns saw. No native kind counts its listing's pages or estimates its documents."""
-    most = prev.relisted if prev is not None and not prev.ended_at else 0
-    again = max(0, seen - carried)
+    its turns saw. A chat source's listing holds, in place of what its turns carried, the
+    documents its channels' walks counted (`walked`, `walked_documents`), never fewer than
+    it held: a walk that starts again inside the listing counts its channel's history
+    once. No native kind counts its listing's pages or estimates its documents."""
+    current = prev if prev is not None and not prev.ended_at else None
+    most = current.relisted if current is not None else 0
+    # What the listing holds past the documents its turns list again.
+    held = max(0, current.base_done - most) if current is not None else 0
+    held = held + carried if walked is None else max(held, walked)
+    relisted = max(most, seen - carried)
     listing = advance(
         prev,
         started=started,
         now=now,
         pages=None,
-        done=carried + max(0, again - most),
+        done=0,
         complete=complete,
         total_estimate=None,
     )
-    return replace(listing, relisted=max(most, again))
+    return replace(listing, base_done=held + relisted, relisted=relisted)
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,20 +343,40 @@ class KindProgress:
     items_total: int | None = None
 
 
-def _chat(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
-    """A chat source's channels it reads: each done once a walk reached its read floor
-    and while no later walk of it is open (`before`, where that walk goes on)."""
+def _walked_channels(detail: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The entries of the channels a chat source's walks read, from its sync state
+    `detail`: those its last check read `ok`, as the walks and the end of its full listing
+    (`full_listed_at`) take them, that a channel item or its follow item reads."""
     channels = detail.get("slack_channels")
     if not isinstance(channels, Mapping):
-        return KindProgress()
-    read = [
-        bool(_text(e.get("walked_at"))) and not _text(e.get("before"))
+        return []
+    return [
+        e
         for e in channels.values()
         if isinstance(e, Mapping)
-        and _text(e.get("status")) not in CHANNEL_STOPPED
+        and e.get("status", "ok") == "ok"
         and _text(e.get("follow")) in ("", "reading")
     ]
+
+
+def _chat(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
+    """A chat source's channels its walks read: each done once a walk reached its read
+    floor and while no later walk of it is open (`before`, where that walk goes on)."""
+    read = [
+        bool(_text(e.get("walked_at"))) and not _text(e.get("before"))
+        for e in _walked_channels(detail)
+    ]
     return KindProgress(sum(read), len(read)) if read else KindProgress()
+
+
+def walked_documents(src: KnowledgeSource, detail: Mapping[str, Any]) -> int | None:
+    """Of a chat source, the documents its channels' walks counted, each channel's newest
+    walk once (`walk_documents`, which a walk that starts again counts afresh); None for
+    any other kind, whose turns add what they carried."""
+    if src.kind != "slack":
+        return None
+    counts = (_text(e.get("walk_documents")) for e in _walked_channels(detail))
+    return sum(int(n) for n in counts if n.isdecimal())
 
 
 def _listed_roots(*types: str) -> Callable[[Mapping[str, Any], KnowledgeSource], KindProgress]:
@@ -380,11 +407,12 @@ def kind_progress(src: KnowledgeSource, detail: Mapping[str, Any]) -> KindProgre
 
 def documents_carried(src: KnowledgeSource, *, seen: int, walked: int) -> int:
     """Of a native turn's `seen` documents, those it read where the last turn stopped, so
-    no earlier turn of its listing read them: every one of a worker source whose owner's
-    copy the sync keeps, whose next turn reads the resources the last one left; of any
-    other, those its walks read (`walked`), as a chat channel's history below where the
-    last turn's walk stopped. A chat turn lists its channels' recent days again each
-    time, and any other kind lists from the source's own stamp."""
+    no earlier turn of its walk or listing read them: every one of a worker source whose
+    owner's copy the sync keeps, whose next turn reads the resources the last one left; of
+    any other, those its walks read (`walked`), as a chat channel's history below where the
+    last turn's walk stopped, which its channels' walk counts hold in the listing
+    (`walked_documents`). A chat turn lists its channels' recent days again each time, and
+    any other kind lists from the source's own stamp."""
     return seen if worker_copied(src) else min(walked, seen)
 
 

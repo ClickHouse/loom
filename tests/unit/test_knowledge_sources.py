@@ -409,6 +409,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
                 "status": "ok",
                 "changed": 2,
                 "full_listed_at": "t0",
+                "first_full_at": "t-first",
             }
         ),
     }
@@ -420,8 +421,8 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert listed.enabled
     sync = listed.sources[0].sync.model_dump()
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
-    # The last full listing's end, and no first one before a build records it.
-    assert (sync["last_full_at"], sync["first_full_at"]) == ("t0", "")
+    # When the last and the first full listing completed, as the sync state holds them.
+    assert (sync["last_full_at"], sync["first_full_at"]) == ("t0", "t-first")
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
