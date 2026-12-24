@@ -24342,11 +24342,6 @@ fn skill_review() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    assert_eq!(
-        encoded["audience"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "skill.review:audience"
-    );
 }
 #[test]
 fn skill_usage() {

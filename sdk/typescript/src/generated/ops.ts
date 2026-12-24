@@ -26833,19 +26833,15 @@ export interface SkillListOutput {
 }
 
 export interface SkillReviewInput {
-  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
-  audience?: string | null;
   org: string;
   namespace: string;
   name: string;
   revision: number;
   approved_sha256: string;
   action: "approve" | "publish";
-  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillReviewOutput {
-  audience?: string | null;
   revision: number;
   admin_approved: boolean;
   published: boolean;

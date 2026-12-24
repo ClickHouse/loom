@@ -45851,31 +45851,26 @@ class SkillRow(TypedDict, total=False):
 class SkillReviewInput(TypedDict, total=False):
     "Approve another person's draft or publish your draft after an administrator approved it."
 
-    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
-    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillReviewBody(TypedDict, total=False):
     "Approve another person's draft or publish your draft after an administrator approved it."
 
-    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
-    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillReviewOutput(TypedDict, total=False):
-    audience: NotRequired[Optional[str]]
     revision: Required[int]
     admin_approved: Required[bool]
     published: Required[bool]
