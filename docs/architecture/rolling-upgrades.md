@@ -15389,18 +15389,21 @@ in ClickHouse as before.
      URL with no repository path, a dot segment in the path, a port that is no
      number, port 0, a host outside ASCII, `git@[address]:path`, a square bracket
      anywhere but around the address in the host position, written or
-     percent-encoded, an SSH URL whose login holds a percent-encoded `/` or `:`, and
+     percent-encoded, an SSH URL whose user info holds a `:`, written or
+     percent-encoded, or a percent-encoded `/`, and
      a remote that reads as `local/<10 hex>/<name>`, the name of an entry added by
      path (rule 649). N's `code.repo.add` and `code.repo.remote_branches` refuse
-     port 0, such a login, such a path and a remote that holds a character that does
+     port 0, such a login, such a path, an SSH URL whose user info ends with a `:`
+     and a remote that holds a character that does
      not print with `BAD_REPO`, N's `code.repo.add_branch` refuses an entry whose
      remote is one of them with `REMOTE_REFUSED`, and N builds no URL of the
      Forgejo API and no pull request or issue link of a Forgejo entry whose remote
      the parser refuses for one of them; the parser, through which `code.repo.add`,
      `code.repo.remote_branches` and those URLs read a remote, drops the white
-     space at its ends first; N-1 takes a URL sent with port 0, or with a tab
-     inside it, and stores it
-     without the port or the tab, a row both builds read alike. The token goes in
+     space at its ends first; N-1 takes a URL sent with port 0, with a tab
+     inside it or with a `:` at the end of the user info of an SSH URL, and stores
+     it without the port, the tab or that `:`, a row both builds read alike. The
+     token goes in
      `github_token`: an operator entry whose URL keeps a user name under `https://`,
      or a password, is not read (rule 731). For an entry added with
      `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
@@ -19156,7 +19159,49 @@ in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's side, and the mixed-version gate
      does not check this rule.
 
-801. **The class a memory read names for the fence, and the text of a decision's edges**
+801. **Recording and Drive sources transcribe audio and video**
+     (`404_source_media_gate.sql`, no statement; the Postgres index
+     `loom.knowledge_jobs_by_source`, built online). N's recording config takes
+     `transcribe` (default false) and a Drive source's `include` and a filter's `kinds`
+     take `audio` and `video`. N writes such a config on `knowledge.source.add` and
+     `knowledge.source.update` only once `machines.fleet_at` says every live process runs
+     the marker (503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until
+     then), and queues a source media job (an ingestion job whose media record,
+     `media.source`, names the source item) only past the same gate, so no N-1 worker
+     takes one while both builds serve. A recording's machine copy has the revision
+     `stt:<start>`, a plain string to N-1. N-1 never reads the index.
+
+     Rolled back to N-1, a Drive turn of a source whose stored `include` names `audio` or
+     `video` fails, since N-1 has no MIME type for them. N-1's transcribe workers fail an
+     open source media job that has no transcript yet `original_gone`, since no upload
+     backs it, and the next N turn gives its item up as
+     `transcription_failed:original_gone`. N-1's ingest workers take an open job that
+     already holds its transcript (one put back `source_busy` or `rate_limited`) as an
+     upload's: they publish the transcript as a document at the job's `media:` address in
+     the job's namespace or mirror, which no source owns, so the source's governance,
+     access list and retirement never reach it. Before rolling back, the operator turns
+     `transcribe` off and removes `audio` and `video` from every source's `include`, so
+     N queues no new job and ends each open one at its next run with nothing fetched or
+     written, then waits until no source media job is open:
+
+     ```sql
+     SELECT org, namespace, toString(ingestion_id)
+     FROM loom.knowledge_ingestions FINAL
+     WHERE startsWith(source_uri, 'media:') AND state IN ('pending', 'processing')
+     ```
+
+     (the same rows of `loom.knowledge_jobs` under the Postgres authority). A source
+     whose job keeps waiting is removed, which ends its jobs `source_gone`. The machine
+     copies stay as source copies, retired and erased with the source's other copies.
+     N-1's store check and follow sweeps ask a machine copy's recording for a transcript
+     file it never had and answer the copy missing, so on a recording source that follows
+     the store the operator also turns `follow_store` off before rolling back, or the
+     governance pass removes its machine copies.
+     `tests/unit/test_media_sources.py`, `tests/unit/test_schema_baseline.py`,
+     `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+802. **The class a memory read names for the fence, and the text of a decision's edges**
      (no migration). On the records rule 797 lists, N names only `imported` or `external`,
      `imported` for a row that names no class, and `""` for text written in Loom, which an
      MCP lean reply leaves out; N-1 names the stored class there, such as `asserted`. N

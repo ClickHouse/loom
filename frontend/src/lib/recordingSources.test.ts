@@ -3,6 +3,7 @@ import {
   ATTENDEES_ONLY_TEXT,
   BLANK_SYNC,
   emptySourceForm,
+  MEDIA_CODE_LABEL,
   noticeFormChange,
   probeReach,
   RECORDING_REASONS,
@@ -16,6 +17,7 @@ import {
   sourceFormFingerprint,
   sourceFormProblems,
   syncBadge,
+  transcriptionCodeLines,
   unconvertedDetail,
   type SourceForm,
 } from "./knowledgeSources";
@@ -70,6 +72,8 @@ describe("a recording source's config", () => {
       configOf(recording({ meetings: "85746065432", recordingTranscripts: "cloud", recordingSummaries: true })),
     ).toEqual({ provider: "zoom", ids: ["85746065432"], transcripts: "cloud", summaries: true });
     expect(configOf({ ...account, recordingSummaries: true }).summaries).toBe(true);
+    expect(configOf({ ...account, recordingTranscribe: true }).transcribe).toBe(true);
+    expect(configOf(account).transcribe).toBeUndefined();
   });
 
   it("waits for an audience before a scope other than listed meetings is checked", () => {
@@ -103,6 +107,7 @@ describe("a recording source's config", () => {
       { audience: "participants" as const },
       { excludedPeople: "u-grace" },
       { recordingSummaries: true },
+      { recordingTranscribe: true },
     ])
       expect(noticeFormChange(ticked, { ...ticked, ...change }).participantsNotified).toBe(false);
   });
@@ -145,6 +150,30 @@ describe("a recording refusal", () => {
 
   it("labels every reason a recording turn records", () => {
     for (const reason of RECORDING_REASONS) expect(unconvertedDetail({ [reason]: 1 })).not.toContain(reason);
+    expect(RECORDING_REASONS).toContain("no_extractor");
+    expect(RECORDING_REASONS).toContain("transcription_failed:source_gone");
+    expect(unconvertedDetail({ no_extractor: 1 })).toBe("no extractor or transcriber for this file type: 1");
+  });
+
+  it("words a failed media item by its code, and an unknown code as itself", () => {
+    for (const [code, label] of Object.entries(MEDIA_CODE_LABEL))
+      expect(unconvertedDetail({ [`transcription_failed:${code}`]: 2 })).toBe(`transcription failed (${label}): 2`);
+    expect(unconvertedDetail({ "transcription_failed:new_code": 1 })).toBe("transcription failed (new_code): 1");
+  });
+
+  it("reads a mirrored source's transcription codes as lines without numbers", () => {
+    const lines = transcriptionCodeLines("recording", ["no_extractor", "pending_transcription"]);
+    expect(lines).toEqual([
+      "Some meetings wait for transcription",
+      "Not transcribed: no extractor or transcriber for this file type",
+    ]);
+    expect(lines.join(" ")).not.toMatch(/\d/);
+    expect(transcriptionCodeLines("gdrive", ["pending_transcription", "transcription_failed:no_speech"])).toEqual([
+      "Some files wait for transcription",
+      "Not transcribed: no speech",
+    ]);
+    expect(transcriptionCodeLines("gdrive", ["transcription_failed:new_code"])).toEqual(["Not transcribed: new_code"]);
+    expect(transcriptionCodeLines("recording", null)).toEqual([]);
   });
 
   // Fails when the badge of an account over the user bound falls to the raw status code.
@@ -204,6 +233,7 @@ describe("a recording source's progress", () => {
       { label: "Backfill", value: "30 days" },
       { label: "Transcripts", value: "All transcripts" },
       { label: "Summaries", value: "Not copied" },
+      { label: "No transcript", value: "Waits for one" },
       { label: "Who reads the copies", value: "Only attendees" },
       { label: "Groups", value: "team@example.com" },
     ]);
@@ -214,8 +244,13 @@ describe("a recording source's progress", () => {
       { label: "Reads", value: "Listed meetings: 81234567890, 81234567891" },
       { label: "Transcripts", value: "All transcripts" },
       { label: "Summaries", value: "Not copied" },
+      { label: "No transcript", value: "Waits for one" },
       { label: "Who reads the copies", value: "Only attendees" },
     ]);
+    expect(recordingReadsRows({ provider: "zoom", scope: "users", transcribe: true })).toContainEqual({
+      label: "No transcript",
+      value: "Transcribed from the audio",
+    });
   });
 });
 
@@ -248,6 +283,7 @@ describe("a recording source's edit", () => {
         backfill_days: 90,
         transcripts: "cloud",
         summaries: true,
+        transcribe: true,
         audience: "namespace",
       },
       {

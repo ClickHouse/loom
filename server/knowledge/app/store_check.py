@@ -6,7 +6,9 @@ Only positive evidence counts: a transcript is missing at the store when Zoom an
 has no transcript or no recording for the instance while it still shows the meeting
 series to the source's credential, or for a source that reads people's meetings, still
 knows the user it was listed for. A copy read from a meeting transcript is asked about as
-one, and is missing only when Zoom answers it deleted or in the trash. A refusal, a rate
+one, and is missing only when Zoom answers it deleted or in the trash. A transcriber's
+copy of a recording's audio or video is present while the recording holds that media or
+a transcript file, and is missing on the same answers as a transcript. A refusal, a rate
 limit, a server error or absence from a listing window is never a deletion.
 
 A check writes a `candidate` removal record (cause `store_deleted`) for each missing
@@ -712,9 +714,11 @@ class _Run:
         if not recording.valid_uuid(t.uuid):
             return "unknown"  # no instance to ask about: no evidence
         await _paced(self.lane, self.until)
-        read = recording.meeting_transcript_state if t.meeting else recording.recording_state
         try:
-            answer = await read(self.token, t.uuid)
+            if t.meeting:
+                answer = await recording.meeting_transcript_state(self.token, t.uuid)
+            else:  # a transcriber's copy stands while the media it was read from does
+                answer = await recording.recording_state(self.token, t.uuid, media=t.machine)
         except recording.RateLimited:
             raise _Stop(RATE) from None
         except recording.CredentialRefused as e:
