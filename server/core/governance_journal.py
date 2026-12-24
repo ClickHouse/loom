@@ -1581,12 +1581,12 @@ def _storable(value: Any) -> bool:
 
 
 def _entries(
-    key: Mapping[str, Any], fields: Mapping[str, Any], head: Mapping[str, Any]
+    key: Mapping[str, Any], fields: Mapping[str, Any], rest: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
     """One row's change as the entries of its records: whole when it fits one body, else
     each set difference's member list (the only list a field's fragment holds) in pages
     of entries of their own, each naming the key, after an entry of its other fields. A
-    body holds `head` beside its entries."""
+    body holds `rest` beside its entries."""
     fields = {name: _fitted(fragment) for name, fragment in fields.items()}
     whole = {"key": key, "fields": fields}
     lists = [
@@ -1596,14 +1596,14 @@ def _entries(
         for side, members in fragment.items()
         if side in ("added", "removed")
     ]
-    fits = len(dumps({**head, "rows": [whole]}).encode()) <= BODY_MAX_BYTES
+    fits = len(dumps({**rest, "rows": [whole]}).encode()) <= BODY_MAX_BYTES
     if fits and all(len(members) <= BODY_PAGE_IDS for *_, members in lists):
         return [whole]
     paged_names = {name for name, *_ in lists}
-    rest = {name: f for name, f in fields.items() if name not in paged_names}
-    out = [{"key": key, "fields": rest}] if rest else []
+    unpaged = {name: f for name, f in fields.items() if name not in paged_names}
+    out = [{"key": key, "fields": unpaged}] if unpaged else []
     for name, side, members in lists:
-        shell = {**head, "rows": [{"key": key, "fields": {name: {side: []}}}]}
+        shell = {**rest, "rows": [{"key": key, "fields": {name: {side: []}}}]}
         out += [{"key": key, "fields": {name: {side: page}}} for page in _pages(members, shell)]
     return out
 
@@ -1618,7 +1618,7 @@ def _changes(
     """The restrictive and the widening records of a write: one per effect and filing
     place, each naming the keys it changed and every changed field of each, paged to fit
     a record body, and the write's id (`WRITE_ID`)."""
-    head = {WRITE_ID: str(uuid.uuid4())}
+    rest = {WRITE_ID: str(uuid.uuid4())}
     by: dict[tuple[Effect, FiledOn, str, str], list[dict[str, Any]]] = {}
     for old, new in pairs:
         found = classify(table, old, new, default=default)
@@ -1631,12 +1631,12 @@ def _changes(
             if fields:
                 filed = found.filed_on[effect]  # type: ignore[index]
                 place = (effect, filed, *record_place(table, row, filed))
-                by.setdefault(place, []).extend(_entries(record_key(table, row), fields, head))  # type: ignore[arg-type]
+                by.setdefault(place, []).extend(_entries(record_key(table, row), fields, rest))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
     recorded_actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
-        for body in paged("rows", entries, **head):
+        for body in paged("rows", entries, **rest):
             out[effect].append(
                 Change(
                     _kind(table),

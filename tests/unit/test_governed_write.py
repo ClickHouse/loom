@@ -537,6 +537,58 @@ async def test_a_large_group_change_is_paged_into_bounded_records(
     assert len({c.record_id for c in widening}) == len(widening)  # one id per page
 
 
+def _members(count: int, length: int) -> list[str]:
+    """`count` group members of `length` characters each, in order."""
+    return [f"user:{i:04d}" + "m" * (length - 9) for i in range(count)]
+
+
+async def _remove_all(journal: Journal, monkeypatch: pytest.MonkeyPatch, gone: list[str]) -> Any:
+    """A group's every member removed: its restrictive records' member pages."""
+    group = {"org": "acme", "group_id": "g-1", "deleted": 0, "version": 1}
+    monkeypatch.setattr(
+        governance_journal, "stored_rows", journal.stored([{**group, "members": gone}])
+    )
+    await governance_journal.governed_write(
+        "loom.principal_groups", [{**group, "members": [], "version": 2}], journal.write()
+    )
+    changes = journal.changes("restrictive")
+    for c in changes:
+        governance_journal.canonical(c.body)
+    pages = [row["fields"]["members"]["removed"] for c in changes for row in c.body["rows"]]
+    assert len(changes) > 1 and sorted(m for page in pages for m in page) == gone
+    return changes, pages
+
+
+async def test_a_change_that_fits_a_body_only_without_its_write_id_is_paged(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """132 long members removed: their one entry fits a body alone, not beside the write
+    id, so it is paged and every body stays within BODY_MAX_BYTES."""
+    gone = _members(132, 120)
+    gone[-1] += "m" * 32
+    whole = {"key": {"group_id": "g-1", "org": "acme"}, "fields": {"members": {"removed": gone}}}
+    keyed = {governance_journal.WRITE_ID: str(uuid.uuid4()), "rows": [whole]}
+    bound = governance_journal.BODY_MAX_BYTES
+    assert len(governance_journal.dumps({"rows": [whole]})) <= bound
+    assert len(governance_journal.dumps(keyed)) > bound
+    await _remove_all(journal, monkeypatch, gone)
+
+
+async def test_a_page_of_members_leaves_room_for_its_write_id(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """300 long members removed, which bytes cut into pages, not BODY_PAGE_IDS: each page
+    is filled to the room its body's write id leaves, which would hold one member more."""
+    gone = _members(300, 123)
+    changes, pages = await _remove_all(journal, monkeypatch, gone)
+    assert all(len(page) < governance_journal.BODY_PAGE_IDS for page in pages)
+    first = changes[0].body
+    size = len(governance_journal.dumps(first))
+    key = size - len(governance_journal.dumps({"rows": first["rows"]}))
+    cost = len(governance_journal.dumps(gone[0])) + 1  # a member and its comma
+    assert size - key + cost <= governance_journal.BODY_MAX_BYTES < size + cost
+
+
 async def test_a_large_keep_out_entry_carries_its_long_values_by_digest(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:

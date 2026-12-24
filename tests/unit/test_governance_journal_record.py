@@ -149,7 +149,7 @@ async def test_record_ids(monkeypatch, outbox):
     """A change takes its record id when it is built, of either effect, and never from the
     request id, which a caller may send unchanged on every call: two changes of one body
     under one request id keep a record each, and a change recorded again keeps its id, so
-    the outbox keeps one record of it. A removal that may be recorded again keeps the id
+    the journal keeps one record of it. A removal that may be recorded again keeps the id
     it names (`stable_record_id`)."""
     _stores(monkeypatch, objects="s3", authority="clickhouse")
     token = request_id_var.set("req-1")

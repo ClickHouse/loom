@@ -97,6 +97,13 @@ def _ns(at: datetime) -> int:
     return int(at.timestamp()) * 10**9
 
 
+def _unnamed(row: dict[str, Any]) -> dict[str, Any]:
+    """An outbox row whose body names no write (`write_id`)."""
+    body = json.loads(row["body"])
+    del body["write_id"]
+    return {**row, "body": json.dumps(body)}
+
+
 def _records(
     table: str,
     old: Mapping[str, Any] | None,
@@ -899,30 +906,50 @@ def test_writes_under_one_caller_request_id_are_each_a_change_of_their_own(
     assert {w.change_id for w in run.report.widening} == {fixed}
 
 
-@pytest.mark.parametrize("shared", [True, False])
-def test_records_whose_body_names_no_write_are_grouped_by_their_request_id(
-    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, shared: bool
+@pytest.mark.parametrize("later", ["r-1", "r-2"])
+def test_a_record_whose_body_names_no_write_is_a_change_of_its_own(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, later: str
 ) -> None:
-    """A journal may hold records whose body names no write (`write_id`): those alone are
-    grouped by their request id, so a restriction under the same request id is the
-    widening change's own restrictive part, and one under another supersedes it."""
+    """A record whose body names no write (`write_id`) is a change of its own, whatever
+    request id it shares: a later restriction of the same field supersedes it, never
+    reads as its own restrictive part."""
     old = _ns_head()
     public = {**old, "visibility": "public"}
-
-    def unnamed(row: dict[str, Any]) -> dict[str, Any]:
-        body = json.loads(row["body"])
-        del body["write_id"]
-        return {**row, "body": json.dumps(body)}
-
     [opened] = _records(NS, old, public, T0 + timedelta(minutes=1), change_id="r-1")
-    later = "r-1" if shared else "r-2"
     [closed] = _records(NS, public, old, T0 + timedelta(minutes=2), change_id=later)
     _Store(monkeypatch, (NS, old))
-    run = _run(_journal(ring, [unnamed(opened), unnamed(closed)]))
+    run = _run(_journal(ring, [_unnamed(opened), _unnamed(closed)]))
     assert _reconciled(run) == 0
     [listed] = run.report.widening
-    expected = ("widening part", "") if shared else ("whole", closed["record_id"])
-    assert (listed.part, listed.superseded_by) == expected
+    assert (listed.part, listed.reverses, listed.superseded_by) == (
+        "whole",
+        "",
+        closed["record_id"],
+    )
+    assert run.report.superseded == [opened["record_id"]]
+
+
+def test_a_write_whose_records_name_no_write_reverses_its_own_restriction(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write's restrictive records precede its widening ones, so when they name no
+    write its own restriction reads as the one its widening reverses, never as one that
+    supersedes it: a bot whose ceiling lost one namespace and gained another has its gain
+    listed whole."""
+    account = {**SA_KEY, "namespaces": ["a", "s"], "version": _ns(T0 - timedelta(hours=1))}
+    restricted, widened = _records(
+        SA, account, {**account, "namespaces": ["a", "e"]}, T0 + timedelta(minutes=1)
+    )
+    _Store(monkeypatch, (SA, account))
+    run = _run(_journal(ring, [_unnamed(restricted), _unnamed(widened)]))
+    assert _reconciled(run) == 0
+    [listed] = run.report.widening
+    assert (listed.part, listed.reverses, listed.superseded_by) == (
+        "whole",
+        restricted["record_id"],
+        "",
+    )
+    assert run.report.superseded == []
 
 
 @pytest.mark.parametrize("apply", [True, False])

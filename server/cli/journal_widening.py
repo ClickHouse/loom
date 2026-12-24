@@ -526,7 +526,7 @@ async def _listed(
     many events failed."""
     report = run.report
     # The changes that also restrict: a widening record of one is its widening part.
-    parts = {_change_of(r) for r in run.records} - {""}
+    parts = {_change_of(r) for r in run.records}
     # Each record once, in the order listed.
     superseded: dict[str, None] = {}
     reversals: dict[tuple[str, str], None] = {}
@@ -536,7 +536,7 @@ async def _listed(
         for record, rows in lacking:
             table = f"loom.{record.kind}"
             org, namespace, missing = filed[record.record_id]
-            change_id, change = _change_id(record), _change_of(record)
+            change = _change_of(record)
             part: Literal["whole", "widening part"] = (
                 "widening part" if change in parts else "whole"
             )
@@ -551,7 +551,7 @@ async def _listed(
                     entry=row.place,
                     seq=record.seq,
                     kind=record.kind,
-                    change_id=change_id,
+                    change_id=_request_id(record),
                     committed_at=record.committed_at,
                     fields=sorted(fields),
                     ids=ids(table, row.entry, (org, namespace)),
@@ -613,20 +613,19 @@ async def _write(out: NotReapplied, request_id: str, *, ch: Any) -> bool:
     return True
 
 
-def _change_id(record: Opened) -> str:
+def _request_id(record: Opened) -> str:
+    """The request id the change was made under, which a caller may send unchanged on
+    every call: it names no one write."""
     return str(record.doc.get("change_id") or "")
 
 
 def _change_of(record: Opened) -> str:
     """The governed write `record` came from: the write id its body carries, which every
-    record of one write shares, and no other write's. A record whose body carries none,
-    which a journal may hold, is grouped by its request id: for those records alone, two
-    writes under one caller's request id read as one change."""
-    write_id = record.body.get(WRITE_ID)
-    if isinstance(write_id, str) and write_id:
-        return f"write:{write_id}"
-    change_id = _change_id(record)
-    return f"request:{change_id}" if change_id else ""
+    record of one write shares, and no other write's. A record whose body carries none is
+    a change of its own, so a restriction of its write is never taken for its own part:
+    that write's restrictive records precede its widening ones (`governed_write`), and
+    show as the restriction a widening reverses, never as one that supersedes it."""
+    return f"write:{record.body.get(WRITE_ID) or record.record_id}"
 
 
 def _count_directory(

@@ -779,9 +779,9 @@ was. It decides from the restored rows read once the outbox is drained, before a
 writes to the restored store, so a version the replay or the source cleanup writes never
 reads as holding a lost change. A change is one write: the widening record of a write that
 also restricted is its widening part, and another write's restriction of the same row and
-field names the change it reverses or supersedes, by the records' `write_id`; a record
-whose body carries none is grouped by its request id. A row's version alone says it holds a
-change only when the restored copy could hold that version: drawn before the group's point
+field names the change it reverses or supersedes, by the records' `write_id`. A row's
+version alone says it holds a change only when the restored copy could hold that version:
+drawn before the group's point
 plus the write margin and before each restrictive record of the row whose replay may
 version the row after the change. Any other row is decided by its values, so a second run
 of the same restore lists every change the first did, and as superseded a change the first

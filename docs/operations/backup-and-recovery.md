@@ -1903,8 +1903,9 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   key and the change for the operator. A sign-in link's event is filed on its org and names
   its account's namespace, as the link's own `auth.sso_linked` event does.
 - Its subject names ids: the row's key without the org and namespace it is filed on, the
-  record and its change, the parent a collection was moved under, which the collection's
-  readers saw as its parent once it was moved, and the set members the change added or
+  record, the request id the change was made under (`change_id`), the parent a collection
+  was moved under, which the collection's readers saw as its parent once it was moved, and
+  the set members the change added or
   removed to widen access, never a value. Members are named only where every reader of the
   org sees them: a directory group's members, a directory user's subjects and a service
   account's roles. A list of them longer than 300 characters names its first members and
@@ -1920,10 +1921,9 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   re-applied after a restore", with how to redo it. A change whose restored row cannot be
   read by its key (a Postgres head keyed apart from its record) has `checked` false, and
   both say "not checked: confirm before redoing": the restored store may hold it.
-- A change is one write: its records share the write's id (`write_id` in each body), and a
-  record whose body carries none is grouped by its request id (`change_id`), which a caller
-  may send unchanged on every call. The widening part of a change that also restricted is
-  `widening part`: a bot whose ceiling lost one namespace and gained another has its loss
+- A change is one write: its records share the write's id (`write_id` in each body). The
+  widening part of a change that also restricted is `widening part`: a bot whose ceiling
+  lost one namespace and gained another has its loss
   made again and its gain listed, and a collection moved to a parent some subjects reach
   less and others more is detached, with its attach under the new parent listed. A change
   that releases an earlier restriction of the same row and field names it in `reverses`. A
