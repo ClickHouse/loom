@@ -20,7 +20,12 @@ from typing import Any
 from server.core.ch import decision_settings
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.knowledge.domain.discussion import DISCUSSION_DOC_SQL, SLACK_ITEM_TYPES, speaker_key
+from server.knowledge.domain.discussion import (
+    DISCUSSION_DOC_SQL,
+    SLACK_ITEM_TYPES,
+    TURN_MAPPED_DOC_SQL,
+    speaker_key,
+)
 
 _DISCUSSION = DISCUSSION_DOC_SQL
 _NOT_RESERVED = not_reserved_sql("namespace")
@@ -43,7 +48,8 @@ WHERE 1{view}
 ORDER BY namespace LIMIT {{limit:UInt32}}"""
 
 
-# S1 / S1d: heads, live or deleted, whose map at the head's revision names a person key.
+# S1 / S1d: heads, live or deleted, whose map at the head's revision names a person key:
+# a discussion, or a page whose map names its blocks' authors (`TURN_MAPPED_DOC_SQL`).
 # No FINAL on the maps (DISTINCT folds versions); the head join keeps a match at an older
 # revision out of the cap.
 _CANDIDATE_JOIN = f"""FROM (
@@ -54,7 +60,7 @@ _CANDIDATE_JOIN = f"""FROM (
 INNER JOIN (
     SELECT source_uri, revision FROM loom.documents FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
-      AND superseded_at IS {{head}} AND {_DISCUSSION}
+      AND superseded_at IS {{head}} AND {TURN_MAPPED_DOC_SQL}
 ) AS d ON d.source_uri = t.source_uri AND d.revision = t.revision"""
 _CANDIDATES = f"""SELECT t.source_uri AS source_uri, t.revision AS revision
 {_CANDIDATE_JOIN}

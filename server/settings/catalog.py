@@ -3250,6 +3250,9 @@ LINKS_EXPAND_CEILING: Final = 100
 # The most facet rules one source profile may ever declare: the wire bound of
 # `profile.facets` and knowledge_facet_rules_per_source_max's ceiling.
 FACET_RULES_CEILING: Final = 2_048
+# The most facet fields one search may ever count: the wire bound of `facet_counts` and
+# knowledge_facet_count_max_fields's ceiling.
+FACET_COUNT_FIELDS_CEILING: Final = 32
 
 
 class KnowledgeSettings(BaseModel):
@@ -4111,6 +4114,19 @@ class KnowledgeSettings(BaseModel):
     # The frontmatter properties a document's `properties` hold, 1 to 256; the rest are
     # listed in its skipped properties.
     knowledge_frontmatter_properties_max: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
+    # The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with
+    # 422 `limit_exceeded` naming this setting.
+    knowledge_facet_count_max_fields: Annotated[int, LIVE] = Field(
+        default=8, ge=1, le=FACET_COUNT_FIELDS_CEILING
+    )
+    # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
+    # the rest sum in `other_count`. A larger `facet_values` is served at this value.
+    knowledge_facet_count_max_values: Annotated[int, LIVE] = Field(default=50, ge=1, le=1_000)
+    # The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the
+    # items of the rest are left out, and coverage names leg `facet_counts` partial.
+    knowledge_facet_count_access_lists_max: Annotated[int, LIVE] = Field(
+        default=1_000, ge=64, le=20_000
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;

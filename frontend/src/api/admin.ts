@@ -1689,11 +1689,13 @@ export async function memoryHistory(
   memoryKey: string,
   limit: number = 10,
   period: { since?: string; until?: string; cursor?: string } = {},
+  opts: RequestOpts = {},
 ): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
   const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
   const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
     "/v1/memory.history",
     { ...id, memory_key: memoryKey, limit, ...sent },
+    opts.signal,
   );
   const ignored = (out.ignored_args ?? []).filter((name) => name in sent);
   if (ignored.length) throw new Error(`This server does not read ${ignored.join(", ")} on memory.history.`);

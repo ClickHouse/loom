@@ -367,6 +367,24 @@ def test_a_page_store_source_stores_its_ids_in_one_form(fake: _Store) -> None:
     assert fake.probes[-1][0] == "notion"
 
 
+def test_list_and_inspect_answer_the_blocks_a_page_store_s_last_turn_left_out(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}
+    asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    # As a turn stores them: summed over the pages it wrote, by block type.
+    left_out = {"audio": 1, "child_database": 2}
+    detail = {"status": "ok", "skipped_blocks": left_out}
+    fake.states["design-decks"] = {"state_value": "stamp", "detail": json.dumps(detail)}
+    monkeypatch.setattr(settings, "knowledge_source_sync_enabled", True)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listed.sources[0].sync.skipped_blocks == left_out
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).sync.skipped_blocks == left_out
+
+
 def test_a_dry_run_probes_and_writes_nothing(fake: _Store) -> None:
     out = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
     assert out.dry_run
@@ -1126,10 +1144,10 @@ def test_a_source_without_meeting_or_chat_documents_answers_no_counts(fake: _Sto
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.time_precision_counts == {}
     assert [d.time_precision for d in seen.documents] == [""]
-    # A kind whose sync writes no meeting or chat is not read at all.
+    # A kind whose maps inspect does not count (`domain.turn_mapped`) is not read at all.
     fake.turn_reads.clear()
     key = (ORG, NS, "design-decks")
-    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="notion")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="github")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.time_precision_counts == {} and fake.turn_reads == []
     # The item time is the document's own, read with no turn map.

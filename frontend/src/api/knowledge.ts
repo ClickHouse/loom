@@ -1411,10 +1411,14 @@ export interface ReadCoverage {
   legs?: ReadCoverageLeg[];
 }
 
-/** One corpus a read of now searched, as far as the passage search shows it: the
- *  reranker its head went through, or why it was skipped. */
+/** One corpus a read of now searched, as far as the passage search shows it: its state and
+ *  why, which the `facet_counts` leg of counts that left items out or could not be read
+ *  says, and the reranker its head went through, or why it was skipped. */
 export interface ReadCoverageLeg {
   leg: string;
+  /** `searched`, `partial`, `cut_off`, `unavailable` or `skipped`. */
+  state?: string;
+  reason?: string | null;
   rerank?: RerankLeg | null;
 }
 
@@ -1515,7 +1519,8 @@ export interface KnowledgeSearchResult {
   reranked_by?: string;
   /** What the answer covers: on a search at a record time, the past-time block, and an
    *  answer to one without it is from a server that did not read the time; on any other,
-   *  the block of the sources read, absent from an older server. */
+   *  the block of the sources read, absent from an older server, whose `legs` name the
+   *  facet counts (`facet_counts`) when they left items out or could not be read. */
   coverage?: Coverage | ReadCoverage | null;
   /** On a search ordered by date: the cursor of the next page, null when none follows. */
   next_cursor?: string | null;
@@ -1527,7 +1532,23 @@ export interface KnowledgeSearchResult {
   /** What the answer left out or fell back on, one note each; absent when nothing was
    *  noted. */
   degraded?: string[];
+  /** With `facet_counts` sent: each field's values over every readable item that passes the
+   *  filters, not only the page; absent when no count was asked or the counts could not be
+   *  read. */
+  facet_counts?: Record<string, FacetFieldCounts>;
 }
+
+/** One counted facet field: the most frequent values first, the value counts not listed,
+ *  how many values it has and the items with none. */
+export interface FacetFieldCounts {
+  values: { value: string; count: number }[];
+  other_count: number;
+  distinct_values: number;
+  missing: number;
+}
+
+/** A facet filter: the values any one of which matches, or an inclusive range. */
+export type FacetFilter = string[] | { gte?: string | number; lte?: string | number };
 
 /** What narrows or orders a passage search; each is sent only when set. */
 export interface PassageFilters {
@@ -1558,10 +1579,32 @@ export interface PassageFilters {
   folder?: string;
   /** The `next_cursor` of the page before, with the same query and filters. */
   cursor?: string;
+  /** Only passages of documents whose facets match, every field. */
+  facets?: Record<string, FacetFilter>;
+  /** The facet fields to count over every readable item that passes the filters. */
+  facetCounts?: string[];
+}
+
+/** What `facets` sends for each field: one value as itself, several as a list, a range as
+ *  its bounds set. */
+function facetsSent(facets: Record<string, FacetFilter>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [field, filter] of Object.entries(facets)) {
+    if (Array.isArray(filter)) {
+      if (filter.length) out[field] = filter.length === 1 ? filter[0] : filter;
+    } else if (filter.gte !== undefined || filter.lte !== undefined) {
+      out[field] = {
+        ...(filter.gte !== undefined ? { gte: filter.gte } : {}),
+        ...(filter.lte !== undefined ? { lte: filter.lte } : {}),
+      };
+    }
+  }
+  return out;
 }
 
 /** The request fields `filters` sends, by name: what an answer's `ignored_args` is read for. */
 export function passageFilterFields(filters: PassageFilters): Record<string, unknown> {
+  const facets = filters.facets ? facetsSent(filters.facets) : null;
   return {
     ...(filters.since ? { since: filters.since } : {}),
     ...(filters.until ? { until: filters.until } : {}),
@@ -1576,6 +1619,8 @@ export function passageFilterFields(filters: PassageFilters): Record<string, unk
     // One prefix of the eight the op takes.
     ...(filters.folder ? { uri_prefix: [filters.folder] } : {}),
     ...(filters.cursor ? { cursor: filters.cursor } : {}),
+    ...(facets && Object.keys(facets).length ? { facets } : {}),
+    ...(filters.facetCounts?.length ? { facet_counts: filters.facetCounts } : {}),
   };
 }
 
