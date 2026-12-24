@@ -14,15 +14,11 @@ from typing import Any
 
 import httpx
 import pytest
+from loom_source_worker._syntax import ProfileRefused
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.html_text import Converted
 from loom_source_worker.readers.table import TableSource
-from loom_source_worker.readers.table_contract import (
-    ACCESS_COLUMNS,
-    ContractRefused,
-    access_of,
-    iso_time,
-)
+from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, access_of, iso_time
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
@@ -47,8 +43,8 @@ def _per_document(password: Path, *optional: str, **keys: Any) -> Profile:
     return profile(password, *ACCESS_COLUMNS, *optional, **keys)
 
 
-def _refusal(document: dict[str, Any]) -> ContractRefused:
-    with pytest.raises(ContractRefused) as refused:
+def _refusal(document: dict[str, Any]) -> ProfileRefused:
+    with pytest.raises(ProfileRefused) as refused:
         TableSource(parse_profile(json.dumps(document).encode()))
     return refused.value
 
@@ -86,7 +82,7 @@ def test_a_profile_that_breaks_the_contract_is_refused_by_its_rule(password: Pat
         refused = _refusal(wrong)
         assert refused.code == code, wrong
         # The text names keys, never a value the profile holds.
-        assert "documents" not in refused.text and "item_id" not in refused.text
+        assert "documents" not in str(refused) and "item_id" not in str(refused)
     # A value outside a key's type is refused as any other profile's is.
     for wrong in (
         {**plain, "contract": 2},
@@ -97,7 +93,7 @@ def test_a_profile_that_breaks_the_contract_is_refused_by_its_rule(password: Pat
     ):
         with pytest.raises(ValueError) as error:
             TableSource(parse_profile(json.dumps(wrong).encode()))
-        assert not isinstance(error.value, ContractRefused), wrong
+        assert not isinstance(error.value, ProfileRefused), wrong
     # Each mode as declared, and access columns a namespace table says it reads none of.
     TableSource(parse_profile(json.dumps(document(password, "deleted")).encode()))
     column = document(password, "deleted", deletion_mode="column")
@@ -112,16 +108,16 @@ def test_a_refusal_at_start_names_the_profile_file(tmp_path: Path, password: Pat
     naming its file, or names another key than the rule's."""
     held = profile(password, deletion_mode="feed")
     named = dataclasses.replace(held, name="wiki.json")
-    with pytest.raises(ContractRefused) as refused:
+    with pytest.raises(ProfileRefused) as refused:
         ServiceBackend([named])
-    assert (refused.value.code, refused.value.text, refused.value.where) == (
+    assert (refused.value.code, str(refused.value), refused.value.where) == (
         "deletion_mode_reserved",
         "wiki.json: deletion_mode feed is reserved",
         "$.deletion_mode",
     )
-    with pytest.raises(ContractRefused) as refused:
+    with pytest.raises(ProfileRefused) as refused:
         ServiceBackend([held])
-    assert refused.value.text == "deletion_mode feed is reserved"
+    assert str(refused.value) == "deletion_mode feed is reserved"
 
 
 async def test_access_columns_a_namespace_table_ignores_are_never_read(password: Path) -> None:
@@ -435,9 +431,11 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
 
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
     """Fails when a column table reads a count, retires the copy of a row it no longer
-    holds, sends an absence observation, keeps the copy of a row it marks deleted, or
-    says its listing judged every copy while one it did not name is left, or not once
-    none is; a snapshot table retires the copy of a row it no longer holds."""
+    holds, sends an absence observation, keeps the copy of a row it marks deleted, says
+    its listing judged every copy while one it did not name is left, or not once none
+    is, or does not say on each turn's last commit that its absence retires nothing, so
+    a retirement held from before clears; a snapshot table retires the copy of a row it
+    no longer holds and says no such thing."""
     rows = _rows(3)
     table, loom = Table(rows), _Held()
     held = profile(password, "deleted", deletion_mode="column")
@@ -449,6 +447,8 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
     commits = loom.sent("commit")
     assert all(seen["kind"] != "absent" for c in commits for seen in c["observations"])
     assert not commits[-1].get("absence_checked")
+    assert commits[-1]["absence_retires"] is False
+    assert all("absence_retires" not in commit for commit in commits[:-1])
 
     rows[1].deleted, rows[1].at = 1, START_MS + 10_000
     report = await _turn(loom, table, held)
@@ -461,10 +461,12 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
     await _turn(loom, table, held)
     assert loom.retired == ["row-2", "row-7"]
     assert loom.sent("commit")[-1]["absence_checked"] is True
+    assert loom.sent("commit")[-1]["absence_retires"] is False
 
     loom.copies["row-8"] = "r"
     report = await _turn(loom, table, profile(password, "deleted"))
     assert (report.counts["absent"], loom.retired) == (1, ["row-2", "row-7", "row-8"])
+    assert "absence_retires" not in loom.sent("commit")[-1]
 
 
 async def test_a_row_names_its_own_body_format(

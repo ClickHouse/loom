@@ -33,7 +33,8 @@ A document a complete full listing no longer names loses its copy, unless the re
 says absence retires nothing (`absence_retires`): such an upstream marks each document
 it removes, which the listing reports gone, and may drop a row it no longer keeps. The
 copy of a dropped row stays as it was made, so such a listing says it judged every copy
-(`absence_checked`) only when it named each one.
+(`absence_checked`) only when it named each one. The last commit of its turn says
+absence retires nothing, so the server holds no retirement for the source.
 
 A put carries a document's `created_at` and `source_author` only to a server that stores
 them, one whose claim answer lists `put_dates`. An older server would drop both, and the
@@ -712,6 +713,9 @@ class _Turn(_Paced):
         # the last commit says so, and only such a listing clears a held retirement or
         # the mark of a changed field profile. One resumed from a checkpoint runs none.
         self._absence_checked = False
+        # Whether the bound reader retires a copy its listing does not name: the last
+        # commit of one that does not says so, and clears a retirement held before.
+        self._absence_retires = True
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -806,6 +810,7 @@ class _Turn(_Paced):
             if isinstance(reader, Profiled) and reader.fields_digest:
                 self._profiled = reader
             self._fields_digest = self._profiled.fields_digest if self._profiled else ""
+            self._absence_retires = reader.absence_retires
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
             if self._declares:
@@ -940,10 +945,11 @@ class _Turn(_Paced):
         cursor. The turn takes the cursor only when the commit landed, so a later commit
         never carries one that a failed commit asked for. The last commit carries the
         reader's options and counts, from a reader that reports them, `absence_cut` when
-        the deadline cut the absence check, and `absence_checked` when that check ran to
-        its end. Each commit once the reader is bound names the digest of its field
-        profile, '' for none (`fields_digest`). A server that does not read these names
-        them ignored and records the rest."""
+        the deadline cut the absence check, `absence_checked` when that check ran to its
+        end, and `absence_retires` false from a reader whose absence retires nothing.
+        Each commit once the reader is bound names the digest of its field profile, ''
+        for none (`fields_digest`). A server that does not read these names them ignored
+        and records the rest."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
@@ -968,6 +974,8 @@ class _Turn(_Paced):
             arguments["absence_cut"] = True
         if done and self._absence_checked:
             arguments["absence_checked"] = True
+        if done and not self._absence_retires:
+            arguments["absence_retires"] = False
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
             if self._link_check is not None:

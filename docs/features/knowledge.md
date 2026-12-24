@@ -1836,7 +1836,9 @@ comes back empty leaves it. A turn whose time ended during that check (`absence_
 its last commit) decides nothing: it keeps the count, and `sync.cut_reason` reads
 `absence_check`. Nor does a full listing that ends in a turn that resumed it, which
 compares no copies, or one from a worker that does not say its check ran: the count
-stays until a full turn that lists the source from its start checks again.
+stays until a full turn that lists the source from its start checks again. A turn
+whose reader retires nothing by absence, as a table read with `deletion_mode: column`,
+clears the count: no listing of that table reports those copies again.
 When the documents did leave the source, the subject that assigned it, or a platform
 admin, accepts the loss:
 

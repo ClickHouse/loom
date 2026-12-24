@@ -80576,6 +80576,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub absence_retires: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields_digest: Option<Option<String>>,
@@ -80664,6 +80670,7 @@ impl KnowledgeSourceWorkerCommitInput {
             observations: None,
             absence_cut: None,
             absence_checked: None,
+            absence_retires: None,
             fields_digest: None,
             reader_options: None,
             reader_stats: None,
@@ -80719,6 +80726,10 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn absence_checked(mut self, absence_checked: bool) -> Self {
         self.absence_checked = Some(absence_checked);
+        self
+    }
+    pub fn absence_retires(mut self, absence_retires: bool) -> Self {
+        self.absence_retires = Some(absence_retires);
         self
     }
     pub fn fields_digest(mut self, fields_digest: impl Into<String>) -> Self {

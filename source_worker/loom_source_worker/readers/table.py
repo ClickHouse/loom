@@ -65,14 +65,13 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import utf8_size, visible_ascii
+from .._syntax import ProfileRefused, utf8_size, visible_ascii
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
 from .html_text import to_markdown
 from .table_contract import (
     ACCESS_COLUMNS,
-    ContractRefused,
     access_of,
     answered_ms,
     declared_refusal,
@@ -201,42 +200,42 @@ class _Config(Strict):
         an administrator approves says what the reader does."""
         columns = self.columns
         if self.deletion_mode == "column" and columns.deleted is None:
-            raise ContractRefused(
-                "deleted_column_missing",
+            raise ProfileRefused(
                 "deletion_mode column maps a deleted column",
-                where="$.columns.deleted",
+                "$.columns.deleted",
+                code="deleted_column_missing",
             )
         mapped = [name for name in ACCESS_COLUMNS if getattr(columns, name) is not None]
         if self.access == "per_document":
             if len(mapped) < len(ACCESS_COLUMNS):
-                raise ContractRefused(
-                    "acl_columns_missing",
+                raise ProfileRefused(
                     "access per_document maps acl_emails, acl_groups, acl_domains, acl_anyone "
                     "and acl_checked_at",
+                    code="acl_columns_missing",
                 )
             if self.permission_lag_s is None:
-                raise ContractRefused(
-                    "permission_lag_missing",
+                raise ProfileRefused(
                     "access per_document sets permission_lag_s",
-                    where="$.permission_lag_s",
+                    "$.permission_lag_s",
+                    code="permission_lag_missing",
                 )
             if self.acl_columns == "ignore":
-                raise ContractRefused(
-                    "acl_columns_ignored",
+                raise ProfileRefused(
                     "access per_document reads its access columns; remove acl_columns: ignore",
-                    where="$.acl_columns",
+                    "$.acl_columns",
+                    code="acl_columns_ignored",
                 )
             return self
         if mapped and self.acl_columns != "ignore":
-            raise ContractRefused(
-                "acl_columns_present",
+            raise ProfileRefused(
                 "access namespace maps access columns; remove them or set acl_columns: ignore",
+                code="acl_columns_present",
             )
         if self.permission_lag_s is not None:
-            raise ContractRefused(
-                "permission_lag_present",
+            raise ProfileRefused(
                 "access namespace sends no access list; remove permission_lag_s",
-                where="$.permission_lag_s",
+                "$.permission_lag_s",
+                code="permission_lag_present",
             )
         return self
 
@@ -288,8 +287,13 @@ class _Statements:
             acl = tuple(getattr(columns, name) for name in ACCESS_COLUMNS)
         # When the row's list was read: the listing's revision carries it.
         acl_at = [f"{milliseconds(acl[-1])} AS acl_at"] if acl else []
-        listed = [f"{key} AS id", f"{milliseconds(columns.updated_at)} AS at", *revision, *marks]
-        listed += acl_at
+        listed = [
+            f"{key} AS id",
+            f"{milliseconds(columns.updated_at)} AS at",
+            *revision,
+            *marks,
+            *acl_at,
+        ]
         order = f"ORDER BY {at}, {key} LIMIT {{page_rows:UInt32}} FORMAT JSON"
         after = (
             f"WHERE ({at}, {key}) > ({{at:DateTime64(3)}}, {{id:String}}){inside} "
@@ -938,7 +942,8 @@ class TableSource:
     """The reader class of a table profile: `{"reader": "table", "origin": ...}` and the
     keys of `_Config`. A profile without an origin, with a credential file, with a
     name that is no plain identifier or with a key or value outside `_Config` raises
-    `ValueError`, and one that breaks the table contract `ContractRefused`.
+    `ValueError`, and one that breaks the table contract `ProfileRefused` with the
+    rule's code.
 
     `transport` and `resolve` are what the statements are sent with and the origin's
     name resolved with, `pages_per_call` is the pages one call lists and `wall` reads

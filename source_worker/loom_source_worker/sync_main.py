@@ -28,11 +28,10 @@ from pydantic import Field
 
 from . import spec_check
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots
-from ._syntax import canonical, https_origin, loads_once, visible_ascii
+from ._syntax import ProfileRefused, canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .field_profile import FieldsSpec
 from .loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
-from .readers.table_contract import ContractRefused
 from .service_backend import Profile, ServiceBackend, load_profiles
 from .sync import SyncLimits, run_turn
 from .sync_binding import SyncBackend
@@ -137,8 +136,10 @@ def _backend(settings: _Settings) -> tuple[dict[str, Profile], ServiceBackend]:
     try:
         profiles = load_profiles(Path(settings.profiles_dir))
         return profiles, ServiceBackend(profiles.values())
-    except ContractRefused as refused:
-        raise StartupError(f"invalid reader profile {refused.text} ({refused.code})") from None
+    except ProfileRefused as refused:
+        if refused.code is None:
+            raise StartupError("invalid reader profile") from None
+        raise StartupError(f"invalid reader profile {refused} ({refused.code})") from None
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         raise StartupError("invalid reader profile") from None
 

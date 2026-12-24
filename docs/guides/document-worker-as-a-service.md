@@ -1060,7 +1060,8 @@ rows, and `snapshot` only for a table that holds every document.
   read from the table's first row to its last no longer names it. A listing that took
   more than one turn retires nothing by absence, so a table too large to list in one
   turn must mark its deleted rows and use `deletion_mode: column`. With `column`, no
-  copy is retired by absence.
+  copy is retired by absence, and the next turn clears a retirement the share guard
+  held for the source, as one held while its profile was `snapshot`.
 
 A tag of a row is left out of the upload when it is over 64 characters, starts with
 `source:`, `source-id:` or `source-kind:` in any case, or comes after the row's 32nd

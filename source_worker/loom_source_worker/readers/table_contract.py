@@ -24,7 +24,7 @@ from typing import Final, Literal
 
 from pydantic import ValidationError
 
-from .._syntax import folded_revision, utf8_size
+from .._syntax import ProfileRefused, folded_revision, utf8_size
 from ..sync_types import SyncAccess
 
 # The access columns of a per-document table, as a profile maps them.
@@ -37,59 +37,49 @@ _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 Withheld = Literal["access_missing", "acl_stale"]
 
 
-class ContractRefused(ValueError):
-    """A table profile the contract refuses: `code` names the rule, `text` says what the
-    profile must hold, naming keys and never a value, and `where` is the JSON path of the
-    key the rule refuses, `$` for a rule over several."""
-
-    def __init__(self, code: str, text: str, *, where: str = "$") -> None:
-        super().__init__(text)
-        self.code, self.text, self.where = code, text, where
-
-
-def refusal_in(error: ValidationError) -> ContractRefused | None:
+def refusal_in(error: ValidationError) -> ProfileRefused | None:
     """The first contract refusal among `error`'s, which pydantic wraps; None for none."""
     for found in error.errors():
         refused = found.get("ctx", {}).get("error")
-        if isinstance(refused, ContractRefused):
+        if isinstance(refused, ProfileRefused):
             return refused
     return None
 
 
-def declared_refusal(config: Mapping[str, object]) -> ContractRefused | None:
+def declared_refusal(config: Mapping[str, object]) -> ProfileRefused | None:
     """Why a profile's own keys break the contract before any is typed: no `contract`,
     no `access`, no `deletion_mode`, one that names both modes or the reserved `feed`,
-    or other than one namespace; None otherwise."""
+    or other than one namespace; None otherwise. Each refusal names its rule's code."""
     if "contract" not in config:
-        return ContractRefused(
-            "contract_missing", "contract: 1 is required in a table profile", where="$.contract"
+        return ProfileRefused(
+            "contract: 1 is required in a table profile", "$.contract", code="contract_missing"
         )
     if "access" not in config:
-        return ContractRefused(
-            "access_mode_missing", "access is required: namespace or per_document", where="$.access"
+        return ProfileRefused(
+            "access is required: namespace or per_document", "$.access", code="access_mode_missing"
         )
     mode = config.get("deletion_mode")
     where = "$.deletion_mode"
     if mode is None:
-        return ContractRefused(
-            "deletion_mode_missing", "deletion_mode is required: column or snapshot", where=where
+        return ProfileRefused(
+            "deletion_mode is required: column or snapshot", where, code="deletion_mode_missing"
         )
     if isinstance(mode, list) or (
         isinstance(mode, str) and "column" in mode and "snapshot" in mode
     ):
-        return ContractRefused(
-            "deletion_mode_both", "deletion_mode names one mode, not both", where=where
+        return ProfileRefused(
+            "deletion_mode names one mode, not both", where, code="deletion_mode_both"
         )
     if mode == "feed":
-        return ContractRefused(
-            "deletion_mode_reserved", "deletion_mode feed is reserved", where=where
+        return ProfileRefused(
+            "deletion_mode feed is reserved", where, code="deletion_mode_reserved"
         )
     namespaces = config.get("namespaces")
     if isinstance(namespaces, list) and len(namespaces) != 1:
-        return ContractRefused(
-            "namespaces_not_one",
+        return ProfileRefused(
             "a contract 1 profile names exactly one namespace",
-            where="$.namespaces",
+            "$.namespaces",
+            code="namespaces_not_one",
         )
     return None
 
@@ -161,7 +151,6 @@ def row_mime(body_format: str) -> str | None:
 
 __all__ = [
     "ACCESS_COLUMNS",
-    "ContractRefused",
     "Withheld",
     "access_of",
     "answered_ms",

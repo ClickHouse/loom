@@ -805,6 +805,10 @@
           "default": false,
           "type": "boolean"
         },
+        "absence_retires": {
+          "default": true,
+          "type": "boolean"
+        },
         "budget_want_rps": {
           "anyOf": [
             {

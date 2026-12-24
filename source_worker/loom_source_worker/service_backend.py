@@ -29,13 +29,12 @@ from pydantic import ValidationError
 
 from . import link_pattern
 from ._startup import read_file, read_token
-from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
+from ._syntax import ProfileRefused, canonical, https_origin, loads_once, loopback_http_origin
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
 from .readers.sitemap import Resolver, SitemapSite
 from .readers.table import TableSource
-from .readers.table_contract import ContractRefused
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
 
@@ -181,15 +180,6 @@ class ReaderClass(Protocol):
 READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource}
 
 
-class ProfileRefused(ValueError):
-    """A profile `parse_profile` refuses: `where` is the JSON path of the key at fault,
-    `$` for the whole file. The message names no value."""
-
-    def __init__(self, message: str, where: str) -> None:
-        super().__init__(message)
-        self.where = where
-
-
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
     """The profile `raw` holds. Bytes `loads_once` refuses raise as it raises them, a key
     written twice as `WrittenTwice` at its key path, and JSON that is no profile raises
@@ -267,21 +257,21 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
 
 
 def _reader_of(reader: ReaderClass, profile: Profile) -> ProfileReader:
-    """`reader` of `profile`. A contract refusal names the profile's file."""
+    """`reader` of `profile`. A refusal names the profile's file."""
     try:
         return reader(profile)
-    except ContractRefused as refused:
+    except ProfileRefused as refused:
         if not profile.name:
             raise
-        text = f"{profile.name}: {refused.text}"
-        raise ContractRefused(refused.code, text, where=refused.where) from None
+        named = f"{profile.name}: {refused}"
+        raise ProfileRefused(named, refused.where, code=refused.code) from None
 
 
 class ServiceBackend:
     """`SyncBackend` over the profiles a service holds. Each profile whose reader has a
     class in `readers` is built here, so a profile its reader does not admit raises
     `ValueError` before the first claim, and one that breaks its table contract
-    `ContractRefused`, whose text names the profile's file."""
+    `ProfileRefused` with the rule's code, whose message names the profile's file."""
 
     def __init__(
         self, profiles: Iterable[Profile], readers: Mapping[str, ReaderClass] = READERS

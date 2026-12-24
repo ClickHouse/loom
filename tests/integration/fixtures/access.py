@@ -192,7 +192,7 @@ def session(
     principal: Principal,
     *,
     org: str,
-    namespace: str = HOME,
+    namespace: str,
     seeded: set[tuple[str, str]] | None = None,
 ) -> str:
     """A signed-in session of `principal` in `org`, holding its roles on `namespace`, or

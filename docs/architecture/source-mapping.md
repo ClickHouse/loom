@@ -630,7 +630,7 @@ credential and its schedule; the reader owns only the copy.
 **Contract.** A profile holds to table contract 1 (`readers/table_contract.py`): it
 declares `contract: 1`, an `access` mode, `namespace` or `per_document`, and a
 `deletion_mode`, `column` or `snapshot`, and names exactly one namespace. A profile that
-breaks a rule raises `ContractRefused` with the rule's code when it is loaded: before
+breaks a rule raises `ProfileRefused` with the rule's code when it is loaded: before
 its types are read for the keys it declares, and after them for the columns a mode
 needs. `ServiceBackend` adds the profile's file name, so the worker stops at start with
 `invalid reader profile <file>: <rule> (<code>)`, and `spec-check` reports the code as
@@ -846,9 +846,10 @@ A turn, in order:
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
    its end and, when the turn failed, its `error`. From a bound reader that is a
    `ReportsOptions` it also carries `reader_options` and `reader_stats`, and it carries
-   `absence_cut` when the turn's time cut the absence check and `absence_checked` when
-   that check ran to its end; a server that does not read them names them in
-   `ignored_args` and records the rest.
+   `absence_cut` when the turn's time cut the absence check, `absence_checked` when
+   that check ran to its end, and `absence_retires: false` from a reader whose absence
+   retires nothing; a server that does not read them names them in `ignored_args` and
+   records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
@@ -887,7 +888,9 @@ A reader whose upstream marks each document it deletes, a `column` table, sets
 listing no longer names stays. Its check still reads every copy after a listing read
 whole, and the last commit carries `absence_checked` only when the listing named each
 one, so a changed field profile's mark stays while the copy of a dropped row is left.
-Every other reader sets it true.
+That commit also carries `absence_retires: false`, which clears a retirement the share
+guard held for the source, as one held while the profile was `snapshot`: no listing of
+the reader reports those copies absent again. Every other reader sets it true.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
