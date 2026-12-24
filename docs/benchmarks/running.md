@@ -1358,11 +1358,12 @@ namespaces of 10,000, 80,000 and 340,000 keys into a ClickHouse of your own, `pr
 network round trip in front of it (by default 2 ms a request and 26 ms a new connection,
 which reproduce the answer times measured against a ClickHouse Cloud service from its
 region), and `measure` sends the same requests to each server as the measurement reader
-`latency-bench`. It prints the build that answered, each stage at p50 and at p99 (the
-maximum for a row of fewer than 563 values), the wall's paired difference from the first
-server with the 95% interval of its median, the hits of each answer and how many answers
-named a `degraded` reason, and the statements a request sent with how many of them ran one
-after another. Start the harness's ClickHouse on port 18471 and load it once:
+`latency-bench`, in the traffic class an agent's call takes (`interactive`). It prints the
+build that answered, each stage at p50 and at p99 (the maximum for a row of fewer than 563
+values), the wall's paired difference from the first server with the 95% interval of its
+median, the hits of each answer and how many answers named a `degraded` reason, and the
+statements a request sent with how many of them ran one after another. Start the harness's
+ClickHouse on port 18471 and load it once:
 
 ```bash
 # a ClickHouse of the harness's own, removed once every pair is measured
@@ -1389,11 +1390,12 @@ pids=$(mktemp)
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
     --target 127.0.0.1:18471 &
 echo $! >> "$pids"
-# no background work and a fake model, so no stage waits on a provider
+# no background work and a fake model, so no stage waits on a provider; a stopped server
+# frees its port at once, so the next pair's servers can take it
 serve() {   # serve <checkout> <port>
     (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git describe --always --dirty) \
         LOOM_INSTANCE_LABEL="iso:search-speed:$2" LOOM_AUTH_REQUIRED=false \
-        LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake \
+        LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake LOOM_SHUTDOWN_READY_DELAY_S=0 \
         exec .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \
         --loop asyncio) &
     echo $! >> "$pids"
@@ -1412,7 +1414,7 @@ done
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
     --namespace speed-80000 --base-url http://127.0.0.1:7872 \
     --base-url http://127.0.0.1:7871
-kill $(cat "$pids"); rm "$pids"
+kill $(cat "$pids"); wait; rm "$pids"
 ```
 
 Once every pair is measured, remove the harness ClickHouse and its data:

@@ -21,6 +21,7 @@ from bench import search_speed
 from bench._local_ch import KeptLocalCH
 from bench.search_speed import (
     CONSUMER,
+    TRAFFIC_CLASS,
     Timings,
     load,
     payload,
@@ -336,6 +337,7 @@ def test_payloads_read_as_a_measurement_reader() -> None:
         "org": "o",
         "namespace": "n",
         "consumer": CONSUMER,
+        "traffic_class": "interactive",
         "auto_touch": False,
         "agent": "a",
         "query": "alpha beta",
@@ -345,6 +347,7 @@ def test_payloads_read_as_a_measurement_reader() -> None:
     }
     get = payload("memory.get", args, "unused", rnd)
     assert get["memory_key"].startswith("k/") and get["consumer"] == CONSUMER
+    assert get["traffic_class"] == TRAFFIC_CLASS
     assert "query" not in get
     pack = payload("context.pack", args, "q", rnd)
     assert pack["query"] == "q" and "top_k" not in pack
@@ -521,6 +524,39 @@ def test_measure_counts_each_answer_s_hits_and_the_degraded_answers(
 
     assert (a.hits, a.degraded) == ([2, 2, 2], 0)
     assert (b.hits, b.degraded) == ([0, 0, 0], 3)
+
+
+def test_measure_keeps_the_traffic_class_each_server_put_the_requests_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server whose namespace row or token outranks the request's class answers with
+    another; one that names none reads as ''."""
+    classes = {"a": "interactive;source=hint", "b": "bench;source=namespace", "c": ""}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"build_commit": "x"})
+        named = classes[request.url.host]
+        headers = {"x-request-id": "r"} | ({"x-loom-traffic-class": named} if named else {})
+        return httpx.Response(200, json={}, headers=headers)
+
+    _mock_servers(monkeypatch, answer)
+    args = _measure_args(env="")
+    args.base_url = ["http://a", "http://b", "http://c"]
+
+    a, b, c = search_speed._measure(args).values()
+
+    assert (a.classes, b.classes, c.classes) == ({"interactive"}, {"bench"}, {""})
+
+
+def test_report_names_a_traffic_class_other_than_an_agent_call_s() -> None:
+    base = Timings(build="aaa", walls=[1.0], classes={"interactive"})
+    change = Timings(build="bbb", walls=[1.0], classes={"bench", ""})
+
+    lines = report("memory.search", {"http://a": base, "http://b": change}).splitlines()
+
+    named = [line for line in lines if "traffic classes" in line]
+    assert named == ["The server put these requests in the traffic classes: bench, none named."]
 
 
 def test_measure_refuses_a_base_url_named_twice(monkeypatch: pytest.MonkeyPatch) -> None:

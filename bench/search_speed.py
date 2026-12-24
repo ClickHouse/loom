@@ -23,12 +23,13 @@ server that answers in 1.2 ms begins answering after 3.2 ms and 29.2 ms. Point a
 `measure` sends `--warm` requests (5) to each server and drops them, then sends `--n`
 further requests, each with the same body to every `--base-url`, in a shuffled order per
 request, as the measurement reader `latency-bench`, which no served row or recall credit
-follows. It prints, per server: the build that answered (`LOOM_BUILD_COMMIT`), the client
-wall, its paired difference from the first server with the 95% interval of that difference's
-median, the hits each answer held and how many answers named a `degraded` reason, each stage
-`retrieval_work.stage_ms` reports, and the ClickHouse statements each request sent
-(`system.query_log` of the ClickHouse `--env` names, joined by the `x-request-id` its answer
-carries) with the longest chain of them that ran one after another:
+follows, in the traffic class an agent's call takes (`interactive`). It prints, per server:
+the build that answered (`LOOM_BUILD_COMMIT`), the client wall, its paired difference from
+the first server with the 95% interval of that difference's median, the hits each answer
+held and how many answers named a `degraded` reason, each stage `retrieval_work.stage_ms`
+reports, and the ClickHouse statements each request sent (`system.query_log` of the
+ClickHouse `--env` names, joined by the `x-request-id` its answer carries) with the longest
+chain of them that ran one after another:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \\
         --namespace speed-80000 --n 60 \\
@@ -37,7 +38,8 @@ carries) with the longest chain of them that ran one after another:
 The settings of the harness ClickHouse and of each server, and the commands that start them,
 are in the recipe of `docs/benchmarks/running.md` ("Load and latency"). Each value is shown
 at p50 and at p99, or at its maximum when its row holds fewer than 563 values, which leave
-the p99's 95% interval unbounded above (`scale_load.bounded_samples`).
+the p99's 95% interval unbounded above (`scale_load.bounded_samples`). The report names any
+other traffic class a server put the requests in.
 """
 
 from __future__ import annotations
@@ -73,6 +75,10 @@ ORG = "scale-speed"
 # A measurement reader: no served row and no recall credit follow its reads, so a request's
 # statements are the ones its answer waited for.
 CONSUMER = "latency-bench"
+# The class an agent's call takes. A consumer named for a bench puts its reads in the bench
+# class, whose ClickHouse settings (a thread cap, a lower priority) no agent call runs under;
+# the field outranks that name.
+TRAFFIC_CLASS = "interactive"
 
 
 def serial_depth(spans: list[tuple[float, float]]) -> int:
@@ -237,10 +243,18 @@ class Timings:
     # reason: a search that found nothing or cut a leg is faster for it.
     hits: list[int] = field(default_factory=list)
     degraded: int = 0
+    # The traffic classes the server put the requests in (`X-Loom-Traffic-Class`): a token
+    # claim or the namespace's registry row outranks the request's `traffic_class`.
+    classes: set[str] = field(default_factory=set)
 
 
 def payload(op: str, args: argparse.Namespace, query: str, rnd: random.Random) -> dict[str, Any]:
-    base: dict[str, Any] = {"org": args.org, "namespace": args.namespace, "consumer": CONSUMER}
+    base: dict[str, Any] = {
+        "org": args.org,
+        "namespace": args.namespace,
+        "consumer": CONSUMER,
+        "traffic_class": TRAFFIC_CLASS,
+    }
     if op == "memory.search":
         search = {"agent": args.agent, "query": query, "top_k": args.top_k}
         base |= measurement_fields(op) | search | {"namespace_scope": "this"}
@@ -311,6 +325,7 @@ def _measure(args: argparse.Namespace) -> dict[str, Timings]:
                 t = out[url]
                 t.walls.append(wall)
                 t.request_ids.append(response.headers.get("x-request-id", ""))
+                t.classes.add(response.headers.get("x-loom-traffic-class", "").split(";")[0])
                 answer = response.json()
                 if isinstance(answer.get("results"), list):
                     t.hits.append(len(answer["results"]))
@@ -388,6 +403,9 @@ def report(op: str, results: dict[str, Timings]) -> str:
             ]
         if t.unlogged:
             lines += ["", f"No statement of these requests is in the query log of {t.unlogged}."]
+        if t.classes - {TRAFFIC_CLASS}:
+            named = ", ".join(sorted(c or "none named" for c in t.classes))
+            lines += ["", f"The server put these requests in the traffic classes: {named}."]
         lines.append("")
     return "\n".join(lines)
 
