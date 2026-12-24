@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 
 from server.identity.domain import relations
-from server.identity.domain.relations import RelationDef
+from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.findings import (
     RECORD_END,
@@ -18,15 +18,23 @@ from server.knowledge.domain.findings import (
     FindingRef,
     LinkRefusal,
     SchemaLink,
+    dropped,
     endpoint_token,
     finding_address,
     finding_title,
+    link_relation,
     loads_link,
     parse_finding_address,
     parse_link,
     same_triple,
 )
-from server.knowledge.domain.item_links import Authority, Basis, LinkAssertion, LiveRow
+from server.knowledge.domain.item_links import (
+    Authority,
+    Basis,
+    LinkAssertion,
+    LiveRow,
+    WriteCounts,
+)
 
 IX = relations.index(
     [
@@ -36,6 +44,15 @@ IX = relations.index(
         RelationDef("old_cause", status="tombstoned"),
         RelationDef("blocks", from_types=("item:issue",), to_types=("item:issue",)),
         RelationDef("traced", derived='{"path":[{"relation":"references"}]}'),
+        RelationDef(
+            "graded_cause",
+            to_types=("item:record",),
+            attributes=(
+                AttributeDef("note", "keyword"),
+                AttributeDef("severity", "keyword", required=True),
+            ),
+        ),
+        RelationDef("noted_cause", attributes=(AttributeDef("note", "keyword"),)),
     ]
 )
 FIELDS = [
@@ -180,6 +197,11 @@ def test_the_title_field_is_another_string_field(title_field: str) -> None:
             "derived_relation",
             "it is derived; a finding asserts a relation, it does not derive one",
         ),
+        (
+            "graded_cause",
+            "attribute_missing",
+            "it requires an attribute, which a finding does not carry",
+        ),
     ],
 )
 def test_a_relation_the_namespace_refuses_answers_its_reason(
@@ -188,6 +210,45 @@ def test_a_relation_the_namespace_refuses_answers_its_reason(
     assert parse(relation) == LinkRefusal(
         reason, "link.relation", f"Not registered: link.relation {relation}: {sentence}."
     )
+
+
+def test_a_relation_with_only_optional_attributes_links_a_finding() -> None:
+    assert parse("noted_cause") == SchemaLink("noted_cause", "item", "summary")
+
+
+def test_the_link_of_a_write_is_checked_as_its_declaration() -> None:
+    """The write and the confirmation check the relation as register did: an inverse
+    spelling swaps the ends, and a required attribute refuses it."""
+    item, record = "issue://example/app/2", "record:eng/finding/k"
+
+    n = link_relation(IX, "suspects", item, record)
+    assert isinstance(n, relations.Normalised)
+    assert (n.relation, n.from_address, n.to_address) == ("suspected_cause", record, item)
+    refused = link_relation(IX, "graded_cause", item, record)
+    assert isinstance(refused, relations.Refusal)
+    assert (refused.reason, refused.detail) == ("attribute_missing", "severity")
+
+
+@pytest.mark.parametrize(
+    ("counts", "reason"),
+    [
+        (WriteCounts(written=1), None),
+        (WriteCounts(reasons={"signature_stripped": 1}), None),
+        (
+            WriteCounts.of({"relation_retired": 1}, written=0, retracted=0, capped=0),
+            "relation_retired",
+        ),
+        (
+            WriteCounts.of({"attribute_missing": 1}, written=0, retracted=1, capped=0),
+            "attribute_missing",
+        ),
+        (WriteCounts(capped=1), "capped"),
+    ],
+)
+def test_a_link_the_store_did_not_take_names_why(counts: WriteCounts, reason: str | None) -> None:
+    """A write that stored the link, or found it stored, names nothing; one the registry
+    refused, found invalid or cut at the item's cap names its reason."""
+    assert dropped(counts) == reason
 
 
 # --- the stored form ---------------------------------------------------------------------

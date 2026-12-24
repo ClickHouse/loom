@@ -12,6 +12,8 @@ from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 
 
 class KnowledgeLinksConfirmInput(BaseModel):
+    """Confirm an agent's finding: the link gains the calling admin's decided assertion."""
+
     org: str
     namespace: str
     # The finding's address as the link read shows it: record:<namespace>/<schema>/<key>.
@@ -26,8 +28,10 @@ class KnowledgeLinksConfirmOutput(BaseModel):
     finding: str
     # The relation as the namespace stores it.
     relation: str
-    # The link's two ends, canonical.
+    # The link's start, canonical: the item, or the record when the schema's relation is
+    # an inverse spelling, whose ends are stored swapped.
     from_address: str
+    # The link's end, canonical: the record, or the item for an inverse spelling.
     to_address: str
     # The confirmation's basis: a person decided it.
     basis: Literal["decided"] = "decided"

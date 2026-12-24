@@ -1,9 +1,10 @@
 """A record of a schema that declares a link, through `memory.record.write`: every check
 of the link refuses before the record is written; a stored record asserts the agent's
-lead link under the finding's lease, reading the record's head and the owner's links there
-with sequential consistency as decision statements; a revised record moves its link and
-retracts the confirmations of the old one; and a failure after the record is stored says
-so. A record of a schema without a link answers as before and reads nothing more."""
+lead link under the finding's lease while it is the key's newest, reading the record's
+head and the owner's links there with sequential consistency as decision statements; a
+revised record moves its link and retracts the confirmations of the old one; and a
+failure after the record is stored, a link the store refuses included, says so. A record
+of a schema without a link answers as before and reads nothing more."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from server.knowledge.domain.item_links import (
 from server.memory.app import records
 from server.memory.app.records import RecordHead
 from server.memory.store import records as record_store
+from server.observability import metrics
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.findings_world import (
     AGENT,
@@ -36,6 +38,7 @@ from tests.unit.findings_world import (
     ISSUE_3,
     NS,
     ORG,
+    RETIRED,
     SCHEMA,
     World,
     record,
@@ -96,6 +99,18 @@ def test_a_relation_the_namespace_retired_since_is_refused(world: World) -> None
 
     assert refused.value.extra == {"reason": "relation_retired", "field": "link.relation"}
     assert "a namespace admin registers the schema again" in refused.value.message
+    assert nothing_written(world)
+
+
+def test_a_relation_that_requires_an_attribute_is_refused_and_nothing_stored(
+    world: World,
+) -> None:
+    world.link_json = '{"address_field":"item","relation":"graded_cause","title_field":"summary"}'
+    with pytest.raises(ValidationError) as refused:
+        write()
+
+    assert refused.value.extra == {"reason": "attribute_missing", "field": "link.relation"}
+    assert "it requires an attribute, which a finding does not carry" in refused.value.message
     assert nothing_written(world)
 
 
@@ -207,30 +222,23 @@ def test_a_revision_naming_the_same_item_keeps_its_confirmation(world: World) ->
     ]
 
 
-def test_a_later_write_of_the_key_is_what_the_lease_asserts(world: World) -> None:
+@pytest.mark.parametrize("item", [ISSUE_3, "no address"])
+def test_a_record_a_later_write_of_the_key_overtook_asserts_nothing(
+    world: World, item: str
+) -> None:
     """The head read under the lease names another record of the key, which a later
-    write stored first: its item is asserted, with its writer identity."""
+    write stored first: that write links the key under its own writer, so this one
+    asserts nothing and answers no finding, whatever the later record names."""
     key = (NS, SCHEMA, "k1")
-    world.on_take.append(lambda: world.put_head(key, ISSUE_3, record_id="later"))
-
-    out = write(record(key="k1"))
-
-    assert out.finding is not None and out.finding.from_address == ISSUE_3
-    assert world.live(world.owner("k1")) == [(*LEAD, ISSUE_3, "inferred", "lead")]
-
-
-def test_a_later_head_naming_no_item_asserts_nothing(world: World) -> None:
-    key = (NS, SCHEMA, "k1")
-    world.on_take.append(lambda: world.put_head(key, "no address", record_id="later"))
+    world.on_take.append(lambda: world.put_head(key, item, record_id="later"))
 
     out = write(record(key="k1"))
 
     assert out.finding is None and world.links.calls == []
+    assert "finding" not in json.loads(out.model_dump_json())
 
 
-def test_a_replica_without_the_record_cannot_move_the_link_back(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_replica_without_the_record_cannot_move_the_link_back(world: World) -> None:
     """A replica that has not received the record answers the previous one unless the
     read is sequential: the lease's read sees the new record, so the new item is asserted
     as the record's own and the old item's confirmation is retracted."""
@@ -245,19 +253,10 @@ def test_a_replica_without_the_record_cannot_move_the_link_back(
             return {k: previous for k in keys}
         return {k: h for k in keys if (h := world.head(k)) is not None}
 
-    rebuilt: list[Any] = []
-    real = findings.prepare_from_head
-
-    async def spy(f: Any, head: Any) -> Any:
-        rebuilt.append(head)
-        return await real(f, head)
-
-    monkeypatch.setattr(findings, "prepare_from_head", spy)
     world.answer_heads = lagging
     out = write(record(ISSUE_3, key="k1"))
 
     assert out.finding is not None and out.finding.from_address == ISSUE_3
-    assert rebuilt == []
     assert world.live(owner) == [(*LEAD, ISSUE_3, "inferred", "lead")]
 
 
@@ -297,6 +296,29 @@ def test_a_link_store_error_answers_unlinked_and_writing_again_links_it(
     assert len(world.active((NS, SCHEMA, "k1"))) == 1
     assert out.finding is not None
     assert world.live(world.owner("k1")) == [(*LEAD, ISSUE_2, "inferred", "lead")]
+
+
+def test_a_relation_retired_under_the_lease_answers_unlinked_and_the_record_stands(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link store refuses a relation the namespace retired after the write checked
+    it: the record stands, the write answers 503 `finding_unlinked`, and no finding is
+    counted written."""
+    events: list[str] = []
+    monkeypatch.setattr(metrics, "record_finding", lambda e, r: events.append(e))
+
+    async def retired(org: str, namespace: str) -> Any:
+        return RETIRED
+
+    monkeypatch.setattr(item_links_write, "load_relations", retired)
+    with pytest.raises(OverloadedError) as refused:
+        write(record(key="k1"))
+
+    assert refused.value.extra == {"retry_after_s": 1, "reason": "finding_unlinked"}
+    assert refused.value.message == mark_notes.refusal_text("finding_unlinked")
+    assert refused.value.message.startswith("The record is stored")
+    assert len(world.active((NS, SCHEMA, "k1"))) == 1
+    assert world.live(world.owner("k1")) == [] and events == []
 
 
 def test_the_head_read_binds_every_key_on_the_sort_key(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -217,9 +217,11 @@ class MemoryRecordWriteInput(PerItemInput, AudienceInput):
 class FindingLink(BaseModel):
     # The relation as the namespace stores it.
     relation: str
-    # The link's two ends, canonical: the item the record names and the record itself,
-    # record:<namespace>/<schema>/<memory_key>, each part percent-encoded.
+    # The link's start, canonical: the item the record names, or the record itself when
+    # the schema's relation is an inverse spelling, whose ends are stored swapped.
     from_address: str
+    # The link's end, canonical: the record itself, record:<namespace>/<schema>/<memory_key>
+    # with each part percent-encoded, or the item for an inverse spelling.
     to_address: str
 
 
@@ -245,7 +247,8 @@ class MemoryRecordWriteOutput(AudienceEcho):
     superseded_record_id: str = ""
     # Field disagreements with the superseded record written to the conflicts table.
     conflicts: int = 0
-    # The lead link the record asserts when its schema declares `link`; left out otherwise.
+    # The lead link the record asserts when its schema declares `link`; left out otherwise,
+    # and when a later write of the key stored its record first, which links the key.
     finding: FindingLink | None = Field(default=None, exclude_if=lambda value: value is None)
     # The fields of the record written, and of the record this write superseded (None for
     # none): not on the wire.

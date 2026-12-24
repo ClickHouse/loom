@@ -13,6 +13,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core import label_scope, pg, pg_lease
 from server.core.ch import caller_shaped, get_client
@@ -322,16 +323,19 @@ async def handle_memory_schema_list(
 
 
 def _link_view(link_json: str) -> SchemaLinkInput | None:
-    """A stored link as `memory_schema.list` serves it; None for none or for one this
-    build cannot read."""
+    """A stored link as `memory_schema.list` serves it; None for none, or for one this
+    build cannot read or whose names exceed this build's bounds."""
     link = loads_link(link_json)
     if link is None:
         return None
-    return SchemaLinkInput(
-        relation=link.relation,
-        address_field=link.address_field,
-        title_field=link.title_field or None,
-    )
+    try:
+        return SchemaLinkInput(
+            relation=link.relation,
+            address_field=link.address_field,
+            title_field=link.title_field or None,
+        )
+    except PydanticValidationError:
+        return None
 
 
 async def handle_memory_schema_propose(

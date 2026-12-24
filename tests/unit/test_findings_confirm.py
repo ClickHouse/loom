@@ -2,8 +2,9 @@
 assertion of a finding's link, carrying the record's identity tuple. Every finding the
 caller cannot confirm because it is not there for them answers one 404; the record is
 read under the finding's lease with sequential consistency, so a rewrite that moved the
-link answers 409 `finding_changed`; an agent, MCP and a token bounded below the namespace
-are refused."""
+link answers 409 `finding_changed`; a relation refused now, before the lease or by the
+link store under it, confirms nothing; an agent, MCP and a token bounded below the
+namespace are refused."""
 
 from __future__ import annotations
 
@@ -19,13 +20,26 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.identity.domain import relations
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS, honours_read_scope
+from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
-from server.knowledge.app import findings
+from server.knowledge.app import findings, item_links_write
 from server.knowledge.domain import mark_notes
 from server.memory.app import records
 from server.memory.app.records import RecordHead
-from tests.unit.findings_world import ISSUE_2, ISSUE_3, NS, ORG, PERSON, SCHEMA, World, record
+from server.observability import metrics
+from tests.unit.findings_world import (
+    ISSUE_2,
+    ISSUE_3,
+    NS,
+    ORG,
+    PERSON,
+    RETIRED,
+    SCHEMA,
+    World,
+    record,
+)
 
 
 @pytest.fixture
@@ -159,6 +173,64 @@ def test_a_finding_that_now_names_another_item_answers_changed(world: World) -> 
     )
     assert changed.value.message.startswith(f"The finding now names {ISSUE_3}, not {ISSUE_2}")
     assert len(world.links.calls) == calls
+
+
+def test_a_relation_that_now_requires_an_attribute_confirms_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = stored(world)
+    graded = relations.index(
+        [
+            RelationDef(
+                "suspected_cause",
+                from_types=("item",),
+                to_types=("item:record",),
+                attributes=(AttributeDef("severity", "keyword", required=True),),
+            )
+        ]
+    )
+
+    async def registry(org: str, namespace: str) -> relations.RelationIndex:
+        return graded
+
+    monkeypatch.setattr(findings, "load_relations", registry)
+    calls = len(world.links.calls)
+
+    with pytest.raises(ValidationError) as refused:
+        confirm(owner)
+
+    assert refused.value.extra == {"reason": "attribute_missing", "field": "link.relation"}
+    assert refused.value.message == (
+        "Nothing was confirmed: schema finding links by relation suspected_cause: it requires "
+        "an attribute, which a finding does not carry."
+    )
+    assert len(world.links.calls) == calls
+
+
+def test_a_relation_the_link_store_refuses_under_the_lease_confirms_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace retired the relation after the confirmation checked it: the link
+    store refuses the assertion, and the answer is the refusal, not `written: false`."""
+    owner = stored(world)
+    events: list[str] = []
+    monkeypatch.setattr(metrics, "record_finding", lambda e, r: events.append(e))
+
+    async def retired(org: str, namespace: str) -> relations.RelationIndex:
+        return RETIRED
+
+    monkeypatch.setattr(item_links_write, "load_relations", retired)
+    calls = len(world.links.calls)
+
+    with pytest.raises(ValidationError) as refused:
+        confirm(owner)
+
+    assert refused.value.extra == {"reason": "relation_retired", "field": "link.relation"}
+    assert refused.value.message.startswith("Nothing was confirmed")
+    assert len(world.links.calls) == calls and events == ["refused"]
+    assert world.live(owner) == [
+        ("agent:process:bot", "suspected_cause", ISSUE_2, "inferred", "lead")
+    ]
 
 
 def test_a_lagging_replica_cannot_let_a_moved_finding_be_confirmed(world: World) -> None:

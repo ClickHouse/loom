@@ -438,6 +438,31 @@ describe("StructureTab", () => {
     expect(within(dialog).queryByLabelText("Field 2")).toBeNull();
   });
 
+  it("warns that replacing a schema that declares a link removes the link", async () => {
+    signIn("admin");
+    vi.mocked(api.listRecordSchemas).mockResolvedValueOnce({
+      schemas: [
+        {
+          schema_id: "s3",
+          name: "finding",
+          description: "",
+          status: "active",
+          fields: [{ name: "item", type: "string", required: true, identity: true }],
+          link: { relation: "suspected_cause", address_field: "item", title_field: null },
+        },
+      ],
+    });
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "New schema" }));
+    const dialog = await screen.findByRole("dialog", { name: "New record schema" });
+    await userEvent.type(within(dialog).getByLabelText("Name"), "finding");
+    expect(
+      within(dialog).getByText(
+        "finding exists: registering replaces its fields and removes its link (suspected_cause).",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("asks before replacing a profile schema that exists, and refuses JSON that is not an object", async () => {
     signIn("admin");
     vi.mocked(api.getProfileSchema).mockResolvedValueOnce({

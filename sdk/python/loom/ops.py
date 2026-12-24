@@ -25351,6 +25351,8 @@ class LinkAuditSpan(TypedDict, total=False):
 
 
 class KnowledgeLinksConfirmInput(TypedDict, total=False):
+    "Confirm an agent's finding: the link gains the calling admin's decided assertion."
+
     org: Required[str]
     namespace: Required[str]
     finding: Required[str]
@@ -25358,6 +25360,8 @@ class KnowledgeLinksConfirmInput(TypedDict, total=False):
 
 
 class KnowledgeLinksConfirmBody(TypedDict, total=False):
+    "Confirm an agent's finding: the link gains the calling admin's decided assertion."
+
     org: NotRequired[str]
     namespace: NotRequired[str]
     finding: Required[str]

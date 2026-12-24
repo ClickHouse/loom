@@ -21,7 +21,13 @@ from urllib.parse import quote, unquote
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.domain.addresses import parse_entity
-from server.knowledge.domain.item_links import LinkAssertion, LiveRow
+from server.knowledge.domain.item_links import (
+    INVALIDS,
+    REFUSALS,
+    LinkAssertion,
+    LiveRow,
+    WriteCounts,
+)
 
 # The migration that adds `memory_schemas.link_json`
 # (schemas/migrations/388_memory_schema_link.sql): a link is declared once every live
@@ -41,6 +47,7 @@ RELATION_SENTENCES: Final[Mapping[str, str]] = {
     "endpoint_type": "it does not link an item to a record",
     "derived_relation": "it is derived; a finding asserts a relation, it does not derive one",
     "self_link": "it would link the record to itself",
+    "attribute_missing": "it requires an attribute, which a finding does not carry",
 }
 
 
@@ -102,6 +109,27 @@ def relation_sentence(reason: str) -> str:
     return RELATION_SENTENCES.get(reason, "it cannot link an item to a record")
 
 
+def link_relation(
+    ix: RelationIndex, relation: str, item: str, record: str
+) -> relations.Normalised | relations.Refusal:
+    """The link from `item` to the finding `record` under `relation`, as the link store
+    keeps it, or why the namespace refuses it: a refusal of `normalise`, or
+    `attribute_missing` for a relation that requires an attribute, which a finding never
+    carries."""
+    n = relations.normalise(ix, relation, endpoint_token(item), RECORD_END, item, record)
+    if isinstance(n, relations.Refusal):
+        return n
+    attributes = relations.check_attributes(n.definition, {})
+    return attributes if isinstance(attributes, relations.Refusal) else n
+
+
+def dropped(counts: WriteCounts) -> str | None:
+    """Why a write of one link stored nothing of it: the registry's refusal, an invalid
+    part or the item's cap (`capped`); None when it is stored, or was already."""
+    reason = next((r for r in counts.reasons if r in REFUSALS or r in INVALIDS), None)
+    return reason or ("capped" if counts.capped else None)
+
+
 def parse_link(
     relation: str,
     address_field: str,
@@ -115,8 +143,9 @@ def parse_link(
     """The link a schema of `fields` declares, or its first refusal: the address field
     (a string identity field, so each finding names one item and has a key), the schema
     (never a built-in record kind's), the title field (another string field), then the
-    relation (an accepted, stored relation from an item to a record). With no title field
-    sent, the first required string field that is no identity field titles the node."""
+    relation (an accepted, stored relation from an item to a record that requires no
+    attribute, `link_relation`). With no title field sent, the first required string field
+    that is no identity field titles the node."""
     by_name = {f.name: f for f in fields}
     address = by_name.get(address_field)
     if address is None:
@@ -148,7 +177,7 @@ def parse_link(
                 "Not registered: link.title_field must name another string field of this "
                 f"schema: {title_field}.",
             )
-    n = relations.normalise(ix, relation, "item", RECORD_END, *_PROBE)
+    n = link_relation(ix, relation, *_PROBE)
     if isinstance(n, relations.Refusal):
         return LinkRefusal(
             n.reason,

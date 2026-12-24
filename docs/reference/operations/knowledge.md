@@ -1174,7 +1174,7 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 
 ## `knowledge.links.confirm`
 
-`knowledge.links.confirm`: a person who administers the namespace adds their decided assertion of a finding's link, carrying the record's identity tuple, so the record's erasure removes it too.
+Confirm an agent's finding: the link gains the calling admin's decided assertion.
 
 `POST /v1/knowledge.links.confirm` · not served over MCP · role `admin` · idempotent · audited · experimental
 
@@ -1189,8 +1189,8 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | --- | --- | --- |
 | `finding` | `str` | The finding's address, echoed. |
 | `relation` | `str` | The relation as the namespace stores it. |
-| `from_address` | `str` | The link's two ends, canonical. |
-| `to_address` | `str` |  |
+| `from_address` | `str` | The link's start, canonical: the item, or the record when the schema's relation is an inverse spelling, whose ends are stored swapped. |
+| `to_address` | `str` | The link's end, canonical: the record, or the item for an inverse spelling. |
 | `basis` | `Literal['decided']` | The confirmation's basis: a person decided it. |
 | `authority` | `Literal['strong', 'lead']` | `strong`, or `lead` for a relation whose links are leads whoever asserts them. |
 | `asserters` | `list[str]` | The live asserters of the link after the write: the agent and each confirming person. |

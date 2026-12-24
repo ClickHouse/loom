@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from server.core import jobs, pg
-from server.memory.app import record_publish
+from server.memory.app import record_publish, records
 from server.memory.store import pg_records, records_copy
 from server.memory.store.decision_purge import EXTRACTOR
 from server.memory.workers import pg_delivery
@@ -290,6 +290,75 @@ async def test_a_key_postgres_cannot_store_leaves_the_other_keys_read(
     await pg_records.writer_heads("acme", "team", keys, ["vendor"], writer)
     await pg_records.pending_records("acme", "team", keys, ["vendor"], writer)
     assert ["vendor:acme"] in reads[0] and ["vendor:acme"] in reads[1]
+
+
+async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A finding's head read under the Postgres authority: one statement binds the keys
+    column by column, sorted and once each, leaving out a key Postgres cannot store, and
+    keeps the newest version of each key (DISTINCT ON the key, `version DESC`); its rows
+    come back as record heads with naive UTC times. The fake answers the statement as
+    Postgres would over `stored`."""
+    other = "00000000-0000-0000-0000-0000000000a3"
+    stored = [
+        _record(PRIOR, version=1),
+        _record(NEW, version=2),
+        _record(other, memory_key="vendor:globex", version=1),
+        _record(other, namespace="ops", version=3),
+    ]
+    reads: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        reads.append((sql, args))
+        org, *columns = args
+        wanted = set(zip(*columns, strict=True))
+        newest: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for r in sorted(stored, key=lambda r: -r["version"]):
+            key = (r["namespace"], r["schema_name"], r["memory_key"])
+            if r["org"] == org and key in wanted:
+                newest.setdefault(key, r)
+        return [
+            {
+                "namespace": r["namespace"],
+                "schema_name": r["schema_name"],
+                "memory_key": r["memory_key"],
+                "rid": str(r["record_id"]),
+                "identity_agent": r["identity_agent"],
+                "user_id": r["user_id"],
+                "session_id": r["session_id"],
+                "record_json": r["record_json"],
+                "created_at": r["created_at"].replace(tzinfo=UTC),
+            }
+            for r in newest.values()
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    keys = [
+        ("team", "vendor", "vendor:globex"),
+        ("team", "vendor", "vendor:acme"),
+        ("team", "vendor", "vendor:acme"),
+        ("team", "vendor", "k\x00"),
+        ("team", "vendor", "vendor:none"),
+    ]
+    heads = await records.key_heads("acme", keys)
+
+    ((sql, args),) = reads
+    assert "DISTINCT ON (namespace, schema_name, memory_key)" in sql
+    assert sql.endswith("ORDER BY namespace, schema_name, memory_key, version DESC")
+    assert args == (
+        "acme",
+        ["team", "team", "team"],
+        ["vendor", "vendor", "vendor"],
+        ["vendor:acme", "vendor:globex", "vendor:none"],
+    )
+    assert {k: (h.record_id, h.agent, h.created_at) for k, h in heads.items()} == {
+        ("team", "vendor", "vendor:acme"): (NEW, "agent-1", NOW),
+        ("team", "vendor", "vendor:globex"): (other, "agent-1", NOW),
+    }
+    assert await records.key_heads("acme", [("team", "vendor", "k\x00")]) == {}
+    assert len(reads) == 1
 
 
 @pytest.fixture

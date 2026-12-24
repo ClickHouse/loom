@@ -1,12 +1,15 @@
 """A record schema's `link` through `memory_schema.register`, `.propose`, `.approve` and
 `.list` under the ClickHouse authority: it is checked, then held until every live replica
 stores it, then stored as `link_json` with the title field register chose; a schema
-without one stores ''; approval carries it, and the list serves it."""
+without one stores ''; approval carries it, and the list serves it. The inline
+registration of `memory.set_from_messages` leaves a schema that declares a link as
+stored."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,7 +17,7 @@ import pytest
 from server.auth import machines
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.domain import relations
-from server.identity.domain.relations import RelationDef
+from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.app import findings
 from server.memory.api.models_records import (
     MemorySchemaDecisionInput,
@@ -24,6 +27,7 @@ from server.memory.api.models_records import (
     SchemaLinkInput,
 )
 from server.memory.app import records as h
+from server.memory.app.inline_records import _write_inline_record_projection
 from tests.unit.ch_fake import RecordingCH
 
 ORG, NS = "acme", "eng"
@@ -42,7 +46,16 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"at": True, "reads": 0}
 
     async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
-        return relations.index([RelationDef("suspected_cause", to_types=("item:record",))])
+        return relations.index(
+            [
+                RelationDef("suspected_cause", to_types=("item:record",)),
+                RelationDef(
+                    "graded_cause",
+                    to_types=("item:record",),
+                    attributes=(AttributeDef("severity", "keyword", required=True),),
+                ),
+            ]
+        )
 
     async def fleet_at(_ch: Any, migration: int) -> bool:
         assert migration == findings.FINDINGS_MIGRATION
@@ -129,6 +142,21 @@ def test_an_invalid_link_is_refused_before_the_fleet_is_read(
     assert ch.calls == [] and fleet["reads"] == 0
 
 
+def test_a_relation_that_requires_an_attribute_is_refused(
+    monkeypatch: pytest.MonkeyPatch, fleet: dict[str, Any]
+) -> None:
+    """A finding carries no attribute, so every write under such a relation would be
+    refused: the declaration is."""
+    ch = RecordingCH(strict=False).install(monkeypatch)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(
+            h.handle_memory_schema_register(schema(relation="graded_cause", address_field="item"))
+        )
+
+    assert refused.value.extra == {"reason": "attribute_missing", "field": "link.relation"}
+    assert ch.calls == [] and fleet["reads"] == 0
+
+
 def test_before_every_replica_stores_links_a_link_is_refused_and_nothing_written(
     monkeypatch: pytest.MonkeyPatch, fleet: dict[str, Any]
 ) -> None:
@@ -198,6 +226,8 @@ def test_approval_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
         ("", None),
         ('{"relation":', None),
+        # read, but past this build's bounds of a link's names
+        ('{"address_field":"item","relation":"' + "r" * 65 + '"}', None),
     ],
 )
 def test_the_list_serves_the_link_and_null_for_none_or_one_it_cannot_read(
@@ -218,3 +248,34 @@ def test_the_list_serves_the_link_and_null_for_none_or_one_it_cannot_read(
     (summary,) = out.schemas
     got = summary.link.model_dump() if summary.link is not None else None
     assert got == served
+
+
+@pytest.mark.parametrize(("link_json", "registered"), [(STORED, False), ("", True)])
+def test_the_inline_registration_leaves_a_linked_schema_as_stored(
+    monkeypatch: pytest.MonkeyPatch, link_json: str, registered: bool
+) -> None:
+    """`memory.set_from_messages` registers the fields it inferred over a schema of the
+    record's key, but not over one that declares a link, whose link that would drop: the
+    record is written against the stored schema."""
+    calls: list[str] = []
+
+    async def schema_row(org: str, namespace: str, name: str) -> dict[str, Any]:
+        return {"name": name, "status": "active", "link_json": link_json}
+
+    async def register(inp: MemorySchemaRegisterInput) -> None:
+        calls.append(f"register {inp.name}")
+
+    async def record_write(inp: Any) -> None:
+        calls.append(f"write {inp.schema_name}")
+
+    monkeypatch.setattr(h, "schema_row", schema_row)
+    monkeypatch.setattr(h, "handle_memory_schema_register", register)
+    monkeypatch.setattr(h, "handle_memory_record_write", record_write)
+    inp = SimpleNamespace(
+        org=ORG, namespace=NS, agent="bot", user_id="-", session_id="-", memory_key="finding"
+    )
+
+    assert asyncio.run(
+        _write_inline_record_projection(inp, {"item": "x"}, {"item": "string"}, evidence_ids=[])
+    )
+    assert calls == [*(["register finding"] if registered else []), "write finding"]

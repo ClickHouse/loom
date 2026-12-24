@@ -863,8 +863,8 @@ REFUSALS: dict[str, str] = {
     ),
     # The same, confirming an agent's finding (knowledge.links.confirm).
     "link_confirm_person_only": (
-        "Only a person confirms an agent's finding, in the document's Links section or with "
-        "`loom call knowledge.links.confirm`. Tell the user."
+        "Only a person confirms an agent's finding, with `loom call knowledge.links.confirm`. "
+        "Tell the user."
     ),
     # A record write whose record is stored while another write of its finding holds the
     # finding's lease (503).
@@ -877,10 +877,11 @@ REFUSALS: dict[str, str] = {
         "Another write of this finding is in progress; nothing was confirmed. Try again in a "
         "second."
     ),
-    # A record write whose record is stored and whose link write failed (503).
+    # A record write whose record is stored and whose link the link store failed or
+    # refused (503).
     "finding_unlinked": (
-        "The record is stored; its finding link was not written because the link store did "
-        "not answer. Write the record again to link it."
+        "The record is stored; its finding link was not written. Write the record again to "
+        "link it, or to read why the link is refused."
     ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (

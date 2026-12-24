@@ -122,7 +122,8 @@ class ValidationError(LoomServerError):
     `field` at fault for a `link` whose address field is no string identity field, whose
     title field is no other string field, or that a built-in record kind's schema
     declares, or with the relation's refusal (`relation_unknown`, `relation_retired`,
-    `endpoint_type`, `derived_relation`) at `link.relation`; nothing was written.
+    `endpoint_type`, `derived_relation`, `attribute_missing` for a relation that requires
+    an attribute) at `link.relation`; nothing was written.
     `memory.record.write` answers it with `reason` `invalid_address` for a record of a
     schema that declares a `link` whose address field holds no item address or whose key
     makes an address over 2,048 characters, or with the relation's refusal, and nothing
@@ -2056,12 +2057,13 @@ class OverloadedError(LoomServerError):
     text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
     `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
     private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
-    `retry_after_s` 5; no memory was stored); a `memory.record.write` of a record whose schema declares a
-    `link`, after its record is stored, while another write of its finding held the
-    finding's lease past the 5 s wait (`reason: "finding_busy"`) or when its link write
-    failed (`reason: "finding_unlinked"`), `retry_after_s` 1, the text saying the record is
-    stored: write it again to link it; and a `knowledge.links.confirm` while another write
-    of the finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
+    `retry_after_s` 5; no memory was stored); a `memory.record.write` of a record whose
+    schema declares a `link`, after its record is stored, while another write of its
+    finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when
+    the link store failed or refused its link (`reason: "finding_unlinked"`),
+    `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
+    to read the refusal; and a `knowledge.links.confirm` while another write of the
+    finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
     confirmed).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""

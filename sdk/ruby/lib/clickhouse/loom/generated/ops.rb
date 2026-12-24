@@ -2672,6 +2672,7 @@ module ClickHouse
         end
 
         # `knowledge.links.confirm` (admin, Idempotency-Key, experimental).
+        # Confirm an agent's finding: the link gains the calling admin's decided assertion.
         # Required: org, namespace, finding, from_address.
         def links_confirm(body = nil, request_options: nil, **fields)
           call_op("knowledge.links.confirm", body, fields, request_options)

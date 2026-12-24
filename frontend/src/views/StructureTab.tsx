@@ -270,8 +270,10 @@ function NewSchemaDialog({ existing, onClose }: { existing: RecordSchema[]; onCl
   const [error, setError] = useState<string | null>(null);
   const named = fields.filter((f) => f.name.trim());
   const ready = name.trim() !== "" && named.length > 0 && !busy;
-  // Schemas are keyed by name: registering one that exists replaces its fields.
-  const replaces = existing.some((s) => s.name === name.trim());
+  // Schemas are keyed by name: registering one that exists replaces its fields, and this
+  // dialog sends no link, so a link the schema declares is removed.
+  const replaced = existing.find((s) => s.name === name.trim());
+  const replaces = replaced !== undefined;
   const edit = (i: number, change: Partial<SchemaField>) =>
     setFields((fs) => fs.map((f, j) => (j === i ? { ...f, ...change } : f)));
 
@@ -304,7 +306,16 @@ function NewSchemaDialog({ existing, onClose }: { existing: RecordSchema[]; onCl
       >
         <div className="space-y-4">
           <TextField id="schema-name" label="Name" value={name} onChange={setName} />
-          {replaces && <Alert state="warning" text={`${name.trim()} exists: registering replaces its fields.`} />}
+          {replaced && (
+            <Alert
+              state="warning"
+              text={
+                replaced.link
+                  ? `${replaced.name} exists: registering replaces its fields and removes its link (${replaced.link.relation}).`
+                  : `${replaced.name} exists: registering replaces its fields.`
+              }
+            />
+          )}
           <TextField id="schema-description" label="Description" value={description} onChange={setDescription} />
           <fieldset className="space-y-2">
             <legend className="text-sm text-text mb-1">Fields</legend>

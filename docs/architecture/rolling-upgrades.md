@@ -17993,6 +17993,34 @@ in ClickHouse as before.
      `tests/unit/test_catalog_admin.py` the card's; the mixed-version gate does not
      check this rule.
 
+765. **Agent findings: a record schema's link** (`388_memory_schema_link.sql`: the column
+     `loom.memory_schemas.link_json`; Postgres `157_record_schema_link.sql`:
+     `loom.record_schemas.link_json`; `findings.FINDINGS_MIGRATION`; wire change): N
+     stores a record schema's `link` in `link_json`, a record write to such a schema
+     asserts a link from the item it names to the record, and `knowledge.links.confirm`
+     adds a person's assertion of it
+     ([findings as links](../features/memory/writing.md#findings-as-links)). N-1 knows
+     neither the column nor the fields. It serves `link` on `memory_schema.register` and
+     `memory_schema.propose` as an unknown field, naming it in `ignored_args` and storing
+     the schema without it, and answers a record write with no `finding`. So N's register
+     or propose that sends `link` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live replica runs migration 388, with nothing written before the check: no
+     link is declared while N-1 serves. A record write to a schema that declares a link answers
+     the same 503 before it stores the record until every live replica runs the link
+     writers (`links_open`, rule 602), and the confirmation writes through that gate too.
+     `link_json` holds a relation name and two field names, no memory content, and both
+     link rows carry the record's identity tuple, so the census and the erasure steps
+     are unchanged. A rollback below 388 keeps the columns. Under the ClickHouse
+     authority a register or an approve N-1 serves rewrites the schema row by its own
+     column list, landing the column's DEFAULT (`''`), so the schema loses its link;
+     under the Postgres authority N-1's upsert leaves the stored `link_json` in place.
+     Link rows N wrote stay, and erasure still covers them; N-1 writes none and moves
+     none when it rewrites a record, so such a finding keeps its old link until N writes
+     the record again. `tests/unit/test_memory_schema_link.py` and
+     `tests/unit/test_findings_write.py` check the gates; the mixed-version gate checks
+     the wire field (`findings_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -18301,6 +18329,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `rollout_incomplete` and a 30-second retry while the base build serves, and stores it
   once the base build stops (`derived_relations_across`, rule 761; skipped where the base
   build declares the rule);
+- a record schema's `link` registered through the base build is named in its
+  `ignored_args` and stored without the link; this build refuses `link` with a 503
+  `rollout_incomplete` and a 30-second retry while the base build serves, and writes a
+  record of the schema the base build stored with no `finding`; once the base build
+  stops, this build stores the link and a record write answers its `finding`
+  (`findings_across`, rule 765; skipped where the base build declares the field);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

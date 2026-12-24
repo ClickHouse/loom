@@ -5,7 +5,8 @@ the item its address field names to the record, `record:<namespace>/<schema>/<ke
 asserted by the writing agent and owned by the record. A namespace admin's confirmation
 adds that person's decided assertion of the same link. Both writers hold one lease per
 finding and read the record's head and the owner's links under it with sequential
-consistency, so the last writer of a key leaves the links of its newest record and a
+consistency: a record write asserts its link only while its record is the key's newest,
+so the newest record's own write leaves the links, under its own writer, and a
 confirmation never outlives the rewrite that moved its link. A links read resolves a
 finding to its record (`resolve_records`), titled with the record's own text.
 """
@@ -18,7 +19,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth import machines
@@ -44,13 +45,13 @@ from server.knowledge.domain import mark_notes
 from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.findings import (
     FINDINGS_MIGRATION,
-    RECORD_END,
     FieldSpec,
     FindingRef,
     SchemaLink,
-    endpoint_token,
+    dropped,
     finding_address,
     finding_title,
+    link_relation,
     loads_link,
     parse_finding_address,
     parse_link,
@@ -94,19 +95,20 @@ KIND_SCHEMAS: Final = frozenset(spec.schema for spec in KINDS.values())
 # An address names its scheme first.
 _SCHEME: Final = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
 _MISSING: Final = "No such finding in this namespace."
+# The refusals of a record write whose record is stored, each text saying so.
+_STORED_REFUSALS: Final = frozenset({"finding_busy", "finding_unlinked"})
 _UNREADABLE = LogOnce()
 
 
 @dataclass(frozen=True, slots=True)
 class Finding:
     """The link one record write asserts: the record, its owner item, the agent's
-    assertion, the writer identity it carries (the record's) and the schema's link."""
+    assertion and the writer identity it carries (the record's)."""
 
     ref: FindingRef
     item: ItemRef
     assertion: LinkAssertion
     writer: Writer
-    link: SchemaLink
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +174,7 @@ async def _built(
 ) -> Finding | ValidationError:
     """The finding of record `ref` whose address field holds `value`, or why it links
     nothing: no item address, a key too long to address, or a relation the namespace
-    refuses now."""
+    refuses now (`link_relation`)."""
     address = _item_address(value)
     if address is None:
         return ValidationError(
@@ -189,8 +191,7 @@ async def _built(
             reason="invalid_address",
             field="memory_key",
         )
-    ix = await load_relations(org, ref.namespace)
-    n = relations.normalise(ix, link.relation, endpoint_token(address), RECORD_END, address, owner)
+    n = link_relation(await load_relations(org, ref.namespace), link.relation, address, owner)
     if isinstance(n, relations.Refusal):
         return ValidationError(
             f"Not stored: schema {ref.schema} links by relation {link.relation}: "
@@ -208,7 +209,7 @@ async def _built(
         Authority(authority),
         agent_asserter(writer.actor or "unknown"),
     )
-    return Finding(ref, ItemRef(org, ref.namespace, owner, 0), assertion, writer, link)
+    return Finding(ref, ItemRef(org, ref.namespace, owner, 0), assertion, writer)
 
 
 async def prepare(input: MemoryRecordWriteInput, link_json: str, memory_key: str) -> Finding | None:
@@ -245,21 +246,6 @@ async def prepare(input: MemoryRecordWriteInput, link_json: str, memory_key: str
     return got
 
 
-async def prepare_from_head(f: Finding, head: RecordHead) -> Finding | None:
-    """`f` as the key's newest record `head` asserts it: that record's address and
-    writer identity, `f`'s actor; None when it names no item address, which its own write
-    refused."""
-    writer = replace(
-        f.writer,
-        agent=head.agent or "-",
-        user_id=head.user_id or "-",
-        session_id=head.session_id or "-",
-    )
-    value = _fields_of(head).get(f.link.address_field)
-    got = await _built(f.item.org, f.ref, f.link, value, writer)
-    return got if isinstance(got, Finding) else None
-
-
 @asynccontextmanager
 async def _owner_lease(org: str, owner: str, *, busy: str) -> AsyncIterator[None]:
     """The finding's lease, which both of its writers hold; 503 `finding_busy` with the
@@ -279,12 +265,13 @@ async def _owner_lease(org: str, owner: str, *, busy: str) -> AsyncIterator[None
 
 
 async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
-    """Assert the finding of the record `record_id` just stored, under its lease: the
-    link of the key's newest record (a later write of the key may have landed first), as
-    the class of agent assertions, then the retraction of each person's confirmation of
-    another link. The links asserted; None when the newest record names no item address.
-    Raises as `assert_links` does, and 503 `finding_busy` while the other writer holds the
-    lease."""
+    """Assert the finding of the record `record_id` just stored, under its lease, while
+    that record is the key's newest: the link as the class of agent assertions, then the
+    retraction of each person's confirmation of another link. The link asserted; None,
+    asserting nothing, when a later write of the key stored its record first, since that
+    write links it under its own writer. 503 `finding_unlinked` when the link store
+    refuses the link (a relation retired since `prepare`, the item's cap), and 503
+    `finding_busy` while the other writer holds the lease; raises as `assert_links` does."""
     org = f.item.org
     with query_tag("findings.assert"):
         async with _owner_lease(org, f.item.owner_uri, busy="finding_busy_stored"):
@@ -293,11 +280,8 @@ async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
             with own_write_reads(), decision_reads():
                 head = (await memory_records.key_heads(org, [f.ref.key])).get(f.ref.key)
                 if head is not None and head.record_id != record_id:
-                    later = await prepare_from_head(f, head)
-                    if later is None:
-                        return None
-                    f = later
-                await links_write.assert_links(
+                    return None
+                counts = await links_write.assert_links(
                     f.item, [f.assertion], asserters=AGENT_ASSERTERS, writer=f.writer
                 )
                 owned = await links_store.live_owned(org, f.item.namespace, [f.item.owner_uri])
@@ -310,6 +294,8 @@ async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
                 ]
                 if stale:
                     await links_write.assert_exact(f.item, (), retract=stale, writer=f.writer)
+    if dropped(counts) is not None:
+        raise _unlinked()
     metrics.record_finding("written", f.assertion.relation)
     return FindingLink(
         relation=f.assertion.relation,
@@ -318,14 +304,18 @@ async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
     )
 
 
-def unlinked(e: Exception) -> Exception:
-    """What a record write answers when its record is stored and its link is not: the
-    lease's own refusal, whose text says so, else 503 `finding_unlinked`."""
-    if isinstance(e, OverloadedError) and e.extra.get("reason") == "finding_busy":
-        return e
+def _unlinked() -> OverloadedError:
     return OverloadedError(
         mark_notes.refusal_text("finding_unlinked"), retry_after_s=1, reason="finding_unlinked"
     )
+
+
+def unlinked(e: Exception) -> Exception:
+    """What a record write answers when its record is stored and its link is not: a
+    refusal of `record_written` itself, whose text says so, else 503 `finding_unlinked`."""
+    if isinstance(e, OverloadedError) and e.extra.get("reason") in _STORED_REFUSALS:
+        return e
+    return _unlinked()
 
 
 # ---- a person's confirmation ----
@@ -347,7 +337,8 @@ def _confirmed_link(
 ) -> relations.Normalised:
     """The link the record `head` asserts, normalised, when it still names the item the
     caller saw at `from_address`; 422 `not_a_finding` for a record that names no item,
-    409 `finding_changed` for one that names another, 422 for a relation refused now."""
+    409 `finding_changed` for one that names another, 422 for a relation refused now
+    (`link_relation`)."""
     current = _item_address(_fields_of(head).get(link.address_field))
     if current is None:
         raise _refused(_not_a_finding(), "")
@@ -362,18 +353,22 @@ def _confirmed_link(
             link.relation,
         )
     owner = finding_address(ref.namespace, ref.schema, ref.memory_key)
-    n = relations.normalise(ix, link.relation, endpoint_token(current), RECORD_END, current, owner)
+    n = link_relation(ix, link.relation, current, owner)
     if isinstance(n, relations.Refusal):
-        raise _refused(
-            ValidationError(
-                f"Nothing was confirmed: schema {ref.schema} links by relation "
-                f"{link.relation}: {relation_sentence(n.reason)}.",
-                reason=n.reason,
-                field="link.relation",
-            ),
-            link.relation,
-        )
+        raise _relation_refused(ref, link, n.reason)
     return n
+
+
+def _relation_refused(ref: FindingRef, link: SchemaLink, reason: str) -> Exception:
+    return _refused(
+        ValidationError(
+            f"Nothing was confirmed: schema {ref.schema} links by relation "
+            f"{link.relation}: {relation_sentence(reason)}.",
+            reason=reason,
+            field="link.relation",
+        ),
+        link.relation,
+    )
 
 
 def _not_a_finding() -> ValidationError:
@@ -390,7 +385,9 @@ async def handle_knowledge_links_confirm(
     decided assertion of a finding's link, carrying the record's identity tuple, so the
     record's erasure removes it too. A finding outside the namespace, or with no active
     schema or record, answers 404 as a missing one; the record is read under the
-    finding's lease, so a rewrite that moved the link answers 409 `finding_changed`."""
+    finding's lease, so a rewrite that moved the link answers 409 `finding_changed`; a
+    link the link store refuses (a relation retired meanwhile) answers 422 with its
+    reason."""
     with query_tag("knowledge.links.confirm"):
         document_rules.require_person("link_confirm")
         org, ns = input.org, input.namespace
@@ -431,6 +428,8 @@ async def handle_knowledge_links_confirm(
                     session_id=head.session_id or "-",
                 )
                 counts = await links_write.assert_exact(item, [a], writer=writer)
+                if (reason := dropped(counts)) is not None:
+                    raise _relation_refused(ref, link, reason)
                 owned = await links_store.live_owned(org, ns, [input.finding])
         asserters = sorted(
             r.asserter

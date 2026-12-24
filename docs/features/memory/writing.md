@@ -1880,7 +1880,8 @@ namespace admin who confirms the finding makes the link decided.
 ```
 
 - `relation` is a relation the namespace registers that links an item to a record
-  ([team vocabulary](../team-vocabulary.md)); a derived or retired relation is refused.
+  ([team vocabulary](../team-vocabulary.md)); a derived or retired relation, or one that
+  requires an attribute, which a finding does not carry, is refused.
 - `address_field` is a string identity field. Its value is the item's address.
 - `title_field` is the string field whose text a links read shows as the record's title.
   Left out, register stores the first required string field that is not an identity
@@ -1904,9 +1905,13 @@ with `record.json`:
 }
 ```
 
-The write answers `finding`: the stored `relation`, the item's address as `from_address`
-and the record's address as `to_address`, `record:<namespace>/<schema>/<memory_key>` with
-each part percent-encoded. A write to a schema without `link` answers no `finding`.
+The write answers `finding`: the stored `relation` and the link's two ends in that
+relation's direction, the item's address as `from_address` and the record's address as
+`to_address`, `record:<namespace>/<schema>/<memory_key>` with each part percent-encoded.
+For a `relation` sent as an inverse spelling the link is stored under its relation with
+the ends swapped, so `from_address` is the record. A write to a schema without `link`
+answers no `finding`, and so does a write that a later write of the same key overtook
+before its link was written: the later write links the key.
 
 A links read of the item that asks for leads shows the finding:
 
@@ -1938,15 +1943,22 @@ loom call knowledge.links.confirm --namespace eng \
 The answer names the link with `basis: decided`, its `authority` (`strong`, or `lead` when
 the relation's authority class is `lead`), every `asserters` entry (the agent and the
 person) and `written: false` when the person had confirmed it already. Only a person
-confirms: an agent's token and MCP are refused 403 `person_only`, and a token bounded to
-one user is refused 403 before the op runs. A finding outside the namespace, or whose
-schema or record is not active, answers 404 as a missing one.
+confirms: an agent's token is refused 403 `person_only` over HTTP, the op is not served
+over MCP, and a token bounded to one user is refused 403 before the op runs. A finding
+outside the namespace, or whose schema or record is not active, answers 404 as a missing
+one.
 
 Writing the record again with another address moves the link and retracts every
 confirmation of the old one. Both rows carry the record's identity tuple, so erasing the
 record's user removes the finding's link with the record, and a namespace erasure removes
 both. Erasing the admin who confirmed removes the confirmation, and the finding reads as
 the agent's lead again.
+
+Registering the schema again without `link` removes the link: later records assert none,
+and links already written stay until their record is written again or erased. The
+dashboard's New schema dialog sends no `link`, and says so before it replaces a schema
+that declares one. `memory.set_from_messages` does not register its inferred fields over
+a schema that declares a link; it writes the record against the stored schema.
 
 | Reason               | Status | Answered by                                                 | Means                                                                                                                                                     |
 | -------------------- | ------ | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1955,7 +1967,7 @@ the agent's lead again.
 | `not_a_finding`      | 422    | `knowledge.links.confirm`                                   | The record's schema declares no link. Nothing is confirmed.                                                                                               |
 | `finding_changed`    | 409    | `knowledge.links.confirm`                                   | Code `PRECONDITION_FAILED`, keyed on `detail.reason`: the record now names `current_address`. Read the links again.                                       |
 | `finding_busy`       | 503    | both                                                        | Another write of the finding holds it. After a record write the record is stored: write it again to link it. A confirmation confirmed nothing: try again. |
-| `finding_unlinked`   | 503    | `memory.record.write`                                       | The record is stored and its link is not: write the record again to link it.                                                                              |
+| `finding_unlinked`   | 503    | `memory.record.write`                                       | The record is stored and its link is not: the link store failed or refused it. Write the record again to link it, or to read the refusal.                 |
 | `rollout_incomplete` | 503    | `memory_schema.register`, `.propose`, `memory.record.write` | A replica still runs a build that stores no link: retry once the upgrade is done.                                                                         |
 
 ## Change webhooks
@@ -2205,8 +2217,9 @@ Conflict and duplicate settings are in
 ## Where to use it
 
 - `memory_schema.register` ([reference](../../reference/operations/memory_schema.md#memory_schemaregister)):
-  in the dashboard, Settings → Structure; `loom call memory_schema.register`, which also
-  takes `link` ([findings as links](#findings-as-links)); over MCP, through `loom_op`.
+  in the dashboard, Settings → Structure, which sends no `link`;
+  `loom call memory_schema.register`, which also takes `link`
+  ([findings as links](#findings-as-links)); over MCP, through `loom_op`.
 - `knowledge.links.confirm` ([reference](../../reference/operations/knowledge.md#knowledgelinksconfirm)):
   not in the dashboard yet; `loom call knowledge.links.confirm`. It is not served over
   MCP: only a person confirms a finding.

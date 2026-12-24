@@ -23,7 +23,7 @@ import pytest
 
 from server.core import ch
 from server.identity.domain import relations
-from server.identity.domain.relations import RelationDef
+from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.app import document_rules, findings, item_links_write
 from server.knowledge.domain.findings import finding_address
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
@@ -48,6 +48,22 @@ IX = relations.index(
         RelationDef("suspected_cause", from_types=("item",), to_types=("item:record",)),
         RelationDef("hints", authority_class="lead", to_types=("item:record",)),
         RelationDef("old_cause", status="tombstoned"),
+        RelationDef(
+            "graded_cause",
+            to_types=("item:record",),
+            attributes=(AttributeDef("severity", "keyword", required=True),),
+        ),
+    ]
+)
+# The registry once the namespace has retired the finding's relation.
+RETIRED = relations.index(
+    [
+        RelationDef(
+            "suspected_cause",
+            from_types=("item",),
+            to_types=("item:record",),
+            status="tombstoned",
+        )
     ]
 )
 
