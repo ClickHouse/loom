@@ -2893,6 +2893,7 @@ async def test_a_copy_head_s_search_row_of_its_text_stays_with_the_head_s_terms(
     assert not _count(ch_client, extracted, o.org, k=key, s=head_text), out
 
 
+@pytest.mark.parametrize("status", ["active", "conflicted"])
 async def test_a_held_version_s_search_row_of_the_head_s_text_keeps_none_of_its_entities(
     control_plane_url: str,
     mint_test_token: Any,
@@ -2901,12 +2902,15 @@ async def test_a_held_version_s_search_row_of_the_head_s_text_keeps_none_of_its_
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    status: str,
 ) -> None:
     """The store wrote a version with an entity, another text, then the first text again
     without it, and redacted the first. The backup copied the search rows after the first
     write and the memory tables after the third: the copy holds the redacted version below
-    a head of the same text, and the version's search row with its entity. The apply's
-    redaction call leaves that row to the head, with the head's entities."""
+    a head of the same text, and the version's search row with its entity, that version's
+    status mirrored on it or another. The apply's redaction call leaves that row to the
+    head, with the head's entities and status: a search row whose status is not its head's
+    is refused."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2928,39 +2932,42 @@ async def test_a_held_version_s_search_row_of_the_head_s_text_keeps_none_of_its_
     text = f"the first head: {_HEAD_SECRET}"
     entity = "only-the-redacted-version"
     first = await o.call("memory.set", {**k, "value": text, "entities": [entity]})
-    backup = {"memory_embeddings": _rows(ch_client, o.org, "memory_embeddings")}
+    searched = _rows(ch_client, o.org, "memory_embeddings")
+    at = list(searched.column_names).index("status")
+    vectors = [(*r[:at], status, *r[at + 1 :]) for r in searched.result_rows]
     await o.set("u", key, "another text")
     await o.call("memory.set", {**k, "value": text})
-    backup |= {t: _rows(ch_client, o.org, t) for t in _TABLES if t != "memory_embeddings"}
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES if t != "memory_embeddings"}
     ended = datetime.now(UTC)
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
     rows = (
-        "SELECT countIf(has(entities, {e:String})), count() FROM loom.memory_embeddings FINAL "
-        "WHERE org = {o:String} AND scope = 'private' AND memory_key = {k:String} "
-        "AND tombstoned_at IS NULL"
+        "SELECT countIf(has(entities, {e:String})), countIf(status = 'active'), count() "
+        "FROM loom.memory_embeddings FINAL WHERE org = {o:String} AND scope = 'private' "
+        "AND memory_key = {k:String} AND tombstoned_at IS NULL"
     )
 
-    def held() -> tuple[int, int]:
+    def held() -> tuple[int, int, int]:
         got = ch_client.query(
             rows, settings=_SEQUENTIAL, parameters={"o": o.org, "k": key, "e": entity}
         )
         return tuple(int(v) for v in got.result_rows[0])  # type: ignore[return-value]
 
-    assert held() == (0, 1)  # the store's
+    assert held() == (0, 1, 1)  # the store's
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    _put_back(ch_client, o.org, "memory_embeddings", vectors, searched.column_names)
     for t, rows_of in backup.items():
         _put_back(ch_client, o.org, t, rows_of.result_rows, rows_of.column_names)
-    assert held() == (1, 1)
+    assert held() == (1, int(status == "active"), 1)
     with pipeline_actor(cli_actor("restore-carry")):
         rc = await restore_carry.apply_record(
             record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
         )
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert held() == (0, 1), out
+    assert held() == (0, 1, 1), out
 
 
 async def test_a_request_on_a_profile_built_from_a_redacted_memory_asked_since_stays(

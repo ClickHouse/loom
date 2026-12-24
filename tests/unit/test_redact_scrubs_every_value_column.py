@@ -272,6 +272,45 @@ async def test_the_beside_value_scrub_keeps_the_value_and_clears_what_it_is_aske
         assert (await stored(ch, table))[2]["entities"] == [], table
 
 
+@pytest.mark.parametrize("written", [1, 0])
+async def test_a_head_s_search_row_takes_its_terms_and_status_or_the_call_fails(
+    monkeypatch: pytest.MonkeyPatch, written: int
+) -> None:
+    """`reemit_head_terms`, for a restored copy: a live private search row of the head's
+    text that names an entity the head does not, and another status, is re-emitted with
+    the head's terms and status, since the write refuses a search row whose status is not
+    its head's. A row the write did not take raises: it keeps what the redaction
+    removed."""
+    from server.memory.store import embeddings
+    from tests.unit.test_embedding_reemit import _LIVE
+
+    identity = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = _LIVE | dict(zip(identity, _KEY, strict=True))
+    row |= {"entities": ["078-05-1120"], "status": "conflicted"}
+    calls: list[dict[str, Any]] = []
+
+    async def live(ch: Any, **key: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    async def reemit(rows: list[dict[str, Any]], overrides: dict[str, Any], *, ch: Any) -> int:
+        calls.append(overrides)
+        return written
+
+    monkeypatch.setattr(embeddings, "live_embedding_rows_for_key", live)
+    monkeypatch.setattr(embeddings, "reemit_rows", reemit)
+    head = SimpleNamespace(
+        content_sha256=row["content_sha256"], entities=[], concepts=[], tags=[], status="active"
+    )
+    assert await redaction.reemit_head_terms(_KEY, head, apply=False, ch=_StubCH())
+    assert calls == []
+    if written:
+        assert await redaction.reemit_head_terms(_KEY, head, apply=True, ch=_StubCH())
+    else:
+        with pytest.raises(RuntimeError, match="not written with its head's terms"):
+            await redaction.reemit_head_terms(_KEY, head, apply=True, ch=_StubCH())
+    assert calls == [{"entities": [], "concepts": [], "status": "active", "tags": ["t"]}]
+
+
 async def test_a_rollback_to_a_redacted_version_never_revives_the_object() -> None:
     """namespace.rollback reinstates a mirror row through fetch_version_rows
     (hydrate) and build_memory_version_row: the new head must carry no text, and no
