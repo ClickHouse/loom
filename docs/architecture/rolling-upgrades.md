@@ -18186,7 +18186,7 @@ in ClickHouse as before.
      refuses a change while N-1 serves and that N stores it once N-1 stops
      (`person_grouping_waits_for_the_fleet`).
 
-757. **A person's erasure removes their entity rows** (`384_entity_person_erasure.sql`: the
+770. **A person's erasure removes their entity rows** (`391_entity_person_erasure.sql`: the
      index `idx_user` of `loom.entity_records`; `entity_kinds.ENTITY_PERSON_MIGRATION`): N's
      user erasure step `entity.erase_person` deletes the person's entity records, the
      records one hop joins to them, their alias rows, the pair rows naming them and the
@@ -18195,7 +18195,7 @@ in ClickHouse as before.
      the records and pairs by the person keys of the user's verified emails. N-1's
      `entity.erase_person` only scrubs the user off the pair rows, its speaker saga has no
      entity step, and its census does not count a record. So N writes no record of a person
-     kind until `machines.fleet_at` says every live replica runs migration 384 (503
+     kind until `machines.fleet_at` says every live replica runs migration 391 (503
      `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s` 30): while N-1 serves, no
      record of a person exists for its erasure to leave. A saga N-1 begins and N resumes
      runs the entity steps it has not completed; a user saga that completed

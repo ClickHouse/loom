@@ -188,7 +188,7 @@ batch of one origin's records of one kind:
    (`kind_unknown`), an origin of another form (`origin_invalid`), an actor that is no
    pipeline's own (`actor_invalid`: an erasure finds a record by its person keys, never by its
    actor, so a principal stored on one would outlive its person's erasure) and more than 50,000
-   records (`limit`). A person kind's records wait until every live replica runs migration 384,
+   records (`limit`). A person kind's records wait until every live replica runs migration 391,
    which [erases](#erasure) them (503 `rollout_incomplete`).
 3. It holds the cluster lease of the kind in the namespace from here to its last insert, so two
    writes of one kind never interleave: of two origins writing the same new key, the second
@@ -594,7 +594,7 @@ answers links without `entity` and never reads `loom.entity_pairs`; no suggestio
 entity addresses is written until every live replica runs migration 379
 ([rule 745](rolling-upgrades.md#the-rules)). A build that predates the person erasure's entity step
 leaves a person's entity rows behind; no person kind's record is written until every live replica
-runs migration 384 ([rule 757](rolling-upgrades.md#the-rules)). A build without the entity
+runs migration 391 ([rule 770](rolling-upgrades.md#the-rules)). A build without the entity
 suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as the
 rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
 `entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and

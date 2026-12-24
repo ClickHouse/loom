@@ -479,7 +479,7 @@ def test_the_journal_files() -> None:
         "388_github_links_gate.sql",
         "389_memory_schema_link.sql",
         "390_namespace_facet_person_grouping.sql",
-        "384_entity_person_erasure.sql",
+        "391_entity_person_erasure.sql",
     ]
 
 
