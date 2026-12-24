@@ -406,7 +406,7 @@ token's claim goes no further than it.
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
 | `grants.resolve`        | admin              | For each login handle, email or service account sent, the live grant on the namespace that admits the person, or `null` ([reconcile with an external directory](#reconcile-grants-with-an-external-directory)).                                                                                                                                                                                |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
-| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                          |
+| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`), each only where the token passes the gate `grants.approve` checks.                                                                                                                                       |
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -974,7 +974,9 @@ answers as for an absent name, except a repository (a `code` directory row) whos
 resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
-them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
+them on a token `grants.approve` admits there (not on a token whose role map leaves the
+namespace out, nor on a service account's token whose creator is not an admin there),
+the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
 first four are emailed. From a terminal, `loom namespace requests` lists the requests you
 may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
 role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how

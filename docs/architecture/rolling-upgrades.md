@@ -18578,6 +18578,21 @@ in ClickHouse as before.
      `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
      check N's side.
 
+782. **The approvals list keeps only the requests the token can decide** (no migration):
+     N keeps each request `grants.pending_for_me` reads only where the gate admits the
+     token as the namespace's admin, the check `grants.approve` makes there, the
+     requests in the namespaces the token's subject administers included, and for a token
+     with a role map it reads only the namespaces the map names at admin. N-1 lists every
+     request in the subject's own namespaces: to a delegated token, those where its
+     creator holds no admin grant, and to a token with a role map that acts for no one,
+     those the map does not name. While both builds serve, a poll that lands on N-1 lists
+     such a token those requests and a poll on N leaves them out, so the dashboard's bell
+     can count them on one poll and not the next; `grants.approve` refuses them on both
+     builds, which check the same gate. They stay off every list once every replica runs
+     N. Nothing is stored, so a rollback needs no step. The mixed-version gate does not
+     check this rule; `tests/unit/test_grants_pending_for_me.py` and
+     `tests/unit/test_delegation_routes.py` check N's side.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

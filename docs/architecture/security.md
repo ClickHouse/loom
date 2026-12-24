@@ -136,8 +136,10 @@ namespace at `admin` at mint, so a default token of theirs that leaks, or that a
 injection steers, grants, deletes and erases nothing; an org admin's default token
 administers where they hold an admin grant, unless they name a narrower list. A listing
 counts a delegated token's flat `admin` only where its creator holds an admin grant in
-the org (`authz.lists_as_flat_admin`), and memory search caps a delegated token's
-`top_k` at the lower of its role and its creator's grant. A named list keeps the roles
+the org (`authz.lists_as_flat_admin`), `grants.pending_for_me` lists a request only
+where the gate admits the token as the namespace's admin, never on its subject's admin
+grant alone, and memory search caps a delegated token's `top_k` at the lower of its role
+and its creator's grant. A named list keeps the roles
 asked for, each capped by the creator's grant at mint and on every request. A restricted
 namespace still needs the token's own grant there, which the mint caps at `writer`
 (`viewer` on a repository) and the restricted gate's two factors check, and a collection
