@@ -19,7 +19,7 @@ import json
 import logging
 import os
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -1093,17 +1093,25 @@ async def test_a_held_retirement_sends_no_further_absent_observation(answers_hel
 
 class _Confirming(_Upstream):
     """`_Upstream` whose complete listing may leave out a document that moved while it
-    ran: `still_held` answers which asked ids are in `still`, or raises `held_fails`."""
+    ran: `still_held` takes 40 ids a call and answers which of them are in `still`, or
+    raises `held_fails`, each call costing `held_s` on the clock."""
 
     def __init__(self, documents: dict[str, str]) -> None:
         super().__init__(documents)
         self.still: set[str] = set()
         self.held_fails = ""
         self.held_asked: list[list[str]] = []
+        self.held_s = 0.0
+
+    def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
+        for start in range(0, len(document_ids), 40):
+            yield document_ids[start : start + 40]
 
     async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
         async with self.gate:
             self.held_asked.append(document_ids)
+            if self.clock is not None:
+                self.clock.t += self.held_s
             if self.held_fails:
                 raise ReaderError(self.held_fails)
             return self.still & set(document_ids)
@@ -1111,7 +1119,7 @@ class _Confirming(_Upstream):
 
 async def test_a_copy_the_upstream_still_holds_is_not_reported_absent() -> None:
     """Fails when a reader whose complete listing may leave out a moved document is not
-    asked about each copy the listing did not name, 40 ids a call in id order, before
+    asked about each copy the listing did not name, in its batches in id order, before
     any is reported absent; when a copy its upstream still holds is reported absent, or
     one it does not hold is not; or when a failed question reports anything absent."""
     upstream, server = _Confirming(_four().documents), _Server()
@@ -1132,6 +1140,36 @@ async def test_a_copy_the_upstream_still_holds_is_not_reported_absent() -> None:
     upstream.held_fails = "upstream_unavailable"
     report = await _turn(server, upstream)
     assert (report.error, server.observed(), report.retired) == ("upstream_unavailable", [], 0)
+
+
+@pytest.mark.parametrize("answer", ["held", "timeout"])
+async def test_questions_whether_copies_are_still_held_end_at_the_turns_deadline(
+    answer: str,
+) -> None:
+    """Fails when a turn whose time ends between two `still_held` calls, or at a call
+    that times out past the deadline, asks again, fails the turn, ends its listing
+    `partial`, reports a copy absent or retires one, or does not say on its last commit
+    that its absence check was cut: the copies it did not confirm are no evidence of
+    absence. Fails too when a call that times out with time left does not fail the
+    turn."""
+    upstream, server, clock = _Confirming(_four().documents), _Server(), _Clock()
+    _hold_unlisted(server, 41)  # two calls
+    upstream.clock, upstream.held_s = clock, 600.0  # reading stops at 570 s
+    upstream.held_fails = "timeout" if answer == "timeout" else ""
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert [len(asked) for asked in upstream.held_asked] == [40]
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    commit = server.commits[-1]
+    assert commit["done"] and commit["absence_cut"] is True and commit["counts"]["absent"] == 0
+    assert (server.observed(), report.retired, len(server.copies)) == ([], 0, 4 + 41)
+
+    # A call that times out with time left is the upstream's failure.
+    upstream.held_s, upstream.held_fails = 0.0, "timeout"
+    report = await _turn(server, upstream, clock=clock)
+    assert (report.listing, report.error) == ("partial", "timeout")
+    assert server.observed() == [] and "absence_cut" not in server.commits[-1]
 
 
 async def test_a_later_full_turn_reports_what_left_the_listing() -> None:

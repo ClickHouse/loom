@@ -349,6 +349,36 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
     assert "FROM `feed`.`documents` FINAL WHERE" in final.sent[1][1]
 
 
+async def test_a_statement_about_unnamed_copies_names_as_many_as_its_url_holds(
+    password: Path,
+) -> None:
+    """Fails when `held_batches` leaves out, repeats or reorders an id, puts more than
+    500 ids in a statement, stops short of 500 short ids, or cuts a batch whose request
+    the HTTP client refuses as too long under the longest item, so the absence check of
+    a large deletion would end the turn or need more statements than the turn has."""
+    item = "\U0001f600" * 2048
+    held = profile(password, "container", items=[item])
+    slashes = [f"{n:02d}".rjust(2048, "\\") for n in range(3)]
+    short = [f"doc-{n:04d}" for n in range(1000)]
+    plain = [f"plain-{n:02d}".ljust(2048, "x") for n in range(16)]
+    ids = [*slashes, *short, *plain]
+    table = Table([Row(one, START_MS, container=item) for one in ids[::2]])
+    reader = table.reader(held, dataclasses.replace(BINDING, items=(item,)))
+    assert isinstance(reader, ConfirmsAbsence)
+
+    batches = list(reader.held_batches(ids))
+
+    # Two ids of escaped backslashes fill a statement's URL, 500 short ids its count,
+    # and 15 plain ids of 2,048 bytes its URL.
+    assert [len(batch) for batch in batches] == [2, 500, 500, 16, 1]
+    assert [one for batch in batches for one in batch] == ids
+    found: set[str] = set()
+    for batch in batches:
+        found |= await reader.still_held(batch, deadline=_soon())
+    assert found == set(ids[::2])
+    assert max(len(request.url.query) for request in table.requests) <= 65_536
+
+
 async def test_the_password_is_read_each_turn_and_sent_in_a_header_only(password: Path) -> None:
     """Fails when the password is kept from one turn to the next, appears in a URL or
     in a statement, or when a turn whose password file cannot be read sends a

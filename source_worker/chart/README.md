@@ -126,9 +126,10 @@ with no Linux capabilities and a read-only root filesystem, and writes no file.
 
 - `sync.image`: the worker image, an `@sha256:` reference.
 - `sync.memoryLimit` (optional): the container's memory limit, `<n>Mi` or
-  `<n>Gi`, 512Mi by default. Each of the worker's `turn_concurrency` turns holds
-  its own uploads waiting for a batch, up to 16 MiB, and the answer its reader
-  is reading, up to 64 MiB from a table: raise it with the turns.
+  `<n>Gi`, 512Mi by default and at least the container's 128Mi request. Each of
+  the worker's `turn_concurrency` turns holds its own uploads waiting for a
+  batch, up to 16 MiB, and the answer its reader is reading, up to 64 MiB from a
+  table: raise it with the turns.
 - `sync.inputs.configMap`: `config.json`, the worker's settings, and the CA
   roots when `loom_ca_file` names them. Read-only at
   `/etc/loom-source-sync/settings`, so the settings name

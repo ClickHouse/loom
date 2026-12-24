@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
@@ -324,9 +324,15 @@ class ConfirmsAbsence(Protocol):
     """A reader whose complete listing may leave out a document that moved while it ran,
     as a walk newest first leaves out a row an edit moved above its cursor. Before the
     engine reports absent the copies a full listing did not name, it asks `still_held`
-    about them, a batch a call, and reports only those the upstream no longer holds."""
+    about them, one of `held_batches` a call, and reports only those the upstream no
+    longer holds."""
+
+    def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
+        """`document_ids` in order, cut into batches that one request to the upstream
+        can name, each of one id at least."""
+        ...
 
     async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
-        """The ids of `document_ids` the upstream still holds. A failure raises
-        `ReaderError`, which ends the turn as at any step."""
+        """The ids of `document_ids` the upstream still holds, in one request. A
+        failure raises `ReaderError`, which ends the turn as at any step."""
         ...

@@ -188,9 +188,6 @@ OBSERVATIONS_PER_COMMIT = 40
 # characters: the stored op's bounds.
 STORED_IDS_PER_CALL = 500
 _ID_CHARS = 2048
-# Unnamed copies one `still_held` call asks a reader about: one request to the
-# upstream, which names each id.
-HELD_IDS_PER_CALL = 40
 # A text over this many bytes is sent as one gzip member.
 GZIP_ABOVE_BYTES = 64 * 1024
 # The put op's bounds on a title and a link, in characters, on a time and on an author.
@@ -1333,18 +1330,16 @@ class _Turn(_Paced):
     async def _confirm(self, unnamed: set[str]) -> None:
         """Drop from `unnamed` each id the bound reader's upstream still holds, when its
         complete listing may leave out a document that moved while it ran: such a copy
-        is not absent. HELD_IDS_PER_CALL ids a step, in id order; raises `_Spent` at the
-        turn's deadline, as `_locate` does."""
+        is not absent. One of the reader's `held_batches` a step, in id order; raises
+        `_Spent` at the turn's deadline, as `_locate` does."""
         confirms = self._confirms
         if confirms is None:
             return
-        asked = sorted(unnamed)
-        for start in range(0, len(asked), HELD_IDS_PER_CALL):
+        for batch in confirms.held_batches(sorted(unnamed)):
             if self._now() >= self._deadline:
                 raise _Spent
             await self._step()
             with self._bound():
-                batch = asked[start : start + HELD_IDS_PER_CALL]
                 unnamed -= await confirms.still_held(batch, deadline=self._deadline)
 
     @contextlib.contextmanager

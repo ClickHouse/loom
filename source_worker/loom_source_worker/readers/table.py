@@ -54,12 +54,12 @@ import logging
 import re
 import socket
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from pydantic import Field, StringConstraints, ValidationError, model_validator
@@ -111,6 +111,12 @@ MAX_TAG_CHARS = 64
 RESERVED_TAG_PREFIXES = ("source:", "source-id:", "source-kind:")
 # How long a statement waits for a connection, and for the next bytes of an answer.
 REQUEST_TIMEOUT_S = 30.0
+# The ids one `still_held` statement names at most, under the 1,000 fields of a URL a
+# ClickHouse server reads by default, and the characters of URL query their parameters
+# take at most, as `_send` encodes them: the HTTP client refuses a query over 65,536,
+# and the item's parameter and the statement's limits take less than the rest.
+HELD_IDS = 500
+HELD_QUERY_CHARS = 32 * 1024
 
 # The last millisecond a `DateTime64(3)` holds, 2299-12-31 23:59:59.999: a walk starts
 # below it.
@@ -850,12 +856,12 @@ class TableReader:
                 up = (max(at, read.last[0]), "") if read.ended else read.last
                 cursor = replace(cursor, up=up, walked=cursor.walked and not read.ended)
             seen += len(read.items) + len(read.gone)
-            last = read.ended and leg == len(legs) - 1
-            complete = started and last
+            final = read.ended and leg == len(legs) - 1
+            complete = started and final
             if complete and counted:
                 complete = await self._snapshot_held(total, seen, deadline)
-            yield Page(read.items, read.gone, _encode(cursor), complete, more=not last)
-            if last:
+            yield Page(read.items, read.gone, _encode(cursor), complete, more=not final)
+            if final:
                 return
             if read.ended:
                 leg += 1
@@ -1083,10 +1089,27 @@ class TableReader:
             return "unknown"
         return "gone" if self._hidden(found[0]) else "present"
 
+    def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
+        """`document_ids` in order, in batches of one `still_held` statement each: at
+        most HELD_IDS ids, whose parameters take at most HELD_QUERY_CHARS of the URL. A
+        short id costs little, so a large deletion asks about hundreds a statement."""
+        batch: list[str] = []
+        size = 0
+        for one in document_ids:
+            # The parameter as `_send` encodes it, under the longest name, with its "&".
+            chars = len(urlencode({f"param_id_{HELD_IDS}": one.translate(_ESCAPES)})) + 1
+            if batch and (len(batch) == HELD_IDS or size + chars > HELD_QUERY_CHARS):
+                yield batch
+                batch, size = [], 0
+            batch.append(one)
+            size += chars
+        if batch:
+            yield batch
+
     async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
         """The ids of `document_ids` that a row of the item holds, marked or not, in one
-        statement: the absence check reports none of them absent. A failure raises
-        `ReaderError`."""
+        statement of a batch `held_batches` cut: the absence check reports none of them
+        absent. A failure raises `ReaderError`."""
         values = {f"id_{n}": one for n, one in enumerate(document_ids)}
         found = await self._session.rows(
             self._statements.held(len(document_ids)),

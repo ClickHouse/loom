@@ -787,8 +787,13 @@ cannot be applied to raises `profile_refused`, which costs the one document.
 when this reader's listing read a page before it. A row that is absent by its id
 answers `unknown`: only a complete listing shows absence. Every failure but a rate
 limit answers `unknown`; a rate limit raises `rate_limited`, which ends the turn as at
-any step. `still_held` answers which of up to 40 ids a row of the item holds, marked or
-not, in one statement, each id a parameter:
+any step. `still_held` answers which ids of a batch a row of the item holds, marked or
+not, in one statement, each id a parameter. `held_batches` cuts the batches: 500 ids at
+most, under the 1,000 URL fields a ClickHouse server reads by default, whose parameters
+take 32 KiB of the request's URL at most as they are sent, escaped and percent-encoded.
+Short ids go hundreds a statement and ids of the longest size and the most escapes go
+two, and with the longest item the URL stays within the 65,536 characters of query the
+HTTP client sends:
 
 ```sql
 SELECT DISTINCT <id> FROM <database>.<table> [FINAL]
@@ -936,10 +941,10 @@ counts `over_cap_moved`: the copy there stays as it was made.
 
 A reader that is a `ConfirmsAbsence` may leave out of a complete listing a document
 that moved while the listing ran, as the table reader's walk does. The engine then asks
-its `still_held` about the copies still unnamed, 40 ids a call in id order, each call a
-step of the turn's share, and reports absent only those the upstream no longer holds. A
-failure ends the turn with its code, and the turn's time cuts these questions as it cuts
-the mover's.
+its `still_held` about the copies still unnamed, in id order, one of the batches its
+`held_batches` cuts to fit one request a call, each call a step of the turn's share, and
+reports absent only those the upstream no longer holds. A failure ends the turn with its
+code, and the turn's time cuts these questions as it cuts the mover's.
 
 The absence check, the read of every copy and those questions, follows what the source
 holds and lists and not what the turn stores, so the turn's deadline bounds it. A turn
