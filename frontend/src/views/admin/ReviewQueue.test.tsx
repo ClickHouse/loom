@@ -131,8 +131,13 @@ vi.mock("../../api/schemaChecks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/schemaChecks")>()),
   listSchemaChecks: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
 }));
+vi.mock("../../api/corrections", async (original) => ({
+  ...(await original<typeof import("../../api/corrections")>()),
+  listCorrections: vi.fn(async () => ({ items: [], next_cursor: "" })),
+}));
 // The Reports tab's reads, which no other tab makes: no report is filed, and none is found.
-vi.mock("../../api/reports", () => ({
+vi.mock("../../api/reports", async (original) => ({
+  ...(await original<typeof import("../../api/reports")>()),
   listReports: vi.fn(async () => ({ reports: [] })),
   getReport: vi.fn(async () => ({ found: false })),
   updateReport: vi.fn(),
@@ -226,6 +231,10 @@ async function openIn(groupName: "To decide" | "Browse", name: RegExp) {
 }
 const openBrowse = (name: RegExp) => openIn("Browse", name);
 const openDecide = (name: RegExp) => openIn("To decide", name);
+async function openExceptions() {
+  if (!screen.queryByRole("button", { name: "Exceptions" })) await openDecide(/Conflicts/);
+  await userEvent.click(await screen.findByRole("button", { name: "Exceptions" }));
+}
 
 const conflict = (key: string): ConflictRow => ({
   memory_id: `id-${key}`,
@@ -1044,6 +1053,32 @@ describe("ReviewQueue", () => {
 
   // Fails when an empty queue keeps its tab, a queue where items wait does not say how
   // many, the page opens on a tab where nothing waits, or its own pick writes the address.
+  it.each([
+    [2, 1, "Reports3", "Reports (2)"],
+    [0, 2, "Reports2", "Corrections (2)"],
+    [null, 2, "Reports2+", "Corrections (2)"],
+  ] as const)(
+    "groups %s reports and %s corrections and opens the waiting view",
+    async (report, correction, label, open) => {
+      const work = counted({ report: report ?? 0, correction });
+      if (report === null) {
+        delete work.counts.report;
+        work.unknown = ["report"];
+      }
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await waitFor(() => selected(/Reports/), WAIT);
+      expect(tabNames()).toEqual([label]);
+      expect(screen.getByRole("button", { name: open, pressed: true })).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: /^Corrections/ }));
+      expect(await screen.findByRole("button", { name: "Open Reports" }, WAIT)).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: /^Reports( |$)/ }));
+      expect(await screen.findByText("No open reports", {}, WAIT)).toBeVisible();
+      expect(address()).toBe(`${QUEUE}?tab=reports`);
+    },
+  );
+
   it("opens on the first queue where something waits, counts each, and hides the empty ones", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
@@ -1075,14 +1110,13 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("button", { name: "Browse" }));
     expect(tabNames()).toEqual([
       "Auto-resolved",
-      "Exceptions",
       "Stewardship",
       "Schema checks",
       "Curator",
+      "Conflicts",
       "Duplicates",
       "Definitions",
       "Reports",
-      "Corrections",
       "Link audits",
     ]);
     selected(/Auto-resolved/);
@@ -1201,7 +1235,7 @@ describe("ReviewQueue", () => {
       onTestFinished(() => localStorage.removeItem("loom_token_v1"));
     }
     render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(15), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(14), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     expect(readReviewWork).not.toHaveBeenCalled();
     expect(countSuggestions).not.toHaveBeenCalled();
@@ -1381,7 +1415,7 @@ describe("ReviewQueue", () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     seed("ns-a", "admin");
     const first = render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(15), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(14), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     first.unmount();
     invalidateShared();
@@ -2537,6 +2571,7 @@ describe("ReviewQueue", () => {
     selected(/Curator/);
     expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
     // Read when the tab opens, for the namespace on screen.
+    await userEvent.click(await screen.findByRole("button", { name: "Proposals (2)" }));
     expect(await screen.findByRole("region", { name: "Proposals" }, WAIT)).toBeInTheDocument();
     expect(curatorStatus).toHaveBeenCalledTimes(1);
     expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
@@ -3880,7 +3915,7 @@ describe("ReviewQueue", () => {
     vi.mocked(listAllowlist).mockResolvedValue({ rows: [exception("k/a", "k/b")] });
     seed("ns-a");
     render(<ReviewQueue />);
-    await openBrowse(/Exceptions/);
+    await openExceptions();
     expect(await screen.findByRole("button", { name: "Remove exception k/a and k/b" }, WAIT)).toBeTruthy();
     // The pair reads "k/a and k/b", not a spoken arrow glyph.
     const table = screen.getByRole("table", { name: "Allowed exceptions" });
@@ -3899,7 +3934,7 @@ describe("ReviewQueue", () => {
     });
     seed("ns-a");
     render(<ReviewQueue />);
-    await openBrowse(/Exceptions/);
+    await openExceptions();
     const table = await screen.findByRole("table", { name: "Allowed exceptions" }, WAIT);
     await within(table).findByText("k/bound", {}, WAIT);
     expect(within(table).getByRole("columnheader", { name: "Applies to" })).toBeTruthy();
@@ -3944,7 +3979,7 @@ describe("ReviewQueue", () => {
     }
     expect(reviewLearning).not.toHaveBeenCalled();
 
-    await openBrowse(/Exceptions/);
+    await openExceptions();
     const remove = await screen.findByRole("button", { name: "Remove exception k/a and k/b" }, WAIT);
     expect(remove).toHaveAttribute("aria-disabled", "true");
     await user.click(remove);
@@ -3969,7 +4004,7 @@ describe("ReviewQueue", () => {
     await screen.findByText("value of city", {}, WAIT);
     await user.click(screen.getByRole("button", { name: /Allow both/ }));
     await waitFor(() => expect(resolveConflict).toHaveBeenCalled(), WAIT);
-    await openBrowse(/Exceptions/);
+    await openExceptions();
     await user.click(await screen.findByRole("button", { name: "Remove exception k/a and k/b" }, WAIT));
     await waitFor(() => expect(removeAllowlist).toHaveBeenCalled(), WAIT);
     await openDecide(/Learnings/);
@@ -3989,7 +4024,7 @@ describe("ReviewQueue", () => {
     vi.mocked(listAllowlist).mockResolvedValueOnce({ rows: [exception("k/a", "k/b"), exception("k/c", "k/d")] });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
-    await openBrowse(/Exceptions/);
+    await openExceptions();
     const remove = await screen.findByRole("button", { name: "Remove exception k/a and k/b" }, WAIT);
     let answer: (v: { rows: AllowlistRow[] }) => void = () => undefined;
     vi.mocked(listAllowlist).mockReturnValueOnce(new Promise((r) => (answer = r)));
@@ -4044,7 +4079,7 @@ describe("ReviewQueue", () => {
     );
     await userEvent.click(await screen.findByRole("button", { name: "Open retired memory hint:old" }));
     const signal = vi.mocked(getMemoryById).mock.calls[0][2]?.signal;
-    if (next === "another tab") await openBrowse(/Exceptions/);
+    if (next === "another tab") await openExceptions();
     else await userEvent.click(screen.getByRole("button", { name: "Open replacement memory hint:new" }));
     await act(async () => release());
     expect(useStore.getState().inspectedMemoryKey).toBe(next === "another tab" ? null : "hint:new");
@@ -4584,7 +4619,7 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("button", { name: "Open replacement memory still-here" })).toHaveFocus();
     await userEvent.keyboard("{Home}");
     expect(first).toHaveFocus();
-    await openBrowse(/Exceptions/);
+    await openExceptions();
     await screen.findByText("No allowed exceptions");
     expect(fireEvent.keyDown(document.body, { key: "ArrowDown" })).toBe(true);
   });
@@ -4780,28 +4815,62 @@ describe("ReviewQueue", () => {
         <ReviewQueue />
       </main>,
     );
-    (await screen.findByRole("button", { name: "Open Conflicts" })).focus();
+    await screen.findByText("No allowed exceptions");
+    const open = screen.getByRole("button", { name: "Open conflicts" });
+    open.focus();
     await userEvent.keyboard("{Enter}");
-    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+    expect(open).toHaveFocus();
     expect(await screen.findByRole("button", { name: "a and b" })).toBeVisible();
     selected(/Conflicts/);
     expect(address()).toContain("tab=conflicts");
   });
 
-  it("opens the Exceptions tab a link asks for, with why it is empty", async () => {
+  it("offers setup and history from an empty queue", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const browse = within(await screen.findByRole("navigation", { name: "Browse the review queue" }));
+    for (const name of ["Conflicts", "Definitions", "Reports", "Stewardship", "Curator"]) {
+      expect(browse.getByRole("button", { name })).toBeVisible();
+    }
+    await userEvent.click(browse.getByRole("button", { name: "Schema checks" }));
+    selected(/Schema checks/);
+    expect(address()).toBe(`${QUEUE}?tab=schema_checks`);
+  });
+
+  it("keeps Conflicts and its exceptions accessible when no decision waits", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("Nothing waits for a decision in ns-a.");
+    await openBrowse(/Conflicts/);
+    expect(await screen.findByText("No conflicts")).toBeVisible();
+    expect(listAllowlist).not.toHaveBeenCalled();
+    await openExceptions();
+    expect(await screen.findByText("No allowed exceptions")).toBeVisible();
+    selected(/Conflicts/);
+    expect(screen.queryByRole("tab", { name: "Exceptions" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open conflicts" }));
+    expect(await screen.findByText("No conflicts")).toBeVisible();
+    expect(address()).toBe(`${QUEUE}?tab=conflicts`);
+  });
+
+  it("opens an Exceptions link inside Conflicts and explains the empty list", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     window.history.replaceState(null, "", `${QUEUE}?tab=exceptions`);
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     expect(await screen.findByText("No allowed exceptions", {}, WAIT)).toBeVisible();
-    selected(/Exceptions/);
+    selected(/Conflicts/);
+    expect(screen.getByRole("button", { name: "Exceptions", pressed: true })).toBeVisible();
     expect(address()).toBe(`${QUEUE}?tab=exceptions`);
   });
 
   // Fails when a failed read of the tab's list reads as an empty tab: the panel says what
   // failed.
   it.each([
-    ["exceptions", /Exceptions/, "Couldn't load allowed exceptions"],
+    ["exceptions", /Conflicts/, "Couldn't load allowed exceptions"],
     ["learnings", /Learnings/, "Couldn't load learnings"],
   ] as const)("opens the %s tab a link asks for when its list fails, with what failed", async (tab, name, words) => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
@@ -5151,19 +5220,19 @@ describe("ReviewQueue", () => {
       .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
     seed("ns-a", "admin");
     render(<ReviewQueue />);
-    await openBrowse(/Exceptions/);
+    await openExceptions();
     await userEvent.click(await screen.findByRole("button", { name: /Remove exception/ }, WAIT));
     expect(await screen.findByText("Couldn't load allowed exceptions", {}, WAIT)).toBeInTheDocument();
     expect(screen.queryByText("No allowed exceptions")).toBeNull();
   });
 
-  it("words the Exceptions tab for memories and definitions alike", async () => {
+  it("words the Exceptions view for memories and definitions alike", async () => {
     vi.mocked(confirmAction).mockClear();
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listAllowlist).mockResolvedValueOnce({ rows: [exception("k/a", "k/b")] });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
-    await openBrowse(/Exceptions/);
+    await openExceptions();
     await userEvent.click(await screen.findByRole("button", { name: /Remove exception/ }, WAIT));
     expect(await screen.findByText("No allowed exceptions", {}, WAIT)).toBeInTheDocument();
     expect(

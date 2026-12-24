@@ -220,12 +220,13 @@ afterEach(() => {
 });
 
 /** Renders the panel for an admin over `status`, as its read on open answers it. */
-async function show(status: CuratorStatus) {
+async function show(status: CuratorStatus, mode: "overview" | "all" = "all") {
   vi.mocked(curatorStatus).mockResolvedValueOnce(status);
   seed("admin");
   const view = render(<CuratorPanel />);
   await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  if (mode === "all") await userEvent.click(await screen.findByRole("button", { name: "Full report" }));
   return view;
 }
 
@@ -1155,6 +1156,7 @@ describe("CuratorPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the curator's findings");
     expect(screen.queryByText(/not available on this deployment/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Full report" }));
     await waitFor(() => expect(cards()).toEqual(CARDS));
     expect(curatorStatus).toHaveBeenCalledTimes(2);
   });
@@ -1175,15 +1177,35 @@ const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({
 const passCard = () => within(card("Scheduled pass"));
 
 describe("CuratorPanel's scheduled pass", () => {
+  it("keeps reports visible when there are no flagged memories", async () => {
+    await show(reported({ items: [], reports: { ...NO_REPORTS, missing: 2 } }), "overview");
+    await userEvent.click(screen.getByRole("button", { name: "Needs a second look" }));
+    expect(card("Needs a second look")).toHaveTextContent(/2 missing/);
+    await userEvent.click(screen.getByRole("button", { name: "Overview" }));
+    expect(screen.queryByRole("region", { name: "Needs a second look" })).toBeNull();
+  });
+
+  it("distinguishes incomplete checks from a clear report", async () => {
+    await show({ pin: { items: [], partial: BREADTH_UNREAD } }, "overview");
+    expect(screen.getByText("No findings in the checks that finished.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(card("Worth pinning")).toBeVisible();
+  });
+
   it("jumps to live findings when scheduled reviews are off and preserves the count limit", async () => {
-    await show({
-      ...FULL,
-      state: "off",
-      stale: {
-        items: Array.from({ length: 50 }, (_, i) => finding(`memory-${i}`, "stale_link", "Linked code changed")),
+    await show(
+      {
+        ...FULL,
+        state: "off",
+        stale: {
+          items: Array.from({ length: 50 }, (_, i) => finding(`memory-${i}`, "stale_link", "Linked code changed")),
+        },
+        pin: { items: [], unavailable: "unavailable" },
       },
-      pin: { items: [], unavailable: "unavailable" },
-    });
+      "overview",
+    );
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByText(/Some checks were incomplete/)).toBeVisible();
     const summary = within(screen.getByRole("navigation", { name: "Current findings" }));
     expect(summary.getByRole("button", { name: "Proposals (3)" })).toBeVisible();
     expect(summary.queryByText(/Worth pinning/)).toBeNull();
@@ -1191,6 +1213,7 @@ describe("CuratorPanel's scheduled pass", () => {
     expect(card("Proposals")).toHaveFocus();
     summary.getByRole("button", { name: "Out of date (50+)" }).focus();
     await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("region", { name: "Proposals" })).toBeNull();
     const stale = within(card("Out of date"));
     expect(stale.getByRole("button", { name: "memory-0" })).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");

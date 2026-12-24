@@ -2863,10 +2863,10 @@ The row shows no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision, where an admin publishes it or sends it back.
 A row under Corrections is a correction that stopped or whose change plan waits: it
-shows the correction's id, its state in the Corrections tab's words ("Interrupted",
+shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
 in part, and since when it waits, and opens the correction's record on the Review
-queue's Corrections tab. A row under Possibly stale sections is a document section whose
+queue under **Reports** → **Corrections**. A row under Possibly stale sections is a document section whose
 code changed since it was written; it opens the document on the Documents page with focus on the
 section's callout ([living documents](living-documents.md#documents-page)). A row under
 Possibly stale terms is a team vocabulary term whose code changed since it was accepted or
@@ -3429,11 +3429,11 @@ decisions, and **Browse** what a person reads. The address carries the open tab
 **To decide** shows a queue's tab while something waits in it, with how many, and the
 page opens on the first of them. A queue where nothing waits has no tab unless it is
 open or the address names it (`/admin/review_queue?tab=upstream`), and when nothing
-waits in any queue the page says "Nothing waits for a decision in team.". Duplicates,
-Definitions, Reports, Corrections and Meetings and chat hold more than what waits (the
-repairs and merges, the definitions, the reports and corrections already settled, the
-decisions marked wrong): while nothing waits in one of them, and while the counts are
-read, its tab is under **Browse** with no count, for a role that reads it. A tab that
+waits in any queue the page shows links to the available **Browse** tabs below
+"Nothing waits for a decision in team." Conflicts,
+Duplicates, Definitions and Reports also show history. Meetings and chat lists
+decisions marked wrong. While a queue has history to browse and nothing to decide,
+its tab appears under **Browse** without a count for a role that reads it. A tab that
 held something to decide while it was open stays under **To decide** after its last
 decision, with no count, until another tab or namespace is opened. A count that
 moves the open tab to the other group is announced to a screen reader: "Nothing waits in
@@ -3461,8 +3461,12 @@ scrolls the open tab into view.
 
 The To decide tabs, in order:
 
-- **Conflicts**: pairs of memories that disagree, each with a suggested decision on
-  request, except a sensitive one. A conflict is two memories that say nearly the same
+- **Conflicts** groups **Open conflicts** and **Exceptions**. An exception is a pair
+  of memories or definitions an admin chose to keep with **Allow both**. It covers
+  the recorded text or any text. Removing it allows the pair to be checked again.
+  The count covers open conflicts only. A link with `?tab=exceptions` opens the
+  exceptions list. Reviewers can request a suggested decision on an open conflict
+  unless it names a sensitive memory. A conflict is two memories that say nearly the same
   thing with different values; their keys can differ (`deploy.region` and
   `deploy.primary_region`). The queue lists one line per conflict, named by the keys of
   both memories, and "Conflict 2 of 3" above the open one counts conflicts the same way. A
@@ -3540,7 +3544,11 @@ The To decide tabs, in order:
   does not find in the namespace shows "Its text cannot be read here.", and a failed read
   says why with **Retry**. Its count is of duplicate memories: the clusters of duplicate
   documents are listed on the tab and not counted.
-- **Definitions**: the namespace's definitions. For every role, it lists the names whose
+- **Definitions** helps agents use the team's meaning of a term. For example, Sales
+  and Finance may count an active customer over different periods. A writer can say
+  which team each meaning applies to. An admin can share one definition under that
+  name for agents to retrieve in [search](../concepts/identities-and-namespaces.md#governed-definitions-in-search).
+  For every role, the page lists the names whose
   definitions differ, those that need review before those marked as alternatives or
   allowed. Each name shows its definitions side by side, each with the team, product or
   period it applies to and the reason given, which a writer declares in a dialog, and
@@ -3552,12 +3560,16 @@ The To decide tabs, in order:
   since it was allowed**. An admin also sees the shared definitions: whether each is
   governed, why a lapsed one lapsed and what brings it back, and the names another
   definition serves.
-- **Reports** lists problems with missing, incorrect or outdated knowledge.
-  Writers can choose **Report a problem** on a memory or document. Admins can
-  review all reports. Others see only their own. When no open reports are
-  visible, **Show all reports** includes resolved and dismissed ones.
-- **Corrections** tracks investigations and proposed changes. A report can wait for
-  an investigation. **Open Reports** on the empty list takes you back to those reports.
+- **Reports** groups problem reports with **Corrections**. The count includes both
+  reports and corrections waiting for a decision. If only corrections need review,
+  selecting the tab opens that list. Direct links keep the view they name.
+  - Choose **Report a problem** on a memory or document to flag an incorrect or
+    outdated answer. A writer can also choose **Report missing knowledge** on
+    Reports to ask for an answer that does not exist yet. Admins see every report.
+    Others see their own. **Show all reports** includes resolved and dismissed ones.
+  - Open **Corrections** (`?tab=corrections`) to review an agent's investigation
+    and any proposed changes. A report can be resolved without a correction.
+    An investigation can start with evidence from a run even if nobody filed a report.
 - **Upstream changes**: the memories that rest on a memory that changed, grouped by
   upstream, with the actions that settle them ([upstream changes](#upstream-changes)), then
   the memories that name something a replaced decision was about
@@ -3603,10 +3615,10 @@ that hold more than what waits, while nothing waits in them.
   open the current version of the retired memory and its replacement. Expired
   and deleted memories show their status. **Undo** can bring back a memory that
   automatic cleanup expired for up to 14 days.
-- **Exceptions** lists pairs an admin allowed to coexist, for the recorded text or
-  for any text. The empty list links to **Conflicts** and **Definitions**, where an
-  admin can choose **Allow both**.
 - **Stewardship** tracks who reviews each shared memory or document and how often.
+  An admin chooses **Stewardship** from the item's menu and assigns a person
+  with direct writer or admin access who can sign in, or an active group with
+  members. For example, the support team can review the refund policy every 90 days.
   Naming a fallback steward alone adds no items. For every role, it
   shows each item's steward, the state of its review, its last and next review and what
   keeps the steward from acting, with the namespace's counts and filters for the
@@ -3625,19 +3637,22 @@ that hold more than what waits, while nothing waits in them.
   reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
   change the namespace's settings picks one of the namespace's inboxes or turns the
   reminder off.
-- **Schema checks**: the [schema
-  checks](../architecture/schema-checks.md#the-schema-checks-tab) attached in the
-  namespace. For every role, it shows each check's item, source, state and newest
+- **Schema checks** flags saved instructions that rely on a table or column that
+  changed. From a shared memory or document, an admin chooses **Attach check**
+  and declares what the instructions need in a registered ClickHouse source.
+  A writer can choose **Run check** to compare the metadata, for example to see
+  whether `orders.total` still exists with the expected type. The [list of checks](../architecture/schema-checks.md#the-schema-checks-tab)
+  shows every role each check's item, source, state and newest
   result, with the namespace's count for each state. A state's chip filters the list,
   and `/admin/review_queue?tab=schema_checks&check_state=<states joined by commas>`
   opens it filtered. A row opens its document or its memory with the Schema check
   section open, and an admin detaches a check whose item is gone from its row.
 - **Curator** checks the namespace when an admin opens the tab, even with the
-  schedule off. **Current findings** links to pending proposals and lists of memories
-  to check, pin or unpin. A plus sign means the list reached its display limit.
+  schedule off. **Overview** explains why each kind of finding needs attention.
+  Select one to see its details. A plus sign means the list reached its display
+  limit. **Full report** includes the schedule and checks with no findings.
 
-The later paragraphs of this section describe the Skills, Reports, Corrections, Proposals,
-Learnings and Curator tabs.
+The following sections describe Skills, Reports, Corrections, Proposals, Learnings and Curator.
 
 The rail lists **Review queue** in Context, after Memories, on a namespace that holds
 memories, for every role. The phone's More sheet lists it in the same group. The entry
@@ -3768,13 +3783,13 @@ Its dialog, **Add a suite case**, takes the **Suite**, and **Open suite** opens
 is saved until the suite's changes are published, and nothing is written to the report. A
 namespace with no suite says so and links to Regression suites. The report's dialog also
 lists the report's corrections under **Corrections**, each a link to the correction on
-the Corrections tab named by where it stands ("Correction · Open", with its attempt after
+the Corrections view named by where it stands ("Correction · Open", with its attempt after
 the first and the head of its id when two would read the same), with "Showing the newest
 20" and **List all** when the report has more than those, links the run of its evidence
 to the Runs page, and holds **Runs of
 this revision** ([Served revisions](#served-revisions)).
 
-The Corrections tab lists the namespace's [corrections](../architecture/corrections.md),
+The **Corrections** view under **Reports** lists the namespace's [corrections](../architecture/corrections.md),
 each the record of one investigation of doubtful shared knowledge, the latest change
 first: every correction for an admin, and for anyone else the corrections they opened.
 The server decides which, and the tab names no opener. A row names the correction by the
@@ -4209,8 +4224,10 @@ at the top of the tab says why the report is still open, with **Open the report*
 **Try again**, which reads the report again first
 ([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)).
 
-The **Curator** tab (`?tab=curator`) shows a namespace admin the
-[curator's report](../architecture/curator.md#the-dashboard-tab), one card per section:
+The **Curator** tab (`?tab=curator`) opens on **What to review**. A namespace
+admin can open one section or choose **Full report** to see all the cards in the
+[curator's report](../architecture/curator.md#the-dashboard-tab).
+The cards cover
 **Proposals** (how many wait, how long the oldest has waited, how many were filed and
 decided in the last 7 days, a line with how many were accepted and rejected in the last
 7 and the last 30 days and how many times people decided against the model's opinion,

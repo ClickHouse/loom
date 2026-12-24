@@ -387,7 +387,12 @@ A fact that is no longer live when its revision is read is left out, so a list c
 
 ## The dashboard tab
 
-The **Review queue**'s **Curator** tab calls the operation once each time it opens, with no `sections` and a `limit` of 50, the most the operation takes. It draws the **Scheduled pass** card when the answer holds a `state`, then one card per section the answer holds, in this order:
+The **Review queue**'s **Curator** tab calls the operation once each time it opens, with no `sections` and a `limit` of 50, the most the operation takes. **Overview** lists the sections with work to review. Select one to open its card.
+It shows when checks are incomplete. Reports can refer to flagged memories, so
+the overview keeps them together and counts only the flagged memories. **Full report**
+includes the **Scheduled pass** card when the answer holds a `state` and one card
+per section in the response. Both views use the same response. The cards appear in
+the following order.
 
 | Section       | Card                    | What the card shows                                                                                                                                                                                 |
 | ------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

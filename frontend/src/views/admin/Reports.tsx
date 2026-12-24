@@ -17,6 +17,7 @@ import { TableSkeleton } from "../../components/Skeleton";
 import { Chip, SectionHeading } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { queueReadSignal } from "./queueReadSignal";
+import { ReportMissingButton } from "../../flows/ReportProblemButton";
 import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
@@ -39,7 +40,7 @@ import {
   stateLabel,
   stateTone,
 } from "../../lib/reportWords";
-import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
@@ -144,7 +145,7 @@ export function ReportsPanel() {
     if (urlParam("filed") !== null) setViewParam("filed", null);
   }, []);
   const [view, setView] = useState<View>("list");
-  // Counts each press of "By revision": a press reads the fold again.
+  // Read the revision counts again on each visit and after filing a report.
   const [folds, setFolds] = useState(0);
   const [opened, setOpened] = useState<Opened | null>(null);
   // Says why a filter went off by itself; the next filter change clears it.
@@ -322,6 +323,16 @@ export function ReportsPanel() {
         onChanged={() => setReload((n) => n + 1)}
       />
       {reporterOnly && <SectionHeading label="Reports you filed" level={2} />}
+      {canSubmit && (
+        <ReportMissingButton
+          place={identity}
+          onFiled={() => {
+            reviewDecided();
+            setReload((n) => n + 1);
+            setFolds((n) => n + 1);
+          }}
+        />
+      )}
       <ListToolbar label="Report filters" search={false}>
         {/* The filters scroll sideways in their own box, so the bar keeps its one row at any
             width; its 4 px padding (outside the bar's layout, by the negative margin) is the

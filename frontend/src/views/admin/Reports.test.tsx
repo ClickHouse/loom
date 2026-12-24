@@ -116,6 +116,7 @@ describe("the Reports tab", () => {
     render(<ReportsPanel />);
     const check = () => {
       expect(screen.queryByText(/Report a problem/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /Report missing knowledge/ })).toBeNull();
       expect(screen.queryByRole("button", { name: /Open (Memories|Documents)/ })).toBeNull();
       expect(screen.getByText(/writer access/)).toBeVisible();
     };
