@@ -7,8 +7,9 @@ which of these reasons (`MemorySearchInput._ranks_settled`); a pack, memory.ask 
 other in-process search say none, and their order does not change.
 
 A small window can hold only such rows while the row that should rise stands just past it.
-So the step takes the next rows of the ranked tail in beside them (`rising`), and after the
-move cuts the window back to its length (`cut_back`): what it cuts leads the next page.
+So the step takes the next rows of the ranked tail in beside them (`rising`), puts them back
+when the heads show no such row (`put_back`), and after the move cuts the window back to its
+length (`cut_back`): what it cuts leads the next page.
 """
 
 from __future__ import annotations
@@ -135,6 +136,19 @@ def beside(window: list[_MemorySearchHit], rows: list[_MemorySearchHit]) -> list
     filler = sum(1 for _ in takewhile(code_change.below_the_floor, reversed(window)))
     end = len(window) - filler
     return [*window[:end], *rows, *window[end:]]
+
+
+def put_back(
+    hits: list[_MemorySearchHit], rows: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
+    """`hits` and the `rows` of them that `rising` took. Where `mark` lowered no other hit,
+    since `rising` read only its tags, `hits` without those rows, and none: kept, they would
+    push a row that moves for another reason off the page."""
+    taken = {id(h) for h in rows}
+    own = [h for h in hits if id(h) not in taken]
+    if any(h._elsewhere_ranked_down and not code_change.holds_place(h) for h in own):
+        return hits, rows
+    return own, []
 
 
 def cut_back(

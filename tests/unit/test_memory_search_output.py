@@ -141,6 +141,20 @@ async def test_a_pin_that_only_the_head_read_shows_decides_a_row(world: SimpleNa
     assert await _order() == ["x", "a", "y"]
 
 
+@pytest.mark.parametrize(
+    ("head", "served"), [({"pinned": 1}, ["x", "a", "c"]), ({"status": "deleted"}, ["a", "c"])]
+)
+async def test_a_window_its_heads_settle_takes_no_row_in(
+    world: SimpleNamespace, head: dict[str, Any], served: list[str]
+) -> None:
+    """`c` moves down for being refuted: past the window's own rows alone."""
+    _hold(world, x=(UNDECIDED,), c=("kind-status:refuted",), a=(), b=(), d=(), e=())
+    x, c, *settled = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [x, replace(c, memory_type="hypothesis"), *settled]
+    world.heads["x"] = head
+    assert await _order() == served
+
+
 def test_a_search_that_asks_for_such_rows_ranks_them_as_any_other() -> None:
     assert rank_reasons([]) == rank_reasons(["team"]) == {"stage", "scope", "repository"}
     assert rank_reasons([], include_scoped=True) == {"stage", "repository"}

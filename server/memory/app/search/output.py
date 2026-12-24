@@ -548,6 +548,7 @@ async def _select_served_hits(
         if ctx.chronological_intent:
             code_change.spend_marks(hits)
         else:
+            hits, rows = settled_first.put_back(hits, rows)
             hits = move_stale(hits, input)
             if rows:
                 hits, cut = settled_first.cut_back(ctx, hits, len(window), rows)
