@@ -696,10 +696,11 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     # A draft's state reads the live revision of the draft's own document.
     "server/knowledge/store/document_drafts.py": "writer",
-    # A search's facet counts, a facets dataset's presence and the mirror groups read the
-    # chunks under the count set's terms, which `facet_reads.count_set` takes from a
-    # search's scope; the groups and the admission term read the mirrors' copies, each
-    # judged by its access list.
+    # A search's facet counts and a facets dataset's presence read the chunks under the
+    # count set's terms, which `facet_reads.count_set` takes from a search's scope; the
+    # mirror groups read them under that scope over the mirrors alone (`_admission`'s
+    # `_filters_where(q, mirrors)`), not the count set. The groups and the admission term
+    # read the mirrors' copies, each judged by its access list.
     "server/knowledge/store/document_facets.py": "through: knowledge.app.search._where, mirror",
     # A source's re-derivation pages its own copies' keys and counts them, and the alias
     # pass pages every item's key: no text, and a withheld copy is derived as any other.

@@ -548,20 +548,20 @@ nothing is taken as a moved head: the head is read again and planned anew, once.
 
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads
-the record a page at a time, the run hashes 20 rows a read, and the markers that say
-whether it copies a namespace, with the query condition cache off
-([decision statements](clickhouse.md#decision-statements)): a short page would end the
-namespace's copy. It inserts through the same bounds as the writer, across namespaces.
-Merges remove a record past its TTL part by
-part, so a namespace's record is copied only while its marker stamp is more than an hour
-from the TTL, when no row of it is gone. Each namespace's marker is copied last, in the
-insert of its other rows or a later one, so a saga that holds the marker holds the
-namespace's whole record. A namespace that neither a record young enough nor the saga's
-copy holds fails the step `PRECONDITION_FAILED` `preview_stale` before any entry or
-write: the saga would otherwise erase only the edits there, or miss the documents whose
-rows a merge removed, and report success. A namespace's selection is the record's
-documents with every name matched, overlaid by the stored edits; a scope an earlier build stored, with no `preview_id`, holds every selected
-document in its selection and copies nothing. Before a write, `speaker.decisions` and
+the record a page at a time, one kind of row after another (the run hashes 20 rows a
+read), and the markers that say whether it copies a namespace, with the query condition
+cache off ([decision statements](clickhouse.md#decision-statements)): a short page would
+end that kind's copy. It inserts through the same bounds as the writer, across namespaces.
+Merges remove a record past its TTL part by part, so a namespace's record is copied only
+while its marker stamp is more than an hour from the TTL, when no row of it is gone. Each
+namespace's marker is copied last, in the insert of its other rows or a later one, so a
+saga that holds the marker holds the namespace's whole record. A namespace that neither a
+record young enough nor the saga's copy holds fails the step `PRECONDITION_FAILED`
+`preview_stale` before any entry or write: the saga would otherwise erase only the edits
+there, or miss the documents whose rows a merge removed, and report success. A namespace's
+selection is the record's documents with every name matched, overlaid by the stored edits;
+a scope an earlier build stored, with no `preview_id`, holds every selected document in
+its selection and copies nothing. Before a write, `speaker.decisions` and
 `speaker.rewrite` record what they are about to change in `loom.speaker_erasure_items`
 (the address and revision read, the removed turns' hashes, decision keys): ClickHouse
 and, under the Postgres authority, Postgres too, read as the union. A resume reads the

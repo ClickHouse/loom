@@ -352,6 +352,7 @@ server/knowledge/app/source_sync.py::purging::2                                 
 server/knowledge/app/source_sync_crawl.py::turn::timeout::1                            logged_only_nonanswer  # the sync worker's crawl turn; marked pass-bound and listed again next pass
 server/knowledge/app/source_sync_github.py::_installation::timeout::1                  logged_only_nonanswer  # the sync worker's GitHub turn; recorded as credential_invalid
 server/knowledge/app/source_sync_github.py::_write::1                                  logged_only_nonanswer  # the sync worker's issue write; it waits for a later pass
+server/knowledge/app/source_sync_github.py::_write_pull::1                             logged_only_nonanswer  # the sync worker's pull request write; it waits for a later pass
 server/knowledge/app/source_sync_linear.py::_fetch_and_write::1                        logged_only_nonanswer  # the sync worker's document write; it waits for a later pass
 server/knowledge/app/source_sync_linear.py::_project_turn::timeout::1                  logged_only_nonanswer  # the sync worker's Linear project turn; recorded as credential_invalid
 server/knowledge/app/source_sync_linear_teams.py::_deferred::1                         logged_only_nonanswer  # the sync worker's read of the source's hold deferrals: unread, the turn hands no copy to the privacy removal, and a later turn hands them again

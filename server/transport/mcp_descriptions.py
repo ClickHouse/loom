@@ -3240,6 +3240,14 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
     ),
+    # Cited as insights.query is: the statement the plan ran, matched as written.
+    "knowledge.query": (
+        "Count or summarise documents by their facets with a typed plan, no SQL: "
+        "`datasets` with a facets dataset, then `group_by` and `aggregates`. The result's "
+        "`receipt.sql` is the statement it ran: show it in the answer in a fenced sql "
+        "block, which is its citation. `truncated` true means more groups matched than "
+        "were returned."
+    ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "
         "double-encoded or oversized values, leases stored as memories, version churn, "

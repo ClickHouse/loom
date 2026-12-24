@@ -467,6 +467,7 @@ def test_the_journal_files() -> None:
         "381_link_target_checks.sql",
         "382_code_registrations_created_at.sql",
         "383_knowledge_composites.sql",
+        "384_notion_unshare_gate.sql",
         "385_served_text_derive_gate.sql",
     ]
 

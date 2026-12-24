@@ -152,8 +152,12 @@ COUNTED_AT_ZERO = "copies_withheld"
 CELLS_COUNTED_AT_ZERO = {"channels": frozenset({"documents"})}
 # not a setting: the hex characters of a digest the retirements block prints
 DIGEST_SHOWN = 8
-# The object of `sync` printed in words: the purge a credential revocation started.
+# The objects of `sync` printed in words: the purge a credential revocation started, and a
+# page store source's unshare bound and id pass.
 REVOCATION = "revocation"
+UNSHARE = "unshare"
+# What sets the smallest unshare bound a source holds, in words (`binds`).
+_UNSHARE_BINDS = {"turns": "sync turns", "rate": "rate budget"}
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
@@ -197,6 +201,8 @@ def _worded(value: Any, block: str, key: str) -> str:
     count."""
     if block == SYNC and key == REVOCATION and isinstance(value, dict):
         return _revocation(value)
+    if block == SYNC and key == UNSHARE and isinstance(value, dict):
+        return _unshare(value)
     if value is True:
         return "yes"
     if value is False:
@@ -232,6 +238,36 @@ def _revocation(held: dict[str, Any]) -> str:
         holds = [_one_line(str(h)) for h in held.get("hold_ids") or ()]
         words.append(f"{deferred} deferred" + (f" by {', '.join(holds)}" if holds else ""))
     return ", ".join(words)
+
+
+def _unshare(held: dict[str, Any]) -> str:
+    """A page store source's unshare bound in words: the bound, the last id pass's age and
+    the smallest bound the source holds, in hours and minutes, with what sets it, then the
+    pages left to a later pass and those retired past the bound when there are any; a value
+    an older server leaves out is not said."""
+    words = []
+    if type(bound := held.get("bound_s")) is int:
+        words.append(f"bound {_span(bound)}")
+    age = held.get("pass_age_s")
+    words.append(f"last id pass {_span(age)} ago" if type(age) is int else "no id pass yet")
+    if type(smallest := held.get("smallest_bound_s")) is int and smallest > 0:
+        by = _UNSHARE_BINDS.get(held.get("binds", ""))
+        words.append(f"smallest it holds: {_span(smallest)}" + (f" ({by})" if by else ""))
+    if type(deferred := held.get("deferred")) is int and deferred > 0:
+        words.append(f"{deferred} left to a later pass")
+    if type(missed := held.get("missed")) is int and missed > 0:
+        words.append(f"{missed} retired past the bound")
+    return " · ".join(words)
+
+
+def _span(seconds: int) -> str:
+    """`2 h 30 min`, `2 h`, `45 min` or `30 s`: whole hours and minutes, seconds under one."""
+    if seconds < 60:
+        return f"{max(seconds, 0)} s"
+    hours, minutes = divmod(seconds // 60, 60)
+    if not hours:
+        return f"{minutes} min"
+    return f"{hours} h {minutes} min" if minutes else f"{hours} h"
 
 
 def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list[str]:

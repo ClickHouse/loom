@@ -3227,6 +3227,9 @@ type KnowledgeSourceTraversal = wire.KnowledgeSourceTraversal
 // KnowledgeSourceUnresolved is a model used by Loom operations.
 type KnowledgeSourceUnresolved = wire.KnowledgeSourceUnresolved
 
+// KnowledgeSourceUnshare is a model used by Loom operations.
+type KnowledgeSourceUnshare = wire.KnowledgeSourceUnshare
+
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 
@@ -16318,6 +16321,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"insights.catalog":                       {{"reply_offset", ""}},
 	"insights.sql_access":                    {{"reply_offset", ""}},
 	"instance.bundle.get_part":               {{"audience", "audience"}},
+	"knowledge.composite.list":               {{"reply_offset", ""}},
 	"knowledge.corrections.apply":            {{"audience", "audience"}},
 	"knowledge.corrections.cancel":           {{"audience", "audience"}},
 	"knowledge.corrections.checkpoint":       {{"audience", "audience"}},

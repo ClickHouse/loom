@@ -108,8 +108,9 @@ class AssistantSettings(BaseModel):
     # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
     # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
     assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
-    # Characters of the source catalogue in a corpus answer's system block; past it, item
-    # descriptions, then item names, then counts and dates are left out, and a line says so.
+    # Characters of the source catalogue in a corpus answer's system block. A facet-fields
+    # line takes up to a quarter of it first; past the rest, item descriptions, then item
+    # names, then counts and dates are left out, and a line says so.
     assistant_catalog_chars: Annotated[int, LIVE] = Field(default=12000, ge=1000, le=64000)
     # Characters of the namespace guide in a corpus answer's system block, its heading and
     # fence included, cut at a line break with a note when longer; 0, or a bound too small
@@ -3256,6 +3257,11 @@ FACET_COUNT_FIELDS_CEILING: Final = 32
 # The most sample addresses one group of a source's unresolved-reference report may ever
 # list: the wire bound of `samples` and knowledge_unresolved_samples_max's ceiling.
 UNRESOLVED_SAMPLES_CEILING: Final = 200
+# The most parts one composite read may ever declare: the wire bound of
+# `knowledge.composite.set`'s `parts`, the bound a stored declaration is read back under, and
+# knowledge_composite_max_parts's ceiling, so N-1 and N accept the same declarations and a
+# lowered setting never hides a stored one.
+COMPOSITE_PARTS_CEILING: Final = 64
 
 
 class KnowledgeSettings(BaseModel):
@@ -3347,7 +3353,9 @@ class KnowledgeSettings(BaseModel):
     # The most parts, 1 to 64, one composite read may declare; a declaration with more is
     # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
     # live.query call of a composite run more reads.
-    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
+    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(
+        default=16, ge=1, le=COMPOSITE_PARTS_CEILING
+    )
     # How many top per-item hits, 0 to 50, a search may ask to recheck live with
     # `recheck_permissions`; a larger request is served at this many and `applied` names
     # this setting. A hit that takes a revoked hit's place is rechecked in a second round,

@@ -954,6 +954,83 @@ async def test_an_unconfirmed_registration_is_a_named_broken_run(
     assert op == "erasure.request" and ns in json.loads(erasure["scope_value"])["namespaces"]
 
 
+async def test_an_episode_whose_writes_wrote_no_row_is_a_named_broken_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every write of episode 0 is answered and writes nothing, as a deferred write is.
+    server = _serve(
+        monkeypatch,
+        answer=lambda op, body: (
+            {"written": [], "tokens_in": 7}
+            if op == "memory.set_from_messages" and body["namespace"].endswith("-e0")
+            else None
+        ),
+    )
+    out = tmp_path / "pi_llm.jsonl"
+    kinds = ",".join(pi_llm.KINDS)
+    flags = ["--token", "t", "--episodes", "2", "--depths", "2", "--kinds", kinds, "--gate"]
+    # Half the run's items are broken: the gate is withheld and the run exits 3.
+    assert await pi_llm.main([*flags, "--out", str(out)]) == 3
+    rows = _questions_of(out)
+    lost = [r for r in rows if r["ep"] == 0]
+    ns = lost[0]["namespace"]
+    # Its ownership fact and its two updates were sent, and nothing is asked of
+    # a namespace that holds no row of them.
+    sent = [op for op, body in server.sent if body.get("namespace") == ns]
+    assert sent == ["namespace.register", *["memory.set_from_messages"] * 3]
+    # Each of its questions is a broken run of both arms.
+    assert [(r["arm"], r["kind"]) for r in lost] == [
+        (arm, kind) for arm in pi_llm.ARMS for kind in pi_llm.KINDS
+    ]
+    for row in lost:
+        # The same fields as a refusal's `error`, so a reader takes `code` from any row.
+        assert row["error"] == {"status": 0, "code": "zero_evidence"}
+        assert row["label"] == "ERROR" and row["labels"] == ["ERROR"]
+        assert (row["settled"], row["store"]) == (None, None)
+        # The row keeps the answered writes that say so.
+        assert [(w["written"], w["tokens_in"]) for w in row["writes"]] == [([], 7)] * 3
+    # Each arm's gate counts each of its questions as a broken run under that name.
+    planned = pi_llm.planned_pairs(2, (2,), pi_llm.KINDS)
+    named = dict.fromkeys([(0, 2, "current"), (0, 2, "asof")], "zero_evidence")
+    header = _header_of(out)
+    for arm, gate in (("at_once", header["gate_at_once"]), ("settled", header["gate"])):
+        assert pi_llm.gate_receipts([r for r in rows if r["arm"] == arm], planned) == (named, named)
+        assert gate["verdict"] == "withheld"
+        assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"]
+        assert gate["health_a"]["reasons"] == {"zero_evidence": 2}
+    assert header["treatment"]["rows"]["broken"] == {"zero_evidence": len(lost)}
+    # The episode that wrote is asked, in both rounds.
+    asked = [r["kind"] for r in rows if r["ep"] == 1 and "error" not in r]
+    assert asked == [*pi_llm.KINDS, *pi_llm.KINDS]
+
+
+@pytest.mark.parametrize(
+    "newest",
+    [
+        # Only the newest update writes a row.
+        {"written": [{"memory_key": "k", "version": 1, "memory_id": ""}]},
+        # A reply with no `written` field is no count of what it wrote.
+        {},
+    ],
+)
+async def test_an_episode_is_asked_unless_every_write_said_it_wrote_nothing(
+    newest: dict[str, Any],
+) -> None:
+    sent: Calls = []
+
+    async def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        sent.append((path, body))
+        if path != "/v1/memory.set_from_messages":
+            return {"answer": "no module on record"}
+        return newest if body["session_id"] == "ep3-s1" else {"written": []}
+
+    written = await pi_llm.write_episode(post, "ns", "dev", 3, 2)
+    assert written.error is None
+    rows = await pi_llm.ask_round(post, written, pi_llm.ARMS[0])
+    assert [r["kind"] for r in rows] == ["current"] and "error" not in rows[0]
+    assert [path for path, _ in sent][-1] == "/v1/memory.ask"
+
+
 async def test_a_registered_episode_writes_and_asks_as_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

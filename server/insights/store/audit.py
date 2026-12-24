@@ -174,6 +174,7 @@ async def list_page(
     scope_params: dict[str, Any],
     event_type: str | None = None,
     actors: list[str] | None = None,
+    resolver_memory_ids: list[str] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
     before: tuple[datetime, str, str | None] | None = None,
@@ -204,6 +205,12 @@ async def list_page(
     if event_type is not None:
         where += " AND event_type = {et:String}"
         params["et"] = event_type
+    if resolver_memory_ids is not None:
+        where += (
+            " AND event_type = 'memory.conflict_resolver'"
+            " AND JSONExtractString(subject, 'memory_id') IN {resolver_ids:Array(String)}"
+        )
+        params["resolver_ids"] = resolver_memory_ids
     if actors is not None:
         # ANDed with the scope: it narrows what the caller reads and widens nothing.
         where += " AND actor IN {actors:Array(String)}"
