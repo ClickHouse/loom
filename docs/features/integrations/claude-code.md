@@ -477,7 +477,9 @@ with a verbatim save does not run the lines after it, and in Codex the agent is 
 to carry them out: send them again without the save line. `LOOM_SESSION_MEMORY=off` does
 not stop this form, since you write the memory yourself; off the record, no token or the
 memory plane off do. It works on the generic wiring too; Cline answers that save is not
-available.
+available. How a quoted save and the compaction hooks keep that sentence across a folded
+window is in
+[Keep a hard constraint through context compaction](../../guides/survive-context-compaction.md).
 
 `loom: work <name>` (plugin 1.2.524 and later, with the server release that serves
 `session.brief_close`) binds the session to the workstream `work/<name>`: its brief saves
@@ -1758,7 +1760,8 @@ that arrives later replaces that close
   wired for the tool, and before a shell command none unless the command runs a program the
   shunt judges.
 - Before a compaction the launcher runs the event's scripts itself and returns when they
-  have, so the working-memory note is written before the compaction's primer reads it.
+  have, so the working-memory note is written before the compaction's primer reads it
+  ([keep a hard constraint through context compaction](../../guides/survive-context-compaction.md)).
 - The namespace audit is asked once per session by the first prompt's detached process,
   and the first Stop that finds its verdict tells it. A Stop asks in place only when
   that process died before its answer.
@@ -4066,6 +4069,7 @@ excerpt are in
 ## Related
 
 - [Codex plugin](codex.md): the same scripts with Codex wiring.
+- [Keep a hard constraint through context compaction](../../guides/survive-context-compaction.md).
 - [Import chat history](../../guides/import-chat-history.md).
 - [MCP clients](mcp-clients.md): connecting without the plugin.
 - [Agent integration guide](../../guides/agent-integration.md).

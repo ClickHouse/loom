@@ -3548,7 +3548,8 @@ person. Tags match as stored, case-sensitively.
   `branch:<b>` and, for a continued session, `lineage:<id>`. The MCP helper sends the
   repository and the client but no branch and no lineage: it runs once per connection,
   so a branch read then would go stale, and a plugin's `loom_search` needs
-  `include_scoped` for this task's notes. The extractor labels each fact
+  `include_scoped` for this task's notes, those its agent saved with `only_for` among
+  them. The extractor labels each fact
   (`ExtractedFact.scope`: `session`, `branch` or `everywhere`, parsed by
   `extract/scope_parse.py`; an unclear label applies everywhere), and the write stamps
   `scope:session`, or `scope:branch` when the capture carries a `branch:` and a `repo:`
@@ -3562,8 +3563,15 @@ person. Tags match as stored, case-sensitively.
 - **Direct saves.** `memory.set`, `memory.pin` and each `memory.bulk_set` entry take
   `stage` and `only_for`, and store them as `decision:proposed` and the tags above, which
   every reader already reads. `fact_scope.said_tags` adds them before any lock or read,
-  from the request's line, the call's `session_id` standing in for a lineage; a call that
-  names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
+  from the request's line. For a lineage the request does not name, the call's
+  `session_id` stands in, else the conversation the client declared
+  (`X-Loom-Conversation-Id`), which is all that the Claude Code plugin's MCP connection
+  sends; no read takes its line from it, since the connection outlives a `/clear`. For a
+  branch it does not name, the save's own `branch:` tag stands in, `main` and `master`
+  aside. A save for a branch that stays unknown is stored for the session, as a captured
+  branch fact is, with the advisory `branch_unknown` (`fact_scope.branch_advisory`),
+  unless the same text is kept for a branch already; a call that names no session either
+  is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
   `in_line` serves a row on any line its tags name, so a branch save keeps no `repo:` tag
   but the request's (MCP adds the one of the connection's indexed repository), and a
   restatement of the same bytes that names no scope keeps the row's and loses its own

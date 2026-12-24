@@ -17581,6 +17581,25 @@ in ClickHouse as before.
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
 
+750. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
+     are rule 266's). N's parse reads a document's frontmatter with the passages a
+     default read leaves out blanked (every one but a hidden slide or sheet, whatever a
+     person shows), and N-1's reads it with them in, so N records no property, link,
+     decision, anchor, switch or repository a line in such a passage declares, and N-1
+     does. Neither the parse version nor the parse inputs (`row_inputs`) change, so
+     neither build parses a record again because the other wrote it, and a record keeps
+     the reading of the build that last parsed it. A hidden `loom-repo:` line is the
+     exception: when it gives the two builds different repository scopes, a write's parse
+     compares the scope it reads with the record's (`anchoring._current`), so each write
+     the other build serves parses the document again and swaps the scope, with the
+     anchors it resolves and the marks they make. The reconcile leg does not compare the
+     scope, so it swaps nothing, and the first write once N serves alone leaves N's scope.
+     N's `knowledge.get` reads `properties`, `rests_on` and the frontmatter's `replaces`
+     from the frontmatter of the text it serves; N-1's reads them from the whole stored
+     frontmatter and the record. A rollback leaves N's records, which N-1 reads as
+     current. `tests/unit/test_anchoring.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

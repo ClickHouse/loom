@@ -97,6 +97,7 @@ from server.knowledge.domain.source_profile import (
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import item_derive as item_derive_store
+from server.knowledge.store import link_audits as link_audit_store
 from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
@@ -864,6 +865,50 @@ def _check_rule(
         raise _extractor_refused(f"{out}.{part}", rule.id, text, reason, relation=name)
 
 
+async def check_versions(
+    src: KnowledgeSource, before: SourceProfile, after: SourceProfile
+) -> list[tuple[str, int]]:
+    """Refuse a change of `before`, the source's stored profile, to `after` that gives an
+    extractor's id and version to another rule (`extraction.reused_version`): the
+    version's links and audit labels would be read as the other rule's. 422
+    `extractor_version_reused`, naming the extractor, and for an inline rule the highest
+    version it holds. The versions holding audit rows are read only for an inline rule at
+    a version `before` does not run. The inline versions the change stops running, whose
+    audit rows an apply retires (`extraction.stopped_inline`)."""
+    shipped = reference_rules.default_rules()
+    was = profiles.extractor_specs(before.extractors, shipped)
+    now = profiles.extractor_specs(after.extractors, shipped)
+    ran = {(s.rule.id, s.rule.version) for s in was}
+    new = [
+        s.rule.id
+        for s in now
+        if s.origin == "deployment" and (s.rule.id, s.rule.version) not in ran
+    ]
+    audited = await link_audit_store.audited_versions(src.org, src.namespace, src.name, new)
+    if (spec := extraction.reused_version(was, now, audited)) is None:
+        return extraction.stopped_inline(was, now)
+    rule = spec.rule
+    at = next(i for i, e in enumerate(after.extractors) if profiles.entry_id(e) == rule.id)
+    where = f"profile.extractors[{at}]"
+    if spec.origin == "deployment":
+        held = max(v for rule_id, v in ran | audited if rule_id == rule.id)
+        where += ".version"
+        fix = f"give the changed rule a version above {held}, or another id"
+    else:
+        # A shipped rule's version is not the profile's to change.
+        fix = (
+            "apply the profile without the inline rule first, which retires its audit "
+            "labels, then add the shipped one"
+        )
+    raise _extractor_refused(
+        where,
+        rule.id,
+        f"version {rule.version} names another rule of this id, whose links and audit labels "
+        f"it keeps; {fix}",
+        "extractor_version_reused",
+    )
+
+
 def _check_key_kind(where: str, rule_id: str, kind: str) -> None:
     """Refuse a key output's kind that is longer than a key kind, or that names a kind a
     source row carries (`sources.ROW_KINDS`, the worker kind among them), which a search's
@@ -1201,11 +1246,13 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     row first (each rule's kind, id, version, hash and length before and after; never a
     rule's text), then the rows of the kinds this build runs at one version, the trust
     rows dropped from the policy and the rows another source of the name left written
-    removed (`_rows`), and this replica's declared key kinds of the org dropped
-    (`key_outputs.forget_declared`). A merged profile equal to the stored one writes
-    nothing, and a stored row this build cannot read refuses it (`_stored`). Each item
-    takes it when it is derived again: at its next write, or at a sync turn that compares
-    its stored copy (`item_links_write.behind`)."""
+    removed (`_rows`), after the audit samples and labels of each inline extractor version
+    the profile stops running are retired, and this replica's declared key kinds of the
+    org dropped (`key_outputs.forget_declared`). A merged profile equal to the stored one
+    writes nothing, and a stored row this build cannot read refuses it (`_stored`), as does
+    an extractor version given to another rule (`check_versions`). Each item takes it when
+    it is derived again: at its next write, or at a sync turn that compares its stored copy
+    (`item_links_write.behind`)."""
     # Imported here: the sources handlers and the key outputs module import this module.
     from server.knowledge.app import key_outputs
     from server.knowledge.app import sources as source_ops
@@ -1226,6 +1273,7 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
                 sent.model_fields_set,
                 unread=before.unread_facet_rules(),
             )
+            stopped = await check_versions(src, before.profile, p)
             digest = profiles.digest(p)
             if digest == profiles.digest(before.profile):
                 return ProfileAnswer(profile_version=before.version, digest=digest, changed=False)
@@ -1243,8 +1291,16 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
                     "after": profiles.audit_summary(p),
                 },
             )
+            # Before the profile rows, whose retry would change nothing and retire nothing:
+            # an apply that fails between the two leaves the version running with no
+            # label, which serves leads.
+            await link_audit_store.retire_versions(src.org, src.namespace, src.name, stopped)
             row_version = await source_rules.rules_next_version(src.org, src.namespace, src.name)
             await source_rules.insert(_rows(src, rows, p, version, before, actor, row_version))
+            # And after them: a label written since the first retirement was checked
+            # against the profile these rows replace, and is retired here; a later one
+            # finds them when it checks (`link_audits._holds_labels`).
+            await link_audit_store.retire_versions(src.org, src.namespace, src.name, stopped)
     key_outputs.forget_declared(src.org)
     log.info(
         "source profile applied: source=%s version=%d digest=%s",
@@ -1318,7 +1374,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     the write keeps; and a match across the place a passage was cut can show a link, key
     or facet value the write does not give. An item the caller may not read is neither
     listed nor counted, nor read by a range check, and a stored row this build cannot
-    read refuses the preview (`_stored`). Each listed item is noted at the revision read
+    read refuses the preview (`_stored`), as does an extractor version given to another
+    rule (`check_versions`). Each listed item is noted at the revision read
     (`note_document`), for the receipts of the update op's dry run. A deployment's rules
     read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the
     preview's scans. The update op's gate admits a writer of the namespace: a writer
@@ -1336,6 +1393,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             sent.model_fields_set,
             unread=before.unread_facet_rules(),
         )
+        await check_versions(src, before.profile, candidate)
         rules = profiles.rule_changes(before.profile, candidate)
         stored = StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets)
         # Compiled in a worker thread, as the derive compiles them, while `link_edges` is

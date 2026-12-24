@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -147,6 +148,8 @@ class _BulkSetEntry(BaseModel):
     # (`memory.set_from_messages`), answered once its row states its facts; None when the
     # bulk write reads them itself.
     _notes: tuple[Note, ...] | None = PrivateAttr(default=None)
+    # Not on the wire: as MemorySetInput's.
+    _branch_unknown: bool = PrivateAttr(default=False)
 
     @field_validator("source_trace")
     @classmethod
@@ -600,6 +603,9 @@ class _BulkSetResult(BaseModel):
     # With `pinned`, `memory_protected` or `rejected`: the row that refused the entry, as
     # memory.set's refusal names it ('' when it is outside the read scope).
     pinned_blocker_id: str = ""
+    # What the writer should know about the entry: `branch_unknown: ...` for one with
+    # `only_for: "branch"` kept for its session, as memory.set says it. Left out when empty.
+    advisories: list[str] = Field(default_factory=list, exclude_if=operator.not_)
     # Notes on terms this entry used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, for an entry whose row states no fact: refused, locked,
