@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -9,6 +9,7 @@ import {
   type DocumentLinks,
   documentLinks,
   type LinkDirection,
+  type LinkEdge,
   type LinkGraph,
   type LinkNode,
   moreLinks,
@@ -18,6 +19,7 @@ import {
 import { docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
 import { errorLine, refusalLine } from "../../lib/errorWords";
+import { type Finding, findingsOf } from "../../lib/findings";
 import { useAbortableEffect } from "../../lib/hooks";
 import {
   DEFAULT_CONTROLS,
@@ -45,6 +47,7 @@ import { drawnRows, MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib
 import { ChoiceGroup, Loading } from "../ui";
 import { BusyButton } from "../ui/BusyButton";
 import { DerivedLinks } from "./DerivedLinks";
+import { FindingConfirm } from "./FindingConfirm";
 import { FoldedPanel } from "./FoldedPanel";
 
 export interface LinksPanelProps {
@@ -97,6 +100,9 @@ const relationRefused = (e: unknown) =>
 /** A node's cut, or the graph's, to read on from: the node's address, absent for the graph's. */
 type OnMore = (next: NextCall, at?: string) => void;
 
+/** After a finding's Confirm on the row `key`: the links read again, under `notice`. */
+type OnConfirmed = (key: string, notice: string) => void;
+
 /** The stored link rows drawn in `root`. A derived row is marked apart, so a page of stored
  *  links never gives it the focus. */
 const linkRows = (root: HTMLElement | null) => drawnRows(root, "data-link");
@@ -130,6 +136,10 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   const served = useRef<string[]>([]);
   const [refused, setRefused] = useState("");
   const [paging, setPaging] = useState(IDLE);
+  // The line a finding's Confirm leaves over the links it read again, and the row it was
+  // pressed on, which takes the focus back once that read lands.
+  const [notice, setNotice] = useState("");
+  const confirmedRow = useRef("");
   // The signal of the read shown, which aborts a page of it when another read replaces it.
   const readSignal = useRef<AbortSignal | null>(null);
   const listBox = useRef<HTMLDivElement | null>(null);
@@ -193,6 +203,23 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
     [org, markShown],
   );
 
+  const reread = useCallback<OnConfirmed>((key, line) => {
+    confirmedRow.current = key;
+    setNotice(line);
+    setAttempt((n) => n + 1);
+  }, []);
+  // The read a Confirm started has landed: the button that held the focus went with the
+  // list it replaced, so the confirmed row takes it.
+  useEffect(() => {
+    const confirmed = confirmedRow.current;
+    if (!confirmed || read === undefined) return;
+    confirmedRow.current = "";
+    if (isServed(read))
+      linkRows(listBox.current)
+        .find(([key]) => key === confirmed)?.[1]
+        .focus();
+  }, [read]);
+
   if (typeof read === "string") return <p className={muted}>{shownLine(read)}</p>;
 
   let body: ReactNode;
@@ -215,9 +242,11 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
           leads={controls.leads}
           derived={read.derived !== undefined}
           pageNs={place.namespace}
+          org={org}
           onOpen={onOpen}
           busy={paging.busy}
           onMore={showMore}
+          onConfirmed={reread}
         />
         {read.derived && <DerivedLinks state={read.derived} pageNs={place.namespace} onOpen={onOpen} />}
       </>
@@ -230,9 +259,15 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
         refused={refused}
         onChange={(c) => {
           setRefused("");
+          setNotice("");
           setControls(c);
         }}
       />
+      {notice && (
+        <p role="alert" className={muted}>
+          {notice}
+        </p>
+      )}
       <div ref={listBox} className="space-y-3">
         {body}
       </div>
@@ -372,15 +407,18 @@ interface LinkListProps {
    *  empty read says it is the stored links there are none of. */
   derived: boolean;
   pageNs: string;
+  org: string;
   onOpen?: OpenDocument;
   busy: boolean;
   onMore: OnMore;
+  onConfirmed: OnConfirmed;
 }
 
-function LinkList({ graph, applied, leads, derived, pageNs, onOpen, busy, onMore }: LinkListProps) {
+function LinkList({ graph, applied, leads, derived, pageNs, org, onOpen, busy, onMore, onConfirmed }: LinkListProps) {
   const cutId = useId();
   // With the graph, so a row keeps its props while a page is read.
   const groups = useMemo(() => hopGroups(graph, pageNs), [graph, pageNs]);
+  const findings = useMemo(() => findingsOf(graph), [graph]);
   const clamp = depthClampLine(applied);
   const graphCut = graph.cut;
   return (
@@ -393,7 +431,17 @@ function LinkList({ graph, applied, leads, derived, pageNs, onOpen, busy, onMore
         ))}
       {groups.length === 0 && <p className={muted}>{emptyLine(leads, derived)}</p>}
       {groups.map(({ hop, rows }) => (
-        <HopList key={hop} hop={hop} rows={rows} onOpen={onOpen} busy={busy} onMore={onMore} />
+        <HopList
+          key={hop}
+          hop={hop}
+          rows={rows}
+          findings={findings}
+          org={org}
+          onOpen={onOpen}
+          busy={busy}
+          onMore={onMore}
+          onConfirmed={onConfirmed}
+        />
       ))}
       {graphCut && (
         <div className="flex flex-wrap items-center gap-2">
@@ -411,15 +459,21 @@ function LinkList({ graph, applied, leads, derived, pageNs, onOpen, busy, onMore
 function HopList({
   hop,
   rows,
+  findings,
+  org,
   onOpen,
   busy,
   onMore,
+  onConfirmed,
 }: {
   hop: number;
   rows: LinkRow[];
+  findings: ReadonlyMap<LinkEdge, Finding>;
+  org: string;
   onOpen?: OpenDocument;
   busy: boolean;
   onMore: OnMore;
+  onConfirmed: OnConfirmed;
 }) {
   const headingId = useId();
   const { shown, list, moreLabel, showMore } = useShowMore(rows, MORE_SHOWN, HOP_ROWS);
@@ -433,10 +487,13 @@ function HopList({
           <LinkItem
             key={rowKey(row)}
             row={row}
+            finding={findings.get(row.edge)}
+            org={org}
             onOpen={onOpen}
             // Only a row that shows its node's cut has a Show more to mark busy.
             busy={busy && row.first && row.node.cut !== undefined}
             onMore={onMore}
+            onConfirmed={onConfirmed}
           />
         ))}
       </ul>
@@ -453,14 +510,21 @@ function HopList({
 // row renders again only when a page changes the graph or its own cut's page is read.
 const LinkItem = memo(function LinkItem({
   row,
+  finding,
+  org,
   onOpen,
   busy,
   onMore,
+  onConfirmed,
 }: {
   row: LinkRow;
+  /** The agent's finding the row's link is, if it is one. */
+  finding?: Finding;
+  org: string;
   onOpen?: OpenDocument;
   busy: boolean;
   onMore: OnMore;
+  onConfirmed: OnConfirmed;
 }) {
   const { edge, node, name, first } = row;
   const nameId = useId();
@@ -490,6 +554,14 @@ const LinkItem = memo(function LinkItem({
         {edgeWords(edge)}
         {node.moved_from && ` · ${docsText("ui.item_links.moved_from", { address: node.moved_from })}`}
       </p>
+      {finding && (
+        <FindingConfirm
+          org={org}
+          finding={finding}
+          describedBy={nameId}
+          onConfirmed={(notice) => onConfirmed(rowKey(row), notice)}
+        />
+      )}
       {first && <NodeCut node={node} of={nameId} busy={busy} onMore={onMore} />}
     </li>
   );

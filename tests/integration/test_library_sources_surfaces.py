@@ -1,5 +1,5 @@
 """The Library's controls against a running server: each sends the body the dashboard
-builds, and the answer is the one the same call gets over MCP.
+builds, and the answer is the one the same call gets elsewhere.
 
 Explain access, in a source's details in Library → Sources, posts `{consumer, org,
 namespace, item, principal}` (`explainAccess`, frontend/src/api/knowledgeSources.ts) and
@@ -16,6 +16,11 @@ on the listing a coding agent opts into: a search finds the issue, a two-step li
 names the change that fixed it and that change's backport, and a derived links read names
 the release line each of them carries.
 
+A finding's Confirm in the document view's Links section posts `{consumer, org, namespace,
+finding, from_address}` (`confirmFinding`, frontend/src/api/knowledge.ts) from the link and
+the record node the section's read with leads lists, over the linked corpus of
+`test_findings_links`.
+
 Skips on a server without sign-in and runs in CI's auth-on step."""
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.domain.item_links import agent_asserter, person_asserter
+from server.memory.domain.trust import actor_for
 from server.transport import lean_results
 from tests.fixtures import linked_corpus as corpus
 from tests.integration._consolidation import process_stores
@@ -39,6 +46,8 @@ from tests.integration._resources import auth_on, past_rate_limit, unique_org
 from tests.integration.fixtures.access import READER, Principal, Probe
 from tests.integration.test_access_explain import ADMIN, _body, _http, _mcp
 from tests.integration.test_access_explain import probe as probe  # the fixture
+from tests.integration.test_findings_links import ISSUE_2, Space, findings, node
+from tests.integration.test_findings_links import space as space  # the fixture
 
 # What the dashboard adds to every body it posts: the transport reads it, and no answer
 # names it as ignored.
@@ -287,3 +296,49 @@ async def test_an_agent_on_the_coding_and_context_listing_finds_the_fix_and_its_
             # The issue links to the item of `ops` too, which only its reader is named.
             assert _names_ops(walked["graph"]) is (reader == "ops_reader")
             assert _names_ops(graph) is (reader == "ops_reader")
+
+
+async def test_a_finding_confirmed_as_the_links_section_confirms_it_reads_decided(
+    space: Space,
+) -> None:
+    """Fails when the section's read with leads does not list the agent's finding as a lead,
+    when the body its Confirm posts is not applied whole, or when the section's default read
+    then misses the link decided and strong, asserted by the agent and the person."""
+    await space.write(ISSUE_2)
+    agent = agent_asserter(actor_for(space.agent_subject, is_service_account=True))
+    person = person_asserter(actor_for(space.admin_subject, is_service_account=False))
+
+    async def links(request: str) -> dict[str, Any]:
+        body = {**DASHBOARD, **LINKS_REQUESTS[request], **FIRST_LINE}
+        read = await space.ok(space.admin, "knowledge.get", source_uri=ISSUE_2, **body)
+        assert not read.get("ignored_args"), read
+        return dict(read["graph"])
+
+    assert findings(await links("default")) == []
+    graph = await links("leads")
+    [edge] = findings(graph)
+    assert (edge["authority"], edge["asserters"]) == ("lead", [agent])
+    # `findingOf`: the record is the end whose address has the record scheme, and its node
+    # names the namespace the confirmation is sent to.
+    end, item = (
+        (edge["to"], edge["from"])
+        if edge["to"].startswith("record:")
+        else (edge["from"], edge["to"])
+    )
+    record = node(graph, end)
+    assert record["kind"] == "record"
+
+    confirmed = await space.call(
+        space.admin,
+        "knowledge.links.confirm",
+        record["namespace"],
+        **DASHBOARD,
+        finding=end,
+        from_address=item,
+    )
+    assert confirmed.status_code == 200, confirmed.text[:400]
+    assert not confirmed.json().get("ignored_args"), confirmed.json()
+
+    [decided] = findings(await links("default"))
+    assert (decided["basis"], decided["authority"]) == ("decided", "strong")
+    assert sorted(decided["asserters"]) == sorted([agent, person])
