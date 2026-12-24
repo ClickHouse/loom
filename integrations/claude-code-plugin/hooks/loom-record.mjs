@@ -53,7 +53,7 @@
 // timeout for the hook. A prompt that reaches the model also carries what the
 // session's earlier saves kept (lib/save-report.mjs), once each, the notice of
 // a write the session's namespace refused for want of a run, once on this
-// machine (derivationNotice, lib/run-hook.mjs), and the brief of a workstream
+// machine (derivationNotice, lib/run-citation.mjs), and the brief of a workstream
 // the session just continued, after the switch line, with the scripts'
 // contexts cut to keep the whole within what the host shows.
 // While the session is off the record, and at an `off-record` prompt that
@@ -115,7 +115,8 @@ import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { hostText } from "../lib/host-text.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
-import { derivationNotice, keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
+import { derivationNotice } from "../lib/run-citation.mjs";
+import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";

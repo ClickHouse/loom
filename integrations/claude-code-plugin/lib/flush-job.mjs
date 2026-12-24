@@ -24,7 +24,7 @@
 //       too (runReport).
 //   any of these with derivation ({session_id, cause, why?}, derivationOf)
 //       the session whose writes these are and why a body that cites no run
-//       cites none (runCitation, lib/run-hook.mjs). Every post and append goes
+//       cites none (runCitation, lib/run-citation.mjs). Every post and append goes
 //       through sendCited (appends through appendCited, as the conversation
 //       hook's own sends do when no flusher starts): one whose cited run the
 //       server has no record of (`derivation_unknown`) goes once more without
@@ -49,7 +49,7 @@ import { fileURLToPath } from "node:url";
 
 import { releaseLease } from "./cursor-lease.mjs";
 import { redactSecrets } from "./loom-client.mjs";
-import { sendCited } from "./run-hook.mjs";
+import { sendCited } from "./run-citation.mjs";
 import {
   LIST_POLL_MS,
   ORDER_WINDOW_MS,
@@ -153,7 +153,7 @@ function citingOf(derivation) {
   return { sid, noRun: { cause, why } };
 }
 
-/** appendInOrder with each append sent through sendCited (lib/run-hook.mjs) for the
+/** appendInOrder with each append sent through sendCited (lib/run-citation.mjs) for the
  *  session `derivation` names (derivationOf), `post(op, body)` answering a WireResult.
  *  Resolves to {replies, refused}, `refused` when the server refused an append for want
  *  of a run. */

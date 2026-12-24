@@ -14,7 +14,7 @@
 // kept (lib/save-report.mjs), once each, and the brief of a workstream the
 // session just continued. A prompt the agent answers also carries, once on
 // this machine, the notice of a write the session's namespace refused for want
-// of a run (derivationNotice in lib/run-hook.mjs), for the agent to relay. The
+// of a run (derivationNotice in lib/run-citation.mjs), for the agent to relay. The
 // hooks beside it read the session toward off (`offView`), so none of them
 // sends what an `off-record` prompt typed, and none treats an `on-record` as
 // done before this hook wrote it.
@@ -27,7 +27,8 @@
 
 import { hookClient } from "../lib/hook-client.mjs";
 import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
-import { derivationNotice, relayContext, switchContext } from "../lib/run-hook.mjs";
+import { derivationNotice } from "../lib/run-citation.mjs";
+import { relayContext, switchContext } from "../lib/run-hook.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
 import { applyPromptSwitch } from "../lib/session-switches.mjs";
 

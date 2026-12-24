@@ -21,7 +21,7 @@
 // also names the session's run (`X-Loom-Run-Id: cc-<session>`), whatever that
 // switch says: the run is the session's own. The helper notes the run it named
 // under that session, so the hooks' writes cite the run the connection reads
-// under (`runCitation`, lib/run-hook.mjs). It also names the checkout's
+// under (`runCitation`, lib/run-citation.mjs). It also names the checkout's
 // repository (`X-Loom-Repo`): the agent's own memory searches then leave out
 // what the repository's instruction file already says, as the hooks' requests
 // do (`repoHeader`, lib/loom-client.mjs; the client alone hides nothing), and
@@ -72,7 +72,8 @@ import {
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, projectContextOn } from "../lib/plugin-options.mjs";
-import { noteConnectionRun, runIdFor } from "../lib/run-hook.mjs";
+import { noteConnectionRun } from "../lib/run-citation.mjs";
+import { runIdFor } from "../lib/run-hook.mjs";
 import { CONTEXT_WAIT_MS, projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 

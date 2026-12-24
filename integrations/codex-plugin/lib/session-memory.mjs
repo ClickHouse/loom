@@ -443,7 +443,7 @@ export function captureTags(scope, payload, { line = hookLine(payload), token = 
  *  as they are. `opts.declaration` (`captureDeclaration`) asks the server to
  *  count the user's corrections, and only with it go `opts.servedKeys`, the
  *  keys the session was served. `opts.derivedFromRun` is the session's run the
- *  window cites (runCitation, lib/run-hook.mjs), "" for none. */
+ *  window cites (runCitation, lib/run-citation.mjs), "" for none. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;

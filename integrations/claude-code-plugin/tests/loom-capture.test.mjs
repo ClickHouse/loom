@@ -11,7 +11,7 @@ import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv, withTmpdir } from "./host-env.mjs";
 import { codeStashPath, shouldObserve } from "../lib/after-tool.mjs";
 import { eventId } from "../lib/code-events.mjs";
-import { derivationRefusedIn } from "../lib/run-hook.mjs";
+import { derivationRefusedIn } from "../lib/run-citation.mjs";
 import { readLog } from "../lib/session-log.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -599,14 +599,17 @@ test("a code answer that names no repository reports no outcome: it would land o
 });
 
 test("Codex's capture notes a call once; under Claude Code the launcher has noted it", async () => {
-  await capturing(async ({ tmp, capture }) => {
-    const call = { session_id: "s1", tool_name: "exec_command", tool_input: { cmd: "make ch-up" } };
-    const noted = () => withTmpdir(tmp, () => readLog("likely-used", "s1")).map((line) => line.e);
-    await capture("PostToolUse", call);
-    assert.deepEqual(noted(), []);
-    await capture("PostToolUse", { ...call, loom_off_record: true }, "codex");
-    assert.deepEqual(noted(), []);
-    await capture("PostToolUse", call, "codex");
-    assert.deepEqual(noted(), ["call"]);
-  }, { mode: "both" });
+  await capturing(
+    async ({ tmp, capture }) => {
+      const call = { session_id: "s1", tool_name: "exec_command", tool_input: { cmd: "make ch-up" } };
+      const noted = () => withTmpdir(tmp, () => readLog("likely-used", "s1")).map((line) => line.e);
+      await capture("PostToolUse", call);
+      assert.deepEqual(noted(), []);
+      await capture("PostToolUse", { ...call, loom_off_record: true }, "codex");
+      assert.deepEqual(noted(), []);
+      await capture("PostToolUse", call, "codex");
+      assert.deepEqual(noted(), ["call"]);
+    },
+    { mode: "both" },
+  );
 });

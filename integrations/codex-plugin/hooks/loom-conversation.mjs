@@ -14,7 +14,7 @@
 // sends nothing. The cursor moves over the turns it drops.
 //
 // Each append cites the session's run (`derived_from_run`, runCitation in
-// lib/run-hook.mjs), so the server labels the turn from the session's reads.
+// lib/run-citation.mjs), so the server labels the turn from the session's reads.
 // Turns the namespace refuses for want of a run are passed, never resent
 // (lib/flush-job.mjs), and while the session cites none for that cause the
 // cursor moves over later turns unsent, as with recording off.
@@ -42,7 +42,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { appendCited, dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
-import { derivationOf, derivationRefusedIn, runCitation } from "../lib/run-hook.mjs";
+import { derivationOf, derivationRefusedIn, runCitation } from "../lib/run-citation.mjs";
 import {
   isSwitchRow,
   keptTurns,

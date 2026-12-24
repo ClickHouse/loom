@@ -30,7 +30,8 @@ import { loomConfigPath, repoIdentity, resolveServerUrl } from "../lib/loom-clie
 import { cachePathFor, headerCarries, scopeHeader, writeCache } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
-import { runCitation, writeRunBegun } from "../lib/run-hook.mjs";
+import { runCitation } from "../lib/run-citation.mjs";
+import { writeRunBegun } from "../lib/run-hook.mjs";
 
 const HELPER = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
 // The Codex plugin's copy, whose plugin-defaults.json makes its entry the fixed one.

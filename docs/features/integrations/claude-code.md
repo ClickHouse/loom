@@ -1806,11 +1806,15 @@ as before, and are labelled from the same run once they read it.
   once its begin was answered, and still after the session ends.
 - **The reads.** The reads recorded under the run label its writes: the connection's tool
   calls, and the hooks' memory reads (prompt and subagent recall, the prompt rows, the file
-  lookups), which send it as `X-Loom-Run-Id`. The server records a read under a run only
-  once the run began, so the SessionStart primer and the hooks' reads at the session's first
-  prompt, which go out before the run's begin, label no write. With the default
-  `LOOM_PROMPT_RECALL=first`, the one recall is made at the first prompt that qualifies, so
-  what it served labels a write only when that is a later prompt.
+  lookups), which send it as `X-Loom-Run-Id`. After a `/clear` the hooks' reads go under
+  the cleared session's run, as the connection's tool calls do, so `run.reliance` lists
+  what they served under that run. The server records a read under a run only once the run
+  began, so the SessionStart primer and the hooks' reads at the session's first prompt,
+  which go out before the run's begin, label no write: a write that restates what only they
+  served carries none of their namespaces, also in a target whose `label_person_writes`
+  setting is on. With the default `LOOM_PROMPT_RECALL=first`, the one recall is made at the
+  first prompt that qualifies, so what it served labels a write only when that is a later
+  prompt.
 - **No run.** A write cites none with `LOOM_RUN_LEDGER=off`, before the run's begin was
   answered, after the server refused the begin, or when the connection reads under no run of
   the session (its helper missed the session's start, or a `/clear` kept it from a session
@@ -1836,7 +1840,10 @@ as before, and are labelled from the same run once they read it.
   keep their cursors and send the window again.
 - The rows the [test report](#the-test-report), [command conventions](#command-conventions)
   and [command cost](#command-cost) store declare `labels: []`, content from outside Loom:
-  they hold what the hooks measured in the checkout.
+  they hold what the hooks measured in the checkout. Under the bot rules (a service
+  account's or a bot's token), runs that read another namespace contradict that
+  declaration: a server that refuses it, 422 `derivation_required` naming those namespaces
+  and no setting, gets the row once more without `labels`, and labels it from those reads.
 
 ### Needs attention at session start
 

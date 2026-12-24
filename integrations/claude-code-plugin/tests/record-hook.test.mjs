@@ -21,13 +21,8 @@ import { removeSandbox } from "./hook-sandbox.mjs";
 import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer, waitedScripts } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
-import {
-  noteConnectionRun,
-  noteDerivationRefused,
-  readRunState,
-  recalledStashPath,
-  writeRunBegun,
-} from "../lib/run-hook.mjs";
+import { noteConnectionRun, noteDerivationRefused } from "../lib/run-citation.mjs";
+import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
 import { appendChecks } from "../lib/run-checks.mjs";
 import { likelyUsed, noteServed } from "../lib/likely-used.mjs";
 import { readLog } from "../lib/session-log.mjs";

@@ -101,7 +101,8 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { blockItems } from "../lib/prompt-recall.mjs";
-import { promptHookWired, runLedgerEnabled, sessionRunId, startConnectionRun } from "../lib/run-hook.mjs";
+import { startConnectionRun } from "../lib/run-citation.mjs";
+import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
 import { askedDecisionsLine, askedDecisionsNotice } from "../lib/asked-decisions.mjs";

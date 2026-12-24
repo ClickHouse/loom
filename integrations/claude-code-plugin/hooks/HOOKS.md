@@ -192,28 +192,32 @@ is JSON on stdin.
   working-memory note and scratchpad lines, the session brief, the
   observations, a crystallize, the conversation turns and the memory windows
   send as `derived_from_run` the run Claude Code's MCP connection reads under
-  (`runCitation` in `lib/run-hook.mjs`). The server labels the working-memory
-  note and scratchpad lines from the reads recorded under that run; the other
-  ops name the field in `ignored_args` and store the write as before until
-  they read it. The headers helper notes that run under the session it opens
-  the connection for (`noteConnectionRun`); a `/clear` or a resume inside the
-  client keeps the connection, so SessionStart hands the note to the new
-  session (`startConnectionRun`), which then cites the run of the session it
-  cleared. The run is cited once its begin was answered, and still after the
-  session ends. The reads recorded under it are the connection's tool calls
-  and the hooks' memory reads that send it as `X-Loom-Run-Id` (prompt and
-  subagent recall, the prompt rows, the file lookups), from the run's begin
-  on: the SessionStart primer and the reads at the session's first prompt go
-  out before the begin, which the prompt's detached copy sends, and label no
-  write.
+  (`runCitation` in `lib/run-citation.mjs`). The server labels the
+  working-memory note and scratchpad lines from the reads recorded under that
+  run; the other ops name the field in `ignored_args` and store the write as
+  before until they read it. The headers helper notes that run under the
+  session it opens the connection for (`noteConnectionRun`); a `/clear` or a
+  resume inside the client keeps the connection, so SessionStart hands the
+  note to the new session (`startConnectionRun`), which then cites the run of
+  the session it cleared. The run is cited once its begin was answered, and
+  still after the session ends. The reads recorded under it are the
+  connection's tool calls and the hooks' memory reads that send it as
+  `X-Loom-Run-Id` (prompt and subagent recall, the prompt rows, the file
+  lookups; `readRunId`), from the run's begin on: the SessionStart primer and
+  the reads at the session's first prompt go out before the begin, which the
+  prompt's detached copy sends, and label no write, so a write that restates
+  only what they served carries none of their namespaces. After a `/clear` the
+  hooks' reads, like the connection's tool calls, go under the cleared
+  session's run, and `run.reliance` lists what they served there.
   No run is cited, each for its own cause, with `LOOM_RUN_LEDGER=off`, before
   the run's begin was answered, after the server refused it, when the
   connection reads under no run of the session (its helper missed the
   session's context, or a `/clear` kept it from a session that ended before
-  any prompt began its run), and for a run the server answered 422
-  `derivation_unknown`: that write is sent once more without it, and the
-  session cites the run no more. Codex's hooks send none: they follow their
-  token's rule by declaration.
+  its run began: its SessionEnd, which asks the begin again, marks the run
+  state `ended` when that gets no answer either), and for a run the server
+  answered 422 `derivation_unknown`: that write is sent once more without it,
+  and the session cites the run no more. Codex's hooks send none: they follow
+  their token's rule by declaration.
   A target whose `label_person_writes` setting is on refuses a personal
   agent's write that cites no run, 422 `derivation_required` naming that
   setting. The hook drops that write and notes the op, the namespace and the
@@ -229,7 +233,10 @@ is JSON on stdin.
   context, which also names Namespace settings → Governance, where an admin
   turns the setting off. A repository row (the test report, command
   conventions, command cost) declares `labels: []`: it holds what the hooks
-  measured in the checkout.
+  measured in the checkout. Under the bot rules, runs that read another
+  namespace contradict that declaration; a server that refuses it, 422
+  `derivation_required` naming no setting, gets the row once more without
+  `labels` (`sendCited`), and labels it from those reads.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
@@ -1353,8 +1360,10 @@ in.
   whose tags carry an id only this install can compute, and after the block,
   in the plugin's words, how to remove a wrong team rule and read rows left
   out (each only when the server's text ends with that footer). Every
-  request carries the session's run in `X-Loom-Run-Id`, so the rows it prints
-  are filed under the run's read receipts, and `include_taken_up: true`, so the server adds the file rules
+  request carries in `X-Loom-Run-Id` the run the session's hook writes cite
+  (`readRunId`; after a `/clear`, the cleared session's run), else the
+  session's own, so the rows it prints are filed under that run's read
+  receipts, and `include_taken_up: true`, so the server adds the file rules
   of the memory namespaces the person took up, which the request does not
   name: each prints inside the block on one line that names its namespace
   and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`,

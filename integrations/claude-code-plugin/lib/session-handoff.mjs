@@ -21,7 +21,7 @@
 // never reached, so those turns join the next window, except for a work
 // switch leaving its brief (`briefHandOff`'s `rollback`) and a window refused
 // for want of a run, which a resend repeats: both windows cite the session's
-// run (runCitation, lib/run-hook.mjs), and while the session cites none for
+// run (runCitation, lib/run-citation.mjs), and while the session cites none for
 // the cause its namespace refused one of that op for, later windows are passed
 // over (a save asked for now is sent, and its report says why it was
 // refused). A post whose outcome is unknown (a timeout, a reset, a 5xx that
@@ -40,14 +40,8 @@ import { captureFields, entryKey, readEntry } from "./capture-review.mjs";
 import { LEASE_SLACK_MS, releaseLease, waitLease } from "./cursor-lease.mjs";
 import { dispatchFlush, reportFor } from "./flush-job.mjs";
 import { readRecording } from "./recording.mjs";
-import {
-  derivationOf,
-  derivationRefusedIn,
-  readRecalledStash,
-  runCitation,
-  runLedgerEnabled,
-  sessionRunId,
-} from "./run-hook.mjs";
+import { derivationOf, derivationRefusedIn, runCitation } from "./run-citation.mjs";
+import { readRecalledStash, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { REPORT_REQUEST_MS, appendNotice, noticesPath, reportExitMs } from "./save-report.mjs";
 import {
   briefBody,

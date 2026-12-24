@@ -19,7 +19,8 @@ import {
   runReport,
   spawnDetached,
 } from "../lib/flush-job.mjs";
-import { derivationRefusedIn } from "../lib/run-hook.mjs";
+import { rowPost } from "../lib/repo-row.mjs";
+import { derivationRefusedIn } from "../lib/run-citation.mjs";
 import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushjob-"));
@@ -310,7 +311,7 @@ async function inSession(fn) {
   try {
     await fn(sid);
   } finally {
-    removeFile(sessionStatePath("derivation", sid));
+    removeFile(sessionStatePath("derivation", sid, { ext: ".jsonl" }));
   }
 }
 
@@ -365,6 +366,18 @@ test("a brief whose cited run the server has no record of goes once more without
     assert.equal(cursor.files["/b"], "50");
     assert.equal(derivationRefusedIn(sid, "session.brief_save", "team", { run: "", cause: "run_unknown" }), true);
   });
+});
+
+test("a repository row whose labels: [] the bot rules refuse is stored without it", async () => {
+  const held = { asked: { org: "o", namespace: "team", agent: "a", memory_key: "repo:x" }, repo: "x", row: null };
+  // A bot token that read another namespace: the declaration is refused, naming it.
+  const outside = answer(422, {
+    detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required", namespaces: ["other"] },
+  });
+  const sent = [];
+  const post = async (_op, body) => (sent.push(body.labels), body.labels ? outside : stored);
+  const r = await runFlushJob({ posts: [rowPost(held, "{}", "test-cost", [])] }, { post, cursor: memCursor() });
+  assert.deepEqual([r.outcomes, sent], [["ok"], [[], undefined]]);
 });
 
 test("turns refused for want of a run move the cursor past them, unsent again, and are noted", async () => {

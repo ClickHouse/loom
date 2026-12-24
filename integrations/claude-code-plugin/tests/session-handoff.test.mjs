@@ -11,7 +11,8 @@ import { durablePath } from "../lib/durable-state.mjs";
 import { reportFor, runFlushJob } from "../lib/flush-job.mjs";
 import { REPORT_REQUEST_MS, noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
 import { offView } from "../lib/session-switches.mjs";
-import { derivationRefusedIn, noteConnectionRun, runCitation, writeRunBegun } from "../lib/run-hook.mjs";
+import { derivationRefusedIn, noteConnectionRun, runCitation } from "../lib/run-citation.mjs";
+import { writeRunBegun } from "../lib/run-hook.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 
 // Every state file goes to this process's own temp directory.

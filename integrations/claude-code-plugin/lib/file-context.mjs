@@ -26,7 +26,7 @@ import {
   shuntCachePath,
 } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
-import { readRunId } from "./run-hook.mjs";
+import { readRunId } from "./run-citation.mjs";
 import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionState } from "./tmp-state.mjs";
 

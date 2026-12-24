@@ -20,7 +20,7 @@
 // zero-token heuristic typing). Crystallization triggers `observe.crystallize`,
 // which runs Loom's deferred extraction/embedding/conflict path server-side.
 // Both cite the session's run (`derived_from_run`, runCitation in
-// lib/run-hook.mjs), so the server labels them from the session's reads; a
+// lib/run-citation.mjs), so the server labels them from the session's reads; a
 // namespace that refuses one for want of a run is noted for the next prompt to
 // tell, and gets no more of that op while the session cites none for the same
 // cause.
@@ -68,16 +68,8 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
-import {
-  appendRecalledStash,
-  derivationRefusedIn,
-  retainFor,
-  runCitation,
-  runLedgerEnabled,
-  sendCited,
-  sessionRunId,
-  servedMemoryKeys,
-} from "../lib/run-hook.mjs";
+import { derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
+import { appendRecalledStash, retainFor, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";

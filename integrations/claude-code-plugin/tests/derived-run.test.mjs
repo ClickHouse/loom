@@ -22,12 +22,11 @@ import {
   noteConnectionRun,
   noteDerivationRefused,
   readRunId,
-  refusedForRun,
   runCitation,
   sendCited,
   startConnectionRun,
-  writeRunBegun,
-} from "../lib/run-hook.mjs";
+} from "../lib/run-citation.mjs";
+import { keepRunBegin, writeRunBegun } from "../lib/run-hook.mjs";
 import { briefBody } from "../lib/session-brief.mjs";
 import { sessionMemoryBody } from "../lib/session-memory.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -135,8 +134,31 @@ test("a /clear keeps the client's connection: the cleared session cites the run 
   // One that asked may still be answered (its SessionEnd asks again), and is cited once it is.
   writeJsonFile(sessionStatePath("run", "s8", { tmp }), { attempted: true, body: {}, at: 1 });
   assert.equal(cite("s10", tmp).cause, "run_not_begun");
+  // Once its SessionEnd asked with no answer, nothing asks again: no run the new session can cite.
+  writeJsonFile(sessionStatePath("run", "s8", { tmp }), { attempted: true, body: {}, at: 2, ended: true });
+  assert.deepEqual(cite("s10", tmp), { run: "", cause: "connection_run" });
   writeRunBegun("s8", "cc-s8", { tmp });
   assert.deepEqual(cite("s10", tmp), { run: "cc-s8", cause: "" });
+  // The session's own writes wait for its begin until it ended.
+  connected("s11", tmp, null);
+  writeJsonFile(sessionStatePath("run", "s11", { tmp }), { attempted: true, body: {}, at: 1, ended: true });
+  assert.equal(cite("s11", tmp).cause, "run_not_begun");
+});
+
+test("a resumed session's prompt asks its begin again, so a session that kept its connection waits for it", () => {
+  const { tmp } = dirs();
+  connected("r1", tmp, null);
+  writeJsonFile(sessionStatePath("run", "r1", { tmp }), {
+    attempted: true,
+    body: { run_id: "cc-r1" },
+    at: 1,
+    ended: true,
+  });
+  startConnectionRun("r2", "r1", { tmp });
+  assert.equal(cite("r2", tmp).cause, "connection_run");
+  const kept = keepRunBegin({ session_id: "r1", prompt: "p" }, () => scope, { tmp });
+  assert.deepEqual([kept.retry, "ended" in kept], [true, false]);
+  assert.equal(cite("r2", tmp).cause, "run_not_begun");
 });
 
 test("the SessionStart hook of a /clear hands the client's connection run to the new session", () => {
@@ -216,22 +238,21 @@ test("a refusal for want of a run is told by its reason and the setting it names
   assert.equal(derivationUnknown(PERSON_RULE), false);
 });
 
-test("two refusals of one op in one namespace note one entry and print nothing", () => {
+test("two refusals of one op in one namespace note one entry and print nothing", async () => {
   const { tmp } = dirs();
   const printed = [];
   const writes = [process.stdout.write, process.stderr.write];
   process.stdout.write = process.stderr.write = (chunk) => (printed.push(String(chunk)), true);
   const codex = { run: "", cause: "no_run_client" };
+  let sent;
   let noted;
   try {
-    noted = [
-      refusedForRun(PERSON_RULE, "s1", NOTE, { namespace: "team" }, codex, { tmp }),
-      noteDerivationRefused("s1", NOTE, { namespace: "team" }, codex, { tmp }),
-    ];
+    sent = await sendCited(async () => PERSON_RULE, NOTE, { namespace: "team" }, "s1", codex, { tmp });
+    noted = noteDerivationRefused("s1", NOTE, { namespace: "team" }, codex, { tmp });
   } finally {
     [process.stdout.write, process.stderr.write] = writes;
   }
-  assert.deepEqual(noted, [true, false]);
+  assert.deepEqual([sent.refused, noted], [true, false]);
   assert.deepEqual(printed, []);
   assert.equal(derivationRefusedIn("s1", NOTE, "team", codex, { tmp }), true);
   // Another op, namespace or session goes on.
@@ -242,7 +263,10 @@ test("two refusals of one op in one namespace note one entry and print nothing",
   assert.equal(noteDerivationRefused("s1", NOTE, {}, codex, { tmp }), false);
   assert.equal(noteDerivationRefused("s1", NOTE, { namespace: "team" }, { cause: "" }, { tmp }), false);
   // A refusal that names no setting is no refusal for want of a run, and nothing is noted for it.
-  assert.equal(refusedForRun(refusal("derivation_required"), "s3", NOTE, { namespace: "team" }, codex, { tmp }), false);
+  const bot = await sendCited(async () => refusal("derivation_required"), NOTE, { namespace: "team" }, "s3", codex, {
+    tmp,
+  });
+  assert.equal(bot.refused, false);
   assert.equal(derivationRefusedIn("s3", NOTE, "team", codex, { tmp }), false);
 });
 
@@ -250,7 +274,7 @@ test("a refusal while the run had not begun stands only until it has", () => {
   const { tmp } = dirs();
   connected("s1", tmp, null);
   const pending = cite("s1", tmp);
-  refusedForRun(PERSON_RULE, "s1", NOTE, { namespace: "team" }, pending, { tmp });
+  noteDerivationRefused("s1", NOTE, { namespace: "team" }, pending, { tmp });
   assert.equal(derivationRefusedIn("s1", NOTE, "team", cite("s1", tmp), { tmp }), true);
   writeRunBegun("s1", "cc-s1", { tmp });
   assert.equal(derivationRefusedIn("s1", NOTE, "team", cite("s1", tmp), { tmp }), false);
@@ -280,6 +304,35 @@ test("a cited run the server has no record of is cited no more, and the write go
   // An answer that is no refusal settles nothing.
   const ok = await sendCited(async () => ({ status: 200, body: {} }), NOTE, body, "s2", { cause: "" }, { tmp });
   assert.deepEqual([ok.res.status, ok.refused, cite("s2", tmp).cause], [200, false, "connection_run"]);
+});
+
+test("a repository row's labels: [] that the bot rules refuse goes once more without it, labelled from the reads", async () => {
+  const { tmp } = dirs();
+  const held = { asked: { ...scope, memory_key: "repo:x" }, repo: "x", row: null };
+  const { op, body } = rowPost(held, "{}", "test-cost", []);
+  // A service account whose token run read another namespace: the server refuses the
+  // declaration, naming that namespace and no setting.
+  const outside = refusal("derivation_required", { namespaces: ["other"] });
+  const sent = [];
+  const answers = [outside, { status: 200, body: { stored: true } }];
+  const post = async (_op, b) => (sent.push(b), answers.shift());
+  const out = await sendCited(post, op, body, "s1", { cause: "" }, { tmp });
+  assert.deepEqual(
+    sent.map((b) => b.labels),
+    [[], undefined],
+  );
+  assert.deepEqual([out.res.status, out.refused], [200, false]);
+  assert.equal(sent[1].if_match_sha256, "absent", "the rest of the row goes unchanged");
+  // Refused again without it: that answer stands, and the row goes no third time.
+  const twice = [outside, outside];
+  const again = await sendCited(async () => twice.shift(), op, body, "s1", { cause: "" }, { tmp });
+  assert.deepEqual([again.res.status, twice.length], [422, 0]);
+  // A write that declares nothing, or a refusal naming the setting, is sent once.
+  let posts = 0;
+  const count = (res) => async () => (posts++, res);
+  await sendCited(count(outside), NOTE, { namespace: "team" }, "s2", { cause: "" }, { tmp });
+  await sendCited(count(PERSON_RULE), op, body, "s2", { cause: "no_run_client" }, { tmp });
+  assert.equal(posts, 2);
 });
 
 test("the notice names what was not stored, the setting and the cause, once per namespace and cause on the machine", () => {

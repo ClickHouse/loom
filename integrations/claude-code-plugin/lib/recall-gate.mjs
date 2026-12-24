@@ -11,7 +11,8 @@
 //   {t, e: "subagent"}                  a subagent started, whether or not it got memory
 import { agentMode, envSwitch, planeEnabled, promptContextOn, redactSecrets, resolveToken } from "./loom-client.mjs";
 import { recallArm } from "./recall-labels.mjs";
-import { readRunId, runLedgerEnabled } from "./run-hook.mjs";
+import { readRunId } from "./run-citation.mjs";
+import { runLedgerEnabled } from "./run-hook.mjs";
 import { appendLog, readLog } from "./session-log.mjs";
 import { noRecallNow, offView } from "./session-switches.mjs";
 

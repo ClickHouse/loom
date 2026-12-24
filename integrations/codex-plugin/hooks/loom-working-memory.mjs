@@ -21,7 +21,7 @@
 // LOOM_WORKING_MEMORY=off disables. Zero LLM tokens on this path.
 //
 // Each write cites the session's run (`derived_from_run`, runCitation in
-// lib/run-hook.mjs), so a note written after the session read a restricted
+// lib/run-citation.mjs), so a note written after the session read a restricted
 // namespace is stored with that namespace's label. A namespace that refuses a
 // write for want of a run (`derivation_required`) is noted for the next prompt
 // to tell, and gets no more of that op's writes while the session cites none
@@ -41,7 +41,8 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { derivationRefusedIn, lastAssistantText, runCitation, sendCited, sessionRunId } from "../lib/run-hook.mjs";
+import { derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
+import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
 import { lastCheck } from "../lib/session-brief.mjs";
 import { noteLineSpans, offView, personTurns, unrecordedLines } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
