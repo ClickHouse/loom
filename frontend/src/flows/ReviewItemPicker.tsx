@@ -5,7 +5,7 @@ import type { Identity } from "../api";
 import { listKnowledge, searchKnowledge } from "../api/knowledge";
 import { listMemories } from "../api/memory";
 import type { ItemTarget } from "../api/stewardship";
-import { AgentBadge } from "../components/AgentBadge";
+import { AgentBadge, NameBadge } from "../components/AgentBadge";
 import { toastError } from "../components/Toast";
 import { Alert, Chip, Loading } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -51,13 +51,14 @@ async function memories(id: Identity, query: string, signal: AbortSignal, { offs
   const matches = page.entries.flatMap((row) => {
     if (
       row.sensitivity === "high" ||
+      row.expired ||
       row.private ||
       row.private_to ||
       (row.namespace && row.namespace !== id.namespace)
     )
       return [];
     // An empty agent and "-" can hold different memories of the same key.
-    if (!row.agent || row.user_id !== "-" || row.session_id !== "-") return [];
+    if (typeof row.agent !== "string" || row.user_id !== "-" || row.session_id !== "-") return [];
     return [
       {
         target: { kind: "memory" as const, key: row.memory_key, agent: row.agent },
@@ -262,7 +263,12 @@ export function ReviewItemPicker({
                     onClick={() => setTarget(item)}
                   >
                     {targetName(item)}
-                    {item.kind === "memory" && item.agent !== "-" && <AgentBadge agent={item.agent} quiet />}
+                    {item.kind === "memory" &&
+                      (item.agent === "" || item.agent === "-" ? (
+                        <NameBadge name={item.agent === "-" ? "Default writer" : "Unnamed writer"} quiet />
+                      ) : (
+                        <AgentBadge agent={item.agent} quiet />
+                      ))}
                   </button>
                   {preview && <div className="line-clamp-2 break-words text-sm text-text-muted">{preview}</div>}
                 </ListRow>

@@ -37,6 +37,7 @@ import {
   NEEDS_PERSON,
   problemLabel,
   resultLabel,
+  reviewWriter,
   stateLabel,
   stateTone,
   stewardName,
@@ -396,8 +397,12 @@ export function StewardshipPanel() {
                             />
                           )}
                           {!!item.agent && item.agent !== "-" && <AgentBadge agent={item.agent} />}
-                          {!isDocument(item) && item.agent === "" && (
-                            <Badge text="Unnamed writer" state="neutral" size="sm" />
+                          {!isDocument(item) && (item.agent === "" || item.agent === "-") && (
+                            <Badge
+                              text={item.agent === "-" ? "Default writer" : "Unnamed writer"}
+                              state="neutral"
+                              size="sm"
+                            />
                           )}
                           {item.state === "missing" && (
                             <TipTarget tip={isDocument(item) ? DOCUMENT_UNAVAILABLE_WHY : UNAVAILABLE_WHY}>
@@ -471,7 +476,7 @@ export function StewardshipPanel() {
                             <Button
                               type="secondary"
                               htmlType="button"
-                              aria-label={`Review ${noun(item)} ${item.target_key}${!isDocument(item) && item.agent != null && item.agent !== "-" ? ` by ${item.agent || "an unnamed writer"}` : ""}`}
+                              aria-label={`Review ${noun(item)} ${item.target_key}${!isDocument(item) ? ` by ${reviewWriter(item.agent ?? "-")}` : ""}`}
                               onClick={() => setReviewing(targetOf(item))}
                             >
                               Review

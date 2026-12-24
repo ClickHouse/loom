@@ -138,6 +138,15 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
     return "said_by" in payload and payload.get("stage") != "undecided"
 
 
+def _has_memory_address(row: dict[str, Any]) -> bool:
+    """A blank agent is part of a memory's address. An unchanged read has no writer."""
+    return bool(
+        row.get("memory_key")
+        or (row.get("target_kind") == "memory" and row.get("target_key"))
+        or (row.get("found") and row.get("memory_id") and not row.get("unchanged"))
+    )
+
+
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
     KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
@@ -156,6 +165,9 @@ def lean(payload: Any, *, top: bool = False) -> Any:
                 or (k in KEEP_WHEN_SET and v is not True)
                 or (drop_stage and k in _STAGE_KEYS)
             ):
+                continue
+            if k == "agent" and v == "" and _has_memory_address(payload):
+                out[k] = v
                 continue
             lv = lean(v)
             if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):

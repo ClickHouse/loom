@@ -276,9 +276,10 @@ test("a document's review shows what it covers and the coverage line, and record
   expect(sent[0]).not.toHaveProperty("agent");
 });
 
-for (const [kind, width] of [
-  ["memory", 1400],
-  ["document", 375],
+for (const [kind, width, writer] of [
+  ["memory", 1400, "support"],
+  ["memory", 375, ""],
+  ["document", 375, null],
 ] as const) {
   test(`add a ${kind} from the review queue and open its first review at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -286,7 +287,7 @@ for (const [kind, width] of [
     const doc = kind === "document";
     const key = doc ? "handbook/refunds.md" : "policy/refund-window";
     const subject = "owner@example.com";
-    const target = { target_kind: kind, target_key: key, ...(doc ? {} : { agent: "support" }) };
+    const target = { target_kind: kind, target_key: key, ...(doc ? {} : { agent: writer }) };
     const item = { ...target, steward: subject, responsible: subject, state: "never_reviewed", review_every_days: 90 };
     const sent: Record<string, unknown>[] = [];
     await page.route("**/v1/stewardship.list", (route) => {
@@ -322,6 +323,8 @@ for (const [kind, width] of [
                   { ...row, session_id: "session", value: "Session" },
                   { ...row, agent: "-", value: "The default writer" },
                   { ...row, agent: "", value: "The unnamed writer" },
+                  { ...row, agent: "former", expired: true, value: "An expired memory" },
+                  { ...row, agent: undefined, value: "No agent field" },
                   { ...row, user_id: "", value: "No user field" },
                   { ...row, session_id: "", value: "No session field" },
                   { ...row, sensitivity: "high", value: "Sensitive" },
@@ -353,7 +356,7 @@ for (const [kind, width] of [
       return route.fulfill({ json: { changed: true, item } });
     });
     await page.route("**/v1/memory.get", (route) =>
-      route.fulfill({ json: { ...MEMORY, memory_key: key, agent: "support" } }),
+      route.fulfill({ json: { ...MEMORY, memory_key: key, agent: writer } }),
     );
     await page.route("**/v1/knowledge.get", (route) => route.fulfill({ json: DOCUMENT }));
 
@@ -365,20 +368,22 @@ for (const [kind, width] of [
     await choose
       .getByPlaceholder(doc ? "Search documents by path or text" : "Search shared memories by key or text")
       .fill("refund");
-    const match = choose.getByRole("button", { name: doc ? key : /policy\/refund-window.*support/ });
+    const match = choose.getByRole("button", {
+      name: doc ? key : writer ? /policy\/refund-window.*support/ : /policy\/refund-window.*Unnamed writer/,
+    });
     await expect(match).toBeVisible();
-    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 3 : 4);
+    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 3 : 5);
     if (doc) expect(textLimit).toBe(10);
     const rows = choose.locator("[data-row-open]");
-    await match.focus();
+    await rows.first().focus();
     await page.keyboard.press("ArrowDown");
     await expect(rows.nth(1)).toBeFocused();
     await page.keyboard.press("ArrowUp");
-    await expect(match).toBeFocused();
+    await expect(rows.first()).toBeFocused();
     await page.keyboard.press("End");
     await expect(rows.last()).toBeFocused();
     await page.keyboard.press("Home");
-    await expect(match).toBeFocused();
+    await expect(rows.first()).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(choose.getByRole("button", { name: "Cancel" })).toBeFocused();
     if (doc) await expect(choose.getByRole("button", { name: "copy.md" })).toBeVisible();
@@ -388,7 +393,9 @@ for (const [kind, width] of [
       await expect(choose.getByText("The shared profile section")).toBeVisible();
       await expect(choose.getByText("A private profile")).toHaveCount(0);
       await expect(choose.getByText("The default writer")).toBeVisible();
-      await expect(choose.getByText("The unnamed writer")).toHaveCount(0);
+      await expect(choose.getByText("The unnamed writer")).toBeVisible();
+      await expect(choose.getByText("An expired memory")).toHaveCount(0);
+      await expect(choose.getByText("No agent field")).toHaveCount(0);
       await expect(choose.getByText(/No (user|session) field/)).toHaveCount(0);
     }
     expect(await sideways(page)).toBeLessThanOrEqual(0);
@@ -408,8 +415,9 @@ for (const [kind, width] of [
     const params = new URL(page.url()).searchParams;
     expect(params.get("target_kind")).toBe(kind);
     expect(params.get("target_key")).toBe(key);
-    expect(params.get("target_agent")).toBe(doc ? null : "support");
-    await page.getByRole("button", { name: `Review ${kind} ${key}${doc ? "" : " by support"}`, exact: true }).click();
+    expect(params.get("target_agent")).toBe(writer);
+    const by = doc ? "" : ` by ${writer || "an unnamed writer"}`;
+    await page.getByRole("button", { name: `Review ${kind} ${key}${by}`, exact: true }).click();
     await expect(page.getByRole("region", { name: "Content under review" })).toContainText(
       doc ? DOCUMENT.content : MEMORY.value,
     );
@@ -542,7 +550,7 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
     return route.fulfill({ json: { changed: false, item } });
   });
   await page.goto("/admin/review_queue?tab=stewardship");
-  const review = page.getByRole("button", { name: "Review memory refunds", exact: true });
+  const review = page.getByRole("button", { name: "Review memory refunds by the default writer", exact: true });
   await expect(review).toBeVisible();
   await expect(page.getByRole("button", { name: "Review memory refunds by an unnamed writer" })).toBeVisible();
   await page.getByRole("button", { name: "Mine", exact: true }).click();
@@ -550,8 +558,9 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
   for (const action of ["Cancel", "Save"]) {
     await page.getByRole("button", { name: "Add for review" }).click();
     const choose = page.getByRole("dialog", { name: "Add for review" });
-    await choose.getByRole("button", { name: "refunds", exact: true }).click();
+    await choose.getByRole("button", { name: /refunds.*Default writer/ }).click();
     const form = page.getByRole("dialog", { name: "Owner & review date · refunds" });
+    await expect(form.getByText("Written by the default writer")).toBeVisible();
     await expect(form.getByRole("combobox", { name: "Review owner" })).toHaveValue(item.steward);
     await form.getByRole("button", { name: action, exact: true }).click();
     await expect(form).toHaveCount(0);
@@ -564,8 +573,11 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
   expect(new URL(page.url()).searchParams.get("target_key")).toBe("refunds");
   expect(new URL(page.url()).searchParams.get("target_agent")).toBe("-");
   const selected = page.getByRole("row").filter({ hasText: "Selected" });
-  await expect(selected.getByRole("button", { name: "Review memory refunds", exact: true })).toBeVisible();
+  await expect(
+    selected.getByRole("button", { name: "Review memory refunds by the default writer", exact: true }),
+  ).toBeVisible();
   await review.click();
+  await expect(page.getByRole("dialog").getByText("Written by the default writer")).toBeVisible();
   await expect(page.getByRole("region", { name: "Content under review" })).toContainText(MEMORY.value);
   expect(writer).toBe("-");
   expect(writes).toBe(0);

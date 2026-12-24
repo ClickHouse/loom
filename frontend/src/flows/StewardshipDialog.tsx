@@ -23,6 +23,7 @@ import {
   problemLabel,
   stateLabel,
   stewardName,
+  reviewWriter,
   targetName,
 } from "../lib/stewardship";
 import { useOpReason } from "../lib/useOpReason";
@@ -151,8 +152,8 @@ export function StewardshipDialog({
               Choose a different item
             </Button>
           )}
-          {target.kind === "memory" && target.agent !== "-" && (
-            <p className="m-0 break-all text-sm text-text-muted">Written by {target.agent || "an unnamed writer"}</p>
+          {target.kind === "memory" && (
+            <p className="m-0 break-all text-sm text-text-muted">Written by {reviewWriter(target.agent)}</p>
           )}
           {readError ? (
             isOpAbsent(readError) ? (

@@ -75,6 +75,9 @@ export const DOCUMENT_UNAVAILABLE_WHY =
 /** The name an item is shown under: a memory's key, a document's address. */
 export const targetName = (target: ItemTarget) => (target.kind === "document" ? target.uri : target.key);
 
+/** A key may have both a default writer and an unnamed writer. */
+export const reviewWriter = (agent: string) => (agent === "-" ? "the default writer" : agent || "an unnamed writer");
+
 /** What a review of a document covers, under the text. */
 export const DOCUMENT_REVIEW_COVERS =
   "A review covers the title and the extracted text shown here. An edit to spacing or line breaks alone keeps the review.";

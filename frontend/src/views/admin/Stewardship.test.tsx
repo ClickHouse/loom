@@ -573,7 +573,7 @@ describe("the Stewardship tab", () => {
 
   it.each([
     ["", "Review memory refunds by an unnamed writer"],
-    ["-", "Review memory refunds"],
+    ["-", "Review memory refunds by the default writer"],
   ])("keeps a linked writer %j distinct from another schedule for the same key", async (agent, label) => {
     vi.mocked(listStewardship).mockResolvedValue({
       ...LIST,

@@ -24,7 +24,15 @@ import { errorLine } from "../lib/errorWords";
 import { formatValue, listTimeTitle } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent, isOpAbsentNotMissing } from "../lib/opAbsent";
-import { ABSENT, coverageLine, DOCUMENT_REVIEW_COVERS, resultLabel, stewardName, targetName } from "../lib/stewardship";
+import {
+  ABSENT,
+  coverageLine,
+  DOCUMENT_REVIEW_COVERS,
+  resultLabel,
+  reviewWriter,
+  stewardName,
+  targetName,
+} from "../lib/stewardship";
 import { versionTime } from "../lib/versionTime";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
 
@@ -283,8 +291,8 @@ export function StewardshipReviewDialog({
       initialFocus="dialog"
     >
       <div className="space-y-4">
-        {target.kind === "memory" && target.agent !== "-" && (
-          <p className="m-0 break-all text-sm text-text-muted">Written by {target.agent || "an unnamed writer"}</p>
+        {target.kind === "memory" && (
+          <p className="m-0 break-all text-sm text-text-muted">Written by {reviewWriter(target.agent)}</p>
         )}
         {readError ? (
           isOpAbsent(readError) ? (
@@ -449,8 +457,8 @@ export function ReviewHistory({
     >
       <div className="space-y-3 text-sm">
         <p className="m-0 wrap-anywhere">{targetName(target)}</p>
-        {target.kind === "memory" && target.agent !== "-" && (
-          <p className="m-0 break-all text-sm text-text-muted">Written by {target.agent || "an unnamed writer"}</p>
+        {target.kind === "memory" && (
+          <p className="m-0 break-all text-sm text-text-muted">Written by {reviewWriter(target.agent)}</p>
         )}
         {error ? (
           <Alert role="alert" state="danger" text={error} />

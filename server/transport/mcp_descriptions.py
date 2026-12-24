@@ -868,7 +868,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "stewardship.get": (
         "See who should check if a memory or document is accurate and who reviewed "
         "the last version (pass the memory writer's agent and key). "
-        "See the next review date and full review history. Read the content with "
+        "See the next review date and the 20 most recent reviews. Read the content with "
         "memory.get using that agent and key, or knowledge.get using the source_uri."
     ),
     "stewardship.list": (
