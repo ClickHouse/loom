@@ -76,7 +76,7 @@ import { focusInMain, ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
-import { RunGrade } from "../flows/RunGrade";
+import { RunGrade, type RunGradeFields } from "../flows/RunGrade";
 import { CoverageLine, REQUEST_HEADING_ID, RunReliance } from "../flows/RunReliance";
 import { DETAILS_LOADING, goalText, NO_RUN_HERE } from "../lib/runWords";
 import { RunDetailHead, RunDetailSections, Section } from "./runs/RunDetail";
@@ -767,10 +767,12 @@ interface RunHistoryProps {
   onOpen: (r: RunRow) => void;
   /** A run is open over the list: the keys are the dialog's. */
   dialogOpen: boolean;
+  /** How many grades the open run's panel has made: each one reads the list again. */
+  gradesMade: number;
 }
 
 /** The History tab: the runs of the namespace picked, paged, searched and filtered. */
-function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
+function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps) {
   const identity = useIdentity();
   const roleHere = useNamespaceRoleRead(identity.namespace).role;
   // Below Tailwind's sm breakpoint the toolbar holds the search alone; below Click UI's
@@ -915,7 +917,9 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
 
   // A response that lands after the page, a filter or the namespace moved on is dropped,
   // so A's rows never render under B's filter. Within a namespace the rows on screen stay,
-  // marked busy, until the next page answers.
+  // marked busy, until the next page answers. A grade made in the open run's panel reads
+  // the page again: the run's row takes the grade, and the server's grade filter says
+  // whether the row stays.
   useEffect(() => {
     let live = true;
     setLoading(true);
@@ -1000,6 +1004,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
     readSize,
     local,
     retry,
+    gradesMade,
   ]);
 
   // Against a server that does not page: its newest runs, searched, sorted and paged here.
@@ -1443,6 +1448,15 @@ export function Runs() {
   const [detailRetry, setDetailRetry] = useState(0);
   // The id the address named that this namespace holds no run for.
   const [missing, setMissing] = useState<string | null>(null);
+  // A grade made in the open run's panel is written into the run.get answer on screen, which
+  // the panel's status and its grade control draw, and counted for History, which reads its
+  // list again. The answer takes the grade only while it is that run's: the grade can answer
+  // after another run opened.
+  const [gradesMade, setGradesMade] = useState(0);
+  const graded = (runId: string, fields: RunGradeFields) => {
+    setDetail((d) => (d?.run?.run_id === runId ? { ...d, run: { ...d.run, ...fields } } : d));
+    setGradesMade((n) => n + 1);
+  };
   // The goal button (or row) that opened the replay — refocused on close,
   // since a triggerless Radix dialog restores nothing on its own.
   const openerRef = useRef<HTMLElement | null>(null);
@@ -1645,7 +1659,9 @@ export function Runs() {
           )}
         </Tabs.Content>
         <Tabs.Content value="history" className={TOOLBAR_ROOM}>
-          {tab === "history" && <RunHistory onOpen={openRun} dialogOpen={open !== null || briefOpen} />}
+          {tab === "history" && (
+            <RunHistory onOpen={openRun} dialogOpen={open !== null || briefOpen} gradesMade={gradesMade} />
+          )}
         </Tabs.Content>
       </Tabs>
 
@@ -1765,7 +1781,13 @@ export function Runs() {
           {/* A pass is owed no grade, and the server refuses one. */}
           {fetched && fetched.status !== "active" && !isPassRun(fetched) && (
             <Section title="Did it hold up?">
-              <RunGrade key={fetched.run_id} identity={runScope} run={fetched} unavailable={gradeReason} />
+              <RunGrade
+                key={fetched.run_id}
+                identity={runScope}
+                run={fetched}
+                unavailable={gradeReason}
+                onGraded={(fields) => graded(fetched.run_id, fields)}
+              />
             </Section>
           )}
           {replayed && <ReportedMemories run={replayed} namespace={runScope.namespace} />}
