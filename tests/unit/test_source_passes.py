@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -111,6 +111,16 @@ def test_a_listing_adds_its_turns_until_it_ends_and_the_next_starts_afresh() -> 
         ended, started=T2, now=T2, pages=1, done=5, complete=False, total_estimate=None
     )
     assert again == passes.ListingProgress(T2, "", 1, 5, None)
+    # A turn of a worker that counts no pages leaves the listing's pages unknown.
+    unknown = passes.advance(
+        first, started=T1, now=T2, pages=None, done=5, complete=False, total_estimate=None
+    )
+    assert (unknown.base_pages, unknown.base_done) == (None, 45)
+    assert passes.ListingProgress.of({passes.LISTING: unknown.stored()}) == unknown
+    after = passes.advance(
+        unknown, started=T2, now=T2, pages=3, done=5, complete=False, total_estimate=None
+    )
+    assert after.base_pages is None
     # A native listing counts the most documents one of its turns listed.
     native = passes.advance_native(None, started=T0, now=T1, seen=30, complete=False)
     native = passes.advance_native(native, started=T1, now=T2, seen=25, complete=False)
@@ -137,6 +147,9 @@ def test_a_worker_turn_is_folded_in_once() -> None:
     assert passes.running_turn(detail) is None and passes.lapsed(detail, now=T2) is None
     # A turn that ended before a build kept a listing is not shown as running.
     assert passes.running_turn({"turn": "6.def", "turn_done": True, "counts": {}}) is None
+    # A worker that counts no pages: its turn's pages are unknown, its documents listed.
+    older = {"turn": "8.ghi", "turn_done": False, "counts": {"listed": 4, "pages": None}}
+    assert passes.running_turn(older) == passes.TurnCounts("8.ghi", "", None, 4, None)
 
 
 def test_a_kind_counts_the_items_its_listing_read_whole() -> None:
@@ -205,9 +218,15 @@ def test_a_mirrored_sources_counts_stay_in_its_mirror() -> None:
     assert passes.copy_records(record, mirrored=True, mirror="") == [home]
 
 
+# The columns no pass fills yet, each kept at its default.
+_UNFILLED = {"fields_seen", "hint_first", "poll_first"}
+
+
 def test_the_row_fills_every_column() -> None:
     """Fails when the row builder and the table's columns drift apart."""
-    assert set(store.pass_row(_record())) == set(column_names("knowledge_source_passes"))
+    columns = set(column_names("knowledge_source_passes"))
+    assert _UNFILLED <= columns
+    assert set(store.pass_row(_record())) == columns - _UNFILLED
 
 
 def test_records_wait_for_the_fleet_and_never_fail_the_turn(
@@ -294,6 +313,7 @@ def test_list_shows_a_served_sources_progress_and_its_last_good_pass(
             {"docs": {passes.LISTING: listing}, "private": {}},
             platform_admin=False,
             op="knowledge.source.list",
+            sync_shown={"docs", "private"},
         )
     )
     docs = covered["docs"]
@@ -314,6 +334,45 @@ def test_list_shows_a_served_sources_progress_and_its_last_good_pass(
     assert private.progress.documents_done is None
     [shown] = private.last_good_pass
     assert (shown.listed, shown.written, shown.ended_at) == (0, 0, last.ended_at)
+
+
+def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source whose sync block the caller is not shown answers a last good
+    pass, its records are read at all, or the read reaches back past its window."""
+    ch = _coverage_ch(monkeypatch, [_good_row("sid-docs")])
+    connected = _source("private", credential_mode="connected", owner_subject="pat")
+    covered = asyncio.run(
+        app.coverage(
+            ORG,
+            NS,
+            [_source(), connected],
+            {},
+            platform_admin=False,
+            op="knowledge.source.list",
+            sync_shown={"docs"},
+        )
+    )
+    assert [p.pass_id for p in covered["docs"].last_good_pass] == ["p1"]
+    assert covered["private"].last_good_pass == []
+    [read] = ch.statements("last_ended_at")
+    assert read.params["ids"] == ["sid-docs"] and "ended_at >= {since:" in read.sql
+    assert read.params["since"] >= app.utc_now() - app.GOOD_WINDOW - timedelta(minutes=1)
+    # Nobody shown a sync: no record is read for a last good pass.
+    ch.calls.clear()
+    asyncio.run(
+        app.coverage(
+            ORG,
+            NS,
+            [connected],
+            {},
+            platform_admin=False,
+            op="knowledge.source.list",
+            sync_shown=(),
+        )
+    )
+    assert ch.statements("last_ended_at") == [] and ch.statements("sum(written)")
 
 
 def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(
@@ -345,3 +404,23 @@ def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(
         3,
     )
     assert home.pass_id == mirror.pass_id == turn.pass_id
+
+
+def test_a_native_turn_that_listed_nothing_and_failed_leaves_the_listing() -> None:
+    """Fails when a failed or blocked turn that listed nothing starts a listing in place
+    of one that ended, or when a turn that listed documents is left out."""
+    from server.knowledge.app import source_sync
+
+    ended = passes.ListingProgress(T0, T1, 0, 9, None).stored()
+    for status in ("credential_invalid", "blocked"):
+        turn = source_sync.TurnResult()
+        turn.fail(status, "the source connection is unavailable")
+        detail: dict[str, Any] = {passes.LISTING: ended}
+        source_sync._advance_listing(detail, turn, T2)
+        assert detail[passes.LISTING] == ended, status
+    # One that failed after listing some documents starts the next listing with them.
+    turn = source_sync.TurnResult(documents_seen=4)
+    turn.fail("failed", "a project could not be read")
+    detail = {passes.LISTING: ended}
+    source_sync._advance_listing(detail, turn, T2)
+    assert passes.ListingProgress.of(detail) == passes.ListingProgress(T2, "", 0, 4, None)

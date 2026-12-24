@@ -8,17 +8,19 @@ and only once every live replica runs the migration that makes the table: an era
 an older build would leave the rows it does not know of. A record that fails is counted
 and dropped; the sync state the turn wrote stands without it.
 
-A source whose copies only some of its namespace's readers may read (one mirrored, or a
-source this build does not show to every reader) shows a platform admin everything: its
-listing, the passes recorded in its mirror and their rate. Anyone else is shown of its
-progress only the documents they may read, which `knowledge.catalog` counts and
-`knowledge.source.list` and `knowledge.source.inspect` leave null, and of its passes
-their codes and times."""
+A source whose counts not every reader of its namespace may see (any but a shared
+namespace source and one assigned to a worker subject with namespace access:
+`source_passes.counts_shown`) shows a platform admin everything: its listing, the
+passes recorded in its mirror and their rate. Anyone else is shown of its progress only
+the documents they may read, which `knowledge.catalog` counts and `knowledge.source.list`
+and `knowledge.source.inspect` leave null. A source's last good passes go only to a
+caller shown its sync block, which says when it synced and why, and of them only their
+codes and times where its counts are not shown."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -43,6 +45,9 @@ log = logging.getLogger(__name__)
 
 # The window `rate_per_hour` sums the written documents of.
 RATE_WINDOW = timedelta(hours=1)
+# The window a last good pass is read from: of a source that syncs many times a day, the
+# whole kept history is thousands of passes.
+GOOD_WINDOW = timedelta(days=7)
 
 
 async def record(records: Sequence[passes.PassRecord]) -> None:
@@ -128,14 +133,17 @@ async def coverage(
     *,
     platform_admin: bool,
     op: str,
+    sync_shown: Container[str],
     admitted: Mapping[str, int | None] | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
-    name), for a caller who is a platform admin or not. `admitted` gives the documents
-    the caller may read of each source whose counts it is not shown, by name: the
-    catalogue's cards count them; a source it does not name shows none. The records are
-    read only once every live replica writes them (`record`); records that cannot be read
-    leave the rate and the last good passes out, which is noted (`passes_unread`)."""
+    name), for a caller who is a platform admin or not. Only the sources `sync_shown`
+    names, whose sync block the caller is shown, answer their last good passes (of the
+    last `GOOD_WINDOW`). `admitted` gives the documents the caller may read of each source
+    whose counts it is not shown, by name: the catalogue's cards count them; a source it
+    does not name shows none. The records are read only once every live replica writes
+    them (`record`); records that cannot be read leave the rate and the last good passes
+    out, which is noted (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()
@@ -159,7 +167,8 @@ async def coverage(
             if await machines.fleet_at_cached(store.PASSES_MIGRATION):
                 nss = sorted({namespace, mirror} - {""})
                 ids = [s.source_id for s in srcs]
-                rows = await store.last_good(org, nss, ids)
+                synced = [s.source_id for s in srcs if s.name in sync_shown]
+                rows = await store.last_good(org, nss, synced, now - GOOD_WINDOW)
                 rates = await store.written_since(org, nss, ids, now - RATE_WINDOW)
             else:
                 rates = None  # nothing is recorded yet

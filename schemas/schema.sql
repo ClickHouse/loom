@@ -4051,7 +4051,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_passes
     `retired` UInt64 DEFAULT 0,
     `failed` UInt64 DEFAULT 0,
     `withheld` UInt64 DEFAULT 0,
-    `total_estimate` Nullable(UInt64)
+    `total_estimate` Nullable(UInt64),
+    `fields_seen` Array(LowCardinality(String)) DEFAULT [],
+    `hint_first` UInt32 DEFAULT 0,
+    `poll_first` UInt32 DEFAULT 0
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, source_id, ended_at, pass_id)

@@ -70,13 +70,15 @@ async def last_good(
     org: str,
     namespaces: Sequence[str],
     source_ids: Sequence[str],
+    since: datetime,
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The newest pass that ended ok of each source of `source_ids`, per copy namespace of
-    `namespaces` and engine: its `_LAST_GOOD` columns with `source_id`, `namespace`,
-    `engine` and `last_ended_at`, its end. The end takes a name of its own: an alias
-    `ended_at` would replace the column inside every `argMax`."""
+    """The newest pass that ended ok at `since` or later of each source of `source_ids`,
+    per copy namespace of `namespaces` and engine: its `_LAST_GOOD` columns with
+    `source_id`, `namespace`, `engine` and `last_ended_at`, its end. `since` bounds the
+    passes read, which the key's time orders within a source. The end takes a name of
+    its own: an alias `ended_at` would replace the column inside every `argMax`."""
     if not namespaces or not source_ids:
         return []
     newest = ", ".join(f"argMax({c}, ended_at) AS {c}" for c in _LAST_GOOD)
@@ -84,10 +86,16 @@ async def last_good(
         f"SELECT source_id, namespace, engine, max(ended_at) AS last_ended_at, {newest}"
         f" FROM {TABLE}"
         " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
-        " AND source_id IN {ids:Array(String)} AND status = 'ok'"
+        " AND source_id IN {ids:Array(String)} AND ended_at >= {since:DateTime64(3, 'UTC')}"
+        " AND status = 'ok'"
         " GROUP BY source_id, namespace, engine"
         " ORDER BY source_id, namespace, engine",
-        params={"org": org, "nss": sorted(set(namespaces)), "ids": sorted(set(source_ids))},
+        params={
+            "org": org,
+            "nss": sorted(set(namespaces)),
+            "ids": sorted(set(source_ids)),
+            "since": since,
+        },
     )
 
 

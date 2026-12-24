@@ -7547,9 +7547,9 @@ export interface KnowledgeSourceRate {
 export interface KnowledgeSourceProgress {
   /** How the source is read: native, worker, mapped, table, push or crawl. */
   engine: string;
-  /** `all`: the listing's own figures; `admitted`: only the documents of a mirrored source the caller may read, and every other figure null. */
+  /** `all`: the listing's own figures, of a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, or of a */
   scope?: "all" | "admitted";
-  /** Pages the listing committed; null for a native source. */
+  /** Pages the listing committed; null for a native source, and once a turn of the listing came from a worker that counts no pages. */
   pages_listed?: number | null;
   /** Documents the listing has read so far; null before its first turn. */
   documents_done?: number | null;
@@ -11287,7 +11287,7 @@ export interface KnowledgeSourceInspectOutput {
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The source's newest pass that ended ok, one per engine: its home namespace's records to every reader, and a mirror's too to a platform admin; [] before one. */
+  /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`: its home namespace's records, and a mirror's too to */
   last_good_pass?: KnowledgeSourcePass[];
   /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
   archive_imports?: KnowledgeSourceArchiveImport[];
@@ -11395,7 +11395,7 @@ export interface KnowledgeSourceEntry {
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The source's newest pass that ended ok, one per engine: its home namespace's records to every reader, and a mirror's too to a platform admin; [] before one. */
+  /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`: its home namespace's records, and a mirror's too to */
   last_good_pass?: KnowledgeSourcePass[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;

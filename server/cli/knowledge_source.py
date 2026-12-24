@@ -265,7 +265,8 @@ def _register_reads(ssub: Any) -> None:
     p_list.add_argument(
         "--progress",
         action="store_true",
-        help="Print a table of each source's listing progress and last good pass instead",
+        help="Print a table of each source's first and last complete listing, listing "
+        "progress, write rate and last good pass instead",
     )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
@@ -1709,17 +1710,29 @@ _NO_PROGRESS = "This server does not report progress."
 
 
 def _print_progress(out: dict[str, Any]) -> None:
-    """`list --progress`: one row a source, its engine, how far its current listing has
-    come (`progress_words`), the documents its passes wrote in the last hour and when its
-    newest good pass ended; dashes for what the answer leaves null."""
+    """`list --progress`: one row a source, its engine, when its first and its last
+    complete listing ended, how far its current listing has come (`progress_words`), the
+    documents its passes wrote in the last hour and when its newest good pass ended;
+    dashes for what the answer leaves empty."""
     sources = [s for s in out.get("sources") or [] if isinstance(s, dict)]
     if sources and not any("progress" in s for s in sources):
         print(_NO_PROGRESS, file=sys.stderr)
         return
-    rows = [("SOURCE", "ENGINE", "PROGRESS", "WRITTEN/H", "LAST GOOD PASS")]
+    rows = [
+        (
+            "SOURCE",
+            "ENGINE",
+            "FIRST COMPLETE",
+            "LAST COMPLETE",
+            "PROGRESS",
+            "WRITTEN/H",
+            "LAST GOOD PASS",
+        )
+    ]
     for source in sources:
-        found = source.get("progress")
+        found, sync = source.get("progress"), source.get("sync")
         progress: dict[str, Any] = found if isinstance(found, dict) else {}
+        synced: dict[str, Any] = sync if isinstance(sync, dict) else {}
         passes = [p for p in source.get("last_good_pass") or [] if isinstance(p, dict)]
         ended = max((str(p.get("ended_at") or "") for p in passes), default="")
         rate = progress.get("rate_per_hour")
@@ -1727,8 +1740,10 @@ def _print_progress(out: dict[str, Any]) -> None:
             (
                 str(source.get("name") or ""),
                 str(progress.get("engine") or "—"),
+                str(synced.get("first_full_at") or "—"),
+                str(synced.get("last_full_at") or "—"),
                 progress_words(progress),
-                str(rate) if type(rate) is int else "—",
+                f"{rate:,}" if type(rate) is int else "—",
                 ended or "—",
             )
         )

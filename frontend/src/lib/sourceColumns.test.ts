@@ -72,8 +72,8 @@ describe("a source's list columns", () => {
     expect(columns.who_reads).toBe("Per provider permissions");
   });
 
-  // Fails when a source's progress words count what the caller may not see, or say a
-  // listing runs once it ended.
+  // Fails when a source's progress words count what the caller may not see, say a
+  // listing runs once it ended, or leave out the rate the server sends.
   it("word a source's progress as the server shows it", () => {
     expect(progressWords({ engine: "native", items_done: 3, items_total: 12, documents_done: 40 })).toBe(
       "3 of 12 items, 40 documents so far",
@@ -81,8 +81,18 @@ describe("a source's list columns", () => {
     expect(
       progressWords({ engine: "table", documents_done: 5000, listing_ended_at: "2026-03-01T12:30:00+00:00" }),
     ).toBe("5,000 documents");
-    // A mirrored source shown to a reader: only the documents they may read.
+    // The documents its passes wrote in the last hour follow, once the server sends them.
+    expect(
+      progressWords({ engine: "table", documents_done: 1200, documents_total_estimate: 3000, rate_per_hour: 1210 }),
+    ).toBe("1,200 of about 3,000 documents so far · 1,210/h");
+    expect(progressWords({ engine: "table", documents_done: 1200, rate_per_hour: null })).toBe(
+      "1,200 documents so far",
+    );
+    // A mirrored source shown to a reader: only the documents they may read, and no rate.
     expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7 })).toBe("7 documents you can read");
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7, rate_per_hour: 12 })).toBe(
+      "7 documents you can read",
+    );
     expect(progressWords({ engine: "native", scope: "admitted", documents_done: null })).toBe("—");
     // Nothing listed yet.
     expect(progressWords({ engine: "worker" })).toBe("—");

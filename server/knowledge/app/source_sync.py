@@ -490,7 +490,9 @@ class TurnResult:
     # A rate-limited turn: when the source's upstream budget lets the next request out,
     # ISO UTC; '' on any other ending.
     paused_until: str = ""
-    # The pass this turn records (`source_passes`), and when it started, ISO UTC.
+    # The id of this turn's pass record (`source_passes.PassRecord.pass_id`), one a turn:
+    # not the sync loop's `Pass.pass_id`, which names a pass over every source. And when
+    # the turn started, ISO UTC.
     pass_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started_at: str = ""
 
@@ -2978,7 +2980,11 @@ async def _write_state(
 
 def _advance_listing(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     """The source's current listing in the sync state `detail` once `turn` ended at
-    `now` (`source_passes.advance_native`)."""
+    `now` (`source_passes.advance_native`). A turn that listed nothing and did not end
+    ok, as one whose credential or upstream failed, leaves it as it was: it neither starts
+    a listing nor takes an ended one's place."""
+    if turn.status != "ok" and not turn.documents_seen:
+        return
     listing = passes.advance_native(
         passes.ListingProgress.of(detail),
         started=turn.started_at or now,

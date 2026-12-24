@@ -4,9 +4,9 @@
 -- mirrored source its mirror, so nothing counted from a mirror's copies leaves it. A pass is
 -- recorded once, when it ends, or when the next claim finds a worker turn that lapsed before
 -- its last commit. Derived counts, names and times: no content and no end user (`actor` is
--- the sync worker, or the worker subject that ran the turn). Written only once every live replica runs this migration
--- (source_passes.record), so every build that erases a namespace deletes its rows; an older
--- build's passes leave none. Kept 90 days.
+-- the sync worker, or the worker subject that ran the turn). Written only once every live
+-- replica runs this migration (source_passes.record), so every build that erases a
+-- namespace deletes its rows; an older build's passes leave none. Kept 90 days.
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_passes
 (
     `org` LowCardinality(String),
@@ -36,7 +36,13 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_passes
     `retired` UInt64 DEFAULT 0,
     `failed` UInt64 DEFAULT 0,
     `withheld` UInt64 DEFAULT 0,
-    `total_estimate` Nullable(UInt64)
+    `total_estimate` Nullable(UInt64),
+    -- the document fields the pass's documents carried
+    `fields_seen` Array(LowCardinality(String)) DEFAULT [],
+    -- changed items a change notice named before the pass read them, and those the pass
+    -- found before any notice named them
+    `hint_first` UInt32 DEFAULT 0,
+    `poll_first` UInt32 DEFAULT 0
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, source_id, ended_at, pass_id)

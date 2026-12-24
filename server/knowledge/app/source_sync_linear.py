@@ -92,13 +92,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.kind_state[LISTED_ITEMS] = read
     for project_id in projects:
         try:
-            permissions = access_list.UNREAD
-            if src.credential_mode == "connected":
-                permissions = access_list.AccessList(
-                    owner=src.owner_subject,
-                    emails=await linear.project_member_emails(key, project_id),
-                )
-            nodes = await linear.project_documents(key, project_id)
+            permissions, nodes = await _project(src, key, project_id)
         except linear.RateLimited:
             result.fail("rate_limited", "rate_limited")
             return result
@@ -138,6 +132,20 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         gone = functools.partial(_document_gone, key, projects=set(projects), result=result)
         await sync.retire_absent(src, listed, gone, run, result)
     return result
+
+
+async def _project(
+    src: KnowledgeSource, key: Credential, project_id: str
+) -> tuple[access_list.AccessList, list[dict[str, Any]]]:
+    """A project's documents, with the access its copies take: of a connected source the
+    project's members, else unread."""
+    permissions = access_list.UNREAD
+    if src.credential_mode == "connected":
+        permissions = access_list.AccessList(
+            owner=src.owner_subject,
+            emails=await linear.project_member_emails(key, project_id),
+        )
+    return permissions, await linear.project_documents(key, project_id)
 
 
 async def _fetch_and_write(

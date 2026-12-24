@@ -2,14 +2,16 @@
 source did, and how far the source's current listing has come. Pure: no I/O.
 
 Every pass of every engine leaves one record per copy namespace (`PassRecord`): the
-source's home namespace and, for a mirrored native source, its mirror too, which alone
-holds the counts read off the mirror's copies. A source's sync state keeps its current
-listing's progress beside the full-listing time (`ListingProgress`, under `LISTING`): in
-the namespace row of every source but a mirrored native one, whose mirror row holds it.
-Each turn that ends adds what it did (`advance`), so the figures only rise across the
-turns of one listing, and the first turn after a listing ended starts the next.
-`progress_view` decides what a reader is shown of it: a source whose copies only some of
-its namespace's readers may read shows them only the documents they may read."""
+source's home namespace and, for a source whose copies live in its namespace's mirror
+(`copies_in_mirror`), the mirror too, which alone holds the counts read off the mirror's
+copies (`copy_records`). A source's sync state keeps its current listing's progress
+beside the full-listing time (`ListingProgress`, under `LISTING`): in its namespace row,
+or in its mirror row for a mirrored native source and a worker source whose owner's copy
+the sync keeps (`listing_in_mirror`). Each turn that ends adds what it did (`advance`),
+so the figures only rise across the turns of one listing, and the first turn after a
+listing ended starts the next. `progress_view` decides what a reader is shown of it: a
+source whose counts not every reader of its namespace may see (`counts_shown`) shows
+them only the documents they may read."""
 
 from __future__ import annotations
 
@@ -63,7 +65,8 @@ def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _estimate(value: Any) -> int | None:
+def _known(value: Any) -> int | None:
+    """A count a sync state holds; None for one it does not know."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
@@ -161,12 +164,13 @@ def documents_passed(counts: Mapping[str, Any]) -> int:
 class ListingProgress:
     """A source's current listing, as the sync state keeps it: when its first turn started
     and when it ended ('' while it runs), ISO UTC; the pages and documents of the turns
-    that ended; the listing's estimate of its documents; and the worker turn whose counts
-    the base holds ('' for a native source)."""
+    that ended, its pages None once one of them came from a worker that counts none; the
+    listing's estimate of its documents; and the worker turn whose counts the base holds
+    ('' for a native source)."""
 
     started_at: str
     ended_at: str = ""
-    base_pages: int = 0
+    base_pages: int | None = 0
     base_done: int = 0
     total_estimate: int | None = None
     turn: str = ""
@@ -181,9 +185,9 @@ class ListingProgress:
         return cls(
             started_at=_text(raw.get("started_at")),
             ended_at=_text(raw.get("ended_at")),
-            base_pages=_number(raw.get("base_pages")),
+            base_pages=_known(raw.get("base_pages")),
             base_done=_number(raw.get("base_done")),
-            total_estimate=_estimate(raw.get("total_estimate")),
+            total_estimate=_known(raw.get("total_estimate")),
             turn=_text(raw.get("turn")),
         )
 
@@ -203,7 +207,7 @@ def advance(
     *,
     started: str,
     now: str,
-    pages: int,
+    pages: int | None,
     done: int,
     complete: bool,
     total_estimate: int | None,
@@ -211,14 +215,15 @@ def advance(
 ) -> ListingProgress:
     """The listing once a turn that started at `started` ended at `now`: `prev` going on,
     or a new listing when there is none or `prev` ended. The turn's `pages` and `done`
-    documents join the base; the listing ends at `now` when the turn reached its end
-    (`complete`); an estimate the turn sent replaces the listing's, which it keeps
-    otherwise. `turn` names a worker turn, so its counts are not added twice."""
+    documents join the base, and pages it did not count (None) leave the listing's
+    unknown; the listing ends at `now` when the turn reached its end (`complete`); an
+    estimate the turn sent replaces the listing's, which it keeps otherwise. `turn` names
+    a worker turn, so its counts are not added twice."""
     base = prev if prev is not None and not prev.ended_at else ListingProgress(started)
     return ListingProgress(
         started_at=base.started_at,
         ended_at=now if complete else "",
-        base_pages=base.base_pages + pages,
+        base_pages=None if base.base_pages is None or pages is None else base.base_pages + pages,
         base_done=base.base_done + done,
         total_estimate=base.total_estimate if total_estimate is None else total_estimate,
         turn=turn,
@@ -252,11 +257,12 @@ def advance_native(
 @dataclass(frozen=True, slots=True)
 class TurnCounts:
     """What one worker turn did to its source's listing: the turn, when it was claimed,
-    the pages and documents its commits that landed named, and its listing's estimate."""
+    the pages (None from a worker that counts none) and documents its commits that landed
+    named, and its listing's estimate."""
 
     turn: str
     started_at: str
-    pages: int
+    pages: int | None
     done: int
     total_estimate: int | None
 
@@ -273,9 +279,9 @@ def turn_counts(detail: Mapping[str, Any]) -> TurnCounts | None:
     return TurnCounts(
         turn=turn,
         started_at=_text(detail.get(TURN_STARTED)),
-        pages=_number(counts.get("pages")),
+        pages=_known(counts.get("pages")),
         done=documents_passed(counts),
-        total_estimate=_estimate(detail.get(TURN_ESTIMATE)),
+        total_estimate=_known(detail.get(TURN_ESTIMATE)),
     )
 
 
@@ -451,18 +457,12 @@ def native_counts(
 
 def copy_records(record: PassRecord, *, mirrored: bool, mirror: str) -> list[PassRecord]:
     """The records a pass leaves, from its `record` in its home namespace: that one alone
-    for copies in the namespace; for copies in a mirror (`mirrored`), the home's without
-    its counts and, once the turn knew its `mirror`, the mirror's with them."""
+    for copies in the namespace; for copies in a mirror (`mirrored`), the home's with its
+    codes and times alone, nothing read off the mirror's copies, and, once the turn knew
+    its `mirror`, the mirror's with its counts."""
     if not mirrored:
         return [record]
-    home = unrecorded(record)
-    return [home, replace(record, namespace=mirror)] if mirror else [home]
-
-
-def unrecorded(record: PassRecord) -> PassRecord:
-    """`record` with its counts left out: a mirrored source's home row, which holds the
-    pass's codes and times and nothing read off the mirror's copies."""
-    return replace(
+    home = replace(
         record,
         listed=0,
         written=0,
@@ -472,3 +472,4 @@ def unrecorded(record: PassRecord) -> PassRecord:
         withheld=0,
         total_estimate=None,
     )
+    return [home, replace(record, namespace=mirror)] if mirror else [home]

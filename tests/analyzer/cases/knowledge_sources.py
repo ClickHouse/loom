@@ -18,6 +18,7 @@ from server.knowledge.store import (
     source_access,
     source_candidates,
     source_documents,
+    source_passes,
     sources,
 )
 from tests.analyzer.cases._common import MODEL, NS, ORG, SMALL_VEC, rows_by_substring
@@ -143,9 +144,16 @@ async def _slack_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
         await slack_removals.retention_removed_days(ORG, NS, "eng-slack", after=after, ch=ch)
 
 
+async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A page's last good passes and its write rate, in its namespace and a mirror.
+    await source_passes.last_good(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
+    await source_passes.written_since(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case("slack_retention_removed_days", slack_removals.__name__, _slack_removals, {}),
+        Case("source_pass_reads", source_passes.__name__, _passes, {}),
         Case(
             "connected_source_history",
             sources.__name__,

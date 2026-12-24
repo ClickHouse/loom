@@ -606,7 +606,16 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
             claimed_at=claimed_at,
             periodic=source_push_turns.periodic(found.config),
         )
-        lapsed = Turn(src, found.config, "", claimed_at, stored, detail, home, 0)
+        lapsed = Turn(
+            src=src,
+            config=found.config,
+            holder="",
+            claimed_at=claimed_at,
+            stored=stored,
+            detail=detail,
+            home=home,
+            bound_s=0,
+        )
         recorded = _ended_pass(
             lapsed,
             detail,
@@ -853,11 +862,15 @@ async def _commit(
     """Record the commit `input`: the turn it proved and the answer."""
     _check_commit(input)
     report = _reader_report(input)
-    name = domain.normalize_name(input.name)
     revoked = input.done and input.error == "access_revoked"
-    recorded: list[passes.PassRecord] = []
     async with source_ops.sources_lease(input.org, input.namespace):
-        turn = await current(input.org, input.namespace, name, input.claim, ended_ok=True)
+        turn = await current(
+            input.org,
+            input.namespace,
+            domain.normalize_name(input.name),
+            input.claim,
+            ended_ok=True,
+        )
         src = turn.src
         lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
         answer = KnowledgeSourceWorkerCommitOutput(status="ok", source_id=src.source_id)
@@ -942,18 +955,9 @@ async def _commit(
             **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
         )
-        _turn_progress(after, input, claimed_at=turn.claimed_at, same_turn=same_turn, now=now)
-        if input.done:
-            recorded = _ended_pass(
-                turn,
-                after,
-                state,
-                full=full,
-                status=passes.status_of_worker(input.error, input.listing, absent.held),
-                complete=input.listing == "complete" and not input.error,
-                trigger="qualify" if input.qualification is not None else None,
-                now=now,
-            )
+        recorded = _turn_progress(
+            turn, after, state, input, full=full, same_turn=same_turn, held=absent.held, now=now
+        )
         if input.qualification is not None:
             after, answer.qualification = conformance.recorded(
                 after,
@@ -978,37 +982,52 @@ async def _commit(
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
-    answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
-    await source_passes.record(recorded)
+    answer.retired += await _past_lease(
+        turn, input, recorded, held=held, revoked=revoked, whole=whole
+    )
     return turn, answer
 
 
 def _turn_progress(
+    turn: Turn,
     after: dict[str, Any],
+    state: schedule.TurnState,
     input: KnowledgeSourceWorkerCommitInput,
     *,
-    claimed_at: datetime,
+    full: bool,
     same_turn: bool,
+    held: int,
     now: datetime,
-) -> None:
-    """What the commit `input` adds at `now` to the progress the sync state `after`
-    keeps: when its turn was claimed, the estimate its listing sent (kept within the
-    turn), and with `done` the turn's counts folded into the source's listing
-    (`source_passes.fold`)."""
-    after[passes.TURN_STARTED] = _second(claimed_at)
+) -> list[passes.PassRecord]:
+    """What the commit `input` of `turn` adds at `now` to the progress the sync state
+    `after` keeps: when the turn was claimed, the estimate its listing sent (kept within
+    the turn), and with `done` the turn's counts folded into the source's listing
+    (`source_passes.fold`). The records of the pass a last commit ended (`_ended_pass`),
+    from the state `state` the commit read, `held` while the share guard holds copies;
+    [] before the last commit."""
+    after[passes.TURN_STARTED] = _second(turn.claimed_at or now)
     if input.total_estimate is not None:
         after[passes.TURN_ESTIMATE] = input.total_estimate
     elif not same_turn:
         after.pop(passes.TURN_ESTIMATE, None)
-    counted = passes.turn_counts(after) if input.done else None
-    if counted is not None:
+    if not input.done:
+        return []
+    complete = input.listing == "complete" and not input.error
+    if (counted := passes.turn_counts(after)) is not None:
         listing = passes.fold(
-            passes.ListingProgress.of(after),
-            counted,
-            now=_second(now),
-            complete=input.listing == "complete" and not input.error,
+            passes.ListingProgress.of(after), counted, now=_second(now), complete=complete
         )
         after[passes.LISTING] = listing.stored()
+    return _ended_pass(
+        turn,
+        after,
+        state,
+        full=full,
+        status=passes.status_of_worker(input.error, input.listing, held),
+        complete=complete,
+        trigger="qualify" if input.qualification is not None else None,
+        now=now,
+    )
 
 
 def _second(at: datetime) -> str:
@@ -1109,13 +1128,22 @@ def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
 
 
 async def _past_lease(
-    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, held: int, revoked: bool, whole: bool
+    turn: Turn,
+    input: KnowledgeSourceWorkerCommitInput,
+    recorded: Sequence[passes.PassRecord],
+    *,
+    held: int,
+    revoked: bool,
+    whole: bool,
 ) -> int:
     """What a commit does outside the sources lease, which every write of the namespace's
-    sources waits for: a revoked turn's retirement, whose entry is queued and state
-    written, so the retirement worker finishes whatever this request's bound leaves; and
-    after the last commit of a whole listing, the fields of the copies it left, read
-    beside the request (`catalog_probe.record_fields`). The copies it retired."""
+    sources waits for: the records of the pass its last commit ended (`recorded`), first,
+    so a retirement that fails loses none; a revoked turn's retirement, whose entry is
+    queued and state written, so the retirement worker finishes whatever this request's
+    bound leaves; and after the last commit of a whole listing, the fields of the copies
+    it left, read beside the request (`catalog_probe.record_fields`). The copies it
+    retired."""
+    await source_passes.record(recorded)
     retired = await _retire_revoked(turn, held) if revoked else 0
     if input.done and whole:
         catalog_probe.record_fields(turn.src, read=input.counts.listed)

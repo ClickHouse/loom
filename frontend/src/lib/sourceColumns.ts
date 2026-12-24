@@ -39,7 +39,8 @@ function numberOf(value: number | null | undefined): number | null {
 
 /** How far a source's current listing has come, in words: the items it read whole and
  *  the documents it read, of the upstream's estimate when one was given, "so far" while
- *  the listing runs; of a source shown `admitted`, only the documents the caller may read.
+ *  the listing runs, then the documents its passes wrote in the last hour when the server
+ *  sends that rate; of a source shown `admitted`, only the documents the caller may read.
  *  "—" where the server sends nothing to word. */
 export function progressWords(p: KnowledgeSourceProgress | null | undefined): string {
   if (!p) return ABSENT;
@@ -54,7 +55,9 @@ export function progressWords(p: KnowledgeSourceProgress | null | undefined): st
     parts.push(estimate ? `${counted(done)} of about ${counted(estimate)} documents` : `${counted(done)} documents`);
   }
   if (parts.length === 0) return ABSENT;
-  return `${parts.join(", ")}${p.listing_ended_at ? "" : " so far"}`;
+  const rate = numberOf(p.rate_per_hour);
+  const written = rate === null ? "" : ` · ${counted(rate)}/h`;
+  return `${parts.join(", ")}${p.listing_ended_at ? "" : " so far"}${written}`;
 }
 
 /** A source's progress in words (`progressWords`); "—" while the server sends none. */

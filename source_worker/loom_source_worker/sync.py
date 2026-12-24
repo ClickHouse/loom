@@ -521,9 +521,10 @@ class _Turn:
         self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
-        # The listing's pages whose commit carried their checkpoint, and the documents they
-        # named: how far the source's listing has come, which every commit carries. A page
-        # a deadline cut is listed again by the next turn, so it counts in neither.
+        # The listing's pages whose commit carried their checkpoint, and the rows they named,
+        # excluded and removed ones too, as the reader's estimate counts them: how far the
+        # source's listing has come, which every commit carries. A page a deadline cut is
+        # listed again by the next turn, so it counts in neither.
         self._pages = self._passed = 0
         # The upstream's estimate of the documents the listing names, from its last page
         # that gave one; every commit carries it.
@@ -835,12 +836,19 @@ class _Turn:
         held = answer.get("absent_held")
         self._absent_held = self._absent_held or (type(held) is int and held > 0)
 
-    async def _page(self, observations: list[tuple[str, str]], checkpoint: str) -> None:
+    async def _page(
+        self, observations: list[tuple[str, str]], checkpoint: str, *, passed: int | None = None
+    ) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
-        the last of them: the cursor never passes a removal that was not reported."""
+        the last of them: the cursor never passes a removal that was not reported. A page
+        the listing passed counts, with the `passed` rows it named, from that last commit
+        on; a page a deadline cut (None) counts in neither."""
         while len(observations) > OBSERVATIONS_PER_COMMIT:
             await self._commit(observations=observations[:OBSERVATIONS_PER_COMMIT])
             observations = observations[OBSERVATIONS_PER_COMMIT:]
+        if passed is not None:
+            self._pages += 1
+            self._passed += passed
         await self._commit(observations=observations, checkpoint=checkpoint)
 
     async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
@@ -946,9 +954,9 @@ class _Turn:
                             seen.add(moved)
                         if kind:
                             observed.append((item.id, kind))
-                    self._pages += 1
-                    self._passed += len(page.items)
-                    await self._page(observed, page.checkpoint)
+                    await self._page(
+                        observed, page.checkpoint, passed=len(listed.items) + len(listed.gone)
+                    )
                     observed = []
                     # Past the last page the deadline cuts only the absence check.
                     if more and self._now() >= self._deadline:

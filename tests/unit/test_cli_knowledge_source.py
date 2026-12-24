@@ -838,20 +838,24 @@ def test_each_answer_prints_its_sentences(
 def test_list_progress_prints_a_row_a_source(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a source's progress, its rate or its newest good pass leaves its row, a
-    mirrored source's admitted documents read as the listing's, or an older server's answer
-    is printed as a table of dashes."""
+    """Fails when a source's complete listings, its progress, its rate or its newest good
+    pass leaves its row, a mirrored source's admitted documents read as the listing's, or
+    an older server's answer is printed as a table of dashes."""
     progress = {
         "engine": "table",
         "scope": "all",
         "pages_listed": 2,
         "documents_done": 40,
         "documents_total_estimate": 120000,
-        "rate_per_hour": 40,
+        "rate_per_hour": 1210,
         "listing_ended_at": "",
     }
     good = [{"ended_at": "2026-03-01T11:00:00+00:00"}, {"ended_at": "2026-03-01T12:00:00+00:00"}]
-    orders = {"name": "orders", "progress": progress, "last_good_pass": good}
+    sync = {
+        "first_full_at": "2026-02-01T08:00:00+00:00",
+        "last_full_at": "2026-02-27T08:00:00+00:00",
+    }
+    orders = {"name": "orders", "sync": sync, "progress": progress, "last_good_pass": good}
     private = {
         "name": "private",
         "progress": {"engine": "native", "scope": "admitted", "documents_done": 7},
@@ -860,9 +864,12 @@ def test_list_progress_prints_a_row_a_source(
     assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
     printed = capsys.readouterr()
     assert printed.out.splitlines() == [
-        "SOURCE   ENGINE  PROGRESS                                     WRITTEN/H  LAST GOOD PASS",
-        "orders   table   40 of ~120,000 documents, 2 pages (listing)  40         2026-03-01T12:00:00+00:00",
-        "private  native  7 documents you may read                     —          —",
+        "SOURCE   ENGINE  FIRST COMPLETE             LAST COMPLETE              "
+        "PROGRESS                                     WRITTEN/H  LAST GOOD PASS",
+        "orders   table   2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
+        "40 of ~120,000 documents, 2 pages (listing)  1,210      2026-03-01T12:00:00+00:00",
+        "private  native  —                          —                          "
+        "7 documents you may read                     —          —",
     ]
     _answers(monkeypatch, 200, {"sources": [{"name": "older", "sync": {"status": "ok"}}]})
     assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0

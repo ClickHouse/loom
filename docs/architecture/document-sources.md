@@ -144,6 +144,39 @@ the markers with the table's other rows.
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
+### Pass records and listing progress
+
+Every pass over a source leaves one row in `loom.knowledge_source_passes` per namespace
+that holds its copies (`server/knowledge/domain/source_passes.py`): a native turn once it
+wrote its state, a worker subject's turn at its last commit, and a worker turn that ran
+past its bound without one, which the source's next claim folds in under the sources
+lease and records as `failed`. A source whose copies live in its namespace's mirror,
+native or assigned, records its counts in a row under the mirror and only its codes and
+times in a row under its own namespace, so no count read off a mirror's copies leaves
+it. The rows are inserted after the turn's leases are released, and only once every live
+replica runs the migration that adds the table, since an older build's namespace erasure
+has no step for it; an insert that fails is logged and counted
+(`loom.source.pass_records`) and never fails the turn. The namespace erasure deletes the
+rows under the namespace and those under its mirrors (`knowledge_source_passes.delete`).
+
+The source's current listing lives in its sync state beside the full-listing time
+(`listing`): in the namespace row, or in the mirror row for a mirrored native source and
+a worker source whose owner's copy the sync keeps. Each turn that ends adds its pages and
+documents, so the figures only rise within a listing, and the first turn after a listing
+ended starts the next; a native turn that listed nothing and did not end `ok` leaves it as
+it was. A worker turn's own commits carry its running counts, which `progress` adds to
+the listing until its last commit folds them in.
+
+Who sees what (`source_passes.counts_shown`): every reader of the namespace sees the
+listing, the write rate and the counts of the last good passes of a source with a shared
+connection or assigned to a worker subject whose copies every reader of the namespace
+reads. Any other source's counts describe copies only some readers may read: a platform
+admin sees them, read from the mirror's rows and sync state, and anyone else gets
+`scope: admitted` with only the documents they may read, which the catalogue counts
+from its card. A source's last good passes go only to a caller shown its `sync` block,
+read from the passes of the last seven days
+([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
+
 ### A repository's own documents in a collection
 
 A repository's Markdown files are no source: the code ingest pass writes them from the

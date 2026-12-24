@@ -47299,7 +47299,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Print a table of each source's listing progress and last good pass instead",
+               "help": "Print a table of each source's first and last complete listing, listing progress, write rate and last good pass instead",
                "metavar": null
               }
              ]

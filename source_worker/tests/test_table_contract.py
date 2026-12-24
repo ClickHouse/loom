@@ -435,8 +435,33 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
     assert "count" not in table.kinds() and not any(page.complete for page in pages)
 
 
+async def test_a_column_listing_from_the_start_estimates_the_rows_it_names(password: Path) -> None:
+    """Fails when a column table's listing from its start sends no estimate, counts other
+    than every row of the scope, a removed one too, reads the count other than with its
+    first page, or when a listing that goes on from a checkpoint sends one."""
+    rows = _rows(5)
+    rows[2].deleted = 1  # named by the listing as removed, so counted
+    table = Table(rows)
+    column = profile(password, "deleted", deletion_mode="column", page_rows=2)
+    pages = await _listed(table.reader(column))
+    assert {page.total_estimate for page in pages} == {5} and pages[-1].complete
+    assert table.kinds() == ["readonly", *["listing"] * 3]
+    listings = [statement for kind, statement, _ in table.sent if kind == "listing"]
+    assert ") AS total FROM" in listings[0]
+    assert all(" AS total" not in statement for statement in listings[1:])
+
+    one_row = profile(password, "deleted", deletion_mode="column", page_rows=1)
+    reader = table.reader(one_row, pages_per_call=1)
+    (first,) = await _pages(reader)
+    assert first.total_estimate == 5
+    del table.sent[:]
+    pages = await _pages(reader, first.checkpoint)
+    assert pages and all(page.total_estimate is None for page in pages)
+    assert all(" AS total" not in statement for _, statement, _ in table.sent)
+
+
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
-    """Fails when a column table reads a count, retires the copy of a row it no longer
+    """Fails when a column table reads an end count, retires the copy of a row it no longer
     holds, sends an absence observation, keeps the copy of a row it marks deleted, or
     says its listing judged every copy while one it did not name is left, or not once
     none is; a snapshot table retires the copy of a row it no longer holds."""

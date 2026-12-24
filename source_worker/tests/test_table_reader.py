@@ -274,10 +274,14 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         assert hostile not in statement and item not in statement and " OR " not in statement
         if kind != "readonly":
             assert values["item"] == item
-    assert {kind: len(texts) for kind, texts in by_kind.items()} == dict.fromkeys(
-        ("readonly", "listing", "body", "marks"), 1
+    # A listing from the table's start reads the scope's count with its first page, its
+    # estimate; every later page is the one listing statement.
+    first_page, *rest = [statement for kind, statement, _ in table.sent if kind == "listing"]
+    assert ") AS total FROM" in first_page and len(rest) == 2 and len(set(rest)) == 1
+    assert {kind: len(texts) for kind, texts in by_kind.items() if kind != "listing"} == (
+        dict.fromkeys(("readonly", "body", "marks"), 1)
     )
-    (listing,) = by_kind["listing"]
+    listing = rest[0]
     # Every column is written with its table, so a column the profile maps is never
     # read as one of the statement's own aliases.
     table_name = "`feed`.`documents`"

@@ -1148,24 +1148,46 @@ def test_any_rewrite_of_the_source_row_ends_the_turn(world: _World) -> None:
     assert _commit(claim).status == "ok"
 
 
-def test_a_turn_ends_at_its_bound(world: _World) -> None:
-    """Fails when a commit lands after the turn's bound, or an unreadable lease row is
-    read as a held one."""
+def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a commit lands after the turn's bound, an unreadable lease row is read
+    as a held one, or the turn that lapsed leaves no failed pass with its counts."""
+    recorded: list[Any] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
     world.assign()
     claim = _claim().claim
     world.tick(BOUND)
-    assert _commit(claim, checkpoint="in time").status == "ok"  # the sentinel write
+    counts = {"listed": 3, "uploaded": 2, "unchanged": 1, "pages": 1, "passed": 3}
+    # The sentinel write.
+    assert _commit(claim, checkpoint="in time", counts=counts).status == "ok"
     writes = world.state_writes
     world.tick(1)
     _lost(claim, 2, checkpoint="late")
     _lost(claim, 3, done=True, listing="complete")
     assert world.state_writes == writes and world.detail()["checkpoint"] == "in time"
+    assert recorded == []
     # The source is claimable again, and the old claim stays lost beside the new turn.
     again = _claim()
     assert again.status == "claimed" and again.source.checkpoint == "in time"
     # The claim folded the lapsed turn's counts into the source's listing, once.
     lapsed = world.detail()
     assert world.state_writes == writes + 1 and lapsed["listing"]["turn"] == lapsed["turn"]
+    listing = lapsed["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["ended_at"]) == (1, 3, "")
+    # And recorded its pass as failed, from its claim to the claim that found it.
+    [one] = recorded
+    assert (one.status, one.complete, one.trigger, one.pass_id) == (
+        "failed",
+        False,
+        "schedule",
+        lapsed["turn"],
+    )
+    assert (one.listed, one.written, one.unchanged, one.namespace) == (3, 2, 1, HOME)
+    assert one.started_at.isoformat() == lapsed["turn_started_at"]
+    assert (one.ended_at - one.started_at).total_seconds() >= BOUND
     writes = world.state_writes
     _lost(claim, 4)
 

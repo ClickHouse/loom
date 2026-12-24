@@ -1151,6 +1151,13 @@ async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewe
     return src.owner_subject if await _admin_reads(src, viewer) else ""
 
 
+def _sync_shown(src: KnowledgeSource, details: bool) -> bool:
+    """Whether the caller is shown `src`'s sync block (`_shown_sync`), and with it the
+    source's last good passes: a source whose details it is shown, or one assigned to a
+    worker subject, whose block every reader of its namespace is shown."""
+    return details or domain.is_assigned(src)
+
+
 def _rate_shown(src: KnowledgeSource, details: bool) -> bool:
     """Whether a namespace administrator may be shown `src`'s upstream budget (`rate`) and
     declared rate (`rate_budget`). A connected source's budget is its account
@@ -1205,10 +1212,13 @@ async def handle_knowledge_source_list(
         found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
+    synced: set[str] = set()  # the sources whose sync block the caller is shown
     for s in found:
         owned, details = await _source_access(s, caller)
         if _rate_shown(s, details):
             rated.append(s)
+        if _sync_shown(s, details):
+            synced.add(s.name)
         detail = _state_detail(states.get(s.name))
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
@@ -1270,6 +1280,7 @@ async def handle_knowledge_source_list(
         entries,
         {s.name: _state_detail(states.get(s.name)) for s in found},
         op="knowledge.source.list",
+        sync_shown=synced,
     )
     return KnowledgeSourceListOutput(
         accepts_sources=await place_refusal(input.org, input.namespace) is None,
@@ -1288,9 +1299,11 @@ async def _fill_coverage(
     details: Mapping[str, dict[str, Any]],
     *,
     op: str,
+    sync_shown: Container[str],
 ) -> None:
     """Each entry's `progress` and `last_good_pass` (`source_passes.coverage`), from the
-    sources' sync states `details` by name."""
+    sources' sync states `details` by name; the last good passes only of the sources
+    `sync_shown` names (`_sync_shown`)."""
     covered = await source_passes.coverage(
         org,
         namespace,
@@ -1298,6 +1311,7 @@ async def _fill_coverage(
         details,
         platform_admin=authz.is_platform_admin(current_auth()),
         op=op,
+        sync_shown=sync_shown,
     )
     for src, entry in zip(found, entries, strict=True):
         if (shown := covered.get(src.name)) is not None:
@@ -1592,6 +1606,7 @@ async def handle_knowledge_source_inspect(
             [output],
             {src.name: detail},
             op="knowledge.source.inspect",
+            sync_shown={src.name} if _sync_shown(src, details) else (),
         )
         return output
 

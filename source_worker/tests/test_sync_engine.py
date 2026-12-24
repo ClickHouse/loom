@@ -28,7 +28,7 @@ import loom_source_worker
 import pytest
 from loom_source_worker import sync
 from loom_source_worker.loom_client import ToolCallerLoom
-from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync import OBSERVATIONS_PER_COMMIT, SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import (
     Listed,
@@ -526,8 +526,9 @@ def _four() -> _Upstream:
 
 
 async def test_each_commit_says_how_far_the_listing_came() -> None:
-    """Fails when a commit counts a page its checkpoint does not carry, drops the
-    upstream's estimate, or the turn's report counts pages as documents."""
+    """Fails when a commit counts a page its checkpoint does not carry, or the rows a page
+    reports removed, drops the upstream's estimate, or the turn's report counts pages as
+    documents."""
     upstream, server = _four(), _Server()
     upstream.estimate = 4
 
@@ -542,6 +543,22 @@ async def test_each_commit_says_how_far_the_listing_came() -> None:
     server = _Server()
     await _turn(server, _four())
     assert all("total_estimate" not in c for c in server.commits)
+    # The rows a page reports removed count as passed, and its page and rows count only
+    # from the commit that carries its checkpoint: the first of its removals goes alone.
+    upstream, server = _four(), _Server()
+    upstream.listed_gone = [f"gone-{n:02d}" for n in range(OBSERVATIONS_PER_COMMIT + 2)]
+    for gone in upstream.listed_gone:
+        server.hold(gone, "r-1", "text " + gone)
+    await _turn(server, upstream)
+    assert [
+        (c["checkpoint"], len(c["observations"]), c["counts"]["pages"], c["counts"]["passed"])
+        for c in server.commits
+    ] == [
+        ("", OBSERVATIONS_PER_COMMIT, 0, 0),
+        ("2", 2, 1, OBSERVATIONS_PER_COMMIT + 4),
+        ("4", 0, 2, OBSERVATIONS_PER_COMMIT + 6),
+        ("4", 0, 2, OBSERVATIONS_PER_COMMIT + 6),
+    ]
 
 
 @pytest.mark.parametrize("lean", [True, False])

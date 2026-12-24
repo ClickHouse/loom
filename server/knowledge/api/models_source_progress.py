@@ -13,26 +13,34 @@ PROGRESS_DESCRIPTION = (
     "build that does not report it."
 )
 LAST_GOOD_DESCRIPTION = (
-    "The source's newest pass that ended ok, one per engine: its home namespace's records "
-    "to every reader, and a mirror's too to a platform admin; [] before one."
+    "The source's newest pass that ended ok in the last seven days, one per engine, to a "
+    "caller shown its `sync`: its home namespace's records, and a mirror's too to a "
+    "platform admin; every count 0 where `progress.scope` is `admitted`; [] before one, "
+    "and to a caller not shown the source's `sync`."
 )
 
 
 class KnowledgeSourceProgress(BaseModel):
     """The source's current listing: a full one while it backfills. Every figure only
-    rises within one listing; a source whose copies live in a mirror shows anyone but a
-    platform admin only the documents they may read (`scope: admitted`)."""
+    rises within one listing; a source whose counts not every reader of its namespace may
+    see shows anyone but a platform admin only the documents they may read
+    (`scope: admitted`)."""
 
     engine: str = Field(
         ..., description="How the source is read: native, worker, mapped, table, push or crawl."
     )
     scope: Literal["all", "admitted"] = Field(
         "all",
-        description="`all`: the listing's own figures; `admitted`: only the documents of a "
-        "mirrored source the caller may read, and every other figure null.",
+        description="`all`: the listing's own figures, of a source with a shared connection or "
+        "assigned to a worker subject whose copies every reader of the namespace reads, or of "
+        "any source to a platform admin; `admitted`: of any other source (mirrored, connected, "
+        "crawl or a source worker's registration), only the documents the caller may read, and "
+        "every other figure null.",
     )
     pages_listed: int | None = Field(
-        None, description="Pages the listing committed; null for a native source."
+        None,
+        description="Pages the listing committed; null for a native source, and once a turn "
+        "of the listing came from a worker that counts no pages.",
     )
     documents_done: int | None = Field(
         None, description="Documents the listing has read so far; null before its first turn."
