@@ -2104,6 +2104,10 @@ _DECISION_SAMPLE = (
     "item only when the reader's label condition admits its document or the reader's "
     "access list admits its copy at its exact address"
 )
+_CAPTURE_WAITING = (
+    "a capture waiting to land in loom.memory, its row and that row's label columns kept "
+    "whole; no search or fetch serves it, only its landing reads it"
+)
 
 _CONTENT_THROUGH_HEAD = (
     "a content shard's rows of a document, served only through a join with the document's "
@@ -2256,6 +2260,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _LEDGER,
         ),
         "loom.tasks": _TASKS,
+        "loom.capture_inbox": _CAPTURE_WAITING,
         **dict.fromkeys(
             (
                 "loom.instance_transfers",
