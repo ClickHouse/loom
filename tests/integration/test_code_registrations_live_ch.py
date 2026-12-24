@@ -7,10 +7,8 @@ namespace purge leaves none."""
 
 from __future__ import annotations
 
-import asyncio
-import math
 import subprocess
-import time
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +23,9 @@ from server.code.app.symbol import handle_code_callers, handle_code_symbol
 from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES, UNREAD
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import RepoConfig, set_registry_repos
-from server.code.store.index import CodeRepo, build_row
+from server.code.store.index import CodeRepo, build_row, rows
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now_seconds
 from server.erasure.store import steps_memory
 from server.settings import settings
 from tests.integration._resources import unique_org
@@ -165,22 +164,25 @@ async def _created(org: str, ns: str, path: str, *, tombstones: bool) -> dict[An
 
 
 async def test_a_row_carries_the_time_it_was_written_and_its_tombstone_keeps_it(
-    ch_client: Any,
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org, ns = unique_org("registrations"), "code-registrations"
     await get_client().connect()
     repo = CodeRepo()
 
-    before = math.floor(time.time())
-    await _ingest(repo, org, ns, CMD, SOURCE, FIRST)
-    after = math.ceil(time.time())
-    written = await _created(org, ns, CMD, tombstones=False)
-    assert len(written) == len(await _facts(repo, org, ns, CMD))
-    assert all(before <= t <= after for t in written.values()), written
+    # The row builder's clock an hour back: a row stamped by ClickHouse's default at its
+    # insert, or again when its tombstone is built, would read later.
+    written_at = naive_utc_now_seconds() - timedelta(hours=1)
+    with monkeypatch.context() as m:
+        m.setattr(rows, "_now", lambda: written_at)
+        await _ingest(repo, org, ns, CMD, SOURCE, FIRST)
+    stamp = int(written_at.replace(tzinfo=UTC).timestamp())
+    facts = [*_expected(SOURCE, FIRST, call_line=7), _second(FIRST)]
+    expected = {f[:4]: stamp for f in facts}
+    assert await _created(org, ns, CMD, tombstones=False) == expected
 
-    await asyncio.sleep(1.1)  # a tombstone stamped at its own write would read later
     await tombstone_file(repo, org, ns, path=CMD, embedding_model="m")
-    assert await _created(org, ns, CMD, tombstones=True) == written
+    assert await _created(org, ns, CMD, tombstones=True) == expected
 
 
 async def test_the_answers_say_where_a_function_is_registered_and_what_may_call_it(
