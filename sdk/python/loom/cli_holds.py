@@ -584,15 +584,17 @@ def _removes(args: argparse.Namespace) -> bool:
 
 
 def preview_lines(
-    args: argparse.Namespace, hold: Mapping[str, Any], would_run: Mapping[str, Any]
+    args: argparse.Namespace, hold: Mapping[str, Any] | None, would_run: Mapping[str, Any]
 ) -> list[str]:
     """A release's or a removal's preview: what it stops preserving, then what it lets
-    run."""
+    run. A release names the hold's matter, '-' for a hold without one, and no matter
+    for a hold that was not read (`hold` None)."""
     label, namespace = hold_label(args), _line(args.namespace)
     let_go = int(would_run.get("documents_let_go") or 0)
     if args.holds_cmd == "release":
+        matter = "" if hold is None else f", {_line(hold.get('reason') or '-')}"
         first = (
-            f"Releasing {label} ({namespace}, {_line(hold.get('reason') or '-')}) stops "
+            f"Releasing {label} ({namespace}{matter}) stops "
             f"preserving its {_plural(let_go, 'document')}"
         )
     else:
@@ -860,14 +862,28 @@ class _NoNamespace(Exception):
     """`list --all-namespaces` with no --namespace, for a token with no default one."""
 
 
-async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -> Any:
+async def _call(
+    args: argparse.Namespace, base_url: str | None, body: dict[str, Any], *, cmd: str = ""
+) -> Any:
+    """Send `body` to the operation of the subcommand `cmd`, the one typed when not given."""
     # An org-wide listing names no namespace of its own: the server checks the caller's
     # admin role on the token's default one, which is not said, since it lists no less.
     every = args.holds_cmd == "list" and not args.namespace
     async with _session(args, base_url, defaults_namespace=every, quiet=every) as agent:
         if not agent.namespace:
             raise _NoNamespace
-        return await agent.call(OPS[args.holds_cmd], body)
+        return await agent.call(OPS[cmd or args.holds_cmd], body)
+
+
+def _read_hold(args: argparse.Namespace, base_url: str | None) -> Mapping[str, Any] | None:
+    """The hold as `show` reads it, without its documents. None when the read is refused
+    or answers no hold: the preview that reads it is printed without the hold's matter."""
+    try:
+        shown = asyncio.run(_call(args, base_url, {"hold_id": args.hold_id}, cmd="show"))
+    except LoomError:
+        return None
+    hold: Mapping[str, Any] | None = shown.get("hold")
+    return hold
 
 
 def _confirm_at_terminal(
@@ -898,7 +914,10 @@ def _needs_confirm(args: argparse.Namespace, base_url: str | None, e: LoomError)
     if sys.stdin.isatty():
         return _confirm_at_terminal(args, base_url, _body(args))
     would_run = e.detail.get("would_run") or {}
-    _print(args, [*preview_lines(args, {}, would_run), _OFF_TERMINAL])
+    # The refusal carries what the change lets run and no hold. A release's preview names
+    # the hold's matter, as its dry run does, so it reads the hold; a removal's names none.
+    hold = _read_hold(args, base_url) if args.holds_cmd == "release" else None
+    _print(args, [*preview_lines(args, hold, would_run), _OFF_TERMINAL])
     return 1
 
 
