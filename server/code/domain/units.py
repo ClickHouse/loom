@@ -133,9 +133,10 @@ def result_size_hint_chars() -> int:
 def reply_chars(payload: Any) -> int:
     """An upper bound on the MCP text block the transport writes for `payload`, in
     characters and in UTF-8 bytes: its JSON ASCII-escaped (`json.dumps(..., default=str)`),
-    where the block writes a visible non-ASCII character as itself (`tool_text`). Measured
-    on the full payload, before the transport leans it, so it bounds the leaned text and
-    the structured content."""
+    where the block writes a visible non-ASCII character as itself (`tool_text`).
+    `payload` is measured as given: its full dump bounds what MCP sends of it, and a
+    handler that fits its own answer may pass `ReplyBudget.as_sent(...)` of it to measure
+    the leaned form, with what the reply adds beside it."""
     return len(json.dumps(payload, default=str))
 
 
