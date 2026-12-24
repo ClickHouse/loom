@@ -6622,6 +6622,10 @@ they say. Agents never read a marked passage:
   holds hidden text; a hidden slide or sheet refuses no original.
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
+- A line of the [frontmatter](#frontmatter-properties) inside it declares nothing: no
+  property, replaced document or decision, and no repository. `knowledge.get` answers
+  `properties` and `rests_on` null, and only the documents a write's `replaces` field
+  named in `replaces`, when the text it serves leaves part of the frontmatter out.
 - A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
   without it: no match, link, key, facet value or count comes from it. A write still
   derives links from it, so the dry run may list fewer links than the write adds, and a
@@ -7463,7 +7467,10 @@ a read at a past time answered with passages (`as_recorded: identified`), which 
 no text. So does a `knowledge.get` that leaves any of the frontmatter out: a passage the
 original [hid](#hidden-text) in it, or, under `machine_authored: "exclude"`, a document a
 bot or an agent wrote, or a turn one wrote that holds it
-([text machines wrote](provenance.md#ranking-text-machines-wrote)).
+([text machines wrote](provenance.md#ranking-text-machines-wrote)). The record a list row
+and `property_equals` read is parsed with the hidden passages blanked, so a property a
+hidden line declares is in neither; a record parsed by an earlier build holds it until
+the document's record is parsed again.
 
 ## Checking a quote
 

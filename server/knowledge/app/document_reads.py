@@ -1733,7 +1733,9 @@ def _living(
     section's heading line, each telling a writer to leave a section an open draft of the
     document changes (from `reads`), and, when its links were read too, the decisions it
     rests on (from a parse record of its text), the documents it was built from, the
-    documents it replaces and the one that replaces it."""
+    documents it replaces and the one that replaces it. A frontmatter the answer leaves
+    out (`_frontmatter_cut`) declares none of them: `rests_on` stays null and `replaces`
+    keeps only the documents a write's field named."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1771,7 +1773,8 @@ def _living(
     output.stale_sections = marks_read.mark_outs(
         doc, owner=noted, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
-    if page.rests_on is not None and index is not None:  # read from a record of this text
+    declared = not _frontmatter_cut(row.content, output._hidden_cuts)
+    if page.rests_on is not None and index is not None and declared:  # a record of this text
         decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
         output.rests_on = decision_mark_reads.rests_on_out(
             page.rests_on, decided, page.decisions, doc_namespace=row.namespace, hints=page.hints
@@ -1779,7 +1782,7 @@ def _living(
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)
-        output.replaces = list(doc.replaces)
+        output.replaces = [r for r in doc.replaces if declared or r.declared_by == "field"]
 
 
 async def document_copy(

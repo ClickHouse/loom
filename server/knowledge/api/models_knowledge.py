@@ -1902,11 +1902,14 @@ class DocumentAnswer(FetchEvidence):
     # when none does.
     replaced_by: ReplacedByOut | None = None
     # The documents this one replaces, each with who declared it and whether it is still
-    # live, as you may know of them; [] when it replaces none, null when not read.
+    # live, as you may know of them; [] when it replaces none, null when not read. When
+    # the answer leaves out text of the frontmatter, as for `properties`, only the
+    # documents a write's `replaces` field named.
     replaces: list[ReplacesOut] | None = None
     # The decisions this document rests on, in frontmatter order, as you may know of
     # them; [] when it names none, null when its marks or its links were not read
     # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
+    # Null too, as `properties` is, when the answer leaves out text of the frontmatter.
     rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.

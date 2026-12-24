@@ -17,13 +17,20 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.knowledge.api.models_anchors import ReplacesOut
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import discussion_hits, document_reads, source_access
-from server.knowledge.domain import provenance
+from server.knowledge.app.decision_mark_reads import DecisionPage, RestsOnRead
+from server.knowledge.app.links_read import ServedLinks
+from server.knowledge.app.marks_read import DocumentMarks, PageMarks, SectionIndex
+from server.knowledge.domain import provenance, sections
+from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.hidden_text import Served, ServedPassage
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app.decision_targets import ReaderView
 
 # Stored text: four parts of five characters, each with its separator.
 STORED = "AAAA|BBBB|CCCC|DDDD"
@@ -251,6 +258,57 @@ def test_an_exclude_read_and_its_items_serve_no_property_a_machine_wrote(
     (item,) = read(source_uri="", items=[{"source_uri": row.source_uri}]).items
     assert (item.content, item.properties) == ("", None)
     assert read(machine_authored="demote").properties == BILLING
+
+
+DECISION = "code-shop/decision:3f9a0c2e7b1d4a55"
+
+
+def _declared(row: DocumentRow) -> PageMarks:
+    """A read of `row`'s marks and links: its parse record is current, its frontmatter
+    names DECISION, and it replaces one document by a write's field and one by its
+    frontmatter."""
+    record = {
+        "content_sha256": "",
+        "doc_version": row.version,
+        "repo_ids": [],
+        "scope_via": "none",
+        "scope_ref": "",
+        "sections": sections.to_record(sections.keyed(row.source_uri, row.content, [])),
+    }
+    key = (row.namespace, row.source_uri)
+    replaces = tuple(
+        ReplacesOut(readable=True, declared_by=by, namespace="team", source_uri=f"{by}.md")
+        for by in ("field", "frontmatter")
+    )
+    return PageMarks(
+        org=row.org,
+        docs={key: DocumentMarks(key, SectionIndex.of(record), (), ())},  # type: ignore[arg-type]
+        code_reads={},
+        checks={},
+        names={},
+        links=ServedLinks({}, {}, replaces={key: replaces}),
+        decisions=DecisionPage({split_address(DECISION): ReaderView(True)}),
+        rests_on=RestsOnRead([], [DECISION], []),
+        hints={},
+    )
+
+
+@pytest.mark.parametrize(
+    ("author_kind", "rests_on", "replaces"),
+    [("bot", None, ["field"]), ("person", [DECISION], ["field", "frontmatter"])],
+)
+def test_a_cut_frontmatter_declares_no_decision_and_no_replaced_document(
+    author_kind: str, rests_on: list[str] | None, replaces: list[str]
+) -> None:
+    """A bot's document under `exclude` serves no `rests_on` list and no document its
+    frontmatter replaces, as it serves no property: each is read from the text it cuts.
+    The document a write's field replaces stays; a person's document serves them all."""
+    row = _row(FRONT + "release notes", author_kind, {})
+    output = _cut(row, None)
+    document_reads._living(output, row, _declared(row), NO_RULES, None)
+    served = output.rests_on
+    assert (None if served is None else [f"{e.namespace}/{e.key}" for e in served]) == rests_on
+    assert [r.declared_by for r in output.replaces or ()] == replaces
 
 
 def test_a_read_at_a_past_time_refuses_exclude() -> None:
