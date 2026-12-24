@@ -4765,7 +4765,8 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     # reach rows no census counts, a grant made since among them.
     if completed and e["scope_type"] != "session":
         run.not_carried.add(erasure_id)
-        return _scope_not_carried(e, _held_by_earlier_run()) + await _resumed(run, erasure_id)
+        why = _held_by_earlier_run()
+        return _scope_not_carried(e, why) + await _resumed(run, erasure_id) + await _repinned(e)
     # A session saga runs every step again.
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     # A speaker's saga fences no write (`scopes.may_cover_intake`): from its request on.
@@ -4777,7 +4778,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         and (why := await _held_since(run, e, done))
     ):
         run.not_carried.add(erasure_id)
-        return _scope_not_carried(e, why) + await _resumed(run, erasure_id)
+        return _scope_not_carried(e, why) + await _resumed(run, erasure_id) + await _repinned(e)
     verified_at = None if unproven else census
     if not run.apply:
         if verified_at is not None:
@@ -4868,6 +4869,28 @@ def _since_backup(e: dict[str, Any]) -> str:
         f"{when} before the backup's end and the clocks' skew after it (--backup-end), so a "
         "table the backup copied after it ran may hold what its scope wrote since, which the "
         "store kept"
+    )
+
+
+async def _repinned(e: dict[str, Any]) -> str:
+    """What a not-carried user erasure adds to its line when the copy's directory ties to
+    the user as verified none of some emails its saga keyed the person's records by (the
+    record's `person_hashes`), as one verified after the backup: a run in the copy, an
+    `erasure.request` sent again or the recovery worker's of a row that pins none, keys
+    them by those the copy ties, and misses the others' records. '' when it ties them
+    all, or the record pins none."""
+    from server.core import keyed_hash
+    from server.erasure.app.saga_steps import verified_contact_keys
+
+    if e["scope_type"] != "user_id" or not (pinned := e.get("person_hashes")):
+        return ""
+    held = await verified_contact_keys(str(e["org"]), str(e["scope_value"]))
+    if not (missing := len(set(keyed_hash.contact_keys(pinned)) - set(held))):
+        return ""
+    return (
+        f"; its saga keyed the user's person records by {missing} verified emails the "
+        "copy's directory does not tie to the user, which a run in the copy misses: "
+        "verify them for the user again before it runs"
     )
 
 

@@ -1890,9 +1890,13 @@ def test_a_user_erasure_runs_and_counts_by_the_person_hashes_its_saga_pinned(
     verified when it first ran, and keys its steps and its census by them. The copy's
     directory may be older: an email verified for the user after the backup ties none
     there. The record's pin, an empty one too, keys the copy's census of the scope and
-    the rerun's steps; the copy's directory is read only for a record that pins none."""
+    the rerun's steps, and the copy's verified emails are read for a record that pins
+    none. A line not carried says when the copy's directory ties none of some pinned
+    emails to the user: a run in the copy, a request sent again among them, misses those
+    emails' records."""
     from server.core import keyed_hash
     from server.erasure.app.saga_steps import pinned_person_hashes
+    from server.erasure.domain.person_hash import person_hash
 
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
@@ -1900,25 +1904,33 @@ def test_a_user_erasure_runs_and_counts_by_the_person_hashes_its_saga_pinned(
     copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
     end = POINT + timedelta(minutes=4)
     pinned = ["b" * 64]
+    again = "1 verified emails the copy's directory does not tie to the user"
 
-    def applied(entry: dict[str, Any], *, apply: bool = True, rc: int = 0) -> None:
+    def applied(entry: dict[str, Any], *, apply: bool = True, rc: int = 0) -> str:
         copy.issued.clear()
         copy.directory_reads.clear()
         copy.census_keys.clear()
         assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch, backup_end=end) == rc
+        return capsys.readouterr().out
 
     # Completed 70 seconds into the backup: the copy's census of its scope decides.
     during = _erasure(POINT + timedelta(seconds=70))
     for pin, keys in ((pinned, keyed_hash.contact_keys(pinned)), ([], [])):
         for apply in (False, True):
-            applied(during | {"person_hashes": pin}, apply=apply, rc=3)
+            out = applied(during | {"person_hashes": pin}, apply=apply, rc=3)
             assert copy.census_keys == [keys]
-            assert copy.directory_reads == []
-            assert "not carried" in capsys.readouterr().out
-    applied(during, rc=3)
+            assert "not carried" in out
+            # The copy's directory is read for the line alone, of a pin it ties none of.
+            assert (again in out, copy.directory_reads) == ((True, ["u1"]) if pin else (False, []))
+    assert again not in applied(during, rc=3)
     assert copy.directory_reads == ["u1"]
     assert copy.census_keys == [[]]
-    capsys.readouterr()
+    # The copy's directory ties the pinned email: the line asks nothing more.
+    copy.verified["u1"] = ["ana@acme.com"]
+    tied = [person_hash("o", "email", "ana@acme.com")]
+    out = applied(during | {"person_hashes": tied}, rc=3)
+    assert copy.census_keys == [keyed_hash.contact_keys(tied)]
+    assert "not carried" in out and "does not tie" not in out
     # Completed after the backup: the rerun's ledger row pins them for its steps.
     after = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
     for pin in (pinned, []):

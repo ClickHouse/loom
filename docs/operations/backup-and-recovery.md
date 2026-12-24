@@ -1854,6 +1854,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   verified when the saga first ran. The copy's directory may be older and tie none of an
   email verified after the backup, whose person records the saga deleted. A line that
   names none, from a saga of an older build that pinned none, runs by the copy's directory.
+  An `erasure.request` sent again in the copy, and a run the recovery worker resumes from
+  a checkpoint that pins none, key those records by the copy's directory too: a line not
+  carried says how many of the pinned emails the copy's directory does not tie to the user
+  as verified. Verify them for the user again before either runs.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it
