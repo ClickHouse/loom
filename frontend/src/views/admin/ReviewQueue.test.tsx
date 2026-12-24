@@ -4474,6 +4474,40 @@ describe("ReviewQueue", () => {
     expect(restoreMemory).not.toHaveBeenCalled();
   });
 
+  it("refreshes deletions and restores from the drawer without losing older pages", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
+    const first = retired("first", {
+      superseded_by_key: "next",
+      current: { status: "superseded", superseded_by: "id-first-new" },
+    });
+    const older = retired("older", { ts: "2026-09-01T10:00:00Z" });
+    vi.mocked(listAutoResolved)
+      .mockResolvedValueOnce(page([first], "page2"))
+      .mockResolvedValueOnce(page([older], "page3"));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await screen.findByRole("button", { name: "Undo retirement of older" });
+    expect(screen.getByRole("button", { name: "Open replacement memory next" })).toBeVisible();
+    vi.mocked(autoResolvedNow).mockResolvedValueOnce([
+      {
+        ...first,
+        current: { status: "active", superseded_by: "" },
+        replacement: { status: "deleted", superseded_by: "" },
+      },
+      older,
+    ]);
+    vi.mocked(listUnsuperseded).mockResolvedValue(new Map([[first.memory_id, "2026-10-03T10:00:00Z"]]));
+    act(() => useStore.getState().bumpMemoriesVersion());
+    expect(await screen.findByText("Deleted")).toBeVisible();
+    expect(await screen.findByText("Restored")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open replacement memory next" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo retirement of first" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open retired memory older" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeVisible();
+    expect(listAutoResolved).toHaveBeenCalledTimes(2);
+  });
+
   it("moves between retirement rows and tabs through only the selected row's actions", async () => {
     window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
     vi.mocked(listAutoResolved).mockResolvedValue(

@@ -2506,6 +2506,45 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
     [identity.org, identity.namespace, reload],
   );
 
+  // A drawer write can restore a retired memory or delete its replacement. Keep the loaded pages and cursor.
+  const memoriesVersion = useStore((s) => s.memoriesVersion);
+  const [checkedVersion, setCheckedVersion] = useState(memoriesVersion);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!active || !rows?.length || loadingMore || checkedVersion === memoriesVersion) return;
+      try {
+        const refreshed: AutoResolvedRow[] = [];
+        // Each row names at most two of the 5,000 IDs accepted in one status read.
+        const batch = 2500;
+        for (let i = 0; i < rows.length && live(); i += batch) {
+          const part = await autoResolvedNow(
+            { org: identity.org, namespace: identity.namespace },
+            rows.slice(i, i + batch),
+            { signal: queueReadSignal(signal) },
+          );
+          refreshed.push(...part);
+        }
+        if (!live()) return;
+        setRows(refreshed);
+        setCheckedVersion(memoriesVersion);
+        // Keep local Undo results unless the memory has since been retired or removed again.
+        setOutcome((current) => {
+          const next = new Map(current);
+          for (const r of refreshed) {
+            const key = entryKey(r);
+            if (outcome.get(key) !== "restored" || current.get(key) !== "restored") continue;
+            if (r.current?.expired || r.current?.status === "deleted" || r.current?.status === "superseded")
+              next.delete(key);
+          }
+          return next;
+        });
+      } catch (error) {
+        if (live()) toastError("Couldn't refresh retired memories", error, { read: true });
+      }
+    },
+    [active, rows, loadingMore, memoriesVersion, checkedVersion],
+  );
+
   useAbortableEffect(
     (signal, live) => {
       if (!oldest) return;
@@ -2526,7 +2565,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
           if (live()) setUndoneSince(oldest);
         });
     },
-    [identity.org, identity.namespace, oldest],
+    [identity.org, identity.namespace, oldest, checkedVersion],
   );
 
   // A row retired again after an undo is retired, so the undo must be the later event, and
