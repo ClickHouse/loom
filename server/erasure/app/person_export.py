@@ -15,8 +15,8 @@ exported, as the requester reads it now:
   requester administers (a shadow row only where it reads every namespace of its label),
   with their current text, each once however many namespaces' items it was found from. A
   memory's text is its head in the memory authority (`_memory_heads`), and a
-  high-sensitivity one comes with its key, id and version, so the page audits it as a
-  read by key;
+  high-sensitivity one comes with its version beside its key and id, so the page audits
+  it as a read by key;
 - `added_rows`: the rows the requester added from the identifier search and kept, as
   `speaker_added.exported` reads them; a row the preview's selection covers is an item
   already.
@@ -441,8 +441,9 @@ async def _decision_rows(
             "basis": "quotes",
             "sources": list(v.get("source_keys") or ()),
             "text": h.value,
+            **_high(h),
         }
-        out.append((i, row | _high(h)))
+        out.append((i, row))
     return out
 
 
@@ -503,9 +504,7 @@ async def _memory_heads(
         current = await id_namespace.current_heads(org, ns, [h.memory_id for h in heads])
         for h in heads:
             row = current.get(h.memory_id)
-            if row is None or row.status == "tombstoned":
-                continue
-            if row.tombstoned_at is not None or row.redacted_at is not None:
+            if row is None or row.status == "tombstoned" or row.redacted_at is not None:
                 continue
             if (row.agent, row.user_id, row.session_id, row.memory_key) != h.key[1:]:
                 continue  # the id now heads another key: not the row the preview found
@@ -520,16 +519,11 @@ async def _memory_heads(
 
 
 def _high(h: derived_rows.MemoryHead) -> dict[str, Any]:
-    """A high-sensitivity memory's fields beside its value: its key, id and version, so
+    """A high-sensitivity memory's fields beside its key, id and value: its version, so
     the page audits it as a read by key does (`memory.sensitive_read`)."""
     if h.sensitivity != "high":
         return {}
-    return {
-        "sensitivity": "high",
-        "memory_key": h.memory_key,
-        "memory_id": h.memory_id,
-        "version": h.version,
-    }
+    return {"sensitivity": "high", "version": h.version}
 
 
 class _Shadows:
