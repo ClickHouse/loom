@@ -1812,13 +1812,15 @@ class CodeSettings(BaseModel):
 
     @model_validator(mode="after")
     def _check_twin_purge_interval(self) -> CodeSettings:
-        """A purge's cutoff is one interval back. Were the interval shorter than a pass, a
-        row the pass built before the cutoff and inserted after the purge's copy would lose
-        to the copy, or go with the delete."""
+        """A purge's cutoff is one interval back. Were the interval shorter than a writer's
+        deadline, a chunk row the writer built before the cutoff and inserted after the
+        purge's copy would lose to the copy, or go with the delete. The ingest pass holds a
+        row up to its deadline; the other workers that write chunk rows (embed recovery)
+        stop at the supervisor's cap of 900 s, which the hour covers."""
         interval = self.code_twin_purge_interval_seconds
-        if 0 < interval < self.code_ingest_max_pass_seconds:
+        if 0 < interval < max(3600, self.code_ingest_max_pass_seconds):
             raise ValueError(
-                "LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS must be 0 or at least "
+                "LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS must be 0, or at least 3600 and "
                 "LOOM_CODE_INGEST_MAX_PASS_SECONDS"
             )
         return self
@@ -1943,8 +1945,8 @@ class CodeSettings(BaseModel):
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
     # Seconds between the ingest pass's purges of a namespace's prefix twin, which drop the
     # rows FINAL no longer serves (older copies, dropped keys) written up to this long ago.
-    # 0 = off; otherwise at least `code_ingest_max_pass_seconds`, the longest a pass holds a
-    # row it built before it inserts it.
+    # 0 = off; otherwise at least an hour and `code_ingest_max_pass_seconds`, longer than a
+    # writer holds a chunk row it built before it inserts it.
     code_twin_purge_interval_seconds: int = Field(default=21600, ge=0)
     # Rows per live key at which the ingest pass purges a namespace's prefix twin.
     code_twin_purge_min_ratio: float = Field(default=1.5, gt=1.0)

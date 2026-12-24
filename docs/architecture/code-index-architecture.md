@@ -1197,18 +1197,20 @@ and a tombstone is the newest row of its key. Once per
 `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours) the ingest pass counts a namespace's
 twin rows and live keys, and when the rows reach `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times the
 keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It
-records the time first, so a failed purge waits an interval. It copies each key whose
-newest twin row is live and older than the interval, and which `code_chunks` also serves,
+records the time first, so a failed purge waits an interval, and its statements end by the
+pass budget's stop, inside the pass that erasure waits for. It copies each key whose newest
+twin row is live and older than the interval, and which the base label's table also serves,
 to one version past the cutoff, then deletes every row up to the cutoff in one lightweight
 `DELETE`. The delete's predicate is constant, which replicated engines accept, and it
 reaches the parts one at a time after it returns: until then a dropped key's older version
-may show in the shortlist, the rerank drops it, since it re-reads each key on
-`code_chunks`, and a copy made meanwhile skips it for the same reason. The rows written
-within the interval are left alone; the interval is at least a pass deadline
-(`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), the longest a pass holds a row it built before it
-inserts it. A twin fill (`loom code vector-twin`) that lands between a purge's copy and its
-delete loses those rows to the delete, and the next fill writes them again. An entry
-another Loom instance indexes runs no pass here, so its twin is not purged.
+may show in the shortlist, the rerank drops it, since it re-reads each key on the base
+table, and a copy made meanwhile skips it for the same reason. Deleted rows keep their disk
+until a merge rewrites their part. The rows written within the interval are left alone; the
+interval is at least an hour and a pass deadline (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`),
+longer than any writer holds a chunk row it built before it inserts it. A twin fill
+(`loom code vector-twin`) that lands between a purge's copy and its delete loses those rows
+to the delete, and the next fill writes them again. An entry another Loom instance indexes
+runs no pass here, so its twin is not purged.
 
 ## Compiler tier: SCIP
 

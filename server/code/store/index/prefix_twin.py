@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
-from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.base import CodeRepoBase, _fenced
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
@@ -51,23 +51,24 @@ def weight_sql(table: str) -> str:
      WHERE {_TWIN_SCOPE} AND tombstoned_at IS NULL) AS live"""
 
 
-def purge_sql(table: str) -> tuple[str, str]:
+def purge_sql(table: str, served: str) -> tuple[str, str]:
     """The two statements of a purge of one namespace's twin, in the order they run: a copy,
     at version `cutoff + 1`, of each key whose newest row is live, at or below the version
-    `cutoff`, and served on `loom.code_chunks`, then the delete of every row at or below
-    `cutoff`. What is left is one row per key both tables serve and the rows written since
-    `cutoff`.
+    `cutoff`, and served on `served`, the base label's table, then the delete of every row
+    at or below `cutoff`. What is left is one row per key both tables serve and the rows
+    written since `cutoff`.
 
     The delete's predicate is constant, so replicated engines accept it: they refuse a
     mutation whose predicate reads a table. The copy lands before the delete, so no served
     key loses its row. The delete returns once it is queued (`lightweight_deletes_sync = 0`)
     and reaches the parts one at a time, so until it has reached them all, a dropped key
     whose tombstone is already masked shows its older live row. The rerank drops such a key,
-    since it re-reads each key on `loom.code_chunks`, and a copy made meanwhile, by a later
-    or a concurrent purge, skips it for the same reason, so no purge writes a dropped key
-    back. A row at or below `cutoff` that lands between the copy's read and the delete goes
-    with the delete: the twin fill (`fill_sql`) keeps the served row's version, so a fill
-    run then leaves those keys for the next fill."""
+    since it re-reads each key on `served`, and a copy made meanwhile, by a later or a
+    concurrent purge, skips it for the same reason, so no purge writes a dropped key back. A
+    row at or below `cutoff` that lands between the copy's read and the delete goes with the
+    delete: the twin fill (`fill_sql`) keeps the served row's version, so a fill run then
+    leaves those keys for the next fill. Deleted rows keep their disk until a merge rewrites
+    their part."""
     cols = ", ".join(TWIN_COLUMNS)
     select = ", ".join("{cutoff:UInt64} + 1" if c == "version" else c for c in TWIN_COLUMNS)
     copy = f"""INSERT INTO {table} ({cols})
@@ -75,7 +76,7 @@ SELECT {select}
 FROM {table} FINAL
 WHERE {_TWIN_SCOPE} AND version <= {{cutoff:UInt64}} AND tombstoned_at IS NULL
   AND (path, chunk_id) IN (
-      SELECT path, chunk_id FROM loom.code_chunks FINAL
+      SELECT path, chunk_id FROM {served} FINAL
       WHERE org = {{org:String}} AND namespace = {{ns:String}}
         AND embedding_model = {{base:String}} AND tombstoned_at IS NULL
   )"""
@@ -97,17 +98,20 @@ class PrefixTwinMixin(CodeRepoBase):
         if parsed is None or label not in mapping():
             raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
         table = code_vector_table(label)
-        params = {"org": org, "ns": ns, "label": label, "base": parsed[1], "cutoff": cutoff}
+        base = parsed[1]
+        params = {"org": org, "ns": ns, "label": label, "base": base, "cutoff": cutoff}
         weight = await self._ch.query_one(weight_sql(table), params)
         assert weight is not None  # two scalar subqueries answer one row
         rows, live = int(weight["rows"]), int(weight["live"])
         if rows < min_ratio * max(live, 1):
             return None
-        copy, delete = purge_sql(table)
-        # No token: a retry selects again, and a token would drop its first blocks as
-        # the cut attempt's, whatever rows they hold, and the delete would take theirs.
-        await self._fenced_execute(copy, params, dedup=False)
-        await self._fenced_execute(delete, params)
+        copy, delete = purge_sql(table, code_vector_table(base))
+        with _fenced():
+            # No token: a retry selects again, and a token would drop its first blocks as
+            # the cut attempt's, whatever rows they hold, and the delete would take theirs.
+            await self._ch.execute(copy, params, dedup=False)
+        with _fenced():
+            await self._ch.execute(delete, params)
         return rows, live
 
 

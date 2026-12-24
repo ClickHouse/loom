@@ -10,6 +10,7 @@ setting refuses a value shorter than a pass."""
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,14 +20,16 @@ import pytest
 from pydantic import ValidationError
 
 from server.code.app.index import twin_purge
-from server.code.app.index.pass_budget import CodeIngestResult
+from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefix_twin as pt_store
+from server.code.store.index.base import write_fence
 from server.core.ch import statement_timeout_var
 from server.core.vectors import code_tables as vt
 from server.settings import settings
 from server.settings.catalog import CodeSettings
+from server.workers.registry import DEADLINE_CAP_SECONDS
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.clock_fake import ManualClock
 
@@ -181,7 +184,7 @@ async def test_the_purge_refuses_a_label_that_is_not_a_twin(twin_configured: Non
 
 
 def test_the_copy_names_every_twin_column_once_and_aliases_none() -> None:
-    copy, delete = pt_store.purge_sql("loom.code_chunks_prefix")
+    copy, delete = pt_store.purge_sql("loom.code_chunks_prefix", "loom.code_chunks")
     cols = copy.split("(", 1)[1].split(")", 1)[0].split(", ")
     select = copy.split("\nSELECT ", 1)[1].split("\nFROM", 1)[0].split(", ")
     assert len(cols) == len(select)
@@ -189,6 +192,54 @@ def test_the_copy_names_every_twin_column_once_and_aliases_none() -> None:
     assert " AS " not in copy
     assert "embedding_model = {base:String} AND tombstoned_at IS NULL" in copy
     assert "lightweight_deletes_sync = 0" in delete and "SELECT" not in delete
+
+
+class _Statements:
+    """The statements a purge sends, over a twin heavy enough to purge."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
+        return {"rows": 12, "live": 5}
+
+    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
+        self.sent.append(sql)
+
+
+async def test_the_copy_keeps_the_keys_the_base_labels_own_table_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    own = f'"{BASE}": {{"table": "loom.code_chunks_large", "dim": 3072}}'
+    monkeypatch.setattr(settings, "code_vector_tables", _MAP[:-1] + ", " + own + "}")
+    vt.reset()
+    ch = _Statements()
+    try:
+        assert await CodeRepo(ch).purge_twin("o", "n", LABEL, CUTOFF, 1.5) == (12, 5)
+    finally:
+        vt.reset()
+    copy, delete = ch.sent
+    assert "SELECT path, chunk_id FROM loom.code_chunks_large FINAL" in copy
+    assert delete.startswith("DELETE FROM loom.code_chunks_prefix")
+
+
+async def test_a_lease_lost_after_the_copy_stops_the_delete(twin_configured: None) -> None:
+    checks: list[int] = []
+
+    def fence() -> None:
+        checks.append(1)
+        if len(checks) > 1:
+            raise RuntimeError("lease lost")
+
+    ch = _Statements()
+    token = write_fence.set(fence)
+    try:
+        with pytest.raises(RuntimeError, match="lease lost"):
+            await CodeRepo(ch).purge_twin("o", "n", LABEL, CUTOFF, 1.5)
+    finally:
+        write_fence.reset(token)
+    (copy,) = ch.sent
+    assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
 
 
 class _Repo:
@@ -218,10 +269,12 @@ CFG = SimpleNamespace(org="o", namespace="n", label="o/n")
 NOW = 1_800_000_000.0
 
 
-async def _step(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> CodeIngestResult:
+async def _step(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, budget: PassBudget | None = None
+) -> CodeIngestResult:
     monkeypatch.setattr(twin_purge.time, "time", ManualClock(NOW).time)
     result = CodeIngestResult()
-    await twin_purge.maybe_purge(repo, CFG, "head", result)
+    await twin_purge.maybe_purge(repo, CFG, "head", result, budget=budget)
     return result
 
 
@@ -244,6 +297,21 @@ async def test_the_step_records_its_time_then_purges_each_twin_once_an_interval(
     assert not recent.calls
 
 
+async def test_the_statements_end_by_the_pass_budgets_stop(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_twin_purge_interval_seconds", 3600)
+    started = time.monotonic()
+    repo = _Repo()
+    await _step(repo, monkeypatch, PassBudget(started, started + 100))
+    (state, purge) = repo.calls
+    assert state[0] == "state" and 0 < purge[-1] <= 100
+    # A budget already spent leaves the purge, and its time, to a later pass.
+    spent = _Repo()
+    await _step(spent, monkeypatch, PassBudget(started, started - 1))
+    assert not spent.calls
+
+
 @pytest.mark.parametrize("interval, twin", [(0, True), (3600, False)])
 async def test_the_step_does_nothing_when_off_or_without_a_twin(
     monkeypatch: pytest.MonkeyPatch, interval: int, twin: bool
@@ -263,20 +331,34 @@ async def test_a_failed_purge_is_a_pass_error_and_waits_an_interval(
     monkeypatch.setattr(settings, "code_twin_purge_interval_seconds", 3600)
     repo = _Repo(fails=True)
     result = await _step(repo, monkeypatch)
-    assert result.errors == ["o/n: twin_purge: RuntimeError: down"]
+    # The kind only: a ClickHouse error's text carries the statement.
+    assert result.errors == ["o/n: twin_purge: RuntimeError"]
     # The time was recorded before the purge, so the next pass does not try again.
     assert repo.calls[0] == ("state", "o", "n", "twin_purge", str(int(NOW)))
 
 
-@pytest.mark.parametrize("interval, accepted", [(0, True), (899, False), (900, True)])
-def test_the_interval_is_off_or_at_least_a_pass(interval: int, accepted: bool) -> None:
+@pytest.mark.parametrize(
+    "interval, max_pass, accepted",
+    [
+        (0, 900, True),
+        (3599, 900, False),
+        (3600, 900, True),
+        (3600, 7200, False),
+        (7200, 7200, True),
+    ],
+)
+def test_the_interval_is_off_or_at_least_an_hour_and_a_pass(
+    interval: int, max_pass: int, accepted: bool
+) -> None:
     def load() -> CodeSettings:
         return CodeSettings(
-            code_twin_purge_interval_seconds=interval, code_ingest_max_pass_seconds=900
+            code_twin_purge_interval_seconds=interval, code_ingest_max_pass_seconds=max_pass
         )
 
     if accepted:
         assert load().code_twin_purge_interval_seconds == interval
     else:
-        with pytest.raises(ValidationError, match="must be 0 or at least"):
+        with pytest.raises(ValidationError, match="must be 0, or at least 3600"):
             load()
+    # The hour covers the other chunk writers, which stop at the supervisor's cap.
+    assert DEADLINE_CAP_SECONDS < 3600

@@ -71,12 +71,6 @@ class CodeRepoBase:
         with _fenced():
             await self._ch.insert(table, rows)
 
-    async def _fenced_execute(
-        self, sql: str, params: dict[str, Any], *, dedup: bool = True
-    ) -> None:
-        with _fenced():
-            await self._ch.execute(sql, params, dedup=dedup)
-
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if not rows:
             return
