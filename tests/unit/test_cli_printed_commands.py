@@ -83,6 +83,7 @@ _NO_OPTIONS = {
     "code_run._repo_cfg": _SENTENCE,
     "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
+    "evaluate.<module>": "a walkthrough step's claim: what the command it ran is expected to do",
     "evaluate._erased": "the requester stored with an erasure",
     "init._cmd_init": _SENTENCE,
     "init.connect_lines": _SENTENCE,
