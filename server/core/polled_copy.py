@@ -43,8 +43,10 @@ from collections.abc import Awaitable, Callable
 from server.core.background import detached_task
 
 # How long the call that starts a read waits for it while the copy in hand can answer.
-# not a setting: it bounds a wait for an answer the call can do without, and delays no
-# change, since the read keeps its statements' own deadlines
+# The wait serves a call in a quiet process a copy about `refresh_s` old while the store
+# answers, not one up to `max_stale_s` old.
+# not a setting: it bounds one call's wait and delays no change, since the read keeps
+# its statements' own deadlines
 STAND_IN_WAIT_S = 5.0
 
 

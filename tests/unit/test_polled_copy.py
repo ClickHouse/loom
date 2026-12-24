@@ -8,11 +8,19 @@ from typing import Any
 
 import pytest
 
-from server.core import polled_copy
-from server.core.ch import current_query_tag, query_tag, statement_timeout, statement_timeout_var
+from server.core import pg, polled_copy
+from server.core.ch import (
+    current_query_tag,
+    query_tag,
+    quota_key_var,
+    set_quota_key,
+    statement_timeout,
+    statement_timeout_var,
+)
 from server.core.diagnostics import private_work, public_diagnostics
 from server.core.errors import BackendTimeoutError
 from server.core.polled_copy import STAND_IN_WAIT_S, PolledCopy
+from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
 _LOG = logging.getLogger(__name__)
@@ -47,7 +55,7 @@ async def test_a_read_slower_than_the_refresh_is_not_repeated_by_each_waiter(
         nonlocal reads
         reads += 1
         clock.advance(0.05)
-        await asyncio.sleep(0)  # the other calls queue on the lock meanwhile
+        await asyncio.sleep(0)  # the other calls wait for this read meanwhile
         raise ConnectionError("clickhouse away")
 
     copy = PolledCopy("t", failing, _LOG)
@@ -203,8 +211,9 @@ async def test_a_read_that_fails_for_a_call_under_private_work_is_logged_and_wai
 
 async def test_the_read_takes_nothing_from_the_call_that_starts_it(clock: ManualClock) -> None:
     """The read is every call's, so it runs in an empty context: the statement deadline,
-    the query tag and the private work of the call that found it due do not reach it, and
-    its statements carry the copy's own tag."""
+    the query tag, the quota key, the private work and the request's wait for a Postgres
+    connection of the call that found it due do not reach it, and its statements carry
+    the copy's own tag."""
     seen: dict[str, Any] = {}
 
     async def read() -> str:
@@ -212,14 +221,29 @@ async def test_the_read_takes_nothing_from_the_call_that_starts_it(clock: Manual
             deadline=statement_timeout_var.get(),
             tag=current_query_tag(),
             public=public_diagnostics(),
+            quota_key=quota_key_var.get(),
+            pg_wait_s=pg.acquire_wait_s(),
         )
         return "new"
 
     copy = PolledCopy("model-call switch", read, _LOG)
-    with statement_timeout(0.5), query_tag("memory.set req-1"), private_work():
-        assert await copy.get(**_BOUNDS) == "new"
-        assert current_query_tag() == "memory.set req-1"
-    assert seen == {"deadline": 0.0, "tag": "polled_copy.model_call_switch", "public": True}
+
+    async def request() -> None:
+        pg.answer_request()
+        set_quota_key("org-1:caller")
+        with statement_timeout(0.5), query_tag("memory.set req-1"), private_work():
+            assert await copy.get(**_BOUNDS) == "new"
+            assert current_query_tag() == "memory.set req-1"
+        assert pg.acquire_wait_s() == settings.pg_acquire_wait_ms / 1000
+
+    await asyncio.create_task(request())  # a task of its own: what it marks ends with it
+    assert seen == {
+        "deadline": 0.0,
+        "tag": "polled_copy.model_call_switch",
+        "public": True,
+        "quota_key": "",
+        "pg_wait_s": settings.pg_statement_timeout_ms / 1000,
+    }
 
 
 async def test_a_slow_read_costs_the_call_that_starts_it_the_wait_bound_and_no_other_call(
