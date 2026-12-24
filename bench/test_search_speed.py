@@ -224,6 +224,27 @@ def test_report_bounds_each_row_by_its_own_count() -> None:
     assert lines[5] == "| stage chunks ms, 300 requests, max | 150.0 | 300.0 |"
 
 
+def test_report_lists_the_stages_of_every_server_in_the_first_server_s_order() -> None:
+    base = Timings(build="aaa", walls=[1.0], stages={"bodies": [9.0], "vector_legs": [5.0]})
+    change = Timings(
+        build="bbb",
+        walls=[1.0],
+        stages={"chunks": [2.0], "vector_legs": [8.0], "bodies": [1.0], "graph": [3.0]},
+    )
+
+    lines = report("memory.search", {"http://a": base, "http://b": change}).splitlines()
+
+    stages = [line.split(" ms")[0] for line in lines if line.startswith("| stage ")]
+    assert stages == [
+        "| stage bodies",
+        "| stage vector_legs",
+        "| stage bodies",
+        "| stage vector_legs",
+        "| stage graph",
+        "| stage chunks",
+    ]
+
+
 def test_report_names_a_query_log_that_holds_none_of_the_requests() -> None:
     t = Timings(build="aaa", walls=[10.0], unlogged="localhost:8123")
 

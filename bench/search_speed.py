@@ -313,6 +313,9 @@ def report(op: str, results: dict[str, Timings]) -> str:
     answers report names how many."""
     lines: list[str] = []
     first = next(iter(results.values()), None)
+    # Every table lists the stages by the first server's medians, so a stage is on the same
+    # line in each; a stage the first server did not report comes last.
+    rank = {name: -_pct(values, 0.5) for name, values in first.stages.items()} if first else {}
     for url, t in results.items():
         rows = [("wall ms", t.walls)]
         paired: list[float] = []
@@ -322,7 +325,10 @@ def report(op: str, results: dict[str, Timings]) -> str:
         if t.statements:
             rows += [("statements", [float(x) for x in t.statements])]
             rows += [("serial depth", [float(x) for x in t.depths])]
-        busiest = sorted(t.stages.items(), key=lambda kv: -_pct(kv[1], 0.5))
+        busiest = sorted(
+            t.stages.items(),
+            key=lambda kv: (kv[0] not in rank, rank.get(kv[0], -_pct(kv[1], 0.5))),
+        )
         for name, values in busiest:
             counted = "" if len(values) == len(t.walls) else f", {len(values)} requests"
             rows.append((f"stage {name} ms{counted}", values))
