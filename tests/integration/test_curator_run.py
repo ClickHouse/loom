@@ -1,0 +1,218 @@
+"""A reviewed Curator plan and its recovery through the real SDK and server."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from loom.agent import Agent
+from loom.curator_run import run
+from loom.errors import AuthInsufficient
+
+from tests.integration._eventually import eventually
+from tests.integration._resources import unique_org
+
+
+@pytest.fixture
+async def team(control_plane_url: str, mint_test_token: Any):
+    org = unique_org("review-run")
+    namespace = "shared-team"
+
+    def client(role: str) -> Agent:
+        token = mint_test_token(
+            org=org, namespaces=[namespace], roles=[role], subject=role, is_service_account=False
+        )
+        return Agent(org, namespace, "bot", api_key=token, base_url=control_plane_url)
+
+    async with client("admin") as admin, client("writer") as writer:
+        await admin.call("namespace.register", {"owner_email": "admin"})
+        yield admin, writer
+
+
+async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent]) -> None:
+    admin, writer = team
+    for key, kind in (("trial", "fact"), ("approved", "fact"), ("private-note", "preference")):
+        await writer.call(
+            "memory.set",
+            {
+                "memory_key": key,
+                "value": "A distinct proposal about " + key,
+                "memory_type": kind,
+                "proposed": True,
+            },
+        )
+    for i in range(3):
+        started = await admin.call(
+            "run.begin", {"goal": "check a proposal", "session_id": f"grade-{i}"}
+        )
+        rid = started["run_id"]
+        await admin.call(
+            "run.complete", {"run_id": rid, "status": "completed", "memories_used": ["approved"]}
+        )
+        await admin.call("run.grade", {"run_id": rid, "grade": "pass", "source": "reviewer"})
+    for key, kind in (
+        ("log", "episodic"),
+        ("setting", "preference"),
+        ("bypass", "fact"),
+        ("bound", "fact"),
+    ):
+        await writer.call(
+            "memory.set",
+            {
+                "memory_key": key,
+                "value": "A distinct direct write about " + key,
+                "memory_type": kind,
+                **({"files": ["worker.py"]} if key == "bound" else {}),
+            },
+        )
+    await admin.call("memory.pin", {"memory_key": "pinned", "value": "Keep this message"})
+    with pytest.raises(AuthInsufficient):
+        await run(writer, now=datetime.now(UTC))
+    preview = await run(admin, now=datetime.now(UTC), weekly="bot")
+    assert {r["memory_key"]: r["action"] for r in preview["items"]} == {
+        "log": "expire",
+        "setting": "expire",
+        "bypass": "expire",
+        "trial": "trial",
+        "approved": "accept",
+        "private-note": "reject",
+    }
+    assert not (await admin.call("memory.get", {"memory_key": "log"}))["expires_at"]
+    assert (await admin.call("memory.proposals"))["total"] == 3
+    for item in preview["items"]:
+        item["selected"] = item["action"] != "trial"
+    receipt = await run(admin, now=datetime.now(UTC), plan=preview, apply=True)
+    assert len(receipt["items"]) == 5
+    assert all(i["result"] == "applied" for i in receipt["items"]), receipt
+    assert (await admin.call("memory.proposals"))["total"] == 1
+    accepted = await admin.call("memory.get", {"memory_key": "approved"})
+    assert accepted["status"] == "active" and accepted["verified_by"]
+    for key in ("log", "setting", "bypass", "pinned", "bound", "approved"):
+        saved = await admin.call("memory.get", {"memory_key": key})
+        if key in ("log", "setting", "bypass"):
+            assert saved["expires_at"] and saved["on_expire"] == "demote"
+        else:
+            assert not saved["expires_at"]
+    with pytest.raises(ValueError, match="expired"):
+        await run(
+            admin,
+            now=datetime.now(UTC) + timedelta(days=14),
+            plan=receipt,
+            recover=True,
+            apply=True,
+        )
+    undo = await run(admin, now=datetime.now(UTC), plan=receipt, recover=True, apply=True)
+    assert len(undo["items"]) == 4
+    assert all(i["result"] == "applied" for i in undo["items"]), undo
+    assert (await admin.call("memory.proposals"))["total"] == 2
+    for key in ("log", "setting", "bypass"):
+        assert not (await admin.call("memory.get", {"memory_key": key}))["expires_at"]
+
+
+async def test_selected_changes_expire_on_edit(team: tuple[Agent, Agent]) -> None:
+    admin, writer = team
+    await writer.call("memory.set", {"memory_key": "retry", "value": "Try twice."})
+    plan = await run(admin, now=datetime.now(UTC))
+    plan["items"][0]["selected"] = True
+    await writer.call("memory.set", {"memory_key": "retry", "value": "Try once."})
+    with pytest.raises(ValueError, match="changed"):
+        await run(admin, now=datetime.now(UTC), plan=plan, apply=True)
+    assert not (await admin.call("memory.get", {"memory_key": "retry"}))["expires_at"]
+
+
+async def test_three_reading_sessions_rotate_at_five(team: tuple[Agent, Agent]) -> None:
+    admin, writer = team
+    value = "The release train leaves on Tuesday at noon."
+    proposal = await writer.call(
+        "memory.set", {"memory_key": "release", "value": value, "proposed": True}
+    )
+    await admin.call(
+        "memory.proposal_decide",
+        {
+            "memory_keys": ["release"],
+            "decision": "accept",
+            "approved_sha256": {"release": proposal["content_sha256"]},
+        },
+    )
+    for i in range(4):
+        session = f"read-{min(i, 2)}"
+        rid = (
+            await writer.call("run.begin", {"goal": "read the release time", "session_id": session})
+        )["run_id"]
+        await writer.call("memory.get", {"memory_key": "release", "run_id": rid})
+        await writer.call(
+            "run.complete", {"run_id": rid, "status": "completed", "memories_used": ["release"]}
+        )
+    for i in range(5):
+        await admin.call(
+            "memory.pin", {"memory_key": f"old-{i}", "value": f"Keep release procedure {i}"}
+        )
+
+    async def ready() -> dict[str, Any] | None:
+        data = await run(admin, now=datetime.now(UTC))
+        return data if data["items"] else None
+
+    plan = await eventually(ready, description="three sessions read the release fact")
+    assert plan
+    (choice,) = plan["items"]
+    assert choice["sessions"] == 3 and choice["runs"] == 4
+    choice["selected"] = True
+    receipt = await run(admin, now=datetime.now(UTC), plan=plan, apply=True)
+    assert receipt["items"][0]["result"] == "applied", receipt
+    assert receipt["primer"]["pinned"] == 5
+    assert (await admin.call("memory.get", {"memory_key": "release"}))["pinned"]
+    assert not (await admin.call("memory.get", {"memory_key": choice["replace"]["memory_key"]}))[
+        "pinned"
+    ]
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [{"repo": "repo:billing"}, {"files": ["src/retry.py"]}, {"gotcha": "Keep retries bounded."}],
+)
+async def test_convert_a_month_old_active_pin(
+    team: tuple[Agent, Agent], destination: dict[str, Any]
+) -> None:
+    admin, writer = team
+    guide = "## Gotchas\n\n## More\nKeep this section."
+    await admin.call(
+        "namespace.guide_set", {"content": guide, "expected_revision": 0, "note": "Team guide"}
+    )
+    await admin.call(
+        "memory.pin", {"memory_key": "retry", "value": "Retries are bounded.", "tags": ["old"]}
+    )
+    pinned = await admin.call("memory.history", {"memory_key": "retry"})
+    now = datetime.fromisoformat(pinned["rows"][0]["written_at"]).replace(tzinfo=UTC) + timedelta(
+        days=30
+    )
+    started = await writer.call("run.begin", {"session_id": "read", "goal": "read a pin"})
+    rid = started["run_id"]
+    await writer.call("memory.get", {"memory_key": "retry", "run_id": rid})
+    await writer.call(
+        "run.complete", {"run_id": rid, "status": "completed", "memories_used": ["retry"]}
+    )
+
+    async def ready() -> dict[str, Any] | None:
+        result = await run(admin, now=now)
+        return result if result["items"] else None
+
+    plan = await eventually(ready, description="the thirty-day pin was read")
+    assert plan
+    (item,) = plan["items"]
+    assert item["action"] == "convert"
+    item.update(selected=True, destination=destination)
+    receipt = await run(admin, now=now, plan=plan, apply=True)
+    assert receipt["items"][0]["result"] == "applied", receipt
+    saved = await admin.call("memory.get", {"memory_key": "retry"})
+    assert not saved["pinned"] and "old" in saved["tags"]
+    if "files" in destination:
+        assert saved["files"] == destination["files"]
+    if "repo" in destination:
+        assert destination["repo"] in saved["tags"]
+    expected = (
+        guide.replace("## More", "- Keep retries bounded.\n## More")
+        if "gotcha" in destination
+        else guide
+    )
+    assert (await admin.call("namespace.guide_get"))["content"] == expected
