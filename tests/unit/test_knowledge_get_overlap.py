@@ -70,12 +70,11 @@ async def test_a_found_own_document_still_waits_for_the_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The plan may mark the call mirrored after the own read found the document."""
-    own_read = asyncio.Event()
+    own_read, plan_done = asyncio.Event(), asyncio.Event()
     bag = request_work.RequestWork()
 
     async def prepare(*_: Any, **__: Any) -> Any:
-        await asyncio.wait_for(own_read.wait(), 10)
-        await asyncio.sleep(0)  # the plan ends after the own read found the row
+        await asyncio.wait_for(plan_done.wait(), 10)
         request_work.mark_mirrored()
         return SimpleNamespace(marked=True)
 
@@ -86,7 +85,12 @@ async def test_a_found_own_document_still_waits_for_the_plan(
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(documents, "get_one", get_one)
     with request_work.bind(bag):
-        out = await document_reads.handle_knowledge_get(_get())
+        get = asyncio.create_task(document_reads.handle_knowledge_get(_get()))
+    await asyncio.wait_for(own_read.wait(), 10)
+    done, _ = await asyncio.wait({get}, timeout=0.2)
+    assert not done
+    plan_done.set()
+    out = await asyncio.wait_for(get, 10)
     assert out.found
     assert bag.mirror_marked
 
