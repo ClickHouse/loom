@@ -17947,6 +17947,21 @@ in ClickHouse as before.
      `tests/unit/test_item_links_store_sql.py` check N's derive, keys and re-derive; the
      mixed-version gate does not check this rule.
 
+763. **A credential listing and a consent's revocation keep no stored answer** (no
+     migration; wire change: `replays` of `credentials.list` and `delegation.revoke` in
+     `GET /v1/operations` and `ops.capabilities`). N declares both `replays=False`: it
+     neither stores the answer of a keyed call nor reads one, so a repeat of the key runs
+     the handler, which lists what the caller answers for now, or decides the revocation
+     again and answers `revoked: false` for a consent already revoked. N-1 stores the
+     answer for 24 hours and serves it to the same caller with
+     `X-Idempotent-Replay: true`. A call is answered by the build of the replica it
+     reaches: while both serve, a repeat that reaches an N-1 replica is served the answer
+     N-1 stored for the key, and one that reaches N runs. An answer N-1 stored expires
+     unread once every replica runs N, and a rollback needs no step.
+     `tests/unit/test_replay_by_id_row_namespace.py` and
+     `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
