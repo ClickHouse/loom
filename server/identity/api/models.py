@@ -374,16 +374,18 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    # A tool listing leaves '' out of the field's choices (`schema_empty`), so the text
+    # says what leaving the field out does, and names the empty string in words.
     clean_up_auto: CleanUpAuto | None = Field(
         default=None,
         description=(
-            "Whether Loom expires memories here on its own once a day: '' (the default) does "
-            "not, `misleading` expires those agents reported as misleading at least twice and "
-            "more often than used, `misleading_and_unused` also those served on 10 or more of "
-            "the last 90 days and never used. At most 50 a day, never one a person wrote, "
-            "changed, pinned or verified, and each can be restored for 14 days. Refused with "
-            "422 `RETENTION_APPLIES` where the namespace removes memories by age. None keeps "
-            "the stored choice."
+            "Whether Loom expires memories here daily; left out keeps the stored choice, the "
+            "empty string turns it off, `misleading` expires those agents reported as "
+            "misleading at least twice and more often than used, and `misleading_and_unused` "
+            "also those served on 10 or more of the last 90 days and never used. At most 50 a "
+            "day, never one a person wrote, changed, pinned or verified, and each can be "
+            "restored for 14 days. Refused with 422 `RETENTION_APPLIES` where the namespace "
+            "removes memories by age."
         ),
     )
     # The namespace's archive; each written once every replica runs its migration (503
