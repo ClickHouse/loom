@@ -1515,9 +1515,12 @@ async def _items_answer(
 
 def _check_call(input: KnowledgeGetInput) -> None:
     """Refuse, before any read, the documents a call names (`check_items`) and `fresh`
-    where no read serves it (`_check_fresh`)."""
+    where no read serves it (`check_fresh`); price a read with `fresh`, which waits on its
+    sources, as its own shape."""
     check_items(input)
-    _check_fresh(input)
+    check_fresh(input)
+    if input.fresh:
+        note_budget_shape(fresh_reads.FRESH_SHAPE)
 
 
 def check_items(input: KnowledgeGetInput) -> None:
@@ -1555,10 +1558,10 @@ def check_items(input: KnowledgeGetInput) -> None:
         _check_chars(one)
 
 
-def _check_fresh(input: KnowledgeGetInput) -> None:
+def check_fresh(input: KnowledgeGetInput) -> None:
     """Refuse `fresh` at a past time, and over more documents than
-    `knowledge_fetch_fresh_max_items`, before any read; price a read with it, which waits
-    on its sources, as its own shape."""
+    `knowledge_fetch_fresh_max_items`, before any read. It records nothing: a card write
+    checks an example's call with it (`catalog_probe.check_before_read`)."""
     if not input.fresh:
         return
     if input.known_as_of is not None or input.revision is not None:
@@ -1569,7 +1572,6 @@ def _check_fresh(input: KnowledgeGetInput) -> None:
         raise LimitExceededError(
             field="fresh", setting="knowledge_fetch_fresh_max_items", limit=limit, sent=sent
         )
-    note_budget_shape(fresh_reads.FRESH_SHAPE)
 
 
 def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool], ...]:

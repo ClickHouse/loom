@@ -70,6 +70,7 @@ from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import AuthInsufficientError, LoomServerError, ValidationError, error_kind
 from server.knowledge.api.models_catalog import ExampleResult
 from server.knowledge.api.models_knowledge import (
+    FetchItemOut,
     KnowledgeGetInput,
     KnowledgeListInput,
     KnowledgeSearchInput,
@@ -111,6 +112,8 @@ from server.llm import customer
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.observability import degradations
 from server.operations.base import Role
+from server.operations.read_projection import FETCH_ALWAYS
+from server.operations.read_projection import resolve as resolve_projection
 
 log = logging.getLogger(__name__)
 
@@ -129,6 +132,8 @@ UNKNOWN_ARGUMENT = "unknown_argument"
 DEFAULT_OP = "knowledge.search"
 # The reads that rank copies for a question, each of which ranks some copy for any.
 _SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
+# A `knowledge.get` call's refused `fields`, said without the names it sent.
+_UNKNOWN_FIELD: Final = "fields names a field the op does not answer"
 # The reason of an example whose expected call sets a value its op refuses.
 _UNFIT: Final = CALL_REFUSED + ValidationError.code
 # What a `knowledge.list` row shows that the property reads (`check_property`), which a
@@ -328,12 +333,26 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
 
 def check_before_read(payload: BaseModel) -> None:
     """Raise ValidationError for an expected call's input that its model takes and its
-    op's handler refuses before any read: a `knowledge.get` that names no document, or
-    `items` that call refuses (`document_reads.check_items`). The card write refuses such
-    a call (`catalog_admin._check_calls`); the probe sends it, and the handler's 422
-    flags the card."""
-    if isinstance(payload, KnowledgeGetInput):
-        document_reads.check_items(payload)
+    op's handler refuses before any read. Only `knowledge.get` is checked, in its
+    handler's order: no document named, `items` beside a field of a read of one document,
+    more `items` than `knowledge_fetch_max_items` (with `links`,
+    `knowledge_links_traverse_max_seeds`) or an item's range a read of one document
+    refuses (`document_reads.check_items`); `fresh` with `known_as_of` or `revision`, or
+    over more documents than `knowledge_fetch_fresh_max_items`
+    (`document_reads.check_fresh`); and a name in `fields` its answer does not have
+    (`read_projection.resolve`). Each message names the field, not a value sent, and the
+    check records no budget shape. The card write refuses such a call
+    (`catalog_admin._check_calls`); the probe sends it, and the handler's 422 flags the
+    card."""
+    if not isinstance(payload, KnowledgeGetInput):
+        return
+    document_reads.check_items(payload)
+    document_reads.check_fresh(payload)
+    try:
+        resolve_projection(FetchItemOut, payload.fields, always=FETCH_ALWAYS)
+    except ValidationError as e:
+        # The projection's message lists the names sent; this one names the field alone.
+        raise ValidationError(_UNKNOWN_FIELD, reason="unknown_field", field="fields") from e
 
 
 def _refusal(e: Exception) -> str | None:
