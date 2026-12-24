@@ -76,23 +76,24 @@ build that knows the columns therefore keeps a label a later build wrote through
 appends, replacements and deletes.
 
 The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
-memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
-(`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
-back without its label. The instance export's bundle carries no label either, and the
-export reads each namespace it carries by name, so it would leave behind a labelled write,
-which is stored in the namespace's shadow, and the deletion refusals recorded there when
-such a row is deleted or its namespace erased, which refuse the labelled writes stored
-there again. When the shadow of a namespace whose content the export carries holds a live
-memory or document, or such a refusal, the export refuses before it writes anything and
-names each such namespace (`instance_export.refuse_labelled_shadows`, which reads the
-Postgres tables under the Postgres memory authority). A memory or a document of the
-namespace itself that carries a label, a removal or a cited run (`derived_from_run`)
-refuses it too (`instance_export.refuse_labelled`), and the export removes what it wrote.
-Nor does it carry label settings: an export that selects a namespace whose settings differ
-from the defaults refuses before it writes anything
-(`instance_export.refuse_label_settings`), or the target would serve a namespace with a
-default label to every reader. The head-state hash leaves the columns out, so it reads the
-same on builds with and without them.
+memory with a label, a removal or a cited run (`derived_from_run`) refuses with 409
+`PRECONDITION_FAILED` (`reason: "labels_not_in_release"`) and exports nothing, so no
+restore writes such a row back without its label.
+
+The instance export's bundle carries no label either, and the export reads each namespace
+it carries by name. It would leave the namespace's shadow behind: the labelled writes
+stored there, and the deletion refusals recorded there when such a row is deleted or an
+erasure removes it, which keep a deleted value from being written there again. So when
+the shadow of a namespace whose content the export carries holds a live memory or
+document, or such a refusal, the export refuses before it writes anything and names each
+such namespace (`instance_export.refuse_labelled_shadows`, which reads the Postgres tables
+under the Postgres memory authority). A memory or a document of the namespace itself that
+carries a label, a removal or a cited run refuses it too
+(`instance_export.refuse_labelled`), and the export removes what it wrote. Nor does it
+carry label settings: an export that selects a namespace whose settings differ from the
+defaults refuses before it writes anything (`instance_export.refuse_label_settings`), or
+the target would serve a namespace with a default label to every reader. The head-state
+hash leaves the columns out, so it reads the same on builds with and without them.
 
 ## Label state
 

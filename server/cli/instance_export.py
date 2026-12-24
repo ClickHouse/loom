@@ -589,10 +589,11 @@ _NAMESPACE_SCOPES = ("identity", "erased_identity", "namespace")
 
 
 class _ShadowProbe(NamedTuple):
-    """A read of the rows of one kind that a derived shadow holds and the bundle would carry
-    from the namespace itself: those of `table` whose `column` names the shadow and that
-    `live` keeps, and under the Postgres authority those of `pg_table` that `pg_live`
-    keeps."""
+    """A read of a derived shadow's rows of one kind: those of `table` whose `column` names
+    the shadow and that `live` keeps, and under the Postgres authority those of `pg_table`
+    that `pg_live` keeps. Every such row refuses, an end user's document and a synced copy
+    included, which the bundle leaves behind from the namespace itself and counts there
+    (`_LEFT_BEHIND`): no count names a shadow's row under the namespace it was written to."""
 
     kind: str
     column: str
@@ -602,34 +603,35 @@ class _ShadowProbe(NamedTuple):
     pg_live: str
 
 
-_IN_NAMESPACE_SCOPES = f"scope_kind IN {_NAMESPACE_SCOPES!r}"
+_IN_NAMESPACE_SCOPES = "scope_kind IN ({})".format(", ".join(f"'{s}'" for s in _NAMESPACE_SCOPES))
 _SHADOW_PROBES = (
     _ShadowProbe(
-        "memory",
-        "namespace",
-        "loom.memory FINAL",
-        "tombstoned_at IS NULL",
-        "loom.memory_current",
-        "row->>'tombstoned_at' IS NULL",
+        kind="memory",
+        column="namespace",
+        table="loom.memory FINAL",
+        live="tombstoned_at IS NULL",
+        pg_table="loom.memory_current",
+        pg_live="row->>'tombstoned_at' IS NULL",
     ),
     _ShadowProbe(
-        "document",
-        "namespace",
-        "loom.documents FINAL",
-        "superseded_at IS NULL",
-        "loom.knowledge_heads",
-        "NOT deleted",
+        kind="document",
+        column="namespace",
+        table="loom.documents FINAL",
+        live="superseded_at IS NULL",
+        pg_table="loom.knowledge_heads",
+        pg_live="NOT deleted",
     ),
-    # A deleted labelled row's refusal is recorded under its shadow, and so is a namespace
-    # erasure's of the shadow's rows: it refuses the labelled writes stored there again,
-    # with the scopes `_deletion_refusals` reads for the namespace itself.
+    # A deleted labelled row's refusal is recorded under its shadow, and so are those a
+    # namespace or user erasure records of the shadow's rows: each keeps a deleted value from
+    # being written there again. The scopes are those `_deletion_refusals` reads for the
+    # namespace itself.
     _ShadowProbe(
-        "deletion refusal",
-        "scope_value",
-        "loom.memory_refusals",
-        _IN_NAMESPACE_SCOPES,
-        "loom.memory_refusals",
-        _IN_NAMESPACE_SCOPES,
+        kind="deletion refusal",
+        column="scope_value",
+        table="loom.memory_refusals",
+        live=_IN_NAMESPACE_SCOPES,
+        pg_table="loom.memory_refusals",
+        pg_live=_IN_NAMESPACE_SCOPES,
     ),
 )
 

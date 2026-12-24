@@ -1729,7 +1729,7 @@ async def test_the_export_refuses_before_it_writes(
         ddl("namespaces"),
         "INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES ('acme', 'team', 'al')",
         ddl("namespace_grants"),
-        # whose derived shadow the export probes, as it does documents and refusals
+        # the tables the shadow probe reads
         ddl("memory"),
         ddl("documents"),
         ddl("memory_refusals"),
@@ -2034,14 +2034,16 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("scope_kind", ["namespace", "erased_identity"])
 async def test_a_shadow_an_erasure_emptied_refuses_while_it_holds_the_erasures_refusals(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    scope_kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A namespace erasure deletes its shadow's rows and records their refusals under the
-    shadow's name (`saga_steps.erased_scope`), which refuse the labelled writes stored there
-    again. A bundle would leave them behind, and the target would take such a write back: a
-    shadow holding no row but those refusals refuses the export too."""
-    rows = [_memory("notes", "plain"), _refusal("notes~derived", "namespace")]
+    shadow's name (`saga_steps.erased_scope`), and a user erasure records there those of
+    another identity's rows it deletes (`erased_identity`): each keeps a deleted value from
+    being written there again. A bundle would leave them behind, and the target would take
+    such a write back: a shadow holding no row but those refusals refuses the export too."""
+    rows = [_memory("notes", "plain"), _refusal("notes~derived", scope_kind)]
     client, _ = _shadow_export(monkeypatch, rows)
     out = tmp_path / "bundle"
     held = r": acme/notes \(deletion refusal\)\. Export on a later release\.$"
@@ -2081,6 +2083,31 @@ async def test_a_namespace_whose_derived_shadow_holds_no_live_row_exports_as_bef
     assert [(r["namespace"], r["source_uri"]) for r in b.records("documents")] == [
         ("team", "plain.md")
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_account_brought_for_its_grant_leaves_its_shadow_unprobed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account an export of one namespace brings only for the grant it holds there
+    (`alice`) brings its row, not its content, so a labelled write in its own shadow holds
+    nothing back: only the selected namespace's shadow is probed."""
+    rows = [
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, password_hash) "
+        "VALUES ('acme', 'alice', 'alice', 'h')",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by, version) "
+        "VALUES ('acme', 'notes', 'alice', 'reader', 'admin', 1)",
+        _memory("notes", "plain"),
+        _memory("alice~derived", "mine", label=_LABELLED),
+    ]
+    client, sent = _shadow_export(monkeypatch, rows)
+    out = tmp_path / "bundle"
+    manifest = await export(client, orgs=["acme"], namespaces=["notes"], out=out)
+    assert manifest["counts"] == {"acme": {"notes": {"memories": 1}}}
+    b = Bundle.open(out)
+    assert sorted(r["namespace"] for r in b.records("namespaces")) == ["alice", "notes"]
+    probed = {str(v) for _, p, _ in sent for v in (p or {}).values() if str(v).endswith("~derived")}
+    assert probed == {"notes~derived"}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

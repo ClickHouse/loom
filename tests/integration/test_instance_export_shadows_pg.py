@@ -15,7 +15,7 @@ import pytest
 from server.cli import instance_export
 from server.cli.instance_bundle import TransferRefused
 from server.core import pg
-from tests.integration._pg_database import own_database
+from tests.integration._pg_database import own_connection
 
 pytestmark = pytest.mark.asyncio
 
@@ -27,17 +27,10 @@ class _NoClickHouse:
 
 @pytest.fixture
 async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    import asyncpg
-
-    async with own_database() as dsn:
-        c = await asyncpg.connect(dsn)
-        try:
-            await pg.init_connection(c)
-            monkeypatch.setattr(pg, "enabled", lambda: True)
-            monkeypatch.setattr(pg, "fetch", c.fetch)
-            yield c
-        finally:
-            await c.close()
+    async with own_connection() as c:
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "fetch", c.fetch)
+        yield c
 
 
 async def _memory(conn: Any, namespace: str, *, org: str = "acme", deleted: bool = False) -> None:
@@ -87,15 +80,16 @@ async def test_a_live_head_or_a_refusal_in_a_derived_shadow_refuses_the_export(
     await _memory(conn, "team~derived", deleted=True)
     await _refusal(conn, "team~derived")  # the deleted head's
     await _refusal(conn, "old~derived", "namespace")  # an erasure's, of a shadow it emptied
+    await _refusal(conn, "user~derived", "erased_identity")  # a user erasure's, of another's row
     match = (
         r"^the derived shadows of these namespaces, where labelled writes are stored, hold "
         r"rows a bundle of this release does not carry: acme/notes \(memory\), "
-        r"acme/old \(deletion refusal\), acme/team \(document, deletion refusal\)\. "
-        r"Export on a later release\.$"
+        r"acme/old \(deletion refusal\), acme/team \(document, deletion refusal\), "
+        r"acme/user \(deletion refusal\)\. Export on a later release\.$"
     )
     with pytest.raises(TransferRefused, match=match):
         await instance_export.refuse_labelled_shadows(
-            _NoClickHouse(), {"acme": ["notes", "old", "team"]}
+            _NoClickHouse(), {"acme": ["notes", "old", "team", "user"]}
         )
 
 

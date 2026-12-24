@@ -248,6 +248,7 @@ def test_a_snapshot_refuses_a_row_it_cannot_carry_the_label_of(column: str) -> N
     with pytest.raises(PreconditionFailedError) as refused:
         snapshot_rows.snapshot_fields({**plain, column: LABEL[column]}, keep)
     assert refused.value.extra.get("reason") == "labels_not_in_release"
+    assert "with a label, a removal or a cited run," in str(refused.value)
 
 
 @pytest.mark.parametrize("labelled", ["memory", "document"])
@@ -308,7 +309,7 @@ async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_wr
         ddl("namespace_label_settings"),
         f"INSERT INTO loom.namespace_label_settings (org, namespace, {setting}, version) "
         f"VALUES ('acme', 'team', {value}, 1)",
-        # whose derived shadows an export with no setting probes
+        # the tables the shadow probe reads, which an export with no setting reaches
         ddl("memory"),
         ddl("documents"),
         ddl("memory_refusals"),
