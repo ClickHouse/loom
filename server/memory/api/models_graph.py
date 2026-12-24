@@ -124,7 +124,7 @@ class _DedupDuplicate(BaseModel):
     created_at: datetime | None = None
 
 
-MAX_DEDUP_CONFIRM_KEY = 256
+MAX_DEDUP_CONFIRM_KEY = 256  # not a setting: a wire bound the request schema publishes
 
 
 class _DedupCluster(BaseModel):
