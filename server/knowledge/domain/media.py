@@ -12,6 +12,7 @@ Pure and I/O-free.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -23,6 +24,7 @@ from typing import Any, Literal, get_args
 
 from server.core.document_formats import MEDIA_FORMATS, TRANSCRIPT_JSON_SUFFIX
 from server.knowledge.domain.discussion import Participant
+from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.extract.artifact import MEDIA_LOST, Artifact, Coverage, MediaLost
 from server.knowledge.domain.transcript_upload import (
     MAX_PARTICIPANTS,
@@ -58,6 +60,17 @@ MAX_JOB_BYTES = 4_096  # not a setting: the most of a job's `media` JSON read ba
 # The migration that gives a job its transcript and media columns: no audio or video job is
 # written, and none is run, until every live replica runs it.
 MEDIA_MIGRATION = 313
+# The migration after which a source's media is transcribed: a recording source's
+# `transcribe` and a Drive source's `audio` and `video` are taken, and a source media job is
+# written, only once every live replica runs it.
+SOURCE_MEDIA_MIGRATION = 404
+# The revision a source copy written from a transcriber's transcript carries, before the
+# item's own: a store transcript that comes later is a new revision of the copy.
+MACHINE_PREFIX = "stt:"
+# A source media job's `source_uri`: the prefix and the source, then a digest of the item's
+# address, since the URI is served to every viewer of the job's namespace.
+JOB_URI_PREFIX = "media:"
+_JOB_URI_DIGEST = 32  # hex characters of the address's sha256
 
 # A language tag such as `en` or `pt-BR`: at most 30 characters.
 _LANGUAGE = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}")
@@ -162,9 +175,21 @@ class MediaJob:
     source: MediaSourceRef | None = None  # None: an upload
     # The effective bound a too_long (seconds) or too_large (bytes) failure met.
     bound: int | None = None
+    # What the required regression suite that held a source job's copy said of its text,
+    # whose address is the source's (`source.address`, stored once): the source's next
+    # listing that names the item records it where the source's status serves it.
+    held: HeldDocument | None = None
 
     def to_json(self) -> str:
-        out = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
+        """The record as stored, a suite's hold without its address, which is the
+        source's (`of` restores it from `source.address`). ValueError when it is over
+        MAX_JOB_BYTES, or when the hold names another address, which would not round-trip."""
+        d = asdict(self)
+        if self.held is not None:
+            if self.source is None or self.held.source_uri != self.source.address:
+                raise ValueError("held: a hold of the job's own source address is required")
+            del d["held"]["source_uri"]
+        out = json.dumps(d, sort_keys=True, separators=(",", ":"))
         if len(out) > MAX_JOB_BYTES:  # ASCII: json.dumps escapes the rest
             raise ValueError(f"a job's media is over {MAX_JOB_BYTES} bytes")
         return out
@@ -172,8 +197,8 @@ class MediaJob:
     @staticmethod
     def of(raw: str) -> MediaJob:
         """The record `to_json` wrote. ValueError on JSON over MAX_JOB_BYTES or nested past
-        the parser's depth, an unknown backend, source kind, capability or lost name, or a
-        number out of its bound."""
+        the parser's depth, an unknown backend, source kind, capability or lost name, a
+        number out of its bound, or a suite's hold on a job that names no source."""
         if len(raw.encode()) > MAX_JOB_BYTES:
             raise ValueError(f"a job's media is over {MAX_JOB_BYTES} bytes")
         try:
@@ -182,16 +207,40 @@ class MediaJob:
             raise ValueError("a job's media is nested too deep") from e
         if not isinstance(d, dict):
             raise ValueError("a job's media is not an object")
-        by, source = d.get("transcribed_by"), d.get("source")
+        by, source, held = d.get("transcribed_by"), d.get("source"), d.get("held")
         seconds = d.get("seconds")
         if seconds is not None and not (_number(seconds) and 0 <= seconds <= MAX_SECONDS):
             raise ValueError(f"seconds: a number of 0 to {MAX_SECONDS} or null is required")
+        ref = None if source is None else _source_ref(source)
         return MediaJob(
             seconds=None if seconds is None else float(seconds),
             transcribed_by=None if by is None else _transcribed_by(by),
-            source=None if source is None else _source_ref(source),
+            source=ref,
             bound=_count(d.get("bound"), "bound"),
+            held=None if held is None else _held(held, ref),
         )
+
+
+def machine_revision(revision: str) -> str:
+    """The revision of a copy a transcriber's transcript made of the item at `revision`."""
+    return MACHINE_PREFIX + revision
+
+
+def is_machine(revision: str) -> bool:
+    """Whether a copy at `revision` was written from a transcriber's transcript."""
+    return revision.startswith(MACHINE_PREFIX)
+
+
+def job_uri_prefix(source_id: str) -> str:
+    """The `source_uri` prefix every media job of the source carries."""
+    return f"{JOB_URI_PREFIX}{source_id}:"
+
+
+def job_uri(source_id: str, address: str) -> str:
+    """The `source_uri` of the source's media job for the item at `address`: one address
+    gives one URI, and the URI names neither the address nor any of its words."""
+    digest = hashlib.sha256(address.encode()).hexdigest()[:_JOB_URI_DIGEST]
+    return job_uri_prefix(source_id) + digest
 
 
 def in_transcribe_lane(job: Mapping[str, Any]) -> bool:
@@ -271,6 +320,18 @@ def _transcribed_by(d: object) -> TranscribedBy:
     return TranscribedBy(d["backend"], d["model"], d["profile"], tuple(capabilities), tuple(lost))
 
 
+def _held(d: object, ref: MediaSourceRef | None) -> HeldDocument:
+    if ref is None or not isinstance(d, dict):
+        raise ValueError("held: an object, of a source job only, is required")
+    texts = ("suite", "state", "content_sha256")
+    counts = ("revision", "passed", "failed", "unavailable", "drifted")
+    if not all(isinstance(d.get(k), str) for k in texts) or not all(
+        type(d.get(k)) is int and d[k] >= 0 for k in counts
+    ):
+        raise ValueError("held: its suite, state and hash are strings, its counts whole numbers")
+    return HeldDocument(source_uri=ref.address, **{k: d[k] for k in (*texts, *counts)})
+
+
 def _source_ref(d: object) -> MediaSourceRef:
     if not isinstance(d, dict) or d.get("kind") not in SOURCE_KINDS:
         raise ValueError("source: an object of a known kind is required")
@@ -294,6 +355,12 @@ STT_UNPRICED_TEXT = (
     "the transcriber is a remote endpoint and knowledge_stt_price_per_minute_usd is unset,"
     " so it is not called; once a price is set, upload the file again and ingest it"
 )
+# A source media job's ends that are not the media's own.
+SOURCE_GONE_TEXT = "the source or its item is gone, so the transcript was not written"
+SOURCE_CHANGED_TEXT = (
+    "the item changed or was removed in the store during the job; a later listing reads it again"
+)
+CREDENTIAL_INVALID_TEXT = "the store refused the source's credential; reconnect the source"
 # An audio or video job a server that does not transcribe queued, with no format of its own.
 UNQUEUED_TEXT = (
     "an audio or video job queued by a server that does not transcribe;"
@@ -319,6 +386,23 @@ CODE_TEXT: Mapping[str, str] = {
     "transcript_gone": (
         "the stored transcript is no longer held; upload the file again and ingest it"
     ),
+    # A source media job's own codes. Each text is fixed: a store's message can name a file
+    # or a meeting, and the job's message is served to every viewer of its namespace.
+    "source_gone": SOURCE_GONE_TEXT,
+    "source_changed": SOURCE_CHANGED_TEXT,
+    "credential_invalid": CREDENTIAL_INVALID_TEXT,
+    "unsupported_source": (
+        "this server does not read media from this kind of source; it is transcribed once"
+        " every server runs a build that does"
+    ),
+    "write_refused": "the source did not take the transcript",
+    "checks_required": (
+        "a required regression suite holds the transcript's text, so it was not written; the"
+        " source's checks_held names it. The transcript is not kept: a release transcribes"
+        " the item again, which can give other text, so in practice it is released when the"
+        " suite stops covering its address"
+    ),
+    "superseded": "a store transcript was written first",
 }
 
 
@@ -332,6 +416,8 @@ class Waits(StrEnum):
     EXTRACTOR_UNAVAILABLE = "extractor_unavailable"
     EXTRACTOR_BUSY = "extractor_busy"
     OPTOUT_UNREADABLE = "optout_unreadable"
+    RATE_LIMITED = "rate_limited"
+    SOURCE_BUSY = "source_busy"
 
 
 WAIT_TEXT: Mapping[Waits, str] = {
@@ -347,6 +433,8 @@ WAIT_TEXT: Mapping[Waits, str] = {
     Waits.EXTRACTOR_UNAVAILABLE: "the transcriber cannot be reached; the job waits for it",
     Waits.EXTRACTOR_BUSY: "the transcriber is busy with other jobs; the job runs when a slot frees",
     Waits.OPTOUT_UNREADABLE: "the attribution opt-out list could not be read; the job waits",
+    Waits.RATE_LIMITED: "the store asked Loom to slow down; the job waits",
+    Waits.SOURCE_BUSY: "the source cannot take the transcript yet; it is written later",
 }
 
 
@@ -354,11 +442,18 @@ def _mib(n: int) -> str:
     return f"{math.ceil(n / 2**20):,}"
 
 
-def too_large_text(size: int, bound: int) -> str:
-    """Why a file of `size` bytes is not transcribed under knowledge_stt_max_media_bytes,
-    `bound`, and what its owner can do."""
+def too_large_text(size: int | None, bound: int, *, source: bool = False) -> str:
+    """Why a file of `size` bytes (None: the store sent no length) is not transcribed under
+    knowledge_stt_max_media_bytes, `bound`, and what its owner can do: an upload's owner
+    exports the audio, a source's raises the setting."""
+    told = "the file is" if size is None else f"the file is {_mib(size)} MiB,"
+    if source:
+        return (
+            f"{told} larger than the {_mib(bound)} MiB this deployment transcribes"
+            " (knowledge_stt_max_media_bytes); it is transcribed once the setting is raised"
+        )
     return (
-        f"the file is {_mib(size)} MiB, larger than the {_mib(bound)} MiB this deployment"
+        f"{told} larger than the {_mib(bound)} MiB this deployment"
         " transcribes (knowledge_stt_max_media_bytes); export the audio only, or read long"
         " recordings from a recording source"
     )

@@ -306,9 +306,10 @@ fail and the stamp moves.
   covers them.
 
 Every kind of source holds the refusal the same way: the shared-folder store, the
-project tracker, the page store and recordings through `hold_for_checks`, and a source
-read through the operator's worker by counting the copy refused and keeping its stored
-text. `tests/unit/test_knowledge_source_sync.py` fails when a kind's write leaves the
+project tracker, the page store and recordings through `hold_for_checks`, a transcribed
+copy through the listing that reads its ended job ([source media jobs](#source-media-jobs)),
+and a source read through the operator's worker by counting the copy refused and keeping
+its stored text. `tests/unit/test_knowledge_source_sync.py` fails when a kind's write leaves the
 refusal unhandled.
 
 An assigned source's `knowledge.source.worker.put` answers the 409 to the worker, which
@@ -600,6 +601,99 @@ member ids with a paused Slack source's token, since an erasure must not miss a 
 messages for a pause; its calls draw on the budget of a source not paused when one holds
 the same token. A worker source keeps its own pause in its registration or assignment
 ([a worker subject's turn](#a-worker-subjects-turn)).
+
+### Source media jobs
+
+A recording source with `transcribe: true` and a Drive source whose `include` names
+`audio` or `video` never fetch media in their turn. Every turn counts the source's items
+with a job still open as its `pending_transcription` (`ingest_jobs.open_media_items`, one
+count by the source's job address prefix that reads no job, through the open jobs' index
+`loom.knowledge_jobs_open` under the Postgres authority), so an item queued by an earlier
+turn counts until its job ends; a turn that fails before it counts keeps the stored count,
+and a mirrored source's row keeps showing `pending_transcription`. A turn that lists a
+media item reads the source's latest job of each item once
+(`ingest_jobs.latest_media_jobs`, one read by the same prefix, through
+`loom.knowledge_jobs_by_source` under the Postgres authority), at most
+`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` items. Then for each media item whose transcript is
+not written:
+
+- **Counts it and fetches nothing** when no transcriber takes the format (`no_extractor`).
+  A file whose listed size passes `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` is given up
+  `too_large`, a recording's as a Drive file's.
+- **Leaves it pending** while the item's job at the listed revision is open. A job of an
+  older revision does not hold the item: a job of the new one is queued beside it, and
+  since the queue runs one address's jobs in order, the older one ends first
+  (`source_changed` or `superseded`).
+- **Gives it up** on its revision as `transcription_failed:<code>` once its job at that
+  revision failed or was cancelled, until `media.resubmits` queues it again: a job past
+  a bound (`too_long`, `too_large`) once the operator raises that bound above the one the
+  job met; one of a terminal code (`no_speech`, `corrupt`, `format_mismatch`,
+  `secret_refused`, `write_refused`) never at that revision; any other at a full listing
+  24 hours after it ended. A Drive file that changed during its job (`source_changed`)
+  is listed at its new revision, so the next listing queues it at once; a meeting's
+  revision is its start, which a change at the store does not move, so a meeting whose
+  job ended `source_changed` waits for that full listing.
+- **Records it held** when its job at the listed revision ended `checks_required`: a
+  required regression suite held the copy's text. The job keeps the suite's entry in its
+  media record (`media.held`), and the listing records it as a turn records a held
+  write (`hold_entry`), so the source's `sync.checks_held` names the address and
+  the `content_sha256` results are recorded under, and later turns skip the item with no
+  job. Only a listing that names the item reads that job: for an unchanged item, the
+  next full listing. A turn that reads the suite's release (`_read_held`) lists in full
+  and queues it again, and the new job transcribes the media again: the ended job's
+  transcript is swept, and no op serves it. A transcriber that gives other text gives
+  another hash, which the suite holds again, so results recorded for the listed hash
+  release the item only when it transcribes to the same text; a suite that stops
+  covering the address releases it whatever the text.
+- **Keeps the stored copy** when the item's job at the listed revision ended
+  `superseded` (the store's transcript was written first), and, for a meeting, when its
+  copy holds the store's own transcript: no job replaces a store transcript.
+- **Skips it** when a title or participant rule keeps a meeting out. The turn judges it on
+  its topic, and on its participants (one read) only when a participant rule needs them,
+  before any job, as it judges a meeting it writes before downloading the transcript.
+- **Skips it** when the read was cut at its bound and the item's job address sorts past
+  the last one the read holds, since a job may be open there. Both stores read the
+  lowest job addresses, so an address before that one with no job has none.
+- **Queues a job** otherwise: an ingestion job in `home(src)[0]`, the namespace or the
+  source's mirror, at the address `media:<source id>:<digest of the item's address>`, with
+  no file name or title, actor the sync worker, class `imported`, and the item's kind,
+  address, revision and file id in its media record (`media.source`). A new item takes
+  room under the turn's document bound, so one turn cannot queue a whole folder past it.
+
+The job, on any replica, opens the item again: a recording's details and a fresh download
+address (the listing's may have expired), or the Drive file's metadata, each request in a
+draw scope of the source's upstream budget. It streams the bytes from the store's own HTTPS
+hosts (`_vendor.stream_capped`: every redirect checked against those hosts, the bearer
+sent only to the first origin, cut at the media bound) to the transcriber, and stores none
+of them. A job whose source no longer transcribes its media (`transcribe` turned off, its
+kind removed from a Drive `include`) ends before any read. The write runs under the
+source's turn lease and its governance gate, opened before anything else is read: it
+reads the item's head in `home(src)` and leaves a store transcript in place
+(`superseded`); for a new copy it asks the org's room; only then does it read the stored
+transcript and the item's title, time and access from the store, and write the
+transcript through `discussion_writes.write_item` at the item's address. A recording's
+machine copy has the revision `stt:<start>`, so the store transcript listed later
+replaces it; a Drive copy keeps the file's revision. A store that answers 429 or a turn
+that holds the lease puts the job back to wait (`rate_limited`, `source_busy`) without
+spending an attempt, and so does a governance gate that cannot decide yet (a control,
+rule, exclusion, suppression, hold or opt-out read that failed, or the org at its
+documents limit) or a credential checkout that does not answer in time. A `source_busy`
+wait starts at a minute and doubles while the source stays busy, to an hour. A write the
+gate refuses fails the job `write_refused`. A required regression suite that holds the
+copy's text is no wait, since it holds until an administrator records results: it fails
+the job `checks_required`, which the next listing that names the item records held
+(above). An item gone or changed at the store cancels it (`source_changed`); a refused
+credential fails it (`credential_invalid`).
+
+**Mirrored sources.** A mirrored source's job is a mirror row, run inside the private
+scope: its quota and ledger rows are the mirror's, it takes no share of the namespace's
+cost cap, and no log, metric, span or pass figure carries it. Its namespace row shows only
+`transcription_codes`, the codes its last turn saw, without counts.
+
+**What a pass costs.** A turn adds one count of the source's open media items, and one
+read of its jobs when it lists a media item. Each job adds the item's detail read, the
+download and, at write time, one more detail read, all charged to the source's upstream
+budget.
 
 ## A source a worker syncs for an agent
 
@@ -6066,6 +6160,16 @@ statements and census keys against these, and its tests pin each one:
 
 ## Rolling upgrades
 
+- **Source media.** `transcribe` on a recording source and `audio` or `video` in a Drive
+  source's `include` are refused `rollout_incomplete` until every live process runs
+  `404_source_media_gate.sql`, and no source media job is queued before then. After a
+  rollback, an older build's Drive turn fails on a stored `include` that names `audio` or
+  `video`; its transcribe workers fail an open source media job with no transcript yet
+  (`original_gone`, since no upload backs it), and its ingest workers publish one that
+  already holds its transcript as an upload's document at the job's `media:` address,
+  outside the source. So before a rollback the operator turns transcription off on every
+  source, which ends each open job at its next run, and waits until no source media job
+  is open ([rolling upgrades](rolling-upgrades.md), rule 801).
 - **Clients.** A client built before `mirrored: true` declares nothing. While mirrored
   sources are on, [the refusal](#the-session-rule) refuses its session-content ops,
   `knowledge.search` and `context.pack` included, so it cannot pass on by itself what it

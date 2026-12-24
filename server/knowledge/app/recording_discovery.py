@@ -95,7 +95,6 @@ from server.knowledge.app.source_sync_recording import (
     listing_meta,
     record_store_deleted,
     summary_step,
-    titled_anew,
 )
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.recording_copies import (
@@ -489,9 +488,7 @@ async def _write(
             # A summaries listing says nothing of the meeting's recordings: the stored
             # copy, a cloud transcript among them, stands.
             f["modifiedTime"] = prior["source_revision"]
-        write = functools.partial(
-            fetch_and_write, src, source, f, meta, run, result, new=titled_anew(prior)
-        )
+        write = functools.partial(fetch_and_write, src, source, f, meta, run, result, prior=prior)
         source.listed[f["id"]] = f  # what `describe` reads, held only while it is handled
         try:
             handled = await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta)

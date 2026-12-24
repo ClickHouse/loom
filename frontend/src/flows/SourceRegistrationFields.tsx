@@ -63,6 +63,8 @@ import {
   slackChannelCap,
   STORE_WORDS,
   SUMMARIES_LABEL,
+  TRANSCRIBE_LABEL,
+  TRANSCRIBE_NOTICE,
   TRANSCRIPT_OPTIONS,
   toggleLinearInclude,
   WAITING_HEADING,
@@ -541,6 +543,19 @@ export function RecordingFields({ form, set, edit = false }: { form: SourceForm;
         checked={form.recordingSummaries}
         onCheckedChange={(on) => set("recordingSummaries", on === true)}
       />
+      <div>
+        <Switch
+          label={TRANSCRIBE_LABEL}
+          checked={form.recordingTranscribe}
+          onCheckedChange={(on) => set("recordingTranscribe", on === true)}
+          aria-describedby={form.recordingTranscribe ? "ksrc-transcribe-notice" : undefined}
+        />
+        {form.recordingTranscribe && (
+          <p id="ksrc-transcribe-notice" className="mt-1 text-xs text-text-muted">
+            {TRANSCRIBE_NOTICE}
+          </p>
+        )}
+      </div>
       {edit ? (
         <div className="text-sm">
           <p>Who reads the copies: {AUDIENCE_OPTIONS.find((o) => o.value === form.audience)?.label}</p>

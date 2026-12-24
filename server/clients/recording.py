@@ -1,4 +1,5 @@
-"""Zoom transcripts for a `recording` source, never audio or video.
+"""Zoom transcripts for a `recording` source, and a recording's audio or video streamed to
+a transcriber, never stored.
 
 The credential is a server-to-server app's JSON (account_id, client_id and
 client_secret), exchanged with the account-credentials grant. Ended meeting
@@ -10,11 +11,11 @@ participants are read when the token holds a participants scope. A meeting's sum
 read as the store's Markdown. Every source on one store account and app shares one
 upstream budget (`credential_key`).
 
-Tokens must report read-only scopes. API hosts are fixed, and transcript downloads
-go only to the store's HTTPS hosts. A recording's share link is kept as its path on a
-store host, never its query or fragment, where the passcode travels. A trace span of a
-user's request or of a participants page records its URL with the person and the page
-token left out. Errors are shared with server.clients._vendor.
+Tokens must report read-only scopes. API hosts are fixed, and downloads, a streamed
+recording's redirects included, go only to the store's HTTPS hosts. A recording's share
+link is kept as its path on a store host, never its query or fragment, where the passcode
+travels. A trace span of a user's request or of a participants page records its URL with
+the person and the page token left out. Errors are shared with server.clients._vendor.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ import base64
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
@@ -31,6 +33,7 @@ from urllib.parse import quote, urlsplit
 
 from server.clients._http import get_client
 from server.clients._vendor import (
+    CappedStream,
     CredentialRefused,
     NotFound,
     RateLimited,
@@ -40,6 +43,7 @@ from server.clients._vendor import (
     bearer_get,
     exchange_token,
     get_capped,
+    stream_capped,
 )
 from server.core.datetimes import parse_iso_aware
 
@@ -602,6 +606,24 @@ async def zoom_download(token: str, url: str, *, max_bytes: int) -> str:
     return body.decode("utf-8", errors="replace")
 
 
+@asynccontextmanager
+async def stream_file(token: str, url: str, *, max_bytes: int) -> AsyncIterator[CappedStream]:
+    """A recording file's bytes as chunks, never held whole (`stream_capped`), from its
+    fresh download link: TooLarge past `max_bytes`. Every hop stays on the store's https
+    hosts (`zoom_download_allowed`); a link off them is a ValueError, with no request."""
+    if not zoom_download_allowed(url):
+        raise ValueError("not a download link of the store")
+    async with stream_capped(
+        get_client(),
+        url,
+        token,
+        "recording download",
+        max_bytes=max_bytes,
+        allowed=zoom_download_allowed,
+    ) as body:
+        yield body
+
+
 __all__ = [
     "MAX_PARTICIPANTS",
     "MEETING_TRANSCRIPT_SCOPES",
@@ -640,6 +662,7 @@ __all__ = [
     "meeting_transcript",
     "meeting_transcript_state",
     "recording_state",
+    "stream_file",
     "summary",
     "user_recordings",
     "user_summaries",

@@ -19155,6 +19155,44 @@ in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's side, and the mixed-version gate
      does not check this rule.
 
+801. **Recording and Drive sources transcribe audio and video**
+     (`404_source_media_gate.sql`, no statement; the Postgres index
+     `loom.knowledge_jobs_by_source`, built online). N's recording config takes
+     `transcribe` (default false) and a Drive source's `include` and a filter's `kinds`
+     take `audio` and `video`. N writes such a config on `knowledge.source.add` and
+     `knowledge.source.update` only once `machines.fleet_at` says every live process runs
+     the marker (503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until
+     then), and queues a source media job (an ingestion job whose media record,
+     `media.source`, names the source item) only past the same gate, so no N-1 worker
+     takes one while both builds serve. A recording's machine copy has the revision
+     `stt:<start>`, a plain string to N-1. N-1 never reads the index.
+
+     Rolled back to N-1, a Drive turn of a source whose stored `include` names `audio` or
+     `video` fails, since N-1 has no MIME type for them. N-1's transcribe workers fail an
+     open source media job that has no transcript yet `original_gone`, since no upload
+     backs it, and the next N turn gives its item up as
+     `transcription_failed:original_gone`. N-1's ingest workers take an open job that
+     already holds its transcript (one put back `source_busy` or `rate_limited`) as an
+     upload's: they publish the transcript as a document at the job's `media:` address in
+     the job's namespace or mirror, which no source owns, so the source's governance,
+     access list and retirement never reach it. Before rolling back, the operator turns
+     `transcribe` off and removes `audio` and `video` from every source's `include`, so
+     N queues no new job and ends each open one at its next run with nothing fetched or
+     written, then waits until no source media job is open:
+
+     ```sql
+     SELECT org, namespace, toString(ingestion_id)
+     FROM loom.knowledge_ingestions FINAL
+     WHERE startsWith(source_uri, 'media:') AND state IN ('pending', 'processing')
+     ```
+
+     (the same rows of `loom.knowledge_jobs` under the Postgres authority). A source
+     whose job keeps waiting is removed, which ends its jobs `source_gone`. The machine
+     copies stay as source copies, retired and erased with the source's other copies.
+     `tests/unit/test_media_sources.py`, `tests/unit/test_schema_baseline.py` and
+     `tests/unit/test_knowledge_source_recordings.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

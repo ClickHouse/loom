@@ -569,6 +569,45 @@ async def open_for_source(
     return [str(r["id"]) for r in rows]
 
 
+async def latest_media_jobs(
+    org: str, namespace: str, prefix: str, *, limit: int, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The latest unexpired job (the last one queued) of each `source_uri` under `prefix`
+    (one source's media jobs), by URI: its `state`, `error_code`, `media`, `created_at`,
+    `updated_at` and `sha256`; the lowest `limit` URIs. One read a turn: the URI is outside
+    the table's key, so a read per item would scan the namespace once per item."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT source_uri, toString(state) AS state, toString(error_code) AS error_code,"
+        " media, created_at, updated_at, toString(sha256) AS sha256"
+        f" FROM {INGESTIONS} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" AND startsWith(source_uri, {{prefix:String}}) AND {UNEXPIRED}"
+        " ORDER BY source_uri, created_at DESC, updated_at DESC LIMIT 1 BY source_uri"
+        " LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "prefix": prefix, "lim": limit},
+    )
+    return {str(r.pop("source_uri")): r for r in rows}
+
+
+async def open_media_items(
+    org: str, namespace: str, prefix: str, *, ch: _CHClient | None = None
+) -> int:
+    """How many `source_uri` under `prefix` (one source's media items) have an unexpired job
+    still to run or running: a count, with no column of a job read. Sequentially
+    consistent, so it counts the jobs the caller's turn just queued."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        row = await ch.query_one(
+            f"SELECT uniqExact(source_uri) AS n FROM {INGESTIONS} FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            f" AND startsWith(source_uri, {{prefix:String}}) AND state IN ('pending', 'processing')"
+            f" AND {UNEXPIRED}",
+            params={"org": org, "ns": namespace, "prefix": prefix},
+        )
+    return int(row["n"]) if row else 0
+
+
 async def unfinished_count(*, ch: _CHClient | None = None) -> int:
     """How many jobs, across every org, are still to run or running. Read whole
     (`cell_ch.WHOLE`), as every read of `loom authority migrate`, its caller."""

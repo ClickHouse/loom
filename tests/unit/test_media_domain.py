@@ -5,6 +5,7 @@ job's media record, and when an ended source job is submitted again."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ import pytest
 from loom_extractor.stt import pipeline
 from server.knowledge.domain import media
 from server.knowledge.domain.discussion import Participant
+from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.extract import Artifact
 from server.knowledge.domain.extract.artifact import Coverage
 from server.knowledge.domain.transcript_upload import transcript_of
@@ -355,6 +357,9 @@ def _job(**changes: Any) -> media.MediaJob:
     return media.MediaJob(**(fields | changes))
 
 
+_HELD = HeldDocument("recording://acme/meetings/item-1", "calls", 3, "missing", 0, 1, 0, "a" * 64)
+
+
 def test_a_jobs_media_record_round_trips() -> None:
     job = _job()
     assert media.MediaJob.of(job.to_json()) == job
@@ -376,6 +381,9 @@ def test_a_jobs_media_record_round_trips() -> None:
         lambda d: d.update(seconds=-1),
         lambda d: d.update(bound=1.5),
         lambda d: d["source"].update(address="a" * 5_000),
+        lambda d: d.update(held={"suite": "calls"}),
+        lambda d: d.update(held=json.loads(_job(held=_HELD).to_json())["held"] | {"failed": -1}),
+        lambda d: d.update(held=json.loads(_job(held=_HELD).to_json())["held"], source=None),
     ],
 )
 def test_a_jobs_media_record_out_of_bounds_is_refused(change: Any) -> None:
@@ -383,6 +391,28 @@ def test_a_jobs_media_record_out_of_bounds_is_refused(change: Any) -> None:
     change(d)
     with pytest.raises(ValueError):
         media.MediaJob.of(json.dumps(d))
+
+
+def test_a_source_jobs_suite_hold_round_trips_with_its_address_stored_once() -> None:
+    """The hold's address is the source's, which the record already holds."""
+    job = _job(held=_HELD)
+    raw = job.to_json()
+    assert media.MediaJob.of(raw) == job
+    assert raw.count(_HELD.source_uri) == 1
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"held": dataclasses.replace(_HELD, source_uri="recording://acme/meetings/item-2")},
+        {"held": _HELD, "source": None},
+    ],
+)
+def test_a_hold_of_any_address_but_its_sources_is_not_written(changes: dict[str, Any]) -> None:
+    """The stored hold names no address, so one that is not the source's would come back
+    as the source's."""
+    with pytest.raises(ValueError, match="held"):
+        _job(**changes).to_json()
 
 
 def test_a_record_over_its_size_is_not_written() -> None:

@@ -721,19 +721,22 @@ default. A pattern may be written `*.pdf`, `.pdf` or `pdf`, in any case, and the
 `include` keys `docs`, `slides` and `sheets` name Google's own types too. Those files have
 no extension, so they take the extensions the Drive desktop client shows for them:
 
-| Pattern                                                 | `include`                    |
-| ------------------------------------------------------- | ---------------------------- |
-| `*.gdoc`                                                | `docs` (Google Docs)         |
-| `*.gslides`                                             | `slides` (Google Slides)     |
-| `*.gsheet`                                              | `sheets` (Google Sheets)     |
-| `*.pdf`, `*.pptx`, `*.docx`, `*.xlsx`, `*.txt`, `*.csv` | the extension, such as `pdf` |
-| `*.md`, `*.markdown`                                    | `md`                         |
-| `*.html`, `*.htm`                                       | `html`                       |
+| Pattern                                                  | `include`                    |
+| -------------------------------------------------------- | ---------------------------- |
+| `*.gdoc`                                                 | `docs` (Google Docs)         |
+| `*.gslides`                                              | `slides` (Google Slides)     |
+| `*.gsheet`                                               | `sheets` (Google Sheets)     |
+| `*.pdf`, `*.pptx`, `*.docx`, `*.xlsx`, `*.txt`, `*.csv`  | the extension, such as `pdf` |
+| `*.md`, `*.markdown`                                     | `md`                         |
+| `*.html`, `*.htm`                                        | `html`                       |
+| `*.mp3`, `*.m4a`, `*.wav` and the other audio extensions | `audio` (every audio type)   |
+| `*.mp4`, `*.mov`, `*.m4v`, `*.webm`                      | `video` (every video type)   |
 
 A pattern names the type Drive gives a file, not the file's name: `*.md` reads what
 Drive types as Markdown, and a `.md` upload Drive types `text/x-markdown` is skipped, as
 the `include` paragraph below says. The list is closed: the server lists Drive by MIME
-type, and each type has an extractor. The field names any other extension it holds
+type, each type has an extractor, and audio and video go to the deployment's transcriber.
+The field names any other extension it holds
 ("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
 (`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
 Check and Add stay off until it names only these. Under the field, a chip per type adds
@@ -907,14 +910,17 @@ is a member of; to read one of those, name a folder of it in `in` or add the dri
 `shared_drive` item.
 
 `include` (any of `docs`, `slides`, `pdf`, `pptx`, `docx`, `sheets`, `xlsx`, `md`, `txt`,
-`csv`, `html`; `docs`, `slides`, `pdf` and `pptx` by default) is the file kinds a `gdrive`
-source reads, and a filter's `kinds` narrows it. `md` is a file the store types
-`text/markdown`; one uploaded as `text/x-markdown` or as generic binary is not listed. During
+`csv`, `html`, `audio`, `video`; `docs`, `slides`, `pdf` and `pptx` by default) is the file
+kinds a `gdrive` source reads, and a filter's `kinds` narrows it. `md` is a file the store
+types `text/markdown`; one uploaded as `text/x-markdown` or as generic binary is not listed.
+`audio` and `video` name every file the store types `audio/…` or `video/…`, which is
+transcribed ([below](#transcribed-audio-and-video)). During
 a rolling upgrade, an `add` or `update` that names `sheets`, `xlsx`, `md`, `txt`, `csv` or
 `html` in `include` or in a filter's `kinds` answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing until every Loom
 process runs the build that reads them
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 526). Every id keeps
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 526); `audio` and `video` wait
+the same way for the build that transcribes a source's media. Every id keeps
 its store's alphabet, and a filter never takes a query string: each field has its own
 pattern, and the server builds the store's query from them with every value quoted, so
 a filter cannot widen a listing past what its fields say. An item of the same type and
@@ -4449,7 +4455,9 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `documents_seen`                   | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `changed`, `removed`               | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `unconverted`, `skipped`           | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `unconverted_reasons`              | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `no_transcript` (a recording with no finished transcript), `transcript_off_host`; for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `unconverted_reasons`              | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `no_transcript` (a recording with no finished transcript), `transcript_off_host`, `transcription_failed:<code>` (an audio or video item whose transcription failed with that code); for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `pending_transcription`            | A `recording` or `gdrive` source that transcribes: audio and video items whose transcription job is open, counted at the end of each turn from the source's jobs, so an item queued by an earlier turn counts until its job ends; absent for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `transcription_codes`              | A source whose copies live in its namespace's mirror: which of `pending_transcription`, `transcription_failed:<code>` and, for a source that transcribes, `no_extractor` its last turn saw, without counts; absent for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `too_large`                        | Files given up on for their size: past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, a spreadsheet whose export passes 10 MiB, or a document or spreadsheet whose export the store refuses for size. Each is tried again as any file given up is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `comments_cut`                     | `gdrive` with `include_comments`: files the turn wrote with only their first 500 comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `comments_unread`                  | `gdrive` with `include_comments`: files the turn wrote without their comments, which the store refused or failed to list; each gets them at its next change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -4752,8 +4760,10 @@ namespace, and each live source's engine, breaker and outcomes, up to 1,000 a na
 
 ### A recording source
 
-A `recording` source reads transcripts, never audio or video, and nothing in Loom
-transcribes. The store's listing does not say whether a recording has a transcript, so
+A `recording` source reads the store's transcripts. With `transcribe: true` a meeting that
+still has none two days after it is transcribed from its audio
+([below](#transcribed-audio-and-video)); otherwise nothing in Loom transcribes it. The
+store's listing does not say whether a recording has a transcript, so
 each recording not stored yet costs one check. A recording without a finished transcript is
 counted `unconverted` under `no_transcript`, not as an error: until two days after the
 meeting it is checked again whenever a listing has it, at none of the pass bound, so
@@ -4973,7 +4983,8 @@ Without `--participants-notified`, or with `--dry-run`, the command prints the n
 give and the command that adds the source with the flag, and writes nothing.
 `update --config FILE` replaces the config the same way.
 
-**Meeting transcripts and summaries.** Two more `config` options apply to every scope:
+**Meeting transcripts, summaries and transcription.** Three more `config` options apply to
+every scope:
 
 - `transcripts`: `all` (the default) or `cloud`. With `all`, a meeting that has no cloud
   transcript file is read from the store's meeting transcript, made without a cloud
@@ -5013,6 +5024,13 @@ give and the command that adds the source with the flag, and writes nothing.
   summaries listing the store refuses leaves the turn incomplete and keeps the person's
   recordings. Turning summaries on for a source read by scope needs a new notice.
   `false` (the default) asks the store for no summary.
+- `transcribe`: `true` transcribes a meeting that has no transcript two days after it
+  from its cloud recording's audio (an `M4A` file, else the `MP4`), by the deployment's
+  speech-to-text service, and writes the transcript as the meeting's copy; `false` (the
+  default) leaves such a meeting counted `no_transcript`. Turning it on for a source read
+  by scope needs a new notice, which then says that meetings with no transcript are
+  transcribed. A meeting with no cloud recording has no audio, and stays counted
+  `no_transcript`.
 
 The namespace's [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out)
 applies to a meeting transcript as to every recording copy: an opted-out person's turns
@@ -5038,10 +5056,71 @@ Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` e
 each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the
 participant scope in `missing_scope`. The sync block counts the last turn's
 `summaries_written`, `summary_gone` (no summary at the store; a stored copy stays),
-`summary_withheld` and `no_transcript`. During an upgrade a config that sends either
-option with a value other than its default is written only once every Loom process reads
-it (`rollout_incomplete`, as above), and no meeting transcript or summary is read while an
-older process runs.
+`summary_withheld`, `no_transcript` and `pending_transcription`. During an upgrade a config
+that sends any of these options with a value other than its default is written only once
+every Loom process reads it (`rollout_incomplete`, as above), and no meeting transcript or
+summary is read while an older process runs.
+
+#### Transcribed audio and video
+
+A recording source with `transcribe: true`, and a Drive source whose `include` names
+`audio` or `video`, hand each such item to the deployment's transcriber as an
+[ingestion job](../architecture/document-sources.md#source-media-jobs). The item counts
+in `pending_transcription` until its job ends, and the turn goes on; the job streams the
+media from the store's own HTTPS hosts with the source's credential, through a fresh
+download address read when it runs, and never stores a byte of it. The transcript is
+written as the source's copy at the item's address, a machine-authored document whose
+metadata names the transcriber (`transcribed_by`) and what the transcript lost
+(`extraction_coverage`). A recording's machine copy has the revision
+`stt:<meeting start>`, so a store transcript that arrives later replaces it at the next
+listing; a Drive file's keeps the file's revision, so a changed file is transcribed again.
+
+- **Without a transcriber** for the format, the item is counted `no_extractor` and nothing
+  is fetched. A recording or Drive file whose listed size is over
+  `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` is given up `too_large` with no job; a job whose
+  download runs past it fails `too_large`.
+- **No job for a copy the source would refuse.** A meeting that a title or participant
+  [exclusion rule](#exclusion-rules) keeps out is skipped before any job, as a written
+  meeting is before its transcript is downloaded; its participants are read for this only
+  when a participant rule needs them. A meeting whose copy holds the store's own
+  transcript keeps it and queues no job, and so does an item whose last job found the
+  store's transcript written first (`superseded`).
+- **A failed job** gives the item up on its revision, counted
+  `transcription_failed:<code>` (`source_gone`, `source_changed`, `credential_invalid`,
+  `too_large`, `no_speech` and the other codes of the
+  [audio and video uploads](#audio-and-video-uploads)). A later revision is transcribed
+  again: a Drive file changed during its job (`source_changed`) is queued at its new
+  revision at the next listing, while a meeting's revision is its start, which does not
+  move. At the same revision, `too_long` and `too_large` are tried again once the
+  operator raises that bound; `no_speech`, `corrupt`, `format_mismatch`, `secret_refused`
+  and `write_refused` never are; any other code, a meeting's `source_changed` included,
+  is tried again at a full listing 24 hours after its job ended.
+- **Held by a required suite.** A copy whose text a
+  [required regression suite](../architecture/regression-suites.md#every-write-of-a-document)
+  holds ends its job `checks_required`. The next listing that names the item (for an
+  unchanged item, the next full listing) records it in `sync.checks_held` with the
+  `content_sha256` results are recorded under, as a turn records any file the suite
+  holds, and no job is queued for it while it is held. The held transcript is not kept
+  and no op serves it: once the suite releases the item, it is transcribed again, and a
+  transcriber can give other text for the same media, which the suite holds under a new
+  hash. Results recorded for the listed hash release the item only when it transcribes
+  to the same text, so in practice a held transcript is released when the suite stops
+  covering its address.
+- **Waits.** A job waits while the store's rate limit holds (`rate_limited`), a sync
+  turn of the source holds its lease, or the source's governance gate cannot decide yet
+  (`source_busy`), and spends no attempt. The gate and the org's room are asked before
+  the stored transcript is read and before any request to the store; a `source_busy`
+  wait starts at a minute and doubles while the source stays busy, to an hour.
+- **Turned off.** A job whose source no longer transcribes its media (`transcribe` off,
+  or its kind removed from a Drive `include`) ends at its next run with nothing fetched
+  or written.
+- **Mirrored sources.** A job of a source whose copies live in a mirror runs in the mirror
+  and is never listed in the namespace. Its namespace row answers `transcription_codes`,
+  which of `pending_transcription`, `no_extractor` and `transcription_failed:<code>` the
+  last turn saw, without counts.
+- **Credentials.** A Drive source through a shared service account or a connected account
+  is transcribed; a crawl source's media is given up as
+  `transcription_failed:unsupported_source`, since its job cannot open the credential.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of 200 turns and a

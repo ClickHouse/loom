@@ -273,7 +273,8 @@ describe("AddSourceDialog", () => {
     expect(field).not.toHaveAttribute("aria-invalid");
 
     fireEvent.change(field, { target: { value: "*.pdf, *.zip" } });
-    const supported = "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.";
+    const supported =
+      "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3 or *.mp4.";
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(field).toHaveAccessibleDescription(
       `Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,

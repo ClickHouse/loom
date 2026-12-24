@@ -152,13 +152,14 @@ from uuid import UUID
 from server.auth import machines
 from server.auth.directory import ClassificationUnavailable
 from server.clients import _vendor, gdrive, upstream_draw
-from server.clients._checked_access import CheckedAccess, Credential
+from server.clients._checked_access import Credential
 from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_quota, org_registry, source_context, upstream_budget
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
+from server.core.document_formats import MEDIA_FORMATS
 from server.core.errors import (
     ChecksRequiredError,
     HoldsUnreadableError,
@@ -187,6 +188,7 @@ from server.knowledge.app import (
     extractors,
     item_links_write,
     legal_holds,
+    media_sources,
     mirrors,
     private_sync,
     screening,
@@ -219,10 +221,11 @@ from server.knowledge.domain import (
 )
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
-from server.knowledge.domain.document_gate import SATISFIED, held_record
+from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_record
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
+from server.knowledge.domain.media import MediaSourceRef
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
@@ -265,6 +268,7 @@ from server.knowledge.domain.sources import (
     is_worker_source,
     json_object,
     linear_mirrored,
+    media_kind_of,
     mines,
     mirror_synced,
     mirror_uri,
@@ -638,6 +642,14 @@ class TurnResult:
     # A leg made progress a later turn goes on with (an archive import): a request this
     # turn settles leaves no idle hold, as a turn that wrote a document does. Not stored.
     continues: bool = False
+    # Media items with a job still open, handed to transcription and not yet written as
+    # copies (`media_sources.count_pending`), None for a source that transcribes nothing
+    # and for a turn that failed before it counted; and the source's latest media job of
+    # each item by job URI, read once a turn that lists a media item and never stored,
+    # with the last URI a cut read held ('' when it held every one).
+    pending_transcription: int | None = None
+    media_jobs: dict[str, dict[str, Any]] | None = None
+    media_jobs_cut: str = ""
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -1290,7 +1302,7 @@ def _source_tag(src: KnowledgeSource, worker: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def _source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncIterator[leases.Lease]:
+async def source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncIterator[leases.Lease]:
     """The source's lease (LeaseBusy when another copy holds it), its tenant for
     the embedding calls, and the worker's actor for every write. The turn's queries
     and spend are attributed to `worker`, and its queries are tagged by `_source_tag`
@@ -1517,7 +1529,7 @@ async def _sync_turn(
 ) -> TurnResult | None:
     worker = REQUEST_WORKER if prompt else WORKER
     try:
-        async with _source_turn(src, worker):
+        async with source_turn(src, worker):
             # A start that fails ends the turn here: no turn runs on the pass's older
             # copy, and nothing is written.
             src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
@@ -1603,11 +1615,12 @@ async def _kind_turn(
     src: KnowledgeSource, state: dict[str, str], run: Pass
 ) -> tuple[TurnResult, source_gate.Gate | None]:
     """The turn's own work in its draw scope, the connected credential checked around it:
-    how it ended, and the gate it opened. Its last phase that reads the upstream is the
-    kind's revalidation pass (`revalidation`), in the same gate and on the same budget;
-    the links catch-up, which fetches nothing, follows on what the pass bound leaves, a
-    turn's waves at most: its unchanged copies whose links are behind, then the items
-    whose record the source wrote that read `pending`. Raises SourceGone."""
+    how it ended, with the source's media items whose job is open counted
+    (`media_sources.count_pending`), and the gate it opened. Its last phase that reads the
+    upstream is the kind's revalidation pass (`revalidation`), in the same gate and on the
+    same budget; the links catch-up, which fetches nothing, follows on what the pass bound
+    leaves, a turn's waves at most: its unchanged copies whose links are behind, then the
+    items whose record the source wrote that read `pending`. Raises SourceGone."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1629,6 +1642,7 @@ async def _kind_turn(
             source_profile.pass_profiles(run.profiles),
         ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
+            await media_sources.count_pending(src, turn)
             await revalidation.run_phase(src, state, run, turn)
             # The unchanged copies whose links are behind, from their stored rows, then
             # the source's items whose record reads pending, every turn: after the
@@ -1680,6 +1694,27 @@ async def _opened_gate(src: KnowledgeSource, state: dict[str, str]) -> source_ga
     its list or under its rules, and its turn makes the mirror."""
     homed = await mirrors.homed(src)
     return await source_gate.open_gate(homed, state) if has_home(homed) else None
+
+
+@contextlib.asynccontextmanager
+async def governed_write(src: KnowledgeSource) -> AsyncIterator[source_gate.Gate | None]:
+    """One write outside a turn, under the source's turn lease, governed as a turn's writes
+    are (a source media job's copy): a governed source's gate opened on its sync state
+    where its copies live, as `_kind_turn` opens it, bound around the block with the
+    source's secret policy and its once-a-turn reads; the gate's new kept items written
+    once the block ends. Blocked as `source_gate.open_gate` raises it, before any write."""
+    gate: source_gate.Gate | None = None
+    if governed(src):
+        with sequential_reads():
+            states = await store.read_states(
+                src.org, src.namespace, {src.name: src.source_id}, maps=True
+            )
+        gate = await _opened_gate(src, states.get(src.name) or {})
+    policy = await _screen_policy(src, gate)
+    with source_gate.bound(gate), discussion_writes.turn_reads(), screening.sync_turn(policy):
+        yield gate
+    if gate is not None:
+        await source_gate.flush(gate)
 
 
 async def resolve_uncharged(src: KnowledgeSource, turn: TurnResult) -> None:
@@ -2348,18 +2383,10 @@ async def open_listing(
     item; None when the turn must write nothing (a credential that does not open, a failed
     listing, the pass running out), with the reason on `turn`."""
     try:
-        credential = await source_ops.credential_for(
-            src,
-            deadline=run.budget.stop_after,
-        )
-        if not credential:
+        token = await gdrive_items.drive_token(src, deadline=run.budget.stop_after)
+        if token is None:
             turn.fail("credential_invalid", "the stored credential no longer opens; rotate it")
             return None
-        token: Credential = (
-            credential
-            if isinstance(credential, CheckedAccess)
-            else await gdrive.access_token(gdrive.parse_service_account(credential))
-        )
         listing = await gdrive_items.list_items(
             token,
             src.items,
@@ -3027,12 +3054,13 @@ async def sync_item(
     kind's own checks) may settle it, answering how ('' when it does not, `stop` when
     the turn must stop listing); then it costs one of the pass bound and
     `fetch_and_write` runs, answering `written`, `unchanged` (fetched again and nothing
-    to write), `skipped`, `waiting`, `given_up` or `stop`; only a new item `written`
-    takes room under the bound. An item that moved to a new address owns `moved` aliases
-    from its earlier addresses before the fetch (`item_links_write.record_move`), and
-    once written has its old one retired. With `refetch`, a stored copy at this revision
-    is fetched again all the same (a kind's own conversion changed, a page read too soon
-    after its edit).
+    to write), `queued` (handed to transcription, which writes its copy), `skipped`,
+    `waiting`, `given_up` or `stop`; only a new item `written` or `queued` takes room
+    under the bound. An item that moved to a new address owns `moved` aliases from its
+    earlier addresses before the fetch (`item_links_write.record_move`), and once written
+    has its old one retired. With `refetch`, a stored copy at this revision is fetched
+    again all the same (a kind's own conversion changed, a page read too soon after its
+    edit).
     In a gated turn, right after the address check, an item the gate keeps out (past the
     source's retention, or matched by an exclusion rule) is recorded in `kept_out` and
     never fetched or written; `meta` is the listing's own description of it, else
@@ -3105,6 +3133,22 @@ async def sync_item(
     outcome = await streak_checked(src, turn, await _fetched(src, uri, prior, run, fetch_and_write))
     if outcome == "stop":
         return False
+    await _settle_fetched(src, file_id, uri, prior, run, turn, outcome)
+    return True
+
+
+async def _settle_fetched(
+    src: KnowledgeSource,
+    file_id: str,
+    uri: str,
+    prior: dict[str, str] | None,
+    run: Pass,
+    turn: TurnResult,
+    outcome: str,
+) -> None:
+    """The books of an item `sync_item` fetched, by its `outcome`: its wait and its
+    suite record dropped unless it still waits, a written one's old address retired, and
+    a new one handed to transcription given its room under the source's bound."""
     if outcome not in ("waiting", "given_up"):
         turn.waits.pop(file_id, None)
     # A file still waiting keeps its record, so the next turn's release lists it
@@ -3113,7 +3157,10 @@ async def sync_item(
         _forget_held(turn, file_id)
     if outcome == "written":
         await _written(src, uri, prior, run, turn)
-    return True
+    elif outcome == "queued" and prior is None and turn.room is not _Unread.UNREAD:
+        # Handed to transcription: the job writes its copy, so a new item takes its room
+        # now and one turn queues no more than the source's bound.
+        turn.room -= 1
 
 
 async def _fetched(
@@ -3276,6 +3323,9 @@ async def sync_file(
     before_fetch = functools.partial(_settled_before_fetch, f, run, turn)
 
     async def fetch_and_write() -> str:
+        if fmt := media_kind_of(str(f.get("mimeType") or "")):
+            # Transcribed, never fetched here: the job reads the file and its access again.
+            return await _queue_media(src, f, uri, fmt, turn)
         # Read last, once the pass bound let the fetch go ahead.
         permissions = await read_access() if read_access else access_list.UNREAD
         outcome = await _fetch_and_write(
@@ -3304,6 +3354,37 @@ async def sync_file(
         before_fetch,
         refetch=reconvert or rederive,
     )
+
+
+async def _queue_media(
+    src: KnowledgeSource, f: dict[str, Any], uri: str, fmt: str, turn: TurnResult
+) -> str:
+    """A listed audio or video file handed to transcription (`media_sources.queue_item`):
+    its job streams the file at its listed revision and writes the transcript at `uri`,
+    the copy keeping the file's revision. A source whose credential a job does not open
+    (a crawl's) gives the file up."""
+    if src.credential_mode not in media_sources.DRIVE_MODES:
+        return give_up(f, turn, "transcription_failed:unsupported_source")
+    ref = MediaSourceRef(
+        kind="gdrive",
+        source_id=src.source_id,
+        item_id=str(f["id"]),
+        file_id="",
+        revision=str(f.get("modifiedTime") or ""),
+        size_bytes=_listed_size(f),
+        address=uri,
+    )
+    media_type = str(f.get("mimeType") or "")
+    return await media_sources.queue_item(src, ref, fmt=fmt, media_type=media_type, f=f, turn=turn)
+
+
+def _listed_size(f: dict[str, Any]) -> int | None:
+    """The size the listing gave an uploaded file; None when it gave none."""
+    try:
+        size = int(f.get("size") or -1)
+    except (TypeError, ValueError):
+        return None
+    return size if size >= 0 else None
 
 
 def _given_up(turn: TurnResult, file_id: str, revision: str) -> bool:
@@ -3518,14 +3599,21 @@ def _meet_export(
 
 
 def hold_for_checks(f: dict[str, Any], turn: TurnResult, error: ChecksRequiredError) -> str:
-    """A file whose write a required regression suite refused: `held`. It is counted
+    """A file whose write a required regression suite refused: `held`, recorded from the
+    refusal's first entry (`hold_entry`)."""
+    return hold_entry(f, turn, error.held[0])
+
+
+def hold_entry(f: dict[str, Any], turn: TurnResult, entry: HeldDocument) -> str:
+    """A file whose text a required regression suite holds, as the suite's `entry` says
+    (a refused write's, or the one a source media job kept): `held`. It is counted
     unconverted and recorded on its revision with the address and the hash results are
-    recorded under, from the refusal's first entry, so later turns skip it without a
-    fetch until the suite passes its text or stops covering it (`_read_held`), or the
-    file changes. It is neither a failure nor given up: no wait entry, the turn does
-    not fail and the stamp moves. Past `CHECKS_HELD_RECORDED` records a held file is
-    counted and not recorded, so a listing that names it fetches it again."""
-    file_id, entry = str(f["id"]), error.held[0]
+    recorded under, so later turns skip it without a fetch until the suite passes its
+    text or stops covering it (`_read_held`), or the file changes. It is neither a
+    failure nor given up: no wait entry, the turn does not fail and the stamp moves.
+    Past `CHECKS_HELD_RECORDED` records a held file is counted and not recorded, so a
+    listing that names it fetches it again."""
+    file_id = str(f["id"])
     turn.unconverted_for(CHECKS_HELD_REASON)
     turn.checks_released.discard(file_id)
     if file_id not in turn.checks_held and len(turn.checks_held) >= CHECKS_HELD_RECORDED:
@@ -3572,14 +3660,17 @@ def give_up(f: dict[str, Any], turn: TurnResult, reason: str) -> str:
 
 
 def _over_size(f: dict[str, Any]) -> bool:
-    """Whether the listing already says an uploaded file is over the size bound."""
-    if str(f.get("mimeType") or "") not in _FORMAT_OF_MIME:
+    """Whether the listing already says an uploaded file is over its size bound: an audio
+    or video file's knowledge_stt_max_media_bytes, any other's the sync's file bound."""
+    mime = str(f.get("mimeType") or "")
+    if media_kind_of(mime):
+        bound = int(settings.knowledge_stt_max_media_bytes)
+    elif mime in _FORMAT_OF_MIME:
+        bound = int(settings.knowledge_source_sync_max_file_bytes)
+    else:
         return False
-    try:
-        size = int(f.get("size") or 0)
-    except (TypeError, ValueError):
-        size = 0  # unknown: the download's own bound catches it
-    return size > int(settings.knowledge_source_sync_max_file_bytes)
+    # Unknown: the download's own bound catches it.
+    return (_listed_size(f) or 0) > bound
 
 
 def wait(
@@ -3652,10 +3743,13 @@ class _Fetched:
 
 
 def _extracted_as(f: dict[str, Any]) -> tuple[str | None, str]:
-    """The format an upload or export is sent to its extractor as, None for a type no
-    extractor reads (a native document or deck among them), with the media type that
-    picks its route (`extractors.endpoint_for`), as `_converted` sends it."""
+    """The format an upload or export is sent to its extractor as (an audio or video
+    file's kind, to its transcriber), None for a type no extractor reads (a native
+    document or deck among them), with the media type that picks its route
+    (`extractors.endpoint_for`), as `_converted` and a source media job send it."""
     mime = str(f.get("mimeType") or "")
+    if kind := media_kind_of(mime):
+        return kind, mime
     return _EXPORTED.get(mime) or (_FORMAT_OF_MIME.get(mime), mime)
 
 
@@ -3668,8 +3762,9 @@ def _service_held(f: dict[str, Any]) -> dependency_holds.Hold | None:
 
 
 async def _servable(f: dict[str, Any], run: Pass) -> bool:
-    """Whether the file can be turned into text here: a native document or deck, or
-    an upload or export whose format an extractor service declares. ExtractorUnavailable
+    """Whether the file can be turned into text here: a native document or deck, an
+    upload or export whose format an extractor service declares, or an audio or video
+    file whose kind a transcriber's media route takes. ExtractorUnavailable
     when the service its format is routed to could not be read: down is not the
     same as not serving the format. It names the service (`url`) for the read that
     failed alone, which `_settled_before_fetch` checks; a later file of the format whose
@@ -3687,7 +3782,10 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
             run.formats[fmt] = False
         else:
             try:
-                run.formats[fmt] = fmt in (await extractors.capabilities(url)).formats
+                if fmt in MEDIA_FORMATS:  # a transcriber's media route, as the job reads it
+                    run.formats[fmt] = await extractors.media_route(fmt, media_type) is not None
+                else:
+                    run.formats[fmt] = fmt in (await extractors.capabilities(url)).formats
             except extractors.ExtractorUnavailable:
                 run.formats[fmt] = None
                 raise  # it names the service (`ExtractorUnavailable.url`)
@@ -4191,7 +4289,7 @@ async def _write_state(
             return
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
-        _record_turn(detail, turn, now)
+        _record_turn(detail, turn, now, transcribing=media_sources.transcribes(src))
         if (held := _upstream_kept(turn, asked)) is not None:
             detail["dependency_hold"] = held
         if unfollowed:
@@ -4286,9 +4384,12 @@ def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again
         detail["request_idle_at"] = now
 
 
-def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
+def _record_turn(
+    detail: dict[str, Any], turn: TurnResult, now: str, *, transcribing: bool = False
+) -> None:
     """What a turn did, into the sync state `detail` it is written with; the turn takes
-    back how many files that state holds for a required regression suite."""
+    back how many files that state holds for a required regression suite. `transcribing`:
+    the turn's source hands media to transcription (`media_sources.transcribes`)."""
     ok_at = _ok_at(detail, turn, now)
     detail.update(
         last_synced_at=now,
@@ -4310,6 +4411,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     )
     if ok_at:
         detail[LAST_OK_AT] = ok_at
+    _record_pending(detail, turn, transcribing=transcribing)
     if turn.status == "ok" and turn.complete:
         # When every copy was last confirmed current, for a kind without a finer clock;
         # a turn that fails or stops short keeps the last one.
@@ -4365,6 +4467,16 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     turn.checks_held_total = checks_held_in(detail)[1]
 
 
+def _record_pending(detail: dict[str, Any], turn: TurnResult, *, transcribing: bool) -> None:
+    """The turn's count of media items waiting for transcription, into `detail`. A turn
+    that failed before it counted them keeps the stored count, since their jobs run on; a
+    source that transcribes nothing, or no longer, stores none."""
+    if turn.pending_transcription is not None:
+        detail["pending_transcription"] = turn.pending_transcription
+    elif not transcribing:
+        detail.pop("pending_transcription", None)
+
+
 def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     """When the source's first full listing started (`changes_from`) and when the first
     one that completed ended (`first_full_at`), each set once in the sync state `detail`,
@@ -4405,6 +4517,38 @@ async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
     return states.get(src.source_id) or {}
 
 
+def transcription_codes(
+    src: KnowledgeSource, turn: TurnResult, stored: Mapping[str, Any]
+) -> list[str]:
+    """What a mirrored source's namespace row shows of its turn's transcription, codes and
+    never counts, since a mirror's figures stay in it: `pending_transcription` while media
+    items wait for it, kept from the codes the row `stored` when the turn failed before
+    it counted them, each `transcription_failed:<code>` among the turn's reasons, and
+    `no_extractor` among them for a source that transcribes (any other source's is a
+    document's, which nothing transcribes), sorted."""
+    transcribing = media_sources.transcribes(src)
+    codes = {
+        r
+        for r in turn.reasons
+        if r.startswith(_FAILED_PREFIX) or (transcribing and r == "no_extractor")
+    }
+    if turn.pending_transcription is None:
+        shown = stored.get("transcription_codes")
+        if transcribing and isinstance(shown, list) and _PENDING in shown:
+            codes.add(_PENDING)
+    elif turn.pending_transcription:
+        codes.add(_PENDING)
+    return sorted(codes)
+
+
+# The code a mirrored source's row shows while its media items wait for transcription.
+_PENDING = "pending_transcription"
+
+
+# The reason a source's media item is given up with once its job failed: the job's code.
+_FAILED_PREFIX = "transcription_failed:"
+
+
 async def _write_mirrored_state(
     src: KnowledgeSource,
     read: dict[str, str],
@@ -4427,8 +4571,9 @@ async def _write_mirrored_state(
     as it skips a namespace source (`_upstream_held`). A source that holds no follow item
     as registered now (`unfollowed`) keeps its follow keys cleared in both rows. A
     recording source's walk keeps its progress there too (`recording_scope.SHOWN_KEYS`),
-    days, counts and times that name no user. Neither row keeps the keys `_write_state`
-    drops of a namespace source (`stale`, from `stale_walk_keys`). The mirror row keeps the
+    days, counts and times that name no user, and the turn's transcription codes, without
+    their counts (`transcription_codes`). Neither row keeps the keys `_write_state` drops
+    of a namespace source (`stale`, from `stale_walk_keys`). The mirror row keeps the
     turn's stamp."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
@@ -4456,6 +4601,8 @@ async def _write_mirrored_state(
         shown.update(recording_scope.window_shown(turn.kind_state["window_cursor"]))
     for key in stale:
         shown.pop(key, None)
+    if codes := transcription_codes(src, turn, stored):
+        shown["transcription_codes"] = codes
     # A channel waiting for its notice shows in the namespace row by its waiting time
     # alone, for the incident that names the source: never a private channel's id or name.
     since = shown.pop(PENDING_OLDEST, None)
@@ -4471,7 +4618,7 @@ async def _write_mirrored_state(
             shown.pop(key, None)
     if turn.mirror:
         detail = json_object(mirror_row.get("detail", ""))
-        _record_turn(detail, turn, now)
+        _record_turn(detail, turn, now, transcribing=media_sources.transcribes(src))
         if unfollowed:
             slack_follow.clear_follow_state(detail)
         if turn.complete and turn.full:
@@ -4519,7 +4666,7 @@ async def _retire_removed_sources(
         if not leader.runs_deployment_part():
             return  # the deployment lease went stale: its next holder retires the rest
         try:
-            async with _source_turn(src):
+            async with source_turn(src):
                 await _retire_all(src, run, result)
         except leases.LeaseBusy:
             continue
@@ -4898,7 +5045,7 @@ async def _extract_source(
     mined = _Mined(waits={})
     raised = ""
     try:
-        async with _source_turn(src) as lease:
+        async with source_turn(src) as lease:
             # The documents' rows carry the source and the leg's own turn id, which its
             # statements' CPU joins by. No mirror's document is mined (`_extract_pending`).
             with source_context.for_source(src.source_id, operation=f"worker.{WORKER}"):
@@ -5189,6 +5336,7 @@ __all__ = [
     "forget_files",
     "full_due",
     "give_up",
+    "hold_entry",
     "hold_for_checks",
     "index_with_room",
     "mark_refetch",

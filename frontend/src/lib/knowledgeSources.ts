@@ -176,6 +176,14 @@ export interface KnowledgeSourceSync {
    *  absent before a first turn and from an older server. */
   window_phase?: "backfill" | "full" | "incremental" | null;
   window_end?: string | null;
+  /** A recording or Drive source: its audio and video items handed to transcription and
+   *  not yet written as copies; null or absent for every other source and from an older
+   *  server. */
+  pending_transcription?: number | null;
+  /** A source whose copies live in its namespace's mirror: which of
+   *  `pending_transcription`, `no_extractor` and `transcription_failed:<code>` its last
+   *  turn saw, without counts; null or absent for every other source. */
+  transcription_codes?: string[] | null;
   /** The days its listing covers and has listed, the users it walked of those it reads,
    *  those the store does not know, and when it last listed a user's window to its end. */
   days_listed?: number;
@@ -3103,6 +3111,7 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   parts.push(`${sync.changed} written`);
   if (sync.removed) parts.push(`${sync.removed} retired`);
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
+  if (sync.pending_transcription) parts.push(`${sync.pending_transcription} waiting for transcription`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
   if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
   if (sync.secrets_masked)
@@ -3114,7 +3123,7 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
 
 const REASON_LABEL: Record<string, string> = {
   no_address: "no https link",
-  no_extractor: "file type not readable",
+  no_extractor: "no extractor or transcriber for this file type",
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
   "write_refused:CHECKS_REQUIRED": "held by a required suite",
@@ -3125,6 +3134,37 @@ const REASON_LABEL: Record<string, string> = {
   too_many_users: "account over the user limit",
 };
 
+/** A short label for each code an audio or video job of a source ends with (the server's
+ *  `media.CODE_TEXT`, its bound codes and the run's own ends), which a source's turn records
+ *  as `transcription_failed:<code>`. */
+export const MEDIA_CODE_LABEL: Record<string, string> = {
+  no_extractor: "no transcriber",
+  stt_unpriced: "transcriber unpriced",
+  too_large: "over the size limit",
+  too_long: "too long",
+  retries_exhausted: "failed on every attempt",
+  cancelled: "cancelled",
+  no_speech: "no speech",
+  corrupt: "cannot be decoded",
+  format_mismatch: "not the format it was sent as",
+  unsupported_format: "codec not supported",
+  resource_limit: "over the transcriber's limits",
+  invalid_artifact: "transcript failed its check",
+  original_gone: "original gone",
+  transcript_gone: "transcript gone",
+  source_gone: "gone at the source",
+  source_changed: "changed at the source",
+  credential_invalid: "store refused the credential",
+  unsupported_source: "not read by every server yet",
+  write_refused: "copy refused",
+  checks_required: "held by a required suite",
+  superseded: "a store transcript came first",
+  internal: "unexpected error",
+};
+
+/** The prefix of a source's reason for a media item whose transcription failed. */
+export const TRANSCRIPTION_FAILED = "transcription_failed:";
+
 /** The reasons a recording source's turns record, each worded by `unconvertedDetail`. */
 export const RECORDING_REASONS: readonly string[] = [
   "no_address",
@@ -3132,15 +3172,40 @@ export const RECORDING_REASONS: readonly string[] = [
   "transcript_off_host",
   "participants_unreadable",
   "too_many_users",
+  "no_extractor",
+  ...Object.keys(MEDIA_CODE_LABEL).map((code) => `${TRANSCRIPTION_FAILED}${code}`),
 ];
 
-/** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
- *  A reason the card has no words for is shown as the server wrote it. */
+/** A reason in words: its label, "transcription failed (too long)" for a failed media
+ *  item, else the reason as the server wrote it. */
+function reasonLabel(reason: string): string {
+  if (reason in REASON_LABEL) return REASON_LABEL[reason];
+  if (!reason.startsWith(TRANSCRIPTION_FAILED)) return reason;
+  const code = reason.slice(TRANSCRIPTION_FAILED.length);
+  return `transcription failed (${MEDIA_CODE_LABEL[code] ?? code})`;
+}
+
+/** Why documents were not converted, most first: "no extractor or transcriber for this
+ *  file type: 2; http_404: 1". A reason the card has no words for is shown as the server
+ *  wrote it. */
 export function unconvertedDetail(reasons: Record<string, number>): string {
   return Object.entries(reasons)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([reason, n]) => `${REASON_LABEL[reason] ?? reason}: ${n}`)
+    .map(([reason, n]) => `${reasonLabel(reason)}: ${n}`)
     .join("; ");
+}
+
+/** A mirrored source's `transcription_codes` as lines without numbers, since a mirror's
+ *  figures stay in it: "Some meetings wait for transcription" ("Some files" for Drive),
+ *  then each reason media went untranscribed. */
+export function transcriptionCodeLines(kind: string, codes: readonly string[] | null | undefined): string[] {
+  const lines: string[] = [];
+  for (const code of codes ?? []) {
+    if (code === "pending_transcription")
+      lines.unshift(`Some ${kind === "recording" ? "meetings" : "files"} wait for transcription`);
+    else lines.push(`Not transcribed: ${code === "no_extractor" ? REASON_LABEL.no_extractor : reasonLabel(code)}`);
+  }
+  return lines;
 }
 
 // ---------------------------------------------------------------------------
@@ -3300,9 +3365,10 @@ export interface FileType {
 }
 
 /** The file types a Drive source's `include` takes, in the server's order
- *  (GDRIVE_MIME_TYPES). Google's own files have no extension: they take the ones the Drive
- *  desktop client shows for them. The list is closed: the server lists Drive by MIME type,
- *  and each type has an extractor. */
+ *  (GDRIVE_MIME_TYPES, then GDRIVE_MEDIA_KINDS). Google's own files have no extension:
+ *  they take the ones the Drive desktop client shows for them. The list is closed: the
+ *  server lists Drive by MIME type, each type has an extractor, and audio and video,
+ *  which take every audio or video file, go to the deployment's transcriber. */
 export const FILE_TYPES: readonly FileType[] = [
   { value: "docs", pattern: "*.gdoc" },
   { value: "slides", pattern: "*.gslides" },
@@ -3315,6 +3381,12 @@ export const FILE_TYPES: readonly FileType[] = [
   { value: "txt", pattern: "*.txt" },
   { value: "csv", pattern: "*.csv" },
   { value: "html", pattern: "*.html", also: ["htm"] },
+  {
+    value: "audio",
+    pattern: "*.mp3",
+    also: ["m4a", "aac", "oga", "ogg", "opus", "wav", "flac", "weba"],
+  },
+  { value: "video", pattern: "*.mp4", also: ["m4v", "mov", "webm"] },
 ];
 
 /** The kinds a folder takes unless its form says otherwise: the server's default
@@ -3487,6 +3559,9 @@ export interface SourceForm {
   recordingTranscripts: RecordingTranscripts;
   /** recording: whether it copies the meeting store's summary of each meeting. */
   recordingSummaries: boolean;
+  /** recording: whether a settled meeting with no transcript is transcribed from its
+   *  audio. */
+  recordingTranscribe: boolean;
   /** recording: who reads the copies; "" until chosen, which a scope other than listed
    *  meetings needs before it is checked. */
   audience: "" | RecordingAudience;
@@ -3692,6 +3767,7 @@ export function emptySourceForm(): SourceForm {
     recordingBackfillDays: String(BACKFILL_DAYS),
     recordingTranscripts: "all",
     recordingSummaries: false,
+    recordingTranscribe: false,
     audience: "",
     audienceGroups: "",
     participantsNotified: false,
@@ -4073,6 +4149,11 @@ export const TRANSCRIPT_OPTIONS: readonly { value: RecordingTranscripts; label: 
 ];
 /** The summaries switch's label. */
 export const SUMMARIES_LABEL = "Copy the meeting store's summary of each meeting";
+/** The transcription switch's label, and what turning it on tells the people whose
+ *  meetings it reads (the server's `recording_scope.TRANSCRIBE_NOTICE`). */
+export const TRANSCRIBE_LABEL = "Transcribe meetings that have no transcript from their audio";
+export const TRANSCRIBE_NOTICE =
+  "A meeting with no transcript is transcribed from its audio by a speech-to-text service this deployment runs or calls.";
 export const AUDIENCE_OPTIONS: readonly { value: RecordingAudience; label: string }[] = [
   { value: "namespace", label: "Everyone in the namespace" },
   { value: "participants", label: "Only attendees" },
@@ -4141,12 +4222,14 @@ export function recordingConfig(f: SourceForm): Record<string, unknown> {
   };
 }
 
-/** The transcripts and summaries options, sent only off their defaults, so a source that
- *  changes neither stays one an older server reads. */
+/** The transcripts, summaries and transcription options, sent only off their defaults,
+ *  so a source that changes none stays one an older server reads. Each is in the config,
+ *  so turning one on moves the fingerprint and clears the person's statement. */
 function recordingContent(f: SourceForm): Record<string, unknown> {
   return {
     ...(f.recordingTranscripts === "cloud" ? { transcripts: "cloud" } : {}),
     ...(f.recordingSummaries ? { summaries: true } : {}),
+    ...(f.recordingTranscribe ? { transcribe: true } : {}),
   };
 }
 
@@ -4285,6 +4368,10 @@ export function recordingReadsRows(config: Record<string, unknown>): { label: st
     value: config.transcripts === "cloud" ? "Cloud recordings only" : "All transcripts",
   });
   rows.push({ label: "Summaries", value: config.summaries === true ? "Copied" : "Not copied" });
+  rows.push({
+    label: "No transcript",
+    value: config.transcribe === true ? "Transcribed from the audio" : "Waits for one",
+  });
   const attendees = recordingAudienceOf(config) === "participants";
   rows.push({
     label: "Who reads the copies",
@@ -4323,6 +4410,7 @@ export function recordingFormOf(config: Record<string, unknown> | null | undefin
     recordingBackfillDays: String(backfillDaysOf(stored)),
     recordingTranscripts: stored.transcripts === "cloud" ? "cloud" : "all",
     recordingSummaries: stored.summaries === true,
+    recordingTranscribe: stored.transcribe === true,
     audience: recordingAudienceOf(stored),
     audienceGroups: lines("audience_groups"),
   };
@@ -5052,11 +5140,16 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
 }
 
 /** What a recording source's credential cannot do for the options it was given, a line
- *  for each `missing_scopes` entry; [] when it serves them all. */
-export function missingScopesLines(source: { missing_scopes?: KnowledgeSourceMissingScope[] }): string[] {
+ *  for each `missing_scopes` entry; [] when it serves them all. With `transcribe` on, a
+ *  meeting with no transcript may still be copied from its audio. */
+export function missingScopesLines(
+  source: { missing_scopes?: KnowledgeSourceMissingScope[] },
+  transcribe = false,
+): string[] {
+  const unless = transcribe ? ", unless transcription from audio is on" : "";
   return (source.missing_scopes ?? []).map((m) =>
     m.feature === "meeting_transcripts"
-      ? `Without ${m.scope}, meetings with no cloud recording are not copied (counted as no transcript yet).`
+      ? `Without ${m.scope}, meetings with no cloud recording are not copied${unless} (counted as no transcript yet).`
       : `Without ${m.scope}, meeting summaries are not read.`,
   );
 }

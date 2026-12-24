@@ -21,7 +21,13 @@ import pytest
 from server.clients import _http, recording
 from server.core.errors import BadConfigError
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import discussion_hits, source_probes, source_sync, source_sync_recording
+from server.knowledge.app import (
+    discussion_hits,
+    ingest_jobs,
+    source_probes,
+    source_sync,
+    source_sync_recording,
+)
 from server.knowledge.domain import recording_scope, source_fields
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import CitedSpan, ItemMeta, Participant, offset_text
@@ -1697,6 +1703,254 @@ def test_a_token_without_the_meeting_transcript_scope_asks_for_none(
     assert _detail(world, "calls")["missing_scopes"] == [
         {"feature": "meeting_transcripts", "scope": MEETING_TRANSCRIPT_SCOPE}
     ]
+
+
+def _audio_only() -> dict[str, Any]:
+    """A cloud recording with an audio file and no transcript file."""
+    audio = {
+        "id": "a1",
+        "file_type": "M4A",
+        "status": "completed",
+        "file_size": 4_096,
+        "download_url": "https://files.zoom.us/rec/download/a1",
+    }
+    return {"share_url": "https://zoom.us/rec/share/x", "recording_files": [audio]}
+
+
+@pytest.mark.parametrize("routed", [True, False])
+def test_a_settled_meeting_with_no_transcript_is_handed_to_transcription(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    routed: bool,
+) -> None:
+    """With `transcribe` on, a settled meeting whose recording has audio and no transcript
+    is queued as a job naming the instance, its audio file and its start, and the turn
+    fetches no media; with no transcriber for the format it counts no_extractor."""
+    queued: list[Any] = []
+
+    async def media_route(fmt: str, media_type: str = "") -> object | None:
+        assert (fmt, media_type) == ("audio", "audio/mp4")
+        return object() if routed else None
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(ref)
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        """The turn's count of the source's open items: one for each item queued."""
+        return len(queued)
+
+    monkeypatch.setattr(source_sync_recording.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync_recording.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    started = _ago(49)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": {"can_download": False}}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert world.docs == {}
+    assert not any("/download/" in r.url.path for r in stores.requests)
+    if not routed:
+        assert queued == [] and detail["unconverted_reasons"] == {"no_extractor": 1}
+        return
+    [ref] = queued
+    assert (ref.kind, ref.item_id, ref.file_id, ref.revision, ref.size_bytes) == (
+        "recording",
+        "rec1",
+        "a1",
+        started,
+        4_096,
+    )
+    assert ref.address == "https://api.zoom.us/v2/meetings/rec1/recordings"
+    assert detail["pending_transcription"] == 1
+
+
+def _transcribing(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """A transcriber for every format, and the refs a turn hands to `queue_item`, each
+    then an open item as the turn's count of the source's open items finds it."""
+    queued: list[Any] = []
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        return object()
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(ref)
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return len({r.address for r in queued})
+
+    monkeypatch.setattr(source_sync_recording.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync_recording.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    return queued
+
+
+NOT_READY = {"can_download": False}
+NO_DATA = {"can_download": False, "download_restriction_reason": "NO_TRANSCRIPT_DATA"}
+GONE = {"can_download": False, "download_restriction_reason": "DELETED_OR_TRASHED"}
+
+
+@pytest.mark.parametrize(
+    ("hours", "answer", "queued", "rechecked"),
+    [
+        (1, NOT_READY, False, True),  # the store makes it yet
+        (49, NOT_READY, True, False),
+        (1, NO_DATA, False, True),  # none will come: transcribed once it settled
+        (49, NO_DATA, True, False),
+        (49, GONE, False, False),  # deleted at the store: never transcribed
+    ],
+)
+def test_a_meeting_with_no_transcript_is_transcribed_only_once_it_settled(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    hours: int,
+    answer: dict[str, Any],
+    queued: bool,
+    rechecked: bool,
+) -> None:
+    """Read from the meeting's start: before it settled the meeting is checked again and
+    nothing is queued, whatever the store answered; after it, one job of the bare start,
+    unless the store deleted the transcript."""
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    started = _ago(hours)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": answer}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert [r.revision for r in jobs] == ([started] if queued else [])
+    assert ("rec1" in detail["file_waits"]) is not (queued or rechecked)
+    if not queued:
+        assert detail["unconverted_reasons"] == {"no_transcript": 1}
+    assert world.docs == {} and _downloads(stores) == []
+
+
+def test_a_meeting_whose_start_does_not_read_is_never_transcribed(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.instances = [{"uuid": "rec1", "start_time": "not a time"}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": NOT_READY}
+    asyncio.run(source_sync.run_sync())
+    assert jobs == [] and world.docs == {}
+
+
+def test_a_copy_of_the_stores_transcript_is_never_replaced_by_a_machine_one(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy the store's transcript made stays when the store no longer answers that
+    transcript (the source now reads cloud transcripts alone, the file was deleted):
+    no listing queues a job that the write would end `superseded`, again and again."""
+    jobs = _transcribing(monkeypatch)
+    src = _meeting_transcripts(stores, transcribe=True)
+    world.sources = [src]
+    started = _ago(49)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(48))}
+    asyncio.run(source_sync.run_sync())
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == f"{started}#meeting"
+    src.config["transcripts"] = "cloud"
+    stores.recordings["rec1"] = _audio_only()
+    for _ in range(2):
+        asyncio.run(source_sync.run_sync(full=True))
+    assert jobs == []
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == f"{started}#meeting"
+    assert _detail(world, "calls")["unconverted_reasons"] == {"no_transcript": 1}
+
+
+def test_a_rule_keeps_a_meeting_with_no_transcript_from_transcription(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A title rule judges the recording's topic and a participant rule who attended, read
+    for it, before any job: a meeting either keeps out is remembered and never queued, so
+    no audio reaches the transcriber for a copy the write would refuse."""
+    kept = rules_in_force(
+        monkeypatch,
+        "recording",
+        ("title_contains", {"text": "1:1"}),
+        ("participant", {"email": "ana@example.com"}),
+    )
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {MEETING_TRANSCRIPT_SCOPE} {PARTICIPANTS_SCOPE}"
+    for uuid, topic, email in (
+        ("rec1", "1:1 Ana and Ben", "ben@example.com"),
+        ("rec2", "Board sync", "ana@example.com"),
+        ("rec3", "Planning", "ben@example.com"),
+    ):
+        stores.instances.append({"uuid": uuid, "start_time": _ago(49 + len(stores.instances))})
+        stores.recordings[uuid] = {**_audio_only(), "topic": topic}
+        stores.participants[uuid] = [[{"id": email, "name": email, "user_email": email}]]
+        stores.meeting_transcripts[uuid] = NOT_READY
+    asyncio.run(source_sync.run_sync())
+    assert [r.item_id for r in jobs] == ["rec3"]
+    assert sorted((r["item_id"], r["reason"]) for r in kept) == [("rec1", "r_1"), ("rec2", "r_2")]
+    assert world.docs == {} and _downloads(stores) == []
+
+
+def test_a_meeting_is_not_transcribed_unless_the_source_says_so(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_meeting_transcripts(stores)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(49)}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": {"can_download": False}}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert detail["unconverted_reasons"] == {"no_transcript": 1}
+    assert detail["file_waits"]["rec1"][2] == "no_transcript"
+
+
+def test_a_recording_the_listing_says_is_too_large_is_given_up_unqueued(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Any,
+) -> None:
+    """A recording file whose listed size is past knowledge_stt_max_media_bytes is given
+    up `too_large` before any job, as a Drive file is: no job is queued that could only
+    fail."""
+    queued: list[Any] = []
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        return object()
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(ref)
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return 0
+
+    monkeypatch.setattr(source_sync_recording.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync_recording.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    settings_override(knowledge_stt_max_media_bytes=1024**2)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(49)}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.recordings["rec1"]["recording_files"][0]["file_size"] = 1024**2 + 1
+    stores.meeting_transcripts = {"rec1": {"can_download": False}}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert queued == []
+    assert detail["unconverted_reasons"] == {"too_large": 1}
+    assert detail["file_waits"]["rec1"][2] == "too_large"
 
 
 def test_the_probe_names_each_scope_an_option_lacks(stores: _Stores) -> None:
