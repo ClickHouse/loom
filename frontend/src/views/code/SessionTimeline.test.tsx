@@ -1115,7 +1115,7 @@ describe("the memory steps and the cost", () => {
   });
 
   it("is nobody's by name when no code step says whose, though the reader called in it", async () => {
-    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([]));
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([], { actor: "", client: "" }));
     show();
     expect(await screen.findByText("9 steps", { exact: false })).not.toHaveTextContent("your session");
     cleanup();
