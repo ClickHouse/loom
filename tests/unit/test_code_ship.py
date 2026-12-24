@@ -732,6 +732,25 @@ async def test_an_unread_registry_exits_75_and_an_entry_not_shipped_from_here_2(
     assert connected == []
 
 
+async def test_a_ship_whose_connect_refuses_its_org_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an exit `connect_code_plane` raises for a resolved entry, as a cell does
+    for an org it does not hold, leaves `loom code ship` with another code than its
+    refusal's."""
+
+    async def connect(ch: Any, args: Any) -> None:
+        raise SystemExit("refusing: this cell does not hold org o")
+
+    monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
+    monkeypatch.setattr(code_ship, "_repo_cfg", lambda args: SimpleNamespace(label="o/repo"))
+    monkeypatch.setattr(code_ship, "_local_entry", lambda entry: entry)
+    monkeypatch.setattr(_ch, "connect_code_plane", connect)
+    args = SimpleNamespace(to="https://serving.example", paths_file="")
+    assert await code_ship._ship_command(args) == code_ship.REFUSED
+    assert "loom code ship: refusing: this cell does not hold org o" in capsys.readouterr().err
+
+
 async def test_a_ship_takes_the_served_models_label_without_building_its_embedder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -337,8 +337,6 @@ _AUDIENCE_ERRORS = ("audience_grants:", "audience_public_restricted:")
 # The keys of the errors that skip no entry: the loader narrowed what the entry asked
 # for, and reads it unless another check skips it.
 _READ_ENTRY_ERRORS = ("classification:", "restricted_org_readable:", *_AUDIENCE_ERRORS)
-# The key of the error for a `LOOM_CODE_REPOS_JSON` that is no JSON array.
-_UNREAD_ARRAY = "json"
 _config_evaluated = False
 
 
@@ -366,16 +364,14 @@ def _publish_config_errors(errors: dict[str, str]) -> None:
 
 def config_errors_for(namespace: str) -> list[str]:
     """Why this process could not use the entry for `namespace`, as of its last
-    `configured_repos()` call: the reasons the loader skipped it, and an array it could
-    not read, where an operator entry other than the scalar one is listed. An error that
-    skips no entry (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an
+    `configured_repos()` call: the reasons the loader skipped it. An error that skips
+    no entry (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an
     entry skipped for a name another org's entry holds is found too."""
     out = []
     for key, msg in _config_errors.items():
         if key.startswith(("entry:", *_READ_ENTRY_ERRORS)):  # `entry:<i>` is an index
             continue
-        # Per-entry keys end in the namespace.
-        if key == _UNREAD_ARRAY or key.partition(":")[2] == namespace:
+        if key.partition(":")[2] == namespace:  # per-entry keys end in the namespace
             out.append(msg)
     return out
 
@@ -885,21 +881,18 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     raw = config.code_repos_json.strip()
     if not raw:
         return _scalar_entries(config, errors)
-    quoting = ""
     try:
         entries = json.loads(raw)
     except Exception:  # noqa: BLE001 — a malformed value falls back below, never fails the config read
         entries = None
-        # A value that does not parse is most often one a dotenv reader unquoted.
-        quoting = "; in .env, write the value between single quotes"
     if isinstance(entries, list) and not entries:
         # An empty array names no operator entry: a deployment whose repositories all
         # come from the registry says exactly that. No error, no scalar entry either.
         return []
     if not isinstance(entries, list):
-        errors[_UNREAD_ARRAY] = (
+        errors["json"] = (
             "LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
-            f"scalar single-repo config{quoting}"
+            "scalar single-repo config"
         )
         return _scalar_entries(config, errors)
     base = _scalar_repo(config)

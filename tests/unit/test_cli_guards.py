@@ -1,9 +1,8 @@
 """CLI and op input guards.
 
 1. A `loom code` command for a namespace no entry holds, passed or the default,
-   fails hard. When a shell `source` of .env mangles LOOM_CODE_REPOS_JSON,
-   configured_repos() degrades to the scalar entry, and `loom code backfill
-   --namespace <ns>` would otherwise index the default branch under that namespace.
+   fails hard: it runs no other entry, whose checkout it would index under that
+   namespace.
 2. `code.context_pack` with a negative pr_number is a validation error, not a
    UInt32 bind failure that surfaces as a 500.
 3. `otel.shutdown()` must detach the root-logger handler so records logged
@@ -28,6 +27,14 @@ pytestmark = pytest.mark.usefixtures("scalar_code_repo")
 
 def _args(ns: str | None) -> argparse.Namespace:
     return argparse.Namespace(org=None, namespace=ns)
+
+
+def _no_config_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No configuration error recorded yet in this process, and none left after."""
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
 
 
 def test_repo_cfg_refuses_an_unconfigured_explicit_namespace(
@@ -123,14 +130,18 @@ def test_repo_cfg_names_the_namespace_beside_the_org_of_an_entry_added_from_the_
 ) -> None:
     """Fails when the exit for the default namespace names only the org of the entries
     that hold it: for one a member added from the page the default namespace is refused,
-    so the command the exit names passes the namespace too. Two orgs hold it here, named
-    in order."""
+    so the command the exit names passes the namespace too. Two orgs hold it here, an
+    operator entry's before the page's in the configured order, and the exit names them
+    by org."""
     from server.cli import code_run
 
     _no_config_errors(monkeypatch)
-    entries = [{"namespace": "code-a", "repo": "acme/a"}]
+    entries = [
+        {"namespace": "code-a", "repo": "acme/a"},
+        {"org": "gamma", "namespace": "code-clickhouse", "repo": "gamma/widgets"},
+    ]
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
-    _page_added(monkeypatch, ("gamma", "code-clickhouse"), ("beta", "code-clickhouse"))
+    _page_added(monkeypatch, ("beta", "code-clickhouse"))
     with pytest.raises(SystemExit) as ex:
         code_run._repo_cfg(_args(None))
     assert str(ex.value) == (
@@ -195,48 +206,12 @@ def test_repo_cfg_names_the_entries_command_past_the_entries_one_line_holds(
     )
 
 
-def test_repo_cfg_names_an_array_the_loader_could_not_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the exit for a namespace of an array that is no JSON array leaves out
-    that the array was not read: the scalar entry is then the only one configured."""
-    from server.cli import code_run
-
-    _no_config_errors(monkeypatch)
-    monkeypatch.setattr(settings, "code_repos_json", '[{"namespace": "code-a"')
-    with pytest.raises(SystemExit) as ex:
-        code_run._repo_cfg(_args("code-a"))
-    assert str(ex.value) == (
-        "namespace clickhouse/code-a is not a configured code repo entry (configured: "
-        "code-clickhouse). LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
-        "scalar single-repo config; in .env, write the value between single quotes."
-    )
-    assert code_run._repo_cfg(_args(None)).namespace == "code-clickhouse"
-    # A value that parses is not one a reader unquoted: no quoting remedy.
-    monkeypatch.setattr(settings, "code_repos_json", '{"namespace": "code-a"}')
-    with pytest.raises(SystemExit) as ex:
-        code_run._repo_cfg(_args("code-a"))
-    assert str(ex.value) == (
-        "namespace clickhouse/code-a is not a configured code repo entry (configured: "
-        "code-clickhouse). LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
-        "scalar single-repo config."
-    )
-
-
 # A value no service issued, standing where a token would.
 _CREDENTIAL_REMOTE = "https://ci-login:EXAMPLE-NOT-A-SECRET@git.example/acme/widgets.git"
 _HOLDS_A_CREDENTIAL = (
     "holds user info that can be a credential (a user name under https, a password under "
     "https or ssh); remove it from the URL (an HTTPS token goes in "
 )
-
-
-def _no_config_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No configuration error recorded yet in this process, and none left after."""
-    from server.code.domain.index import repos
-
-    monkeypatch.setattr(repos, "_config_errors", {})
-    monkeypatch.setattr(repos, "_config_errors_logged", set())
 
 
 @pytest.mark.parametrize("namespace", [None, "code-clickhouse"], ids=["default", "passed"])
