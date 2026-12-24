@@ -23,7 +23,7 @@ NO_GC=(-c gc.auto=0 -c maintenance.auto=false)
 # absolute before any cd: the indexing step runs inside the checkout
 PY_STUBS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/python_stubs
 
-CHECKOUT=$(absolute_dir "${1:?checkout path}")
+absolute_dir CHECKOUT "${1:?checkout path}"
 # DELTA_OUT=/path/delta.json run_python_delta.sh <checkout> <base|--full> <head>
 # indexes and writes the JSON delta for the code_scip_py_delta worker — no
 # upload, no watermark read (the worker owns both). Without DELTA_OUT the
@@ -167,7 +167,7 @@ PYEOF
       git init -q "$OWN_CHECKOUT"
     fi
     echo ">> $NS: the $OWN_CHECKOUT checkout holds the python tier beside the entry's"
-    CHECKOUT=$(absolute_dir "$OWN_CHECKOUT")
+    absolute_dir CHECKOUT "$OWN_CHECKOUT"
   fi
   # the fetch and forced checkout below would otherwise reach a repository around it
   if ! checkout_root "$CHECKOUT"; then

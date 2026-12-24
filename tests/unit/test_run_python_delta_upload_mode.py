@@ -376,25 +376,91 @@ def test_python_s_checkout_behind_a_link_is_the_one_the_rule_judged(
     assert _git(tmp / "real" / "app.python", "rev-parse", "HEAD") == head
 
 
-def test_a_harness_reads_a_path_behind_a_link_as_git_does(tmp_path: Path) -> None:
-    """`absolute_dir` resolves `..` after the link before it, not as text, and keeps the last
-    name, so a link a caller named still shows as one."""
-    (tmp_path / "real" / "sub").mkdir(parents=True)
-    for name in ("real/app", "app"):
-        (tmp_path / name).mkdir()
-    (tmp_path / "link").symlink_to("real/sub", target_is_directory=True)
-    (tmp_path / "named").symlink_to("real/app", target_is_directory=True)
+@pytest.mark.parametrize("own", [True, False], ids=["python-s-own", "the-entry-s"])
+def test_a_checkout_whose_parent_s_name_ends_in_a_newline_is_the_one_that_moves(
+    repos, own: bool
+) -> None:
+    """`work<newline>/app` and `work/app` are two clones. `$(dirname ...)` names the second
+    for the first, and the forced checkout would drop the edit in it."""
+    tmp, tail = Path(str(repos["tmp"])), ".python" if own else ""
+    ours, theirs = tmp / "work\n" / f"app{tail}", tmp / "work" / f"app{tail}"
+    for clone in (ours, theirs):
+        subprocess.run(["git", "clone", "-q", str(repos["bare"]), str(clone)], check=True)
+        _git(clone, "checkout", "-q", str(repos["c1"]))
+    (theirs / "a.py").write_text("edited\n")
+    fields = ("org", "code-x", str(repos["c1"]), str(repos["c2"]), str(repos["bare"]), "manual")
+
+    done = _script(
+        repos if own else {**repos, "checkout": ours},
+        **_ident(repos, *fields, str(ours) if own else ""),
+    )
+
+    assert (theirs / "a.py").read_text() == "edited\n", done.stdout
+    assert _git(theirs, "rev-parse", "HEAD") == repos["c1"]
+    assert done.returncode == 0, done.stderr
+    assert _git(ours, "rev-parse", "HEAD") == repos["c2"]
+
+
+def _lib(cwd: Path, script: str, *args: str) -> subprocess.CompletedProcess[str]:
     lib = _SCRIPT.with_name("lib.sh")
+    return subprocess.run(
+        ["bash", "-c", f'source "{lib}"; {script}', "_", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CDPATH": str(cwd / "elsewhere")},
+    )
+
+
+@pytest.mark.parametrize(
+    ("given", "want"),
+    [
+        ("link/../app", "real/app"),
+        ("link/../app/", "real/app"),
+        ("link/..", "real"),
+        ("linked/app", "real/app"),
+        ("named", "named"),
+        ("named/", "named"),
+        (".", "."),
+        ("work\n/app", "work\n/app"),
+        ("work/app\n", "work/app\n"),
+        ("work/a\npp", "work/a\npp"),
+        ("-dash/app", "-dash/app"),
+        ("missing", ""),
+        ("app\n/", ""),
+    ],
+)
+def test_a_harness_reads_a_path_as_git_does(tmp_path: Path, given: str, want: str) -> None:
+    """`absolute_dir` resolves `..` after the link before it, not as text, keeps every byte
+    and the last name, so a link a caller named still shows as one. It fails on a path that
+    is not there, though the same path without its last newline is."""
+    for name in (
+        *("real/sub", "real/app", "app", "work\n/app", "work/app", "work/app\n", "work/a\npp"),
+        *("-dash/app", "elsewhere/work/app"),
+    ):
+        (tmp_path / name).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "link").symlink_to("real/sub", target_is_directory=True)
+    (tmp_path / "linked").symlink_to("real", target_is_directory=True)
+    (tmp_path / "named").symlink_to("real/app", target_is_directory=True)
     root = tmp_path.resolve()
-    for given, want in (("link/../app", "real/app"), ("named/", "named"), (".", ".")):
-        done = subprocess.run(
-            ["bash", "-c", f'source "{lib}"; absolute_dir "$1"', "_", given],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert Path(done.stdout.strip()) == root / want
+    at_root = _lib(tmp_path, 'absolute_dir A / && absolute_dir B /usr/ && printf %s "$A:$B"')
+    assert at_root.stdout == "/:/usr"
+    for path in (given, f"{tmp_path}/{given}"):
+        done = _lib(tmp_path, 'absolute_dir DIR "$1" && printf %s "$DIR"', path)
+        assert (done.returncode == 0) is bool(want)
+        assert done.stdout == (os.path.normpath(f"{root}/{want}") if want else "")
+
+
+def test_a_folder_is_no_checkout_for_the_clone_its_name_without_a_newline_is(
+    tmp_path: Path,
+) -> None:
+    for name in ("clone", "clone\n", "work\n/clone"):
+        (tmp_path / name).mkdir(parents=True)
+    for clone in ("clone", "work\n/clone"):
+        _git(tmp_path / clone, "init", "-q")
+    for name, root in (("clone", True), ("work\n/clone", True), ("clone\n", False)):
+        done = _lib(tmp_path, 'checkout_root "$1"', str(tmp_path / name))
+        assert (done.returncode == 0) is root, done.stderr
 
 
 def test_a_go_checkout_named_for_the_manual_pass_is_left_alone(repos, monkeypatch, capsys) -> None:

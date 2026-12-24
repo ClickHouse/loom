@@ -32,21 +32,35 @@ _harness_exit() {
 }
 trap _harness_exit EXIT
 
-# absolute_dir <dir>: absolute, as the harnesses `cd` into the checkout before converting.
-# The parent is resolved first: a plain `cd` drops `link/..` as text, where git follows it.
+# absolute_dir <var> <dir>: set <var> to the absolute path of <dir>; fails when it is not
+# there. The parent is resolved first, as git follows `link/..` and a plain `cd` drops it as
+# text. A `$(...)` would drop a newline at the end of a name and so name another directory.
 absolute_dir() {
-  (cd -P "$(dirname "$1")" && cd "./$(basename "$1")" && pwd)
+  local _dir=$2 _name
+  while [[ "$_dir" == */ ]]; do _dir=${_dir%/}; done
+  [[ "$2" == /* ]] || _dir=./$_dir # `cd` reads a bare name against CDPATH
+  _name=${_dir##*/}
+  _dir=${_dir%"$_name"}
+  IFS= read -r -d '' "$1" < <(cd -P "${_dir:-/}" && cd "./$_name" && printf '%s\0' "$PWD")
+}
+
+# git_path <var> <dir> <flag>: set <var> to the path `git rev-parse <flag>` prints in <dir>,
+# absolute and with every byte of it.
+git_path() {
+  local _out
+  _out=$(git -C "$2" rev-parse "$3" 2>/dev/null && printf .) || return 1
+  _out=${_out%$'\n.'}
+  [[ "$_out" == /* ]] || _out=$2/$_out
+  printf -v "$1" '%s' "$_out"
 }
 
 # checkout_root <dir>: true when <dir> is a standalone git checkout, as the compiler worker
 # requires: a real .git directory at its top, not a .git file, a symlink or a linked worktree.
 checkout_root() {
-  local dir git_dir top
-  dir=$(cd "$1" && pwd -P) || return 1
-  [[ -d "$dir/.git" && ! -L "$dir/.git" && ! -e "$dir/.git/commondir" ]] || return 1
-  git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || return 1
-  top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
-  [[ "$(cd "$git_dir" && pwd -P)" == "$dir/.git" && "$(cd "$top" && pwd -P)" == "$dir" ]]
+  local git_dir top
+  [[ -d "$1/.git" && ! -L "$1/.git" && ! -e "$1/.git/commondir" ]] || return 1
+  git_path git_dir "$1" --absolute-git-dir && git_path top "$1" --show-toplevel || return 1
+  [[ "$git_dir" -ef "$1/.git" && "$top" -ef "$1" ]]
 }
 
 # The exit status of a harness whose window base is not a commit of the

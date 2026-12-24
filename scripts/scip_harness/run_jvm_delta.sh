@@ -82,7 +82,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # the build sandbox with this script's whole environment.
 CHECKOUT_GIT=(-c gc.auto=0 -c maintenance.auto=false -c core.hooksPath=/dev/null)
 
-CHECKOUT=$(absolute_dir "${1:?checkout path}")
+absolute_dir CHECKOUT "${1:?checkout path}"
 # The DELTA_OUT modes write no indexed_at: in job mode the worker dates
 # scip_commit_jvm from when git_head was written as its pass began, and reads the
 # file at version 3; an upload without indexed_at still fails before any row.
@@ -433,7 +433,7 @@ else
   on_exit "git -C $(printf '%q' "$CHECKOUT") $(printf '%q ' "${CHECKOUT_GIT[@]}")worktree remove --force $(printf '%q' "$TREE") >/dev/null 2>&1"
   # The worktree's metadata lives in the checkout's repository: a build reads it
   # (a plugin that records the commit) and never writes it.
-  GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
+  git_path GIT_COMMON "$CHECKOUT" --git-common-dir
 fi
 
 INDEX="$WORK/index.scip"
