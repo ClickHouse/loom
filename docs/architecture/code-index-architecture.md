@@ -1192,6 +1192,18 @@ Bulk passes leave extra copies per key until a merge. `code/app/index/compaction
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
 only by `loom code compact --table code_chunks --apply`.
 
+A twin also keeps every key the index has dropped, since each tombstone is mirrored to it
+and a tombstone is the newest row of its key. Once per
+`LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours) the ingest pass counts a namespace's
+twin rows and live keys, and when the rows reach `LOOM_CODE_COMPACT_MIN_RATIO` times the
+keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It copies
+each live key whose newest row is older than the interval to one version past the cutoff,
+then deletes every row up to the cutoff, in one lightweight `DELETE` with a constant
+predicate, which replicated engines accept. The rows written within the interval are left
+alone. A dropped key's older version may show in the shortlist until every part has taken
+the delete; the rerank drops it, since it re-reads each key's newest version on
+`code_chunks`.
+
 ## Compiler tier: SCIP
 
 The compiler tier holds `tier='scip'` symbols and edges. The server never parses

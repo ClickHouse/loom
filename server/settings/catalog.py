@@ -1926,8 +1926,13 @@ class CodeSettings(BaseModel):
     # 0 = off; loom.code_chunks is compacted only by the CLI.
     code_compact_after_bulk_rows: int = 10_000
     # Copies per key (active rows / distinct keys) at which a code vector table
-    # is OPTIMIZE ... FINAL'd.
+    # is OPTIMIZE ... FINAL'd, and rows per live key at which the ingest pass purges a
+    # namespace's prefix twin.
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
+    # Seconds between the ingest pass's checks of a namespace's prefix twin; a purge drops
+    # the rows FINAL no longer serves (older copies, dropped keys) up to this long ago.
+    # 0 = off.
+    code_twin_purge_interval_seconds: int = Field(default=21600, ge=0)
     # --- an index another Loom instance ships ---
     # Take the index another Loom instance ships for an entry whose `indexer` is `external`
     # (code.paths_ingest). Off: the operation refuses every part.

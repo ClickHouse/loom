@@ -1194,7 +1194,7 @@
           "default": 1.5,
           "exclusiveMinimum": 0.0,
           "type": "number",
-          "description": "Copies per key (active rows / distinct keys) at which a code vector table is OPTIMIZE ... FINAL'd."
+          "description": "Copies per key (active rows / distinct keys) at which a code vector table is OPTIMIZE ... FINAL'd, and rows per live key at which the ingest pass purges a namespace's prefix twin."
         },
         "code_compaction_timeout_s": {
           "default": 900.0,
@@ -3067,6 +3067,12 @@
           "default": true,
           "type": "boolean",
           "description": "Fire-and-forget code_search_trace/code_search_outcome telemetry."
+        },
+        "code_twin_purge_interval_seconds": {
+          "default": 21600,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds between the ingest pass's checks of a namespace's prefix twin; a purge drops the rows FINAL no longer serves (older copies, dropped keys) up to this long ago. 0 = off."
         },
         "code_unit_risk_max_age_s": {
           "default": 864000,

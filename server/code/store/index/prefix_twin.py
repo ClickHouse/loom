@@ -1,11 +1,13 @@
 """The one-statement fill of a namespace's Matryoshka-prefix twin from its
-served rows (see `server.code.domain.index.prefix_twin`)."""
+served rows, and the purge of the twin rows FINAL no longer serves (see
+`server.code.domain.index.prefix_twin`)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
+from server.code.store.index.base import CodeRepoBase
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
@@ -35,6 +37,64 @@ FROM (
             AND embedding_model = {{label:String}} AND tombstoned_at IS NULL
       )
 )"""
+
+
+_NAMESPACE = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {label:String}"
+
+
+def weight_sql(table: str) -> str:
+    """The rows of one namespace's twin and its live keys, which a purge compares: the
+    count reads the key columns, the live keys `version` and `tombstoned_at` as well."""
+    return f"""SELECT
+    (SELECT count() FROM {table} WHERE {_NAMESPACE}) AS rows,
+    (SELECT count() FROM {table} FINAL WHERE {_NAMESPACE} AND tombstoned_at IS NULL) AS live"""
+
+
+def purge_sql(table: str) -> tuple[str, str]:
+    """The two statements of a purge of one namespace's twin, in the order they run: a
+    copy of each live key whose newest row is at or below the version `cutoff`, at
+    version `cutoff + 1`, then the delete of every row at or below `cutoff`. What is
+    left is one row per live key and the rows written since `cutoff`, which FINAL
+    answers as it did.
+
+    The delete's predicate is constant, so replicated engines accept it: they refuse a
+    mutation whose predicate reads a table. The copy lands before the delete, so no live
+    key loses its row. A dropped key goes with the delete, and until every part has
+    taken it, an older live version in a part not yet masked may show in the
+    shortlist, which the rerank drops as it re-reads each key on `loom.code_chunks`.
+    `lightweight_deletes_sync = 0` returns once the delete is queued."""
+    cols = ", ".join(TWIN_COLUMNS)
+    select = ", ".join("{cutoff:UInt64} + 1" if c == "version" else c for c in TWIN_COLUMNS)
+    copy = f"""INSERT INTO {table} ({cols})
+SELECT {select}
+FROM {table} FINAL
+WHERE {_NAMESPACE} AND version <= {{cutoff:UInt64}} AND tombstoned_at IS NULL"""
+    delete = f"""DELETE FROM {table}
+WHERE {_NAMESPACE} AND version <= {{cutoff:UInt64}}
+SETTINGS lightweight_deletes_sync = 0"""
+    return copy, delete
+
+
+class PrefixTwinMixin(CodeRepoBase):
+    async def purge_twin(
+        self, org: str, ns: str, label: str, cutoff: int, min_ratio: float
+    ) -> bool:
+        """Purge `label`'s twin rows of one namespace up to the version `cutoff`
+        (`purge_sql`) when its rows reach `min_ratio` times its live keys. Returns
+        whether it purged. Raises when the label is not a configured prefix twin."""
+        if not is_prefix_twin(label):
+            raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
+        table = code_vector_table(label)
+        params = {"org": org, "ns": ns, "label": label, "cutoff": cutoff}
+        weight = await self._ch.query_one(weight_sql(table), params)
+        if weight is None or int(weight["rows"]) < min_ratio * max(int(weight["live"]), 1):
+            return False
+        copy, delete = purge_sql(table)
+        # No token: a retry selects again, and a token would drop its first blocks as
+        # the cut attempt's, whatever rows they hold, and the delete would take theirs.
+        await self._fenced_execute(copy, params, dedup=False)
+        await self._fenced_execute(delete, params)
+        return True
 
 
 def is_prefix_twin(label: str) -> bool:
