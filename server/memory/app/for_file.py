@@ -432,7 +432,8 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence
     knowledge.get. The label, and after it what the row names of a replaced decision
     (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
     text of a row copied from outside Loom is fenced on the line after the lead
-    (`_fenced_on_line`)."""
+    (`_fenced_on_line`), with what it names of a replaced decision opening the fenced text:
+    the mark quotes names that writers chose."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     lead = ""
@@ -441,13 +442,14 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence
     else:
         lead = _fix_lead(hit, value)
         text = _one_line(lead + value, _LINE_CHARS)
+    names = replaced_names.lead(hit)
     if fence and _copied(hit):
-        text = _fenced_on_line(text, " ".join(lead.split()))
+        text, names = _fenced_on_line(text, " ".join(lead.split()), names), ""
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
         text += f" — source: {source}"
-    return served_label.lead(st.printed) + replaced_names.lead(hit) + text
+    return served_label.lead(st.printed) + names + text
 
 
 def _copied(hit: Mapping[str, Any]) -> bool:
@@ -456,16 +458,18 @@ def _copied(hit: Mapping[str, Any]) -> bool:
     return hit.get("source_class") in UNTRUSTED_CLASSES
 
 
-def _fenced_on_line(text: str, lead: str) -> str:
+def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
     """A copied row's line text with its value fenced as data, its links written as text
     (`prompt_fence.fence_data`), and the markers kept on the line, as the MCP text fences
     a copied hit on its line. `text` opens with `lead`, a fix record's lead as the line
     spells it ('' for none), which stays before the fence: Loom wrote it, and the cut at
-    `_LINE_CHARS` never reaches into it (`_FIX_LEAD_CHARS`). The nonce is drawn from the
+    `_LINE_CHARS` never reaches into it (`_FIX_LEAD_CHARS`). `names`, what the row names of
+    a replaced decision (`replaced_names.lead`, '' for none), opens the fenced text: the
+    names it quotes are text that writers chose. The nonce is drawn from the
     fenced text under the fence secret (`prompt_fence.new_nonce`): the row prints the same
     line in every block, which a reader that leaves out a line it was given compares, and
     its writer cannot know the closing marker."""
-    body = text[len(lead) :].strip()
+    body = names + text[len(lead) :].strip()
     fenced = prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body))
     return " ".join(part for part in (lead, fenced.replace("\n", " ")) if part)
 

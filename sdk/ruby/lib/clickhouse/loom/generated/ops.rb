@@ -155,8 +155,9 @@ module ClickHouse
         "delegation.grant" => OpSpec.new("delegation.grant", "delegation", "grant", false, false, "viewer", "experimental", %w[state].freeze, %w[state].freeze, false),
         "delegation.list" => OpSpec.new("delegation.list", "delegation", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org scope bot person limit cursor].freeze, %w[org].freeze),
         "delegation.revoke" => OpSpec.new("delegation.revoke", "delegation", "revoke", true, false, "viewer", "experimental", %w[org consent_id].freeze, %w[org consent_id].freeze),
-        "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[audience org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown include_per_item].freeze, %w[org namespace decision].freeze),
+        "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[audience org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown include_per_item].freeze, %w[org namespace decision].freeze, false),
         "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor include_per_item].freeze, %w[org namespace].freeze),
+        "entity.suggestions" => OpSpec.new("entity.suggestions", "entity", "suggestions", true, false, "admin", "experimental", %w[audience org namespace kind state limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[audience org scope_type scope_value requester include_tombstoned section_limit include_per_item].freeze, %w[org scope_type scope_value requester].freeze),
         "erasure.list" => OpSpec.new("erasure.list", "erasure", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org limit status cursor person_email].freeze, %w[org].freeze),
         "erasure.request" => OpSpec.new("erasure.request", "erasure", "request", true, false, "writer", "stable", %w[org scope_type scope_value requester urgency purge external preview_sha256 reference report_id].freeze, %w[org scope_type scope_value requester].freeze),
@@ -335,9 +336,9 @@ module ClickHouse
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[audience org namespace agent user_id session_id run_id entries contextualize detect_updates include_per_item].freeze, %w[org namespace agent entries].freeze),
         "memory.chain" => OpSpec.new("memory.chain", "memory", "chain", true, true, "viewer", "experimental", %w[audience reply_chars org namespace memory_key direction depth include_per_item].freeze, %w[org namespace memory_key].freeze),
         "memory.change_request_decide" => OpSpec.new("memory.change_request_decide", "memory", "change_request_decide", true, false, "writer", "experimental", %w[org namespace memory_id fingerprint decision if_version].freeze, %w[org namespace memory_id fingerprint decision if_version].freeze),
-        "memory.change_requests" => OpSpec.new("memory.change_requests", "memory", "change_requests", true, true, "viewer", "experimental", %w[audience org namespace fresh limit cursor include_per_item].freeze, %w[org namespace].freeze),
+        "memory.change_requests" => OpSpec.new("memory.change_requests", "memory", "change_requests", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace fresh limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "memory.changes" => OpSpec.new("memory.changes", "memory", "changes", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace since until agent user_id session_id kinds limit cursor include_per_item].freeze, %w[org namespace since].freeze),
-        "memory.clean_up" => OpSpec.new("memory.clean_up", "memory", "clean_up", true, true, "viewer", "experimental", %w[org namespace group limit cursor].freeze, %w[org namespace].freeze),
+        "memory.clean_up" => OpSpec.new("memory.clean_up", "memory", "clean_up", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace group limit cursor].freeze, %w[org namespace].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[audience org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run include_per_item].freeze, %w[org namespace agent].freeze),
         "memory.consolidate_apply" => OpSpec.new("memory.consolidate_apply", "memory", "consolidate_apply", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id clusters].freeze, %w[org namespace agent clusters].freeze),
@@ -786,6 +787,7 @@ module ClickHouse
         "delegation.list" => { "reply_offset" => "" }.freeze,
         "entity.decide" => { "audience" => "audience" }.freeze,
         "entity.history" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "entity.suggestions" => { "audience" => "audience" }.freeze,
         "erasure.export" => { "audience" => "audience" }.freeze,
         "erasure.speaker_preview" => { "audience" => "audience" }.freeze,
         "erasure.status" => { "reply_offset" => "" }.freeze,
@@ -863,8 +865,9 @@ module ClickHouse
         "memory.bulk_get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.bulk_set" => { "audience" => "audience" }.freeze,
         "memory.chain" => { "audience" => "audience" }.freeze,
-        "memory.change_requests" => { "audience" => "audience" }.freeze,
+        "memory.change_requests" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.changes" => { "reply_offset" => "" }.freeze,
+        "memory.clean_up" => { "reply_offset" => "" }.freeze,
         "memory.consolidate" => { "audience" => "audience" }.freeze,
         "memory.copy_rule.list" => { "reply_offset" => "" }.freeze,
         "memory.definitions.disputes" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -2020,8 +2023,8 @@ module ClickHouse
 
       # The `entity.*` operations.
       class EntityOps < OpGroup
-        # `entity.decide` (admin, Idempotency-Key, experimental).
-        # Record that two names are the same entity, that they are not, or that a name is
+        # `entity.decide` (admin, Idempotency-Key, no replay, experimental).
+        # Record that two names, or two entity addresses, are the same entity, that they are
         # Required: org, namespace, decision.
         def decide(body = nil, request_options: nil, **fields)
           call_op("entity.decide", body, fields, request_options)
@@ -2032,6 +2035,13 @@ module ClickHouse
         # Required: org, namespace.
         def history(body = nil, request_options: nil, **fields)
           call_op("entity.history", body, fields, request_options)
+        end
+
+        # `entity.suggestions` (admin, Idempotency-Key, no replay, experimental).
+        # List a namespace's entity suggestions with their evidence (namespace admin).
+        # Required: org, namespace.
+        def suggestions(body = nil, request_options: nil, **fields)
+          call_op("entity.suggestions", body, fields, request_options)
         end
       end
 

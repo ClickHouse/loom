@@ -202,6 +202,7 @@ OpName = Literal[
     "delegation.revoke",
     "entity.decide",
     "entity.history",
+    "entity.suggestions",
     "erasure.export",
     "erasure.list",
     "erasure.request",
@@ -800,6 +801,7 @@ OP_NAMES: tuple[str, ...] = (
     "delegation.revoke",
     "entity.decide",
     "entity.history",
+    "entity.suggestions",
     "erasure.export",
     "erasure.list",
     "erasure.request",
@@ -2970,6 +2972,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        replays=False,
     ),
     "entity.history": OpSpec(
         "entity.history",
@@ -2982,6 +2985,19 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "entity.suggestions": OpSpec(
+        "entity.suggestions",
+        "EntitySuggestionsInput",
+        "EntitySuggestionsBody",
+        "EntitySuggestionsOutput",
+        True,
+        "admin",
+        "experimental",
+        300,
+        False,
+        False,
+        replays=False,
     ),
     "erasure.export": OpSpec(
         "erasure.export",
@@ -8978,6 +8994,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "delegation.list": {"reply_offset": ""},
     "entity.decide": {"audience": "audience"},
     "entity.history": {"reply_offset": "", "audience": "audience"},
+    "entity.suggestions": {"audience": "audience"},
     "erasure.export": {"audience": "audience"},
     "erasure.speaker_preview": {"audience": "audience"},
     "erasure.status": {"reply_offset": ""},
@@ -9055,8 +9072,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.bulk_get": {"reply_offset": "", "audience": "audience"},
     "memory.bulk_set": {"audience": "audience"},
     "memory.chain": {"audience": "audience"},
-    "memory.change_requests": {"audience": "audience"},
+    "memory.change_requests": {"reply_offset": "", "audience": "audience"},
     "memory.changes": {"reply_offset": ""},
+    "memory.clean_up": {"reply_offset": ""},
     "memory.consolidate": {"audience": "audience"},
     "memory.copy_rule.list": {"reply_offset": ""},
     "memory.definitions.disputes": {"reply_offset": "", "audience": "audience"},
@@ -19114,7 +19132,7 @@ class DelegationRevokeOutput(TypedDict, total=False):
 
 
 class EntityDecideInput(TypedDict, total=False):
-    "Record that two names are the same entity, that they are not, or that a name is"
+    "Record that two names, or two entity addresses, are the same entity, that they are"
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -19132,7 +19150,7 @@ class EntityDecideInput(TypedDict, total=False):
 
 
 class EntityDecideBody(TypedDict, total=False):
-    "Record that two names are the same entity, that they are not, or that a name is"
+    "Record that two names, or two entity addresses, are the same entity, that they are"
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
@@ -19172,9 +19190,22 @@ class EntityDecideOutput(TypedDict, total=False):
         ]
     ]
     warnings: NotRequired[
-        list[Literal["identifier_mismatch", "unknown_name", "type_conflict", "identity_capped"]]
+        list[
+            Literal[
+                "identifier_mismatch",
+                "unknown_name",
+                "type_conflict",
+                "identity_capped",
+                "allow_unknown_ignored",
+                "allow_identifier_mismatch_ignored",
+            ]
+        ]
     ]
     did_you_mean: NotRequired[dict[str, list[str]]]
+    address_decision: NotRequired[Optional["AddressDecisionView"]]
+    re_resolved: NotRequired[Optional[list["ReResolved"]]]
+    re_resolved_total: NotRequired[Optional[int]]
+    re_resolved_capped: NotRequired[bool]
 
 
 class DecisionView(TypedDict, total=False):
@@ -19230,6 +19261,42 @@ class NoLongerCurrent(TypedDict, total=False):
     relation: Required[str]
     losing_value: Required[str]
     winning_value: Required[str]
+
+
+class AddressDecisionView(TypedDict, total=False):
+    "One decision on two entity addresses, in force or revoked."
+
+    decision_id: Required[str]
+    decision: Required[Literal["same", "different"]]
+    left: Required[str]
+    right: Required[str]
+    pair_kind: Required[Literal["mention_record", "record_record"]]
+    keep: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+    actor: Required[str]
+    decided_at: Required[str]  # date-time as ISO-8601 text
+    revoked_by: NotRequired[Optional[str]]
+    revoked_at: NotRequired[Optional[str]]
+    revoke_reason: NotRequired[Optional[str]]
+
+
+class ReResolved(TypedDict, total=False):
+    "One mention link a decision on entity addresses resolves differently."
+
+    item: Required[str]
+    namespace: Required[str]
+    address: Required[str]
+    before: Required["EntityResolution"]
+    after: Required["EntityResolution"]
+
+
+class EntityResolution(TypedDict, total=False):
+    "How a link to an entity address resolves for the caller."
+
+    targets: NotRequired[list[str]]
+    strength: NotRequired[Optional[Literal["strong", "lead"]]]
+    outcome: Required[Literal["exact", "verified", "suggested", "tied", "unresolved"]]
+    rule: NotRequired[Optional[str]]
 
 
 class EntityHistoryInput(TypedDict, total=False):
@@ -19295,6 +19362,8 @@ class EntityHistoryOutput(TypedDict, total=False):
     automatic_joins_capped: NotRequired[bool]
     upgrade_separated: NotRequired[Optional[list["UpgradeSeparated"]]]
     upgrade_separated_counts: NotRequired[Optional[dict[str, int]]]
+    address_decisions: NotRequired[Optional[list["AddressDecisionView"]]]
+    address_suggestions: NotRequired[Optional[list["SuggestedPair"]]]
     next_cursor: NotRequired[Optional[str]]
 
 
@@ -19353,6 +19422,82 @@ class UpgradeSeparated(TypedDict, total=False):
     separated_at: Required[str]  # date-time as ISO-8601 text
     joinable: Required[bool]
     restored: NotRequired[Optional["PersonDecisionRef"]]
+
+
+class SuggestedPair(TypedDict, total=False):
+    "Two entity addresses the suggestion pass proposes as one entity."
+
+    kind: Required[str]
+    left: Required[str]
+    right: Required[str]
+    left_view: Required["PairEndView"]
+    right_view: Required["PairEndView"]
+    pair_kind: Required[Literal["mention_record", "record_record"]]
+    evidence: Required["PairEvidenceView"]
+    state: Required[Literal["open", "decided", "dropped"]]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    dropped_reason: NotRequired[Optional[str]]
+    decision: NotRequired[Optional["AddressDecisionView"]]
+
+
+class PairEndView(TypedDict, total=False):
+    "What one end of a suggested pair is."
+
+    end: Required[Literal["record", "mention"]]
+    names: NotRequired[list[str]]
+    origin: NotRequired[str]
+    partition: NotRequired[str]
+    state: NotRequired[Optional[Literal["live", "retired"]]]
+    text: NotRequired[str]
+    example_item: NotRequired[Optional[str]]
+    example_namespace: NotRequired[Optional[str]]
+
+
+class PairEvidenceView(TypedDict, total=False):
+    shared_keys: NotRequired[list[str]]
+    name_score: NotRequired[float]
+    co_mentions: NotRequired[int]
+
+
+class EntitySuggestionsInput(TypedDict, total=False):
+    "List a namespace's entity suggestions with their evidence (namespace admin)."
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Optional[str]]
+    state: NotRequired[Literal["open", "decided", "dropped"]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class EntitySuggestionsBody(TypedDict, total=False):
+    "List a namespace's entity suggestions with their evidence (namespace admin)."
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: NotRequired[Optional[str]]
+    state: NotRequired[Literal["open", "decided", "dropped"]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class EntitySuggestionsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    pairs: NotRequired[list["SuggestedPair"]]
+    open_total: NotRequired[int]
+    dropped_total: NotRequired[int]
+    next_cursor: NotRequired[Optional[str]]
 
 
 class ErasureExportInput(TypedDict, total=False):
@@ -23716,15 +23861,6 @@ Validity = TypedDict(
     },
     total=False,
 )
-
-
-class EntityResolution(TypedDict, total=False):
-    "How a link to an entity address resolves for the caller."
-
-    targets: NotRequired[list[str]]
-    strength: NotRequired[Optional[Literal["strong", "lead"]]]
-    outcome: Required[Literal["exact", "verified", "suggested", "tied", "unresolved"]]
-    rule: NotRequired[Optional[str]]
 
 
 class GraphCut(TypedDict, total=False):
@@ -32522,6 +32658,10 @@ class MemoryChangeRequestsInput(TypedDict, total=False):
     "What agents ask a person to change on the namespace's pinned and protected memories:"
 
     audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     fresh: NotRequired[bool]
@@ -32534,6 +32674,10 @@ class MemoryChangeRequestsBody(TypedDict, total=False):
     "What agents ask a person to change on the namespace's pinned and protected memories:"
 
     audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     fresh: NotRequired[bool]
@@ -32657,6 +32801,10 @@ class MemoryChange(TypedDict, total=False):
 class MemoryCleanUpInput(TypedDict, total=False):
     "The memories of a namespace to consider removing, and why; it changes nothing."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
@@ -32667,6 +32815,10 @@ class MemoryCleanUpInput(TypedDict, total=False):
 class MemoryCleanUpBody(TypedDict, total=False):
     "The memories of a namespace to consider removing, and why; it changes nothing."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
@@ -40502,6 +40654,7 @@ class WorklistKind(TypedDict, total=False):
     capped: NotRequired[bool]
     groups_total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
+    open_total: NotRequired[Optional[int]]
     paused_reason: NotRequired[Optional[str]]
 
 
@@ -40542,7 +40695,7 @@ class WorklistItem(TypedDict, total=False):
 
 
 class WorklistEntry(TypedDict, total=False):
-    "One waiting thing that is not a memory row. It carries no count and no value or"
+    "One waiting thing that is not a memory row. It carries no value or text of the"
 
     kind: Required[str]
     target_kind: Required[str]
@@ -40566,7 +40719,9 @@ class WorklistEntry(TypedDict, total=False):
     ]
     dependent_state: NotRequired[Optional[Literal["refuted", "set_aside"]]]
     replaced: NotRequired[Optional["NamesReplaced"]]
+    source_class: NotRequired[Optional[str]]
     open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
+    open_count: NotRequired[Optional[int]]
 
 
 class WorklistNotListed(TypedDict, total=False):

@@ -17601,17 +17601,6 @@ in ClickHouse as before.
      contributor leaves what N wrote and that a build that runs none of the new facet
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
-750. **Search ranks what is settled and holds here above what does not** (no migration; a new
-     score component): N's `memory.search` and `search.query` move an undecided memory, one
-     that applies only to another session, branch or person than the request's, and one
-     tagged only with other repositories than the request's below the next
-     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
-     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
-     the order of the same search, and with a small `top_k` its rows, differ by replica while
-     both serve. Either build reads a page the other parked, in the order it was parked.
-     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
-     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
-     rule.
 
 750. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
      are rule 266's). N's parse reads a document's frontmatter with the passages a
@@ -17691,7 +17680,19 @@ in ClickHouse as before.
      `tests/unit/test_ledger_scrub_args.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-753. **A recheck time on a memory** (migration `382_memory_recheck.sql`: `recheck_at` and
+753. **Search ranks what is settled and holds here above what does not** (no migration; a new
+     score component): N's `memory.search` and `search.query` move an undecided memory, one
+     that applies only to another session, branch or person than the request's, and one
+     tagged only with other repositories than the request's below the next
+     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
+     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
+     the order of the same search, and with a small `top_k` its rows, differ by replica while
+     both serve. Either build reads a page the other parked, in the order it was parked.
+     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
+     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
+     rule.
+
+754. **A recheck time on a memory** (migration `383_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -17787,7 +17788,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 753);
+  recheck columns (rule 754);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

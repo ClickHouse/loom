@@ -40,7 +40,7 @@ from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, AuthorityTe
 from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.store import item_links as store
-from server.settings import settings
+from server.settings import LINK_NODES_MAX_SETTING, settings
 
 # not a setting: candidates read per page
 WITNESS_CANDIDATES: Final = 1_000
@@ -48,7 +48,6 @@ WITNESS_CANDIDATES: Final = 1_000
 WITNESS_PAGES_MAX: Final = 20
 # What a search past a bound narrows by.
 NARROW: Final = "kinds, sources, tags, uri_prefix or dates"
-_SETTING: Final = "knowledge_links_traverse_max_nodes"
 
 Direction = Literal["out", "in", "both"]
 
@@ -147,11 +146,11 @@ async def _item_namespace(input: KnowledgeSearchInput, lt: LinkedTo) -> str | No
 
 def _past_nodes(field: str, what: str, narrow: str, limit: int) -> ValidationError:
     return ValidationError(
-        f"{field}: {what} than one filter reads ({limit}, setting {_SETTING}); {narrow}, "
-        "or ask a platform admin to raise the setting",
+        f"{field}: {what} than one filter reads ({limit}, setting {LINK_NODES_MAX_SETTING}); "
+        f"{narrow}, or ask a platform admin to raise the setting",
         reason="limit_exceeded",
         field=field,
-        setting=_SETTING,
+        setting=LINK_NODES_MAX_SETTING,
         limit=limit,
     )
 

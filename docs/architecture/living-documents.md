@@ -832,7 +832,10 @@ statement (`section_index` with `links`), and its `rests_on` edges in the statem
 reads its other edges. Its decision read in round two waits for those edges, and reads,
 beside the decisions' views, the state of the keys that left
 (`decision_targets.key_states`) and the namespaces its unknown bare keys may be named in
-(`decision_mark_reads.namespace_hints`). Two kinds of entry read past round two: a key
+(`decision_mark_reads.namespace_hints`). A get whose answer cuts its frontmatter reads those
+namespaces again after round two, for the keys the frontmatter it serves declares, when
+one of them is not among the keys round two looked up (`decision_mark_reads.served_hints`).
+Two kinds of entry read past round two: a key
 that left superseded reads its successor's key and then the successor's view, one after
 the other, and an unknown bare key reads the namespaces that hold it, then checks up to
 10 of them one after another. Search runs both rounds beside its own document read
@@ -1996,7 +1999,7 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   or not served.
 - **Link audits.** `knowledge.links.audit` `sample` and `label` show the stored text around each span, hidden passages
   too, so they are refused the same way for anyone but a person over HTTP (403 `person_only`,
-  `refused_action: "link_audit"`); `status` answers counts alone.
+  `refused_action: "link_audit"`); `status` answers counts, the interval and the serving state, no item text.
 - **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
   without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
 

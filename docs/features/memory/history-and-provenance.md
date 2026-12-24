@@ -814,7 +814,9 @@ newest mark alone in `names_replaced`, with a shorter `text`, and count the othe
 `names_replaced_more`. The lines printed for an agent (`context.pack`, `loom_search`,
 `memory.for_file` and the coding-agent plugins that print them) say it after the label and
 before the memory's own text: "names `REDIS_URL`; a decision about Redis was replaced on 3
-December (acme/decisions/session-store)". In the dashboard, the
+December (acme/decisions/session-store)". On a memory copied from outside Loom that sentence
+opens the fenced text over MCP, since the names it quotes are text that writers chose. In the
+dashboard, the
 memory's drawer has a line for each mark with a link to the decision. The memories of a
 namespace that carry one are listed by
 [`namespace.worklist`](../namespaces-and-sharing.md#names-of-a-replaced-decision-in-the-worklist),

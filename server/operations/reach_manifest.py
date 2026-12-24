@@ -515,9 +515,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "entity.decide": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "entity.history": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "entity.suggestions": (
         "sdk_method",
         "dashboard",
     ),

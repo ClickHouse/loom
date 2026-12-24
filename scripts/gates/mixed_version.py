@@ -134,6 +134,11 @@ Then it writes from each build and reads from the other, and checks:
   under a run N opened and is served, and `loom.run_reads` holds no row of the gate's org;
   a `run.begin` sent to N-1 with `parent_run` opens the run and names the field in
   `ignored_args` (skipped where N-1 carries the run reads migration);
+- while N-1 serves, N refuses `entity.decide` on two entity addresses, a dry run and a
+  commit, with a 503, a 30-second retry and reason `rollout_incomplete` (skipped where
+  N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
+  them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
+  printed;
 - a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the
@@ -1113,6 +1118,7 @@ class Scenario:
         self.branch_inheritance_waits_for_the_fleet()
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
+        self.entity_address_decisions_wait_for_the_fleet()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
@@ -2845,6 +2851,43 @@ class Scenario:
             f"N serves a read by the read-only bot's token N-1 issues and refuses its write "
             f"{answers}",
         )
+
+    def entity_address_decisions_wait_for_the_fleet(self) -> None:
+        """N refuses `entity.decide` on two entity addresses, its dry run included, with a
+        503, a 30-second retry and reason `rollout_incomplete` while N-1 serves, before it
+        reads the namespace's entity kinds: an N-1 without the entity pairs table reads no
+        such decision. An N-1 that refuses entity addresses answers the dry run 422
+        `entity_address_unsupported` with no retry; another N-1's answer is printed, not
+        judged. A base build that carries the entity pairs migration is no such replica."""
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "decision": "same",
+            "entity": "entity:service/billing",
+            "other": "entity:service/payments",
+            "reason": "one service under two names",
+        }
+        old = self.answer("N-1", "entity.decide", {**body, "dry_run": True})
+        said = (old[0], old[1].get("retry_after_s"), old[1].get("reason"))
+        if said[2] == "entity_address_unsupported":
+            self.check(
+                said == (422, None, "entity_address_unsupported"),
+                f"N-1 refuses entity addresses on entity.decide with a 422 and no retry {said}",
+            )
+        else:
+            print(f"  note  N-1 answers entity.decide on entity addresses {said}")
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_entity_pairs.sql")):
+            print("  skip  entity.decide on entity addresses: N-1 carries the entity pairs table")
+            return
+        for dry_run in (True, False):
+            status, detail = self.answer("N", "entity.decide", {**body, "dry_run": dry_run})
+            refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+            self.check(
+                refused == (503, 30, "rollout_incomplete"),
+                f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
+                f"serves {refused}",
+            )
 
     def delegation_waits_for_the_fleet(self) -> None:
         """While N-1 serves, N answers a bot's delegation code redemption and token

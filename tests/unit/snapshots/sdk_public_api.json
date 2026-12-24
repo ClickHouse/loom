@@ -992,6 +992,10 @@
             "history": [
               "body",
               "options"
+            ],
+            "suggestions": [
+              "body",
+              "options"
             ]
           }
         },

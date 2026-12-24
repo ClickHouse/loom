@@ -53,6 +53,9 @@ UPSTREAM_CHANGED = "upstream_changed"
 # The kind of the memories that name something a replaced or set-aside decision was about
 # (`server.memory.app.names_replaced_worklist`): one entry a memory.
 NAMES_REPLACED = "names_replaced"
+# The kind of the entity suggestions waiting for a namespace admin
+# (`server.memory.app.entity_suggestions`): one entry an entity kind.
+ENTITY_SUGGESTION = "entity_suggestion"
 # The kind of the agents' document drafts waiting for a person, listed by the knowledge
 # plane.
 DOCUMENT_DRAFT = "document_draft"
@@ -166,6 +169,18 @@ KINDS: tuple[Kind, ...] = (
         settle_op="memory.link",
         settle_role="writer",
         row=False,
+    ),
+    Kind(
+        kind=ENTITY_SUGGESTION,
+        reason=(
+            "Entity suggestions of one kind wait for a namespace admin: name-only mentions and "
+            "records that share a name or a reused key. Same or Different through "
+            "entity.decide, after a dry run, settles each pair."
+        ),
+        settle_op="entity.decide",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
     ),
     Kind(
         kind=STALE_SECTION,
@@ -604,14 +619,15 @@ class Listed:
 
 @dataclass(frozen=True)
 class Entry:
-    """One waiting thing that is not a memory row. It holds no count and no value or
-    text of the thing it names."""
+    """One waiting thing that is not a memory row. It holds no value or text of the
+    thing it names, and no count but an entity kind's open suggestions."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
-    # vocabulary term; its key is `<kind>/<name>`) or `extractor` (a source extractor
-    # version; its key is `<source>/<id>@<version>`).
+    # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
+    # version; its key is `<source>/<id>@<version>`) or `entity_kind` (its key is the
+    # kind).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.
@@ -646,9 +662,14 @@ class Entry:
     # replaced decision it names something of, as the wire lists it; None under every other
     # kind.
     replaced: Mapping[str, Any] | None = None
+    # Under `NAMES_REPLACED`, the memory's source class, by which the MCP fence tells a
+    # copied memory's mark; None under every other kind.
+    source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
+    # Under `ENTITY_SUGGESTION`, the kind's open suggestions; None under every other kind.
+    open_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -685,13 +706,16 @@ class Counted:
     upstream keys with an open note, and under `NAMES_REPLACED` the decisions its memories
     are listed under, a floor too when capped; None under every other kind.
     `open_conflicts`: under `conflict` the open conflicts, two rows that name each other
-    being one; None under every other kind."""
+    being one; None under every other kind. `open_total`: under `ENTITY_SUGGESTION` the
+    open suggestions across its entity kinds, whose number is `total`; None under every
+    other kind."""
 
     kind: Kind
     total: int
     capped: bool
     groups: int | None = None
     open_conflicts: int | None = None
+    open_total: int | None = None
 
 
 @dataclass(frozen=True)
