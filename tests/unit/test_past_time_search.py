@@ -1083,8 +1083,10 @@ def _copies_held(
     erasure: bool = False,
     embedder: _Embedder | None = None,
     best: float = 1.0,
+    names: Sequence[str] = (),
 ) -> list[list[tuple[str, int]]]:
-    """A namespace that holds one private key and shares `count` copies, `s00` upward.
+    """A namespace that holds one private key and shares `count` copies, `s00` upward, or
+    the copies `names`.
     The words leg returns the copies in that order from the score `best` down: below
     the private key, whose score is 2, unless `best` is above it. The history
     serves no row of the copies in `gone`: it no longer holds them, or a redaction
@@ -1095,7 +1097,7 @@ def _copies_held(
     _one_key_held(monkeypatch, embedder or _Embedder(fails=False))
     copies = {
         name: reads.SharedCopy(name, 300, "current", None)
-        for name in (f"s{n:02d}" for n in range(count))
+        for name in (names or [f"s{n:02d}" for n in range(count)])
     }
     asked: list[list[tuple[str, int]]] = []
 
@@ -1206,17 +1208,8 @@ async def test_a_private_hit_and_a_shared_copy_of_one_key_take_each_its_own_stor
     identity's versions, the copy from the read of the served copies. Fails when the two
     hits are split or matched by their key alone, which gives both one distance or reads
     the copy as a private version."""
-    _copies_held(monkeypatch, 1)
+    _copies_held(monkeypatch, 0, names=["k"])
     shared_key = (*store.SHARED_IDENTITY, "k")
-
-    async def _shared_at(*_a: Any) -> reads.SharedSet:
-        return reads.SharedSet({"k": reads.SharedCopy("k", 300, "current", None)}, oldest=100)
-
-    async def _shared_candidates(
-        sql: str, params: dict[str, Any], pairs: Any, measure: str
-    ) -> list[Candidate]:
-        return [Candidate(shared_key, "", 1.0)] if measure == "score" else []
-
     read: list[tuple[str, Any]] = []
 
     async def _candidates(
@@ -1230,16 +1223,15 @@ async def test_a_private_hit_and_a_shared_copy_of_one_key_take_each_its_own_stor
             return [Candidate(shared_key, "", 0.4)]
         return [] if measure == "value_distance" else [Candidate(KEY, "abc", 2.0)]
 
-    monkeypatch.setattr(reads, "shared_at", _shared_at)
-    monkeypatch.setattr(store, "shared_candidates", _shared_candidates)
     monkeypatch.setattr(store, "candidates", _candidates)
     with degradations.unit():
         out = await past_time.search_at(_asked(), INSTANTS)
     assert read == [("held", [(*KEY, "abc")]), ("copies", [("k", 300)])]
-    assert [(h._row_identity, h.matched_on, h.similarity, h.distance) for h in out.results] == [
-        (KEY[:3], "vector", 0.8, 0.2),
-        (store.SHARED_IDENTITY, "vector", 0.6, 0.4),
+    served = [
+        (h.agent, h.user_id, h.session_id, h.memory_key, h.matched_on, h.similarity, h.distance)
+        for h in out.results
     ]
+    assert served == [(*KEY, "vector", 0.8, 0.2), (*shared_key, "vector", 0.6, 0.4)]
 
 
 async def test_candidates_total_counts_the_ranked_shared_copies(
