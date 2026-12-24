@@ -39,6 +39,8 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
     already is only marked: nothing is copied. `NotBuilt`, or `EntryLockHeld` while a pass
     holds the branch or the store. The request's `cfg` is what its caller read before the locks: the
     registry row read under them decides (`_live_store`), and the copy is bound to its store."""
+    from server.embedding.embedder import get_embedder
+
     ch = ch or ch_core.get_client()
     repo = CodeRepo(ch)
     org, ns = cfg.org, cfg.namespace
@@ -73,7 +75,8 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
                     await content_store.drop_chunk_rows(repo, org, ns, table)
             for table in tables:
                 copied += await content_store.own_chunk_rows(repo, org, ns, table, store)
-            await content_store.own_tombstones(repo, org, ns, store)
+            served = get_embedder().model_name
+            await content_store.own_tombstones(repo, org, ns, store, served)
             for label in twins:  # widths of one model may share a physical table
                 await fill_twin(ch, org, ns, label)
             await _publish(cfg, ch, repo, store)

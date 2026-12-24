@@ -279,12 +279,12 @@ async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -
     return n
 
 
-async def own_tombstones(repo: Any, org: str, ns: str, store: str) -> int:
+async def own_tombstones(repo: Any, org: str, ns: str, store: str, served: str) -> int:
     """Write the retirements `ns`'s member rows hold as chunk tombstones of its own, read as
     the member rows stand, not through the store's content, which the freeing deletes while
     the retirement stays: the retirements of an interrupted repair (`rows_after_head`,
     `has_retired_file_chunks`) are the same ones after the branch is given rows of its own.
-    The tombstones written."""
+    `served`: the label of the served model. The tombstones written."""
     members = await repo._ch.query_all(
         "SELECT * REPLACE (toString(indexed_commit) AS indexed_commit)"
         " FROM loom.code_chunk_members FINAL WHERE org = {org:String}"
@@ -292,7 +292,7 @@ async def own_tombstones(repo: Any, org: str, ns: str, store: str) -> int:
         {"org": org, "ns": ns},
     )
     keep = ("org", "namespace", "path", *MEMBER_COLUMNS, *_RETIRED_COLUMNS)
-    models = await _store_models(repo, org, store) if members else []
+    models = await _store_models(repo, org, store, served) if members else []
     rows = [
         build_row(
             "code_chunks",
@@ -307,13 +307,11 @@ async def own_tombstones(repo: Any, org: str, ns: str, store: str) -> int:
     return len(rows)
 
 
-async def _store_models(repo: Any, org: str, store: str) -> list[str]:
-    """The served model and those of `store`'s rows, prefix twins left out: a member row carries
+async def _store_models(repo: Any, org: str, store: str, served: str) -> list[str]:
+    """The `served` model and those of `store`'s rows, prefix twins left out: a member row carries
     no model, so its retirement is one under each model the branch may be read by, also one the
     branch has no live row of any more."""
-    from server.embedding.embedder import get_embedder
-
-    found = {get_embedder().model_name}
+    found = {served}
     for table in own_tables():
         rows = await repo._ch.query_all(
             f"SELECT DISTINCT embedding_model FROM {table} WHERE org = {{org:String}}"

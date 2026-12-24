@@ -521,6 +521,7 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: a grammar and a query pattern the code names"
     ),
     "server/code/domain/index/repos.py::_credential_in_remote": "none: a setting's value",
+    "server/code/store/index/content_store.py::_chunk_table": "none: the table names a setting maps",
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
     "server/core/credential_fields.py::_fields": "none: a model class",
     "server/core/credential_fields.py::carries_credential": "none: a model class",
