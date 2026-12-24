@@ -826,10 +826,3 @@ def fill_typed(template: Any, values: abc.Mapping[str, Any]) -> Any:
     any other value, 0, false and "" included, goes in as it is, so the upstream never
     applies its own default in place of one the caller sent."""
     return fill(template, values, PARAM, keep_empty=True)
-
-
-def param_text(values: abc.Mapping[str, Any], name: str) -> str:
-    """A parameter as a path segment or a query value writes it: a string as it is, any
-    other value as its compact JSON (`0`, `false`, `1.5`)."""
-    value = values.get(name)
-    return value if isinstance(value, str) else canonical(value).decode()

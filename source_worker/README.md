@@ -920,7 +920,9 @@ A body with another digest or of another shape answers `400 invalid` and reads n
 
 - `ok`: the rows, `truncated` when some past `max_rows` or `max_result_bytes` were
   left out. A cell is null where the element holds no value of the column's type.
-- `cut_off` with `bytes`: the upstream's answer passed `max_result_bytes`.
+- `cut_off` with `bytes`: the upstream's answer passed `max_result_bytes`, or a tool
+  call's answers, its tool listing included, passed its read slot's share of the
+  16 MiB wire budget (16 MiB divided by `concurrent`).
 - `refused` with `mapping_changed`: the operation is not the one Loom approved, or the
   server does not advertise its tool once, read-only and as pinned; nothing is called.
 - `refused` with `param_invalid`: a parameter the schema refuses, or a path parameter
@@ -1267,11 +1269,12 @@ content or transfer encoding, or a body not sent within 5 seconds.
 The [live operation](#live-operations) handler answers each upstream outcome in a
 `200` body, and its own refusals with the read handler's codes: `403 denied` for a
 grant, profile, organization, operation, mode or record it does not serve, and with
-the `upstream_access` reason for the upstream's 403; `409 reconnect` for an upstream
-401 or a record to authorize again, `429 overloaded` when no read slot is free,
-`504 timeout`, `503 unavailable`, and `400 invalid` for a query string, a body that
-fails its checks, another content type, a content or transfer encoding, or a body not
-sent within 5 seconds. Without `live_ops` the route answers `404`.
+the `upstream_access` reason for the upstream's 403 to a request or a tool call;
+`409 reconnect` for an upstream 401 or a record to authorize again, `429 overloaded`
+when no read slot is free, `504 timeout`, `503 unavailable`, and `400 invalid` for a
+query string, a body that fails its checks, another content type, a content or
+transfer encoding, or a body not sent within 5 seconds. Without `live_ops` the route
+answers `404`.
 
 The enrollment handler answers the same statuses for a refused grant
 or record, `429 overloaded` when its slots are full, and `400 invalid` for a

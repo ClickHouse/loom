@@ -35,6 +35,10 @@ FailureCode = Literal["denied", "reconnect", "overloaded", "timeout", "unavailab
 CurrentAccess = Callable[[], Awaitable[None]]
 
 _MAX_ADMITTED_CONTENT_BYTES = 8 * 1024 * 1024
+# The upstream bytes the read slots may hold at once. Each slot reads at most its share:
+# startup refuses a profile whose `max_wire_bytes` times `concurrent` passes it, and a
+# live tool call reads this divided by `concurrent`.
+MAX_ADMITTED_WIRE_BYTES = 16 * 1024 * 1024
 # Bytes of a watch request's body, and the ids it names.
 MAX_WATCH_BODY_BYTES = 524_288
 MAX_WATCH_IDS = 240
@@ -194,7 +198,8 @@ class ReadService:
     async def slot(self, org: str) -> AsyncIterator[None]:
         """Hold one of the worker's read slots and one of `org`'s, or refuse
         `overloaded` when either is full. Every read, listing, watch and live operation
-        takes one, so the bytes they admit at once stay under the startup bound."""
+        takes one and reads at most a slot's share of `MAX_ADMITTED_WIRE_BYTES`, so the
+        upstream bytes they hold at once stay within it."""
         if (
             self._total >= self._limits.concurrent
             or self._by_org.get(org, 0) >= self._limits.concurrent_per_org

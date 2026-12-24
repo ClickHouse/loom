@@ -52,7 +52,7 @@ from .mcp_client import (
     MCPToolMapping,
     validate_source_config,
 )
-from .read_service import ReadLimits, ReadService
+from .read_service import MAX_ADMITTED_WIRE_BYTES, ReadLimits, ReadService
 from .watch import WatchRegistry
 
 _CONFIG = Path("/etc/loom-source-worker/config.json")
@@ -69,7 +69,6 @@ _STATE_KEY_MIN_BYTES = 32
 _STATE_KEY_MAX_BYTES = 4096
 _SOCKET = Path("/run/loom-source-worker/socket/worker.sock")
 _CONFIG_BYTES = 2 * 1024 * 1024
-_MAX_ADMITTED_WIRE_BYTES = 16 * 1024 * 1024
 _BACKLOG = 64
 
 
@@ -174,7 +173,7 @@ def _parse_settings(raw: bytes) -> _Settings:
         for profile in settings.profiles:
             if (
                 settings.read_limits.concurrent * profile.config.limits.max_wire_bytes
-                > _MAX_ADMITTED_WIRE_BYTES
+                > MAX_ADMITTED_WIRE_BYTES
             ):
                 raise ValueError("worker wire budget exceeded")
             validate_source_config(profile.config)

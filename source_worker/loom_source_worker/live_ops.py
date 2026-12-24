@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -37,25 +37,30 @@ from jsonschema import Draft202012Validator
 
 from . import budget
 from ._mcp_transport import resolve_public_address
-from ._syntax import canonical, loads_once, utf8_size
+from ._syntax import loads_once, utf8_size
 from .credential_store import CredentialRecord
 from .direct_backend import CredentialStore, DirectBackend
 from .live_profiles import LiveProfile
-from .mapping import (
-    PARAM,
-    ColumnType,
-    HttpCall,
-    LiveOp,
-    ToolCall,
-    definition_digest,
-    fill_typed,
-    param_text,
+from .mapping import PARAM, ColumnType, HttpCall, LiveOp, ToolCall, definition_digest, fill_typed
+from .mapping_read import (
+    at,
+    found,
+    placeholder_text,
+    request_headers,
+    request_target,
+    result_value,
+    sized,
 )
-from .mapping_read import at, found, size
 from .protocol import LiveOpGrant, ReadGrantRefused, verify_live_op_grant
-from .read_service import InvalidBody, ReadFailure, ReadLimits, ReadService
+from .read_service import (
+    MAX_ADMITTED_WIRE_BYTES,
+    InvalidBody,
+    ReadFailure,
+    ReadLimits,
+    ReadService,
+)
 from .sync_types import ReaderError
-from .upstream_http import PinnedOrigin, Resolver, Token, classify, is_path
+from .upstream_http import PinnedOrigin, Resolver, Spacing, Token, classify, is_path
 from .upstream_mcp import McpSession
 
 # Bytes of a live operation's request body: the watch route's bound.
@@ -64,7 +69,6 @@ MAX_LIVE_OP_BODY_BYTES: Final = 524_288
 _CELL_JSON_CHARS: Final = 4096
 # The longest wait a rate-limited reply names, in seconds.
 _RETRY_AFTER_MAX_S: Final = 86_400
-_ACCEPT: Final = {"json": "application/json", "text": "text/*"}
 
 Scalar = str | int | float | bool | None
 Status = Literal["ok", "cut_off", "refused", "rate_limited", "unavailable"]
@@ -142,43 +146,42 @@ def _check_params(schema: Mapping[str, Any], params: Mapping[str, Any]) -> None:
     fault: one it does not declare, a required one that is absent or None, or a value
     of another type or past a bound. A None value is an absent one."""
     properties: Mapping[str, Any] = schema["properties"]
-    for name in sorted(params.keys() - properties.keys()):
-        raise _ParamInvalid(_named(name))
+    unknown = sorted(params.keys() - properties.keys())
+    if unknown:
+        raise _ParamInvalid(_named(unknown[0]))
     for name in schema.get("required", []):
         if params.get(name) is None:
             raise _ParamInvalid(_named(name))
     for name, value in params.items():
-        if value is not None and not Draft202012Validator(properties[name]).is_valid(value):
+        if value is None:
+            continue
+        # NaN passes `minimum` and `maximum`, and no JSON writes it.
+        finite = not isinstance(value, float) or math.isfinite(value)
+        if not finite or not Draft202012Validator(properties[name]).is_valid(value):
             raise _ParamInvalid(_named(name))
 
 
-def _segment(params: Mapping[str, Any], name: str) -> str:
-    """A parameter as one encoded path segment. A `/` is encoded, so a value stays one
-    segment; a value that is empty, or holds a `.` or `..` segment once decoded, is
-    refused, since some upstreams decode `%2F` before they resolve a step up."""
-    if params.get(name) is None:
+def _check_segment(params: Mapping[str, Any], name: str) -> None:
+    """Refuse a path parameter that is not one segment once encoded: an absent or empty
+    one, or one that holds a `.` or `..` segment once decoded, since some upstreams
+    decode `%2F` before they resolve a step up. A `/` is encoded, so it stays inside."""
+    value = params.get(name)
+    if value is None or value == "":
         raise _ParamInvalid(_named(name))
-    text = quote(param_text(params, name), safe="")
-    if not text or not is_path(f"/{text}"):
+    if not is_path("/" + quote(placeholder_text(value), safe="")):
         raise _ParamInvalid(_named(name))
-    return text
 
 
 def _request(op: LiveOp, params: Mapping[str, Any]) -> _Request:
-    """What the operation sends for `params`, which met its schema."""
+    """What the operation sends for `params`, which met its schema: each parameter goes
+    in as it was sent, and only an absent or None one is left out."""
     call = op.call
     if isinstance(call, ToolCall):
         return _Request(arguments=fill_typed(call.arguments, params))
-    path = "/" + "/".join(
-        quote(part, safe="") if isinstance(part, str) else _segment(params, part[PARAM])
-        for part in call.path
-    )
-    query = [
-        (key, value if isinstance(value, str) else param_text(params, value[PARAM]))
-        for key, value in call.query.items()
-        if isinstance(value, str) or params.get(value[PARAM]) is not None
-    ]
-    target = f"{path}?{urlencode(query, quote_via=quote)}" if query else path
+    for part in call.path:
+        if not isinstance(part, str):
+            _check_segment(params, part[PARAM])
+    target = request_target(call, params, PARAM, keep_empty=True)
     if not is_path(target):
         # Each segment passed: only the whole request is past the bound of a path.
         raise _ParamInvalid(None)
@@ -186,29 +189,12 @@ def _request(op: LiveOp, params: Mapping[str, Any]) -> _Request:
     return _Request(target=target, body=body)
 
 
-def _loads(text: str) -> Any:
-    """`text` as JSON; `protocol` for text that is none, or that writes NaN or an
-    infinity, which no reply can carry."""
-
-    def refused(constant: str) -> Any:
-        raise ValueError(constant)
-
+def _json(text: str) -> Any:
+    """`text` as JSON, None for text that is none."""
     try:
-        return json.loads(text, parse_constant=refused)
+        return json.loads(text)
     except (ValueError, RecursionError):
-        raise ReaderError("protocol") from None
-
-
-def _value(structured: Any, texts: list[str], mode: str) -> Any:
-    """The value an answer holds, read as the operation's `result` says: its structured
-    content, its one text, or that text parsed as JSON."""
-    if mode == "structured":
-        if structured is None:
-            raise ReaderError("protocol")
-        return structured
-    if len(texts) != 1:
-        raise ReaderError("protocol")
-    return texts[0] if mode == "text" else _loads(texts[0])
+        return None
 
 
 def _json_text(value: Any) -> str | None:
@@ -305,10 +291,10 @@ def _retry_after(headers: Mapping[str, str]) -> float | None:
     return float(min(int(value), _RETRY_AFTER_MAX_S)) if value.isdecimal() else None
 
 
-def _bearer(value: str) -> Token:
+def _fixed_token(value: str) -> Token:
     """The token of one call: read when the call was admitted, held in its frame."""
 
-    async def token(_deadline: float) -> str:
+    async def token() -> str:
         return value
 
     return token
@@ -339,9 +325,11 @@ def _service_token(
 
 class LiveOpService:
     """Runs the mapped live operations of `profiles`, a mapping by digest read on each
-    call. `reads` lends its read slots, so a live operation counts against the bytes a
-    worker admits at once; `limits` bounds its time. `transport` and `resolve` are what
-    every upstream request is sent with and the origin's name resolved with."""
+    call. `reads` lends its read slots, and an operation reads at most a slot's share of
+    `MAX_ADMITTED_WIRE_BYTES`: an HTTP request its `max_result_bytes`, and a tool call
+    the share itself, its tool listing included. `limits` bounds its time. `transport`
+    and `resolve` are what every upstream request is sent with and the origin's name
+    resolved with."""
 
     def __init__(
         self,
@@ -358,6 +346,7 @@ class LiveOpService:
         resolve: Resolver = resolve_public_address,
     ) -> None:
         self._reads, self._limits = reads, limits
+        self._wire_bytes = MAX_ADMITTED_WIRE_BYTES // limits.concurrent
         self._backend, self._store = backend, store
         self._profiles = profiles
         self._issuer, self._worker_id, self._verifier = issuer, worker_id, verifier
@@ -441,7 +430,7 @@ class LiveOpService:
         if self._transport is None:
             self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
         origin = PinnedOrigin(profile.origin, self._transport, self._resolve, asyncio.sleep)
-        token = None if sent is None else _bearer(sent)
+        token = None if sent is None else _fixed_token(sent)
         call = (
             self._tool(origin, profile, op, request, token, deadline)
             if isinstance(op.call, ToolCall)
@@ -472,7 +461,8 @@ class LiveOpService:
     ) -> tuple[Any, Mapping[str, str]]:
         """The operation's tool call, made only once the server advertises the tool
         read-only under the definition the operation pins; `mapping_changed` without a
-        call otherwise. The one tool this calls is the operation's own."""
+        call otherwise. The one tool this calls is the operation's own. The server's own
+        refusal keeps its code, so its 403 is the account's `denied`."""
         call = op.call
         assert isinstance(call, ToolCall) and profile.mcp_path is not None  # parse_live_profile
         session = McpSession(
@@ -480,9 +470,15 @@ class LiveOpService:
             profile.mcp_path,
             token=token,
             limit=op.max_result_bytes,
-            call_timeout_s=deadline - asyncio.get_running_loop().time(),
+            # One call, which the read slot bounds: no pace, and each request ends by
+            # the call's deadline, at most `deadline_s` away.
+            spacing=Spacing(),
+            keep_refusals=True,
+            wire_bytes=self._wire_bytes,
         )
-        advertised = [tool for tool in await session.list_tools() if tool.name == call.tool]
+        advertised = [
+            tool for tool in await session.list_tools(deadline=deadline) if tool.name == call.tool
+        ]
         if (
             len(advertised) != 1
             or advertised[0].read_only is not True
@@ -492,15 +488,8 @@ class LiveOpService:
         result = await session.call_tool(call.tool, request.arguments, deadline=deadline)
         if result.is_error:
             raise ReaderError("protocol")
-        try:
-            held = sum(map(size, result.texts))
-            if result.structured is not None:
-                held += len(canonical(result.structured))
-        except (TypeError, ValueError):
-            raise ReaderError("protocol") from None
-        if held > op.max_result_bytes:
-            raise ReaderError("too_large")
-        value = _value(result.structured, result.texts, op.result)
+        sized(result, op.max_result_bytes)
+        value = result_value(result.structured, result.texts, op.result)
         # The session keeps the headers of no answer but a refused one.
         return (value if op.result_path is None else at(value, op.result_path)), {}
 
@@ -521,7 +510,7 @@ class LiveOpService:
             request.target,
             limit=op.max_result_bytes,
             deadline=deadline,
-            headers={"accept": _ACCEPT[call.result], **call.headers},
+            headers=request_headers(call),
             json_body=request.body,
             token=token,
         )
@@ -531,8 +520,8 @@ class LiveOpService:
             text = answer.body.decode("utf-8")
         except UnicodeDecodeError:
             raise ReaderError("protocol") from None
-        structured = _loads(text) if call.result == "json" else None
-        value = _value(structured, [text], op.result)
+        structured = _json(text) if call.result == "json" else None
+        value = result_value(structured, [text], op.result)
         rate = dict(budget.observation(answer.status, answer.headers).headers)
         return (value if op.result_path is None else at(value, op.result_path)), rate
 

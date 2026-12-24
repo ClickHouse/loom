@@ -577,16 +577,16 @@ columns, a key it does not know or another request's id is `denied`.
 | Status         | Reason            | Meaning                                                                                                                   |
 | -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when some were left out                                         |
-| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`                                                           |
+| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share    |
 | `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called |
 | `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer; nothing was sent                                 |
 | `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                              |
 | `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                |
 
 The worker's own refusals keep the channel's words: `denied` for a grant, profile,
-organization, operation, mode or record it does not serve, and for the upstream's `403`
-with the `upstream_access` reason; `reconnect` for a credential that must be authorized
-again; `overloaded` for a full read slot; `timeout` for the deadline.
+organization, operation, mode or record it does not serve, and for the upstream's `403`,
+over HTTP or MCP, with the `upstream_access` reason; `reconnect` for a credential that
+must be authorized again; `overloaded` for a full read slot; `timeout` for the deadline.
 
 ### What a live operation leaves
 

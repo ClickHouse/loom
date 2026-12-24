@@ -20418,11 +20418,11 @@ in ClickHouse as before.
      `POST /v1/live-op`. A server one release behind refuses to load a routes file that
      holds the key, so it is added only once every server replica runs N, and removed
      before a server rollback. A worker one release behind refuses to start on a
-     configuration that holds `live_ops` and answers the route `404`, which Loom reads as
-     `denied`; so every worker replica that serves live profiles runs N before its digests
-     go into the routes file. N's routes leave such a profile out of the approval list,
-     refuse it as a document source and enroll no account on it, so a document source
-     never reads through it on either build. `tests/unit/test_mcp_worker_route_config.py`
+     configuration that holds `live_ops`; one without the key answers the route `404`,
+     which Loom reads as `denied`. So every worker replica that serves live profiles runs
+     N before its digests go into the routes file. N's routes leave such a profile out of
+     the approval list, refuse it as a document source and enroll no account on it, so a
+     document source never reads through it on either build. `tests/unit/test_mcp_worker_route_config.py`
      and `tests/unit/test_mcp_worker_routes.py` check N's side, and the mixed-version
      gate does not check this rule.
 

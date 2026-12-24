@@ -20,6 +20,9 @@ transport:
 `ORIGIN`, whose `service` operations send the `anonymous` record it writes in the
 mount. `add_profile` and `remove_profile` change the worker's profiles and install
 one `WorkerRoutes` over every live profile and each organization's account profile.
+An approved profile's digest covers its organizations, so each organization has its
+own account profile, `account_profile_digest(org)`. `bearers` maps a person to the
+bearer token their account on it holds, for a test that enrolls accounts to fill.
 """
 
 from __future__ import annotations
@@ -140,6 +143,7 @@ class Companion:
         self.http: dict[str, Any] = {}
         self.calls: list[tuple[str, str]] = []
         self.requests: list[httpx.Request] = []
+        self.bearers: dict[str, str] = {}
         self.profiles: dict[str, LiveProfile] = {}
         self.upstream = _Upstream(self)
         # Each organization's account profile, by digest: the accounts its people read

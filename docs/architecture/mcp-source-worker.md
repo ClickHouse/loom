@@ -356,9 +356,11 @@ organization, the operation and its credential mode (`denied`), the digest Loom 
 the operation by against the SHA-256 of the operation as the profile writes it
 (`refused: mapping_changed`), then the parameters against the operation's schema
 (`refused: param_invalid`, naming the parameter). The call then takes a read slot of the
-worker and of the organization, so a live operation counts against the bytes the worker
-admits at once, and runs to the earliest of the operation's `deadline_s`, the worker's
-`timeout_seconds` and the grant's expiry.
+worker and of the organization, and runs to the earliest of the operation's `deadline_s`,
+the worker's `timeout_seconds` and the grant's expiry. It reads at most the slot's share
+of the 16 MiB of upstream answers the read slots may hold at once: an HTTP request its
+`max_result_bytes`, and a tool call 16 MiB divided by `concurrent`, its tool listing
+included.
 
 A tool is called only once the server's `tools/list` advertises it once, with the
 read-only hint and with the definition the operation pins (`definition_sha256`, which
@@ -377,13 +379,14 @@ The rows of a result are its elements when it is a list, else the one value: at 
 `max_rows` of them, one for `get`, each cell the value at its column's path kept when its
 JSON type is the column's type, and null otherwise. With no columns, a row holds the
 element's compact JSON in one `value` column. An upstream answer past
-`max_result_bytes` is `cut_off: bytes`; rows past the bound, or past what keeps the
-encoded reply within `max_result_bytes`, are dropped from the end and the reply says
-`truncated`. A rate-limited answer is `rate_limited` with its `Retry-After` in whole
+`max_result_bytes`, or a tool call's answers past the slot's share, are
+`cut_off: bytes`; rows past the bound, or past what keeps the encoded reply within
+`max_result_bytes`, are dropped from the end and the reply says `truncated`. A rate-limited answer is `rate_limited` with its `Retry-After` in whole
 seconds, and the rate-limit headers of the answer that carried the result leave the
 worker by the budget's allow-list; a tool call's answer carries none. The upstream's
-`403` is `denied` with the `upstream_access` reason, its `401` is `reconnect`, and any
-other failure is `unavailable: upstream_error`, with no upstream text.
+`403`, to a request or to any message of a tool call's session, is `denied` with the
+`upstream_access` reason, its `401` is `reconnect`, and any other failure is
+`unavailable: upstream_error`, with no upstream text.
 
 ## Field profiles
 

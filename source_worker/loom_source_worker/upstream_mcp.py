@@ -91,11 +91,11 @@ def _message(data: bytes) -> dict[str, Any] | None:
     return message if isinstance(message, dict) else None
 
 
-def _refuse(answer: Answer) -> NoReturn:
-    """Raise for an answer of the endpoint that is no success. A code that would cost
-    one document is `upstream_unavailable`: the endpoint itself refused."""
+def _refuse(answer: Answer, *, keep: bool) -> NoReturn:
+    """Raise for an answer of the endpoint that is no success. Unless `keep`, a code
+    that would cost one document is `upstream_unavailable`: the endpoint itself refused."""
     refusal = classify(answer) or ReaderError("protocol")
-    if refusal.code in _ENDPOINT_CODES:
+    if not keep and refusal.code in _ENDPOINT_CODES:
         raise ReaderError("upstream_unavailable")
     raise refusal
 
@@ -119,7 +119,11 @@ class McpSession:
     one turn. `token` answers the bearer token each request carries; `limit` is the
     bound of one tool result. `spacing` says when each request starts and by when it
     ends; the requests of a tool listing or call, the ones that open the session
-    included, end by the deadline it is given as well."""
+    included, end by the deadline it is given as well.
+
+    A caller that makes one call passes `keep_refusals`, so the endpoint's own refusal
+    keeps its code (a 403 stays `denied`), and `wire_bytes`, which bounds the bytes of
+    every answer of the session together, past which an answer is `too_large`."""
 
     def __init__(
         self,
@@ -129,9 +133,14 @@ class McpSession:
         token: Token | None = None,
         limit: int,
         spacing: Spacing,
+        keep_refusals: bool = False,
+        wire_bytes: int | None = None,
     ) -> None:
         self._origin, self._path, self._token = origin, path, token
         self._limit, self._spacing = limit, spacing
+        self._keep_refusals = keep_refusals
+        # The bytes its answers may still hold; None for no bound past each answer's own.
+        self._wire_left = wire_bytes
         self._version: str | None = None
         self._session = ""
         self._sent = 0
@@ -204,7 +213,7 @@ class McpSession:
                 every_status=True,
             )
         if sent.status not in (200, 202, 204):
-            _refuse(sent)
+            _refuse(sent, keep=self._keep_refusals)
 
     def _headers(self) -> dict[str, str]:
         headers = {"accept": _ACCEPT}
@@ -220,6 +229,8 @@ class McpSession:
         self._sent += 1
         request_id = self._sent
         body = _Body(request_id)
+        if self._wire_left is not None:
+            limit = min(limit, self._wire_left)
         async with self._spacing.slot(deadline) as ends:
             answer = await self._origin.request(
                 "POST",
@@ -231,8 +242,10 @@ class McpSession:
                 token=self._token,
                 feed=body.feed,
             )
+        if self._wire_left is not None:
+            self._wire_left -= len(body.data)
         if answer.status != 200:
-            _refuse(answer)
+            _refuse(answer, keep=self._keep_refusals)
         if answer.cut:
             raise ReaderError("too_large")
         if method == "initialize":

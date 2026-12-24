@@ -19,48 +19,18 @@ import json
 import re
 from collections import abc
 from typing import Any, Final
-from urllib.parse import quote, urlencode
 
 import httpx
 
 from ..mapping import PLACEHOLDER, Call, HttpCall, Mapping, fill
-from ..mapping_read import transport
+from ..mapping_read import request_headers, request_target, transport
 from ..sync_types import ReaderError
 from ..upstream_http import PinnedOrigin, Spacing, Token, charset, classify
 from .mapped import MappedSite, Reply
 
-_ACCEPT: Final = {"json": "application/json", "text": "text/*"}
 # One `<target>; parameters` entry of a `Link` header, and its relation types.
 _LINK: Final = re.compile(r"<([^>]*)>([^<]*)")
 _REL: Final = re.compile(r";\s*rel\s*=\s*(?:\"([^\"]*)\"|([^\s;,]+))", re.IGNORECASE)
-
-
-def _text(value: Any) -> str:
-    """A placeholder's value as a request writes it: a string as it is, a number or a
-    boolean as JSON writes it."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, bool | int | float):
-        return json.dumps(value)
-    raise ReaderError("protocol")
-
-
-def _target(call: HttpCall, values: abc.Mapping[str, Any], marker: str) -> str:
-    """The path and query of `call` with its placeholders filled. A path part with no
-    value refuses; a query key with none is left out."""
-    parts: list[str] = []
-    for part in call.path:
-        value = part if isinstance(part, str) else values.get(part.get(marker, ""))
-        if value is None or value == "":
-            raise ReaderError("protocol")
-        parts.append(quote(_text(value), safe=""))
-    query = []
-    for key, part in call.query.items():
-        value = part if isinstance(part, str) else values.get(part.get(marker, ""))
-        if value is not None and value != "":
-            query.append((key, _text(value)))
-    path = "/" + "/".join(parts)
-    return f"{path}?{urlencode(query, quote_via=quote)}" if query else path
 
 
 def _next_link(headers: httpx.Headers) -> str:
@@ -103,22 +73,19 @@ class HttpBinder:
         # a tool call is no request: either is a defect, refused.
         if not isinstance(call, HttpCall) or (call.method == "POST" and not call.read_post):
             raise ReaderError("tool_not_allowed")
-        target = _target(call, values, marker)
+        target = request_target(call, values, marker)
         if link:
             # A next page the upstream named, which the walk resolved against the page
             # that named it: a page of the origin, never another.
             target = self._origin.path_of(link) or ""
             if not target:
                 raise ReaderError("protocol")
-        # The mapping's own headers replace the default `accept` in any spelling.
-        headers = httpx.Headers({"accept": _ACCEPT[call.result]})
-        headers.update(call.headers)
         answer = await self._origin.request(
             call.method,
             target,
             limit=self._mapping.limits.max_result_bytes,
             deadline=deadline,
-            headers=headers,
+            headers=request_headers(call),
             json_body=None if call.body is None else fill(call.body, values, marker),
             token=self._token,
             every_status=True,

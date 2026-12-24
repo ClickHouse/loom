@@ -20,10 +20,9 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from .._syntax import canonical
 from ..mapping import PLACEHOLDER, Call, Mapping, ToolCall, definition_digest, fill
-from ..mapping_read import size, transport
-from ..sync_types import ONE_DOCUMENT, ReaderError, ToolCaller, ToolDefinition, ToolResult
+from ..mapping_read import sized, transport
+from ..sync_types import ONE_DOCUMENT, ReaderError, ToolCaller, ToolDefinition
 from ..upstream_http import PinnedOrigin, Spacing, Token, is_path
 from ..upstream_mcp import McpSession
 from .mapped import MappedReader, MappedSite, Reply
@@ -42,20 +41,6 @@ async def _advertised(caller: ToolCaller, deadline: float) -> dict[str, ToolDefi
             raise ReaderError("mapping_changed")
         advertised[tool.name] = tool
     return advertised
-
-
-def _sized(result: ToolResult, most: int) -> ToolResult:
-    """`result`, refused `too_large` when its texts and structured content pass `most`
-    bytes."""
-    try:
-        total = sum(map(size, result.texts))
-        if result.structured is not None:
-            total += len(canonical(result.structured))
-    except (TypeError, ValueError):
-        raise ReaderError("protocol") from None
-    if total > most:
-        raise ReaderError("too_large")
-    return result
 
 
 class McpBinder:
@@ -111,7 +96,7 @@ class McpBinder:
             raise ReaderError("tool_not_allowed")
         arguments = fill(call.arguments, values, marker)
         result = await self._caller.call_tool(call.tool, arguments, deadline=deadline)
-        _sized(result, self._mapping.limits.max_result_bytes)
+        sized(result, self._mapping.limits.max_result_bytes)
         refusal = ReaderError("protocol") if result.is_error else None
         return Reply(result.structured, result.texts, result.is_error, refusal)
 

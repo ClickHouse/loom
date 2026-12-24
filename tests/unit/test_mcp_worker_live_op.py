@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import ssl
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -206,7 +207,7 @@ async def test_a_persons_operation_reads_with_their_own_account(companion: Compa
             "auth": "bearer",
             "audience": ACCOUNT_AUDIENCE,
             "token": "tok-alice-0b5e",
-            "expires_at": 4_000_000_000,
+            "expires_at": int(time.time()) + 600,
         },
     )
     account = WorkerAccountScope(

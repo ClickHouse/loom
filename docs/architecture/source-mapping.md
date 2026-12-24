@@ -32,7 +32,9 @@ mapping and no tool channel.
 - `source_worker/loom_source_worker/mapping_read.py`: how the reader reads a result
   through a mapping: its paths, its dates (`date_of`), the revision that carries a link
   (`effective_revision`), the one transport of a mapping's calls (`transport`) and the
-  error state an answer matches (`error_state`).
+  error state an answer matches (`error_state`). The request an HTTP call sends
+  (`request_target`), a tool result's bound (`sized`) and an answer's value
+  (`result_value`) are shared with the live operations of the source worker.
 - `source_worker/loom_source_worker/link_pattern.py` (`check`, `link_id`): the
   `link_pattern` template ([ids, links and moves](#ids-links-and-moves)).
 - `source_worker/loom_source_worker/readers/mapped.py` (`MappedReader`, `Binder`):

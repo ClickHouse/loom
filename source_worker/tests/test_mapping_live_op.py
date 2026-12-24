@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 from live_fakes import ID_PARAMETERS, http_op
-from loom_source_worker.mapping import LiveOp, fill, fill_typed, param_text
+from loom_source_worker.mapping import HttpCall, LiveOp, fill, fill_typed
+from loom_source_worker.mapping_read import placeholder_text, request_target
 
 
 def _load(op: dict[str, Any]) -> LiveOp:
@@ -29,7 +30,19 @@ def test_a_typed_parameter_goes_in_as_it_is_and_only_none_drops_it() -> None:
     [("open", "open"), ("", ""), (0, "0"), (False, "false"), (1.5, "1.5"), (True, "true")],
 )
 def test_a_parameter_is_written_in_a_path_or_query_as_text(value: Any, written: str) -> None:
-    assert param_text({"v": value}, "v") == written
+    assert placeholder_text(value) == written
+
+
+def test_a_typed_query_value_goes_in_as_it_is_and_only_none_leaves_it_out() -> None:
+    query = {"q": {"$param": "q"}, "n": {"$param": "n"}}
+    call = HttpCall.model_validate_json(
+        json.dumps({"path": ["v1", {"$param": "id"}], "query": query})
+    )
+    params = {"id": "a/b", "q": "", "n": 0}
+    assert request_target(call, params, "$param", keep_empty=True) == "/v1/a%2Fb?q=&n=0"
+    assert request_target(call, {**params, "q": None}, "$param", keep_empty=True) == "/v1/a%2Fb?n=0"
+    # A sync call's placeholder leaves an empty value out.
+    assert request_target(call, params, "$param") == "/v1/a%2Fb?n=0"
 
 
 def test_an_operation_keeps_its_defaults_unless_it_names_others() -> None:

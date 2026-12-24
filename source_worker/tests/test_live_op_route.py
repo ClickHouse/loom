@@ -8,6 +8,8 @@ import asyncio
 import json
 import logging
 import os
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -224,6 +226,26 @@ async def test_parameters_the_schema_refuses_are_named_and_send_nothing() -> Non
     assert origin.requests == []
 
 
+async def test_a_number_no_json_writes_is_refused_though_it_passes_its_bounds() -> None:
+    origin = Origin(_items)
+    ratio = {"type": "number", "minimum": 0, "maximum": 1}
+    op = http_op(
+        "list_items",
+        kind="query",
+        call={"path": ["v1", "items"], "query": {"ratio": {"$param": "ratio"}}},
+        parameters={**_NO_PARAMETERS, "properties": {"ratio": ratio}},
+        golden={"ratio": 0.5},
+    )
+    live = Live(origin, [op])
+    status, answer = await live.call("list_items", {"ratio": float("nan")})
+    assert (answer["status"], answer["reason"], answer["parameter"]) == (
+        "refused",
+        "param_invalid",
+        "ratio",
+    )
+    assert origin.requests == []
+
+
 async def test_a_parameter_is_one_encoded_segment_on_the_profiles_host() -> None:
     origin = Origin(_items)
     live = Live(origin, [http_op()])
@@ -388,6 +410,52 @@ async def test_the_upstreams_own_refusals_keep_their_meaning() -> None:
     assert (answer["status"], answer["reason"]) == ("unavailable", "upstream_error")
 
 
+@pytest.mark.parametrize("method", ["initialize", "tools/list", "tools/call"])
+async def test_a_tool_servers_own_refusals_keep_their_meaning(method: str) -> None:
+    server, calls = _server()
+    served = server.answer
+
+    def refusing(status: int) -> Callable[[httpx.Request], httpx.Response]:
+        def answer(request: httpx.Request) -> httpx.Response:
+            refused = json.loads(request.content)["method"] == method
+            return json_answer({}, status) if refused else served(request)
+
+        return answer
+
+    live = Live(server, [_status_op()])
+    server.answer = refusing(403)
+    assert await live.call("get_status", {"service": "api"}) == (
+        403,
+        {"status": "denied", "reason": "upstream_access"},
+    )
+    server.answer = refusing(401)
+    assert await live.call("get_status", {"service": "api"}) == (409, {"status": "reconnect"})
+    for status in (404, 500):
+        server.answer = refusing(status)
+        _, answer = await live.call("get_status", {"service": "api"})
+        assert (answer["status"], answer["reason"]) == ("unavailable", "upstream_error")
+    assert calls.made == []
+
+
+async def test_a_tool_call_reads_at_most_its_slots_share_of_the_wire_bytes() -> None:
+    """A slot's share is 16 MiB over `concurrent`: 64 KiB of 256 slots. A tool listing
+    past it calls nothing."""
+    bulky = ToolDefinition(
+        "bulky", {"type": "object", "description": "d" * 70_000}, {"type": "object"}, True
+    )
+    server, calls = _server(tool("get_status"), bulky)
+    limits = ReadLimits(
+        concurrent=256, concurrent_per_org=1, timeout_seconds=5, content_bytes=32_768
+    )
+    live = Live(server, [_status_op(max_result_bytes=16_384)], limits=limits)
+    _, answer = await live.call("get_status", {"service": "api"})
+    assert (answer["status"], answer["reason"], answer["rows"]) == ("cut_off", "bytes", [])
+    assert calls.made == [] and "tools/call" not in server.methods
+    server.tools = [tool("get_status")]
+    _, answer = await live.call("get_status", {"service": "api"})
+    assert (answer["status"], answer["rows"]) == ("ok", [["operational"]])
+
+
 async def test_a_bearer_service_record_sends_its_token_to_the_origin_alone() -> None:
     origin = Origin(_items)
     live = Live(origin, [http_op()], bearer_audience="https://pages.example.com/api")
@@ -430,7 +498,7 @@ async def test_a_record_of_another_kind_than_the_profile_names_is_denied() -> No
         auth="bearer",
         audience="https://pages.example.com/api",
         token=SERVICE_TOKEN,
-        expires_at=2_000_000_000,
+        expires_at=int(time.time()) + 600,
     )
     assert await anonymous.call("get_item", {"id": "one"}) == (403, {"status": "denied"})
     assert origin.requests == []
@@ -511,6 +579,9 @@ async def test_a_call_leaves_no_log_record_and_no_file(
     await live.call("get_item", {"id": canary})
     for record in caplog.records:
         assert canary not in record.getMessage() and SERVICE_TOKEN not in record.getMessage()
+    # The worker's own loggers write nothing; what remains is the HTTP client's line for
+    # each credential lookup and for the test's own request.
+    assert [r for r in caplog.records if r.name.startswith("loom_source_worker")] == []
     assert os.listdir(tmp_path) == []
 
 
