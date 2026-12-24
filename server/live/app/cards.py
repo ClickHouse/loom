@@ -154,7 +154,9 @@ VALUES_SQL: Final = (
 _VALUES_COMMENT: Final = {"loom_check": checks.CHECK_ITEMS["objects"].number, "part": "values"}
 
 _STEPS = asyncio.Semaphore(CARDS_STEPS_AT_ONCE)
-_INCOMPLETE: set[tuple[str, str, str]] = set()
+# Maps (org, namespace, name) -> source_id for runs that stopped early (owed timeout or
+# step cap), tying pending work to the registration's lifetime.
+_INCOMPLETE: dict[tuple[str, str, str], str] = {}
 
 
 def owed_wait_s() -> float:
@@ -163,10 +165,23 @@ def owed_wait_s() -> float:
     return max(OWED_WAIT_S, float(settings.pg_delivery_idle_interval_seconds))
 
 
-def needs_resume(org: str, ns: str, name: str) -> bool:
-    """Whether a prior cards run for this source stopped before finishing (e.g. owed
-    publication timeout or step cap) and should be resumed on the next re-check."""
-    return (org, ns, name) in _INCOMPLETE
+def clear_incomplete(org: str, ns: str, name: str) -> None:
+    """Discard any pending resume mark for `(org, ns, name)` (e.g. after removal)."""
+    _INCOMPLETE.pop((org, ns, name), None)
+
+
+def needs_resume(org: str, ns: str, name: str, *, source_id: str | None = None) -> bool:
+    """Whether a prior cards run for this registration stopped before finishing (e.g. owed
+    publication timeout or step cap) and should be resumed on the next re-check. When
+    `source_id` is given and differs from the recorded registration's id (the name was
+    removed and reused), the stale entry is discarded and False is returned."""
+    recorded = _INCOMPLETE.get((org, ns, name))
+    if recorded is None:
+        return False
+    if source_id is not None and recorded != source_id:
+        _INCOMPLETE.pop((org, ns, name), None)
+        return False
+    return True
 _Ops = dict[tuple[str, str], tuple[ActiveOp, ...]]
 _Headers = dict[tuple[str, str], Mapping[str, Any]]
 _OPS: TtlCache[tuple[str, frozenset[tuple[str, str, str]]], tuple[_Ops, _Headers]] = TtlCache(
@@ -588,6 +603,7 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
                 retry_after_s=int(math.ceil(owed_wait_s())),
             )
         yield
+        clear_incomplete(org, ns, name)
 
 
 def publish(org: str, ns: str) -> None:
@@ -616,6 +632,7 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
     CARDS_RUN_STEPS steps; the next change resumes it. A refused or removed registration
     is left as it is."""
     values: dict[str, dict[str, ColumnValues]] | None = None
+    last_source_id: str | None = None
     refused: set[str] = set()
     screened: dict[str, str] = {}
     steps = waits = 0
@@ -631,8 +648,9 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
             # Read under the claim: a step never writes from a stale head.
             row = await registrations.row(org, ns, name, fresh=True)
             if row is None or row.deleted or row.check_state not in ("pending", "ready"):
-                _INCOMPLETE.discard((org, ns, name))
+                clear_incomplete(org, ns, name)
                 return True
+            last_source_id = row.source_id
             # A page of the stored cards misses a card owed to ClickHouse, which the step
             # would write again.
             if not await _owed(org, ns, name):
@@ -651,7 +669,8 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
                     )
         if out is None:
             if waits == OWED_WAITS:
-                _INCOMPLETE.add((org, ns, name))
+                if last_source_id is not None:
+                    _INCOMPLETE[(org, ns, name)] = last_source_id
                 log.info("live cards %s/%s: a card still waits on its publication", ns, name)
                 return True
             waits += 1
@@ -660,9 +679,10 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
         refused.update(out.refused)
         steps, waits = steps + 1, 0
         if not out.more or not (out.written or out.retired or out.refused):
-            _INCOMPLETE.discard((org, ns, name))
+            clear_incomplete(org, ns, name)
             return True
-    _INCOMPLETE.add((org, ns, name))
+    if last_source_id is not None:
+        _INCOMPLETE[(org, ns, name)] = last_source_id
     return True
 
 
