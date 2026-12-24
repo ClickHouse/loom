@@ -1,7 +1,7 @@
-"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom why`,
-`loom catch-up` or `loom pr decisions` command runs in, read with `git` itself, the
-comparison of a marked repository section with the checkout's copy, and the rule a
-repository reference, read from git or typed, is read by.
+"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom lookup`,
+`loom why`, `loom catch-up` or `loom pr decisions` command runs in, read with `git`
+itself, the comparison of a marked repository section with the checkout's copy, and the
+rule a repository reference, read from git or typed, is read by.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
@@ -433,6 +433,16 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
         return False
     done = run_git(["diff", "--quiet", commit, "--", rel], checkout.root, NEAR_TIMEOUT_S)
     return done is not None and done[0] == 1
+
+
+def differing(checkout: Checkout, paths: Sequence[str], commit: str) -> list[str]:
+    """Those of `paths`, in their order, that `differs` names, from one git read however
+    many they are. [] when git cannot tell, or `commit` is not 7 to 40 hex characters."""
+    if not paths or not COMMIT.fullmatch(commit):
+        return []
+    args = ["diff", "--name-only", "--no-renames", "-z", commit, "--", *paths]
+    changed = set(_paths(git(args, checkout.root, NEAR_TIMEOUT_S)) or ())
+    return [p for p in paths if p in changed]
 
 
 def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:

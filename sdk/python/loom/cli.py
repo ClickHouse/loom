@@ -107,8 +107,9 @@ page at a time, and with `--patch` the whole diff for `git apply`, made without 
 the checkout changed (`loom rename-plan --help`).
 
 `loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print
-where a name is defined, what calls it and what a file declares, from the code index, one
-place a line (`loom lookup --help`).
+where a name is defined, what calls it and what a file declares, from the code index of
+this checkout's repository or of the one `--namespace` names, one place a line
+(`loom lookup --help`).
 
 `loom suites list` prints a namespace's regression suites and `loom suites show` one
 with its cases and waiting drafts, or with `--out` the file `loom suites publish`
