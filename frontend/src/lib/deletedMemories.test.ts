@@ -1,19 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { deleteRefusedText, deleteRefuses, restoreRefused } from "./deletedMemories";
+import { DELETED_STAY_REFUSED, deleteRefusedText, deleteRefuses, restoreRefused } from "./deletedMemories";
 import { ApiError } from "./errors";
 
 // What a delete's confirm says of the text it removes, and which deleted rows and failed
 // restores the dashboard knows a refusal stands behind.
 
 describe("a memory's delete", () => {
-  // Fails when a confirm promises a restore: memory.delete, memory.clear and a delete
-  // through memory.apply refuse the text they remove.
-  it("says the text is refused from then on, of one memory or of several", () => {
+  // Fails when a confirm promises a restore, or widens or narrows the refusal: memory.delete,
+  // memory.clear and a delete through memory.apply refuse the text they remove for its
+  // user in the namespace, and a later text that contains it.
+  it("says the text is refused for good and whom that binds, of one memory or of several", () => {
     expect(deleteRefuses()).toBe(
-      "Its text is refused in this namespace from then on: it cannot be restored or saved again.",
+      "Deleting it refuses its text for good: it cannot be restored, and a later memory for the same user in this namespace that contains this text is not saved.",
     );
     expect(deleteRefuses(3)).toBe(
-      "Their text is refused in this namespace from then on: they cannot be restored or saved again.",
+      "Deleting them refuses their text for good: they cannot be restored, and a later memory for the same user in this namespace that contains one of these texts is not saved.",
+    );
+    expect(DELETED_STAY_REFUSED).toBe(
+      "Deleting memories refuses their text for good: they cannot be restored, and a later memory for the same user in this namespace that contains one of these texts is not saved.",
     );
   });
 
@@ -26,11 +30,28 @@ describe("a memory's delete", () => {
     expect(deleteRefusedText(undefined)).toBe(false);
   });
 
-  it("tells a restore a refusal stopped from any other failure", () => {
-    const refusal = (reason: string) =>
-      new ApiError({ status: 422, code: "VALIDATION_FAILED", detail: { code: "VALIDATION_FAILED", reason } });
-    expect(restoreRefused(refusal("forgotten"))).toBe(true);
-    expect(restoreRefused(refusal("blacklisted"))).toBe(false);
+  it("tells a restore a refused text stopped from any other failure", () => {
+    const forgotten = new ApiError({
+      status: 422,
+      code: "VALIDATION_FAILED",
+      message: "The value is refused by a previous deletion",
+      detail: {
+        code: "VALIDATION_FAILED",
+        message: "The value is refused by a previous deletion",
+        reason: "forgotten",
+      },
+    });
+    expect(restoreRefused(forgotten)).toBe(true);
+    // The blacklist's refusal, which a restore meets first, carries its pattern's reason in
+    // the same field: a pattern whose reason is this word is no refused text.
+    const message = "value matches blacklist pattern 'p-1' (scope=namespace, reason='forgotten')";
+    const blacklisted = new ApiError({
+      status: 422,
+      code: "BLACKLISTED",
+      message,
+      detail: { code: "BLACKLISTED", message, scope: "namespace", pattern_id: "p-1", reason: "forgotten" },
+    });
+    expect(restoreRefused(blacklisted)).toBe(false);
     expect(restoreRefused(new Error("network down"))).toBe(false);
   });
 });

@@ -168,6 +168,27 @@ describe("Profile sections list", () => {
     ).toBeVisible();
   });
 
+  // Fails when the confirm of one section's Delete promises a restore: memory.delete
+  // refuses the text it removes.
+  it("says before one section's delete that its text is refused for good, then deletes it", async () => {
+    render(<Profile />);
+    await screen.findByText("about-me");
+    const row = screen.getByText("about-me").closest(".list-row") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Actions for about-me" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for about-me" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+    await waitFor(() =>
+      expect(api.deleteProfileSection).toHaveBeenCalledWith(expect.objectContaining({ namespace: "ns" }), "about-me"),
+    );
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Delete section "about-me"?',
+        message:
+          "Deleting it refuses its text for good: it cannot be restored, and a later memory for the same user in this namespace that contains this text is not saved. To correct a wrong value, edit it instead.",
+      }),
+    );
+  });
+
   it("selects a Shift-click range and every section, deletes them, and Escape clears", async () => {
     render(<Profile />);
     await screen.findByText("about-me");
@@ -191,7 +212,7 @@ describe("Profile sections list", () => {
       expect.objectContaining({
         title: "Delete 3 profile sections?",
         message:
-          "Their text is refused in this namespace from then on: they cannot be restored or saved again. To correct a wrong value, edit it instead.",
+          "Deleting them refuses their text for good: they cannot be restored, and a later memory for the same user in this namespace that contains one of these texts is not saved. To correct a wrong value, edit it instead.",
       }),
     );
   });

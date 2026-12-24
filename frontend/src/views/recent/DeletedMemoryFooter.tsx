@@ -1,13 +1,15 @@
 // The line and actions under a deleted memory in Memories → Recently deleted. A decision
 // the cascade deleted for good (its document was removed for privacy) offers nothing; one
 // it retired with its document offers that document's restore, which brings the decision
-// back with it, before a restore of the decision alone. A row whose text a delete refused
-// offers nothing either: its trace says so, or the restore the server refused.
+// back with it, before a restore of the decision alone. A row whose text is refused (its
+// trace says so, or the server refused its restore) says that, drops the document's
+// restore, which would not bring it back either, and keeps its own Restore in place,
+// unavailable with that reason.
 import { Button } from "@clickhouse/click-ui/Button";
 import { useEffect, useState } from "react";
 import { listKnowledge, type KnowledgeEntry, type MemoryListEntry, restoreKnowledge, restoreMemory } from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { toast, toastError } from "../../components/Toast";
+import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Unavailable } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
 import {
@@ -21,6 +23,7 @@ import {
 import {
   deleteRefusedText,
   REFUSED_LINE,
+  RESTORE_REFUSED,
   restoreRefused,
   restoreRefusedText,
   UNLESS_REFUSED,
@@ -102,11 +105,16 @@ export function DeletedMemoryFooter({
   onRestored: () => void;
 }) {
   const kind = cascadeKind(entry.source_trace);
-  const doc = kind === "retired" && entry.memory_id ? (docs?.get(entry.memory_id) ?? null) : null;
   // A list entry does not say whether memory.delete or memory.clear removed it, so a
-  // restore the server refused is what tells for a row whose trace does not.
-  const [refusedNow, setRefusedNow] = useState(false);
-  const refused = refusedNow || deleteRefusedText(entry.source_trace);
+  // restore the server refused is what tells for a row whose trace does not. The refusal
+  // is held by the entry's version: the list keys a row without it, so a key written and
+  // removed again reaches this footer as another version, and is judged anew.
+  const version = entry.version_text ?? String(entry.version);
+  const [refusedVersion, setRefusedVersion] = useState<string | null>(null);
+  const refused = refusedVersion === version || deleteRefusedText(entry.source_trace);
+  // The cascade leaves a decision whose text is refused deleted when its document comes
+  // back, so a refused row maps to no document.
+  const doc = !refused && kind === "retired" && entry.memory_id ? (docs?.get(entry.memory_id) ?? null) : null;
 
   const restoreDecision = async (confirmFirst: boolean) => {
     if (confirmFirst && !(await confirmAction(DECISION_ONLY_CONFIRM))) return;
@@ -120,8 +128,8 @@ export function DeletedMemoryFooter({
       });
     } catch (e) {
       if (restoreRefused(e)) {
-        setRefusedNow(true);
-        toast(restoreRefusedText(entry.memory_key), "error");
+        setRefusedVersion(version);
+        toastErrorLine(restoreRefusedText(entry.memory_key), e);
       } else toastError("Restore failed", e);
       return;
     }
@@ -162,27 +170,29 @@ export function DeletedMemoryFooter({
       </div>
     );
   }
-  if (refused) {
-    return (
-      <div className="mt-1 py-1 text-xs text-text-muted">
-        Deleted <ListTime time={entry.tombstoned_at} quiet /> · {REFUSED_LINE}
-      </div>
-    );
-  }
-  const line = doc
-    ? `Retired because its source document ${labelOf(doc)} was deleted. Restoring the document${
-        doc.decisions_restorable_until ? ` by ${utcDate(doc.decisions_restorable_until)}` : ""
-      } brings this decision back with it.`
-    : kind === "retired"
-      ? RETIRED_LINE
-      : null;
+  const line = refused
+    ? null
+    : doc
+      ? `Retired because its source document ${labelOf(doc)} was deleted. Restoring the document${
+          doc.decisions_restorable_until ? ` by ${utcDate(doc.decisions_restorable_until)}` : ""
+        } brings this decision back with it.`
+      : kind === "retired"
+        ? RETIRED_LINE
+        : null;
   return (
     <div className="mt-1 flex items-center justify-between gap-2 py-1 text-xs text-text-muted">
       <span>
         {line ?? (
           <>
-            Deleted <ListTime time={entry.tombstoned_at} quiet /> · {restoreText(entry.tombstoned_at)}
-            {UNLESS_REFUSED}
+            Deleted <ListTime time={entry.tombstoned_at} quiet /> ·{" "}
+            {refused ? (
+              REFUSED_LINE
+            ) : (
+              <>
+                {restoreText(entry.tombstoned_at)}
+                {UNLESS_REFUSED}
+              </>
+            )}
           </>
         )}
       </span>
@@ -203,7 +213,9 @@ export function DeletedMemoryFooter({
               </Button>
             </Unavailable>
           )}
-          <Unavailable reason={restoreReason}>
+          {/* A refused Restore stays where it is: the refusal comes while it holds the
+              focus, and Unavailable does not remount it. */}
+          <Unavailable reason={refused ? RESTORE_REFUSED : restoreReason}>
             <Button
               type="empty"
               htmlType="button"

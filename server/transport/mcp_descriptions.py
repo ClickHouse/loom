@@ -812,10 +812,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Memory: advanced surface ----
     "memory.clear": (
         'Bulk-tombstone every memory for an agent or a user (agent="*": the user\'s rows '
-        "under every agent). "
+        "under every agent), with no undo: each value stays refused. "
         "DESTRUCTIVE — only call when the user clearly wants to wipe an "
-        "agent's or a user's memories (\"forget everything for X\", \"reset the bot's "
-        'memory"). For one-off forgetting, prefer memory.delete.'
+        "agent's or a user's memories for good (\"forget everything for X\"). "
+        "For one-off forgetting, prefer memory.delete."
     ),
     "memory.related": (
         "Find memories semantically similar to a known memory_key. Use "
@@ -904,7 +904,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.apply": (
         "WHAT: One change over many EXISTING memories; it never creates one "
-        "(save facts with memory.set). A filter or search needs limit; every "
+        "(save facts with memory.set); a delete has no undo: each value stays "
+        "refused. A filter or search needs limit; every "
         "action but delete needs its block. dry_run defaults to TRUE and lists "
         "every row it would touch; to write, send dry_run=false with "
         "target.rows: the previewed rows to change, each {memory_key, version}. "
@@ -2717,10 +2718,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "task.get": "One task by `task_id`: its state, lease, poster, result and history.",
     "memory.restore": (
-        "Bring back a memory that an automatic tombstone or `withdraw_version` removed "
-        "(within 14 days), or one retired automatically. A value that memory.delete or "
-        "memory.clear removed stays refused and is not restored. `if_superseded_by` "
-        "restores only a row still retired behind that memory."
+        "Bring back a memory removed with no refusal (an expiry, a conflict drop, a "
+        "duplicate resolve) within 14 days, or one retired automatically. A delete or a "
+        "clear is not undone: its value stays refused. `if_superseded_by` restores only "
+        "a row still retired behind that memory."
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "

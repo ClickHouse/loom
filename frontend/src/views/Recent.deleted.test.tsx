@@ -98,9 +98,7 @@ describe("Recently deleted status", () => {
     expect(await screen.findByText("No recently deleted memories")).toBeInTheDocument();
     // Fails when the empty state promises a restore of every deleted memory.
     expect(
-      screen.getByText(
-        "Deleted memories are listed here for 14 days. A restore brings one back unless a delete refused its text.",
-      ),
+      screen.getByText("A deleted memory can be restored from here for 14 days, unless its text is refused."),
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Show live memories" }));
     expect(await screen.findByText("live/key")).toBeInTheDocument();
@@ -148,7 +146,7 @@ describe("Recently deleted status", () => {
       await userEvent.click(screen.getAllByRole("button", { name: "Status" })[0]);
       await waitFor(() => expect(item("deleted")).not.toBeNull());
       await userEvent.click(item("deleted") as HTMLElement);
-      expect(await screen.findByText(/13 days left to restore, unless a delete refused its text$/)).toBeInTheDocument();
+      expect(await screen.findByText(/13 days left to restore, unless its text is refused$/)).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

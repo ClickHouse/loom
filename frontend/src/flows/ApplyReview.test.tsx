@@ -190,7 +190,7 @@ describe("ApplyReview", () => {
     // Fails when the review promises a restore: a delete refuses the text it removes.
     expect(
       screen.getByText(
-        "Deleted memories cannot be restored or saved again: their text is refused in this namespace from then on. To correct a wrong value, edit it instead.",
+        "Deleting memories refuses their text for good: they cannot be restored, and a later memory for the same user in this namespace that contains one of these texts is not saved. To correct a wrong value, edit it instead.",
       ),
     ).toBeVisible();
     await preview();
@@ -640,7 +640,7 @@ describe("ApplyReview, a label, a lock or a lowered confidence", () => {
     const offered = within(screen.getByRole("radiogroup", { name: "Change" })).getAllByRole("radio");
     expect(offered.map((radio) => radio.getAttribute("aria-label"))).toEqual(["Label", "Lock", "Lower confidence"]);
     expect(choice("Change", "Label")).toBeChecked();
-    expect(screen.queryByText(/^Deleted memories cannot be restored/)).toBeNull();
+    expect(screen.queryByText(/^Deleting memories refuses their text/)).toBeNull();
     expect(screen.queryByLabelText("Expire in")).toBeNull();
     expect(await axeViolations(document.body)).toEqual([]);
 

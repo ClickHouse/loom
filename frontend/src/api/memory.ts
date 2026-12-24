@@ -142,11 +142,12 @@ export async function memoryChanges(
   );
 }
 
-/** Bring a row back live: undo a tombstone that refused no text (an expiry, a retirement)
- *  within the 14-day grace window, or undo a supersession (a row Loom retired on its own,
- *  or a later write replaced). A row whose text a delete refused throws a 422 with reason
- *  `forgotten`. Returns restored=true on success, expired=true if the delete window has
- *  closed, restored=false (no-op) if the row was already live or doesn't exist.
+/** Bring a row back live: undo a tombstone that refused no text (an expiry, a retirement,
+ *  a conflict drop, a duplicate resolve, a withdrawal) within the 14-day grace window, or
+ *  undo a supersession (a row Loom retired on its own, or a later write replaced). A row
+ *  whose text is refused, by a delete or by an erasure, throws a 422 `VALIDATION_FAILED`
+ *  with reason `forgotten`. Returns restored=true on success, expired=true if the delete
+ *  window has closed, restored=false (no-op) if the row was already live or doesn't exist.
  *  `from_status` says what it was restored from ("tombstoned" or "superseded"; empty on a
  *  no-op). user_id / session_id complete the row's identity tuple. */
 export async function restoreMemory(

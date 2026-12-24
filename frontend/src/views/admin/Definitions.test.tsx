@@ -198,7 +198,7 @@ describe("DefinitionsPanel", () => {
     const { container } = await show(answer([ARR, deleted, expired]));
     expect(
       within(rowWith("NPS")).getByText(
-        "Its definition was deleted. Restore it from Memories → Recently deleted. If a delete refused its text, write the definition in other words under the same key.",
+        "Its definition was deleted. Restore it from Memories → Recently deleted. If its text is refused, write the definition in other words under the same key.",
       ),
     ).toBeInTheDocument();
     expect(

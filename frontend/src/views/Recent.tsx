@@ -300,7 +300,8 @@ function MemoryList({
   // is picked, so a reload keeps what the page shows.
   const [status, setStatus] = useState<Status>(() => (urlParam("stage") === "proposed" ? "undecided" : "live"));
   useEffect(() => setViewParam("stage", status === "undecided" ? "proposed" : null), [status]);
-  // Surfaces tombstoned rows + a Restore action in the 14-day grace window.
+  // Lists the tombstoned rows, each with a Restore: it brings the row back within 14 days,
+  // unless the row's text is refused.
   const showDeleted = status === "deleted";
   // Only the server's search applies this rule, before it cuts the page: a listed row
   // names no writer's actor, so the page judges none itself.

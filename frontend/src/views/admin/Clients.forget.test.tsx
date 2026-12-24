@@ -108,7 +108,7 @@ describe("Clients: forget an agent's memories", () => {
     expect(await within(dialog).findByText("12 memories rest on rows this retires.")).toBeInTheDocument();
     // Fails when the dialog promises a restore: memory.clear refuses the text it removes.
     expect(dialog).toHaveTextContent(
-      "Locked memories stay. Deleted memories cannot be restored or saved again: their text is refused in this namespace from then on.",
+      "Locked memories stay. Deleting memories refuses their text for good: they cannot be restored, and a later memory for the same user in this namespace that contains one of these texts is not saved.",
     );
   });
 

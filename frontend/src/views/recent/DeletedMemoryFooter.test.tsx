@@ -7,7 +7,8 @@ import { DeletedMemoryFooter, PRIVACY_LINE, RETIRED_LINE, useDocumentsOfDecision
 
 // The line and actions under a deleted memory: a decision deleted for good for privacy
 // offers nothing; one retired with a document that can still bring it back offers that
-// document's restore first; a row whose text a delete refused offers no restore.
+// document's restore first; a row whose text is refused keeps its Restore unavailable, with
+// why.
 
 const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
@@ -17,7 +18,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api")>()), ...api }));
 const confirm = vi.hoisted(() => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/ConfirmDialog", () => confirm);
-const toasts = vi.hoisted(() => ({ toast: vi.fn(), toastError: vi.fn() }));
+const toasts = vi.hoisted(() => ({ toast: vi.fn(), toastError: vi.fn(), toastErrorLine: vi.fn() }));
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
   ...toasts,
@@ -58,6 +59,19 @@ function footer(entry: MemoryListEntry, docs: Map<string, KnowledgeEntry> | null
   render(<DeletedMemoryFooter entry={entry} place={PLACE} restoreReason={null} docs={docs} onRestored={onRestored} />);
   return onRestored;
 }
+
+/** What memory.restore answers for a row whose text a delete or an erasure refused. */
+const forgotten = () =>
+  new ApiError({
+    status: 422,
+    code: "VALIDATION_FAILED",
+    message: "The value is refused by a previous deletion",
+    requestId: "rid-7",
+    detail: { code: "VALIDATION_FAILED", message: "The value is refused by a previous deletion", reason: "forgotten" },
+  });
+
+const REFUSED_REASON = "Its text is refused, so it cannot be restored.";
+const REFUSED_LINE = /its text is refused, so it cannot be restored$/;
 
 describe("a deleted decision's footer", () => {
   afterEach(() => {
@@ -121,41 +135,94 @@ describe("a deleted decision's footer", () => {
   // say whether memory.delete or memory.clear, which refuse the text, wrote its tombstone.
   it("says the days left to restore only with what stops a restore", () => {
     footer(memory({ memory_key: "notes/a", source_trace: "" }), null);
-    expect(screen.getByText(/days? left to restore, unless a delete refused its text$/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
+    expect(screen.getByText(/days? left to restore, unless its text is refused$/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore" })).not.toHaveAttribute("aria-disabled");
   });
 
-  // Fails when a row whose trace says its delete refused the text offers a Restore.
-  it("offers no Restore for a row whose delete refused its text", () => {
+  // Fails when a row whose trace says its delete refused the text offers a Restore that
+  // sends a call, or one that does not say why it is unavailable.
+  it("shows Restore unavailable, with why, for a row whose delete refused its text", async () => {
     footer(memory({ memory_key: "notes/a", source_trace: "memory.delete_version:3" }), null);
-    expect(screen.getByText(/its text is refused, so it cannot be restored$/)).toBeInTheDocument();
+    expect(screen.getByText(REFUSED_LINE)).toBeInTheDocument();
     expect(screen.queryByText(/left to restore/)).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    const restore = screen.getByRole("button", { name: "Restore" });
+    expect(restore).toHaveAttribute("aria-disabled", "true");
+    expect(restore).toHaveAccessibleDescription(REFUSED_REASON);
+    await userEvent.click(restore);
+    expect(api.restoreMemory).not.toHaveBeenCalled();
   });
 
-  // Fails when a restore the server refused for a deleted text ends in "Restore failed", or
-  // leaves the Restore that cannot work on the row.
-  it("says a delete refused the text when the server refuses the restore, and offers it no more", async () => {
-    api.restoreMemory.mockRejectedValueOnce(
-      new ApiError({
-        status: 422,
-        code: "VALIDATION_FAILED",
-        message: "The value is refused by a previous deletion",
-        detail: { code: "VALIDATION_FAILED", reason: "forgotten" },
-      }),
-    );
+  // Fails when a restore the server refused for a refused text ends in "Restore failed",
+  // names a cause the answer does not give (an erasure answers the same), drops the
+  // request id, or unmounts the Restore that holds the focus.
+  it("says the text is refused when the server refuses the restore, and keeps Restore in place, unavailable", async () => {
+    const refusal = forgotten();
+    api.restoreMemory.mockRejectedValueOnce(refusal);
     const onRestored = footer(memory({ memory_key: "notes/a", source_trace: "" }), null);
-    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    const restore = screen.getByRole("button", { name: "Restore" });
+    await userEvent.click(restore);
     await waitFor(() =>
-      expect(toasts.toast).toHaveBeenCalledWith(
-        "notes/a was not restored: a delete refused its text in this namespace.",
-        "error",
-      ),
+      expect(toasts.toastErrorLine).toHaveBeenCalledWith("notes/a was not restored: its text is refused.", refusal),
     );
+    expect(toasts.toast).not.toHaveBeenCalled();
     expect(toasts.toastError).not.toHaveBeenCalled();
     expect(onRestored).not.toHaveBeenCalled();
-    expect(screen.getByText(/its text is refused, so it cannot be restored$/)).toBeInTheDocument();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText(REFUSED_LINE)).toBeInTheDocument();
+    expect(screen.queryByText(/left to restore/)).toBeNull();
+    // The button pressed is the one that stays, so the focus never left it.
+    expect(screen.getByRole("button", { name: "Restore" })).toBe(restore);
+    expect(restore).toHaveFocus();
+    expect(restore).toHaveAttribute("aria-disabled", "true");
+    expect(restore).toHaveAccessibleDescription(REFUSED_REASON);
+    await userEvent.click(restore);
+    expect(api.restoreMemory).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a retired decision whose restore was refused still offers its document's
+  // restore as the way back: the cascade leaves a decision whose text is refused deleted.
+  it.each([
+    ["with its document", new Map([["m1", DOC]]), "Restore this decision only…"],
+    ["with no document read", new Map<string, KnowledgeEntry>(), "Restore…"],
+  ])("after a refused restore of a retired decision %s, offers no restore of either", async (_, docs, label) => {
+    const refusal = forgotten();
+    api.restoreMemory.mockRejectedValueOnce(refusal);
+    footer(memory(), docs);
+    const restore = screen.getByRole("button", { name: label });
+    await userEvent.click(restore);
+    expect(confirm.confirmAction).toHaveBeenCalledWith(expect.objectContaining({ title: "Restore this decision?" }));
+    await waitFor(() =>
+      expect(toasts.toastErrorLine).toHaveBeenCalledWith(
+        "decision:rollout was not restored: its text is refused.",
+        refusal,
+      ),
+    );
+    expect(screen.getByText(REFUSED_LINE)).toBeInTheDocument();
+    expect(screen.queryByText(/^Retired because/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore its document…" })).toBeNull();
+    // The one button left is the one pressed, so the focus never left it.
+    expect(screen.getByRole("button")).toBe(restore);
+    expect(restore).toHaveAccessibleName("Restore…");
+    expect(restore).toHaveFocus();
+    expect(restore).toHaveAttribute("aria-disabled", "true");
+    expect(restore).toHaveAccessibleDescription(REFUSED_REASON);
+  });
+
+  // Fails when a refusal outlives the tombstone it was about: the list keys a row without
+  // its version, so the footer of a key written and removed again is the same one.
+  it("judges a key written and removed again anew", async () => {
+    api.restoreMemory.mockRejectedValueOnce(forgotten());
+    const first = memory({ memory_key: "notes/a", source_trace: "", version: 3, version_text: "3" });
+    const props = { place: PLACE, restoreReason: null, docs: null, onRestored: vi.fn() };
+    const { rerender } = render(<DeletedMemoryFooter entry={first} {...props} />);
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore" })).toHaveAttribute("aria-disabled"));
+    rerender(<DeletedMemoryFooter entry={{ ...first, version: 5, version_text: "5" }} {...props} />);
+    const restore = screen.getByRole("button", { name: "Restore" });
+    expect(restore).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByText(/left to restore, unless its text is refused$/)).toBeInTheDocument();
+    await userEvent.click(restore);
+    await waitFor(() => expect(api.restoreMemory).toHaveBeenCalledTimes(2));
+    expect(props.onRestored).toHaveBeenCalledTimes(1);
   });
 
   it("reports any other failed restore and keeps Restore", async () => {
@@ -164,7 +231,8 @@ describe("a deleted decision's footer", () => {
     footer(memory({ memory_key: "notes/a", source_trace: "" }), null);
     await userEvent.click(screen.getByRole("button", { name: "Restore" }));
     await waitFor(() => expect(toasts.toastError).toHaveBeenCalledWith("Restore failed", down));
-    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
+    expect(toasts.toastErrorLine).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Restore" })).not.toHaveAttribute("aria-disabled");
   });
 
   it("reads the deleted documents while the last one read can still bring decisions back", async () => {

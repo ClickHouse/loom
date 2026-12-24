@@ -75,7 +75,7 @@ async function editThenDelete(page: Page, said: { edit: string; remove: string }
   await editor.getByRole("button", { name: "Cancel" }).click();
   await drawer.getByRole("button", { name: "Delete", exact: true }).click();
   const confirm = page.getByRole("dialog", { name: `Delete ${ROW}?` });
-  await expect(confirm).toContainText("it cannot be restored or saved again");
+  await expect(confirm).toContainText("Deleting it refuses its text for good: it cannot be restored");
   if (said) await expect(confirm).toContainText(said.remove);
   else await expect(confirm).not.toContainText("rest on this");
   await confirm.getByRole("button", { name: "Cancel" }).click();

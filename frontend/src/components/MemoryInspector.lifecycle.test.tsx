@@ -342,7 +342,7 @@ describe("MemoryInspector lifecycle actions", () => {
       expect.objectContaining({
         title: "Delete coffee_pref?",
         message:
-          "Its text is refused in this namespace from then on: it cannot be restored or saved again. To correct a wrong value, edit it instead.",
+          "Deleting it refuses its text for good: it cannot be restored, and a later memory for the same user in this namespace that contains this text is not saved. To correct a wrong value, edit it instead.",
       }),
     );
     cleanup();
