@@ -1640,6 +1640,62 @@ a write with a later version wins and the copy is taken back, while one that lan
 that first read and the row (the whole chunk and table copy), with an earlier version, is
 replaced, as with two text writes of one source.
 
+## Fault gate
+
+The fault gate (`scripts/gates/fault_gate.py`, `.github/workflows/fault-gate.yml`) runs the
+mechanisms of the Postgres authority together under failure, which the integration suite
+tests one or two at a time. It builds a deployment from the checkout: Postgres with one
+synchronous standby, two ClickHouse replicas of one shard with three Keeper nodes, a router
+whose only cell the deployment is, and three Loom servers, one with no workers and two that
+contend for the workers lease. Each server reaches each store through a fault proxy of its
+own (`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
+share namespace names, user ids, session ids and memory keys, so a leak has something to
+find, and every written text carries a sentinel naming its org and its write.
+
+It runs one fixed timeline with one seed, both recorded in its artifact with the build. The
+timeline and each phase's budget are in `scripts/gates/testsupport/fault_gate/schedule.py`.
+Each fault heals before the next starts: Postgres failover with a confirmed and an
+unconfirmed loss, a publication insert outage and late landing, duplicate delivery, process
+loss, a workers-lease takeover with the old term's statements released afterwards, an
+embedder outage, the loss of one ClickHouse replica and then both, and, last, concurrent
+erasures of every scope type with an org deletion and the kill of the server running them.
+Erasures also run during the failover, the insert outage, the duplicate delivery and the
+replica loss. Setup holds every enabled worker's pass deadline at 900 s, lowering its
+max-pass setting or turning it off, so the org stop wait ends within the run.
+
+The gate passes on zero violations of these checks:
+
+- **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
+  `committed: true`, reads back after the writers stop, unless a later acknowledged write,
+  a covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
+  present or wholly absent. During a fault a read of a key returns the version acknowledged
+  before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
+- **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
+  its completion was observed. No row of its scope holds a write acknowledged before the
+  cut, no read that began after completion returns one, and the census of a scope whose
+  writers stopped at the request counts zero once the deliveries drain.
+- **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
+  file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
+  deployment, where a skip fails the gate.
+- **The stores agree.** Every Postgres memory head is in ClickHouse at its key, memory id
+  and version on each replica, with its search document; every document head is in
+  ClickHouse at its version; the security mirrors match their heads.
+- A statement released under a workers-lease term that ended changes no row, and no
+  publication insert that started after its deadline writes one.
+
+A run also fails on a phase past its budget or when the host's memory use, sampled every
+five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
+answers by code, the failover rebuild and reconcile times, and the copies of an erased
+write found outside the erasure's scope.
+
+`census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
+already cover it and the gate's cases. `tests/unit/test_fault_gate_census.py` fails when an
+anchor no longer exists, a row has no case, or an unlogged Postgres table, a delivery table
+or an erasure scope type has no row, so a change that adds a mechanism adds its row and its
+case. The full timeline runs each night and on dispatch, about three hours; a pull request
+that changes the gate runs `--self-check`, which plants one defect per check and passes only
+when the gate names each of them.
+
 ## Invariants
 
 - A successful write has committed its primary rows; a failure of either fails the request.

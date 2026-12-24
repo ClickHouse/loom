@@ -1,0 +1,571 @@
+"""The fault gate's in-process work, run as a child under the cell's own environment, so it
+reads the settings, the stores and the content keys the servers do:
+
+    python -m scripts.gates.testsupport.fault_gate.child <command> <in.json> <out.json>
+
+facts     the worker plan that holds every pass deadline at 900 s, D once it applies, and
+          the window a cell attach waits for processes that ran with LOOM_CELL unset
+meetings  write the planned meeting transcripts as a recording source's sync pass does
+snapshot  read both stores for the gate's orgs (oracle.Snapshot as JSON)
+plant     the self-check's planted defects, one an invariant
+
+It writes nothing but `plant` and `meetings`, and reads the gate's orgs alone.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from collections.abc import Iterable, Mapping
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import asyncpg
+import clickhouse_connect
+
+from scripts.gates.testsupport.fault_gate import oracle, schedule
+
+# A row's time column, for a find written after an erasure completed.
+_TIME_COLUMNS = ("committed_at", "created_at", "updated_at", "written_at")
+_SCOPE_COLUMNS = ("org", "namespace", "agent", "user_id", "session_id", "source_uri")
+
+
+def facts(_: Mapping[str, Any]) -> dict[str, Any]:
+    from server.cli.cell_attach_beats import widened_window_s
+    from server.settings import settings
+    from server.workers import registry
+
+    plan = schedule.worker_plan(registry, settings)
+    for name, value in plan.settings.items():
+        setattr(settings, name, value)
+    # org_delete.stop_bound_s before any pass: the registry's deadlines alone.
+    d_s = max(
+        (registry.pass_deadline_seconds(n) for n in registry.enabled_worker_names()), default=0.0
+    )
+    return {
+        "settings": plan.settings,
+        "lowered": plan.lowered,
+        "off": plan.off,
+        "d_s": d_s,
+        "window_s": widened_window_s(),
+    }
+
+
+async def meetings(payload: Mapping[str, Any]) -> list[str]:
+    """Each planned meeting written; their addresses in order."""
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _in_process, _speakers
+
+    uris = []
+    async with _in_process.stores():
+        for m in payload["meetings"]:
+            src = _speakers.source(m["org"], m["namespace"], m["source"], "recording")
+            people = [
+                Participant(name, email, f"zoom-{n}") for n, (name, email) in enumerate(m["people"])
+            ]
+            lines = [(who, words) for who, words in m["lines"]]
+            uris.append(await _speakers.meeting(src, m["title"], lines, people))
+    return uris
+
+
+# -- the store scan -------------------------------------------------------------------------
+
+
+class Scan:
+    """What the scan collects as it reads rows."""
+
+    def __init__(self, payload: Mapping[str, Any]) -> None:
+        self.orgs: list[str] = list(payload["orgs"])
+        self.deleted: set[str] = set(payload.get("deleted", ()))
+        self.watched: set[str] = set(payload.get("watched", ()))
+        self.scopes: list[dict[str, Any]] = list(payload.get("erasures", ()))
+        self.snap = oracle.Snapshot()
+
+    def row(self, store: str, table: str, data: Mapping[str, Any]) -> None:
+        text = json.dumps(data, default=str)
+        found = oracle.sentinels(text)
+        self.snap.present |= found
+        scope = {c: str(data[c]) for c in _SCOPE_COLUMNS if c in data and data[c] is not None}
+        if scope.get("org") in self.deleted:
+            name = f"org:{scope['org']}"
+            tables = self.snap.residue.setdefault(name, {})
+            tables[f"{store}:{table}"] = tables.get(f"{store}:{table}", 0) + 1
+        for s in found:
+            if s in self.watched or oracle.sentinel_org(s) in self.deleted:
+                self.snap.finds.append(oracle.Find(store, table, s, scope, _written_at(data)))
+
+    def in_scope(self, row: Mapping[str, Any]) -> bool:
+        """Whether a vector row lies in an erasure's scope, the only vectors judged."""
+        for e in self.scopes:
+            if str(row.get("org")) != e["org"]:
+                continue
+            if e["scope_type"] == "user_id" and str(row.get("user_id")) == e["value"]:
+                return True
+            if e["scope_type"] in ("namespace", "namespace_list"):
+                names = (
+                    json.loads(e["value"]) if e["scope_type"] == "namespace_list" else [e["value"]]
+                )
+                if str(row.get("namespace")) in names:
+                    return True
+        return False
+
+
+def _written_at(data: Mapping[str, Any]) -> float:
+    for column in _TIME_COLUMNS:
+        value = data.get(column)
+        if isinstance(value, datetime):
+            return value.timestamp()
+        if isinstance(value, str) and value:
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+    return 0.0
+
+
+async def _pg_scan(conn: Any, scan: Scan) -> None:
+    """Every Postgres table of the census: the sealed ones opened under their content keys,
+    the rest read as JSON text, where a sealed field fails the scan as unreadable."""
+    from server import boot
+    from server.erasure.store.steps_pg import PG_CENSUS
+
+    sealed = {f"loom.{t.table}": t for t in boot.sealed_tables()}
+    for name in sorted(PG_CENSUS):
+        table = name.removeprefix("pg:")
+        columns = await _pg_columns(conn, table)
+        if not columns:
+            continue
+        where = (
+            "t.org = ANY($1::text[])" if "org" in columns else "to_jsonb(t)::text LIKE '%fg:fg-%'"
+        )
+        args = [scan.orgs] if "org" in columns else []
+        if table in sealed:
+            await _pg_sealed(conn, scan, sealed[table], where, args)
+            continue
+        for r in await conn.fetch(
+            f"SELECT to_jsonb(t)::text AS j FROM {table} t WHERE {where}", *args
+        ):
+            data = json.loads(r["j"])
+            if '"enc":' in r["j"]:
+                scan.snap.unreadable.append(f"pg:{table} {_ident(data)}")
+            scan.row("pg", f"pg:{table}", data)
+            if table == "loom.memory_vector_stage" and scan.in_scope(data):
+                scan.snap.vectors.append(
+                    oracle.VectorRow(
+                        "pg",
+                        f"pg:{table}",
+                        _scope(data),
+                        str(data.get("memory_id", "")),
+                        int(data.get("version") or 0),
+                    )
+                )
+
+
+async def _pg_columns(conn: Any, table: str) -> set[str]:
+    schema, name = table.split(".", 1)
+    rows = await conn.fetch(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_schema = $1 AND table_name = $2",
+        schema,
+        name,
+    )
+    return {r["column_name"] for r in rows}
+
+
+async def _pg_sealed(conn: Any, scan: Scan, t: Any, where: str, args: list[Any]) -> None:
+    """A sealed table's rows, each opened under its content key. A row whose key is gone
+    counts as erased, so it is read for its scope columns alone."""
+    from server.core import idempotency, seal
+    from server.knowledge.domain import sealed_documents
+    from server.memory.domain import sealed_memory
+
+    if t.table == "idempotency":
+        rows = await conn.fetch(
+            f"SELECT to_jsonb(t) AS r, t.{t.column} AS s FROM loom.{t.table} t WHERE {where}", *args
+        )
+        claims = [(str(_j(r["r"])["org"]), str(_j(r["r"])["key_hash"])) for r in rows]
+        # The answer keys as the server reads them, with no key made where one is missing.
+        keys = await idempotency._answer_keys(conn, sorted(set(claims)))
+        pairs: list[tuple[Any, Any]] = [(r, keys.get(c)) for r, c in zip(rows, claims, strict=True)]
+    else:
+        if t.key_ref is sealed_memory.key_ref:
+            key = sealed_memory.key_sql("t")
+        elif t.key_ref is sealed_documents.key_ref:
+            key = sealed_documents.key_sql("t")
+        else:
+            scan.snap.unreadable.append(f"pg:loom.{t.table}: a sealed table the gate cannot open")
+            return
+        rows = await conn.fetch(
+            f"SELECT to_jsonb(t) AS r, {t.column} AS s, {key} AS k"
+            f" FROM loom.{t.table} t WHERE {where}",
+            *args,
+        )
+        pairs = [(r, r["k"]) for r in rows]
+    for r, content_key in pairs:
+        data = _j(r["r"])
+        stored = _j(r["s"])
+        if isinstance(stored, dict) and seal.SEALED in stored and content_key is not None:
+            data["opened"] = seal.open_fields(stored, bytes(content_key))
+        scan.row("pg", f"pg:loom.{t.table}", data)
+
+
+def _j(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _scope(data: Mapping[str, Any]) -> dict[str, str]:
+    return {c: str(data[c]) for c in _SCOPE_COLUMNS if data.get(c) is not None}
+
+
+def _ident(data: Mapping[str, Any]) -> str:
+    return "/".join(str(data.get(c, "")) for c in _SCOPE_COLUMNS if c in data)
+
+
+def _ch(port: int) -> Any:
+    return clickhouse_connect.get_client(
+        host="127.0.0.1", port=port, username="loom", password="loomdev", database="loom"
+    )
+
+
+def _text_columns(client: Any, table: str) -> list[str]:
+    """The columns a sentinel or a scope can sit in: every column but numbers, dates and
+    vectors, which a scan as text would only make slow."""
+    db, name = table.split(".", 1)
+    rows = client.query(
+        "SELECT name, type FROM system.columns WHERE database = {db:String} AND table = {t:String}",
+        parameters={"db": db, "t": name},
+    ).result_rows
+    return [
+        n
+        for n, kind in rows
+        if "String" in kind or "JSON" in kind or "Map(" in kind or "Enum" in kind or "UUID" in kind
+    ]
+
+
+def _ch_scan(port: int, replica: int, scan: Scan) -> None:
+    from server.erasure.store.census import content_tables
+
+    client = _ch(port)
+    try:
+        for table in sorted(t for t in content_tables() if not t.startswith("pg:")):
+            columns = _text_columns(client, table)
+            if not columns:
+                continue
+            listed = ", ".join(f"`{c}`" for c in columns)
+            row = f"formatRowNoNewline('JSONEachRow', {listed})"
+            if "org" in columns:
+                sql = f"SELECT {row} FROM {table} WHERE org IN {{orgs:Array(String)}}"
+            else:
+                sql = f"SELECT {row} AS j FROM {table} WHERE position(j, 'fg:fg-') > 0"
+            with client.query_row_block_stream(sql, parameters={"orgs": scan.orgs}) as stream:
+                for block in stream:
+                    for (line,) in block:
+                        scan.row(f"ch{replica}", table, json.loads(line))
+        _ch_vectors(client, replica, scan)
+    finally:
+        client.close()
+
+
+def _ch_vectors(client: Any, replica: int, scan: Scan) -> None:
+    sql = (
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, version "
+        "FROM loom.memory_embeddings WHERE org IN {orgs:Array(String)}"
+    )
+    with client.query_row_block_stream(sql, parameters={"orgs": scan.orgs}) as stream:
+        for block in stream:
+            for org, ns, agent, user, session, key, version in block:
+                row = {
+                    "org": org,
+                    "namespace": ns,
+                    "agent": agent,
+                    "user_id": user,
+                    "session_id": session,
+                }
+                if scan.in_scope(row):
+                    row["memory_key"] = key
+                    scan.snap.vectors.append(
+                        oracle.VectorRow(
+                            f"ch{replica}", "loom.memory_embeddings", row, "", int(version)
+                        )
+                    )
+
+
+def _heads(port: int, orgs: list[str]) -> tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any]]:
+    """One replica's memory heads, search documents and document heads, FINAL."""
+    client = _ch(port)
+    params = {"orgs": orgs}
+    try:
+        heads = {
+            tuple(r[:6]): (str(r[6]), int(r[7]), bool(r[8]))
+            for r in client.query(
+                "SELECT org, namespace, agent, user_id, session_id, memory_key,"
+                " toString(memory_id),"
+                " version, status = 'tombstoned' OR tombstoned_at IS NOT NULL"
+                " FROM loom.memory FINAL WHERE org IN {orgs:Array(String)}",
+                parameters=params,
+            ).result_rows
+        }
+        embeddings = {
+            tuple(r[:6]): (int(r[6]), int(r[7]))
+            for r in client.query(
+                "SELECT org, namespace, agent, user_id, session_id, memory_key, max(version),"
+                " argMax(embedding_dim, version) FROM loom.memory_embeddings FINAL"
+                " WHERE org IN {orgs:Array(String)} GROUP BY 1, 2, 3, 4, 5, 6",
+                parameters=params,
+            ).result_rows
+        }
+        docs = {
+            (r[0], r[1], r[2]): int(r[3])
+            for r in client.query(
+                "SELECT org, namespace, source_uri, max(version) FROM loom.documents FINAL"
+                " WHERE org IN {orgs:Array(String)} GROUP BY 1, 2, 3",
+                parameters=params,
+            ).result_rows
+        }
+    finally:
+        client.close()
+    return heads, embeddings, docs
+
+
+async def _pg_heads(conn: Any, scan: Scan) -> None:
+    rows = await conn.fetch(
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id::text AS id,"
+        " version, (row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL) AS gone"
+        " FROM loom.memory_current WHERE org = ANY($1::text[])",
+        scan.orgs,
+    )
+    for r in rows:
+        ident = (
+            r["org"],
+            r["namespace"],
+            r["agent"],
+            r["user_id"],
+            r["session_id"],
+            r["memory_key"],
+        )
+        scan.snap.pg_heads[ident] = (r["id"], int(r["version"]), bool(r["gone"]))
+    for r in await conn.fetch(
+        "SELECT org, namespace, source_uri, version FROM loom.knowledge_heads"
+        " WHERE org = ANY($1::text[])",
+        scan.orgs,
+    ):
+        scan.snap.pg_docs[(r["org"], r["namespace"], r["source_uri"])] = int(r["version"])
+    scan.snap.markers = int(
+        await conn.fetchval(
+            "SELECT count(*) FROM loom.memory_unconfirmed WHERE org = ANY($1::text[])", scan.orgs
+        )
+    )
+
+
+async def _mirrors(conn: Any, ports: Iterable[int], scan: Scan) -> None:
+    """Each security mirror's head rows against its ClickHouse table on every replica,
+    compared on the columns both hold that are not times."""
+    from server.core import pg_code_repos, pg_registry
+
+    for mirror, columns in (
+        (pg_registry.MIRROR, pg_registry.COLUMNS),
+        (pg_code_repos.MIRROR, pg_code_repos.COLUMNS),
+    ):
+        names = [c for c, kind in columns if "Date" not in kind and "Float" not in kind]
+        pg_rows = await conn.fetch(
+            f"SELECT org, namespace FROM {mirror.table} WHERE org = ANY($1::text[])", scan.orgs
+        )
+        keys: list[tuple[str, ...]] = sorted({(r["org"], r["namespace"]) for r in pg_rows})
+        want = _keyed(await mirror.read(conn, keys) if keys else [], names)
+        for replica, port in enumerate(ports, start=1):
+            client = _ch(port)
+            try:
+                listed = ", ".join(f"`{c}`" for c in names)
+                got_rows = client.query(
+                    f"SELECT {listed} FROM {mirror.table} FINAL"
+                    " WHERE org IN {orgs:Array(String)}",
+                    parameters={"orgs": scan.orgs},
+                ).named_results()
+                got = _keyed(list(got_rows), names)
+            finally:
+                client.close()
+            for key in sorted(want.keys() | got.keys()):
+                if want.get(key) != got.get(key):
+                    scan.snap.mirror_mismatches.append(
+                        f"{mirror.table} {'/'.join(key)} on replica {replica}: "
+                        f"Postgres {want.get(key)}, ClickHouse {got.get(key)}"
+                    )
+
+
+def _keyed(rows: Iterable[Mapping[str, Any]], names: list[str]) -> dict[tuple[str, str], list[str]]:
+    out: dict[tuple[str, str], list[str]] = {}
+    for r in rows:
+        out.setdefault((str(r["org"]), str(r["namespace"])), []).append(
+            json.dumps([_plain(r.get(c)) for c in names], default=str)
+        )
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, (list, tuple)):
+        return sorted(str(v) for v in value)
+    if isinstance(value, bool):
+        return int(value)
+    return value
+
+
+async def _residue(scan: Scan) -> None:
+    """The census of each quiet scope, as a saga's verify counts it."""
+    from server.erasure.store import census
+    from tests.integration import _in_process
+
+    async with _in_process.stores() as ch:
+        for e in scan.scopes:
+            if e.get("contended") or e["scope_type"] == "speaker":
+                continue
+            counts = await census.residue_census(e["org"], e["scope_type"], e["value"], ch=ch)
+            scan.snap.residue[str(e["id"])] = {t: n for t, n in counts.items() if n}
+
+
+async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
+    from server.erasure.store.census import census_tables
+    from server.settings import settings
+
+    scan = Scan(payload)
+    ports = payload["ch_ports"]
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        await _pg_heads(conn, scan)
+        await _pg_scan(conn, scan)
+        await _mirrors(conn, ports, scan)
+    finally:
+        await conn.close()
+    for replica, port in enumerate(ports, start=1):
+        heads, embeddings, docs = _heads(port, scan.orgs)
+        scan.snap.ch_heads.append(heads)
+        scan.snap.ch_embeddings.append(embeddings)
+        scan.snap.ch_docs.append(docs)
+        _ch_scan(port, replica, scan)
+    await _residue(scan)
+    scan.snap.census = {
+        s: census_tables(s)
+        for s in ("user_id", "namespace", "namespace_list", "session", "speaker")
+    }
+    return dump(scan.snap)
+
+
+def dump(snap: oracle.Snapshot) -> dict[str, Any]:
+    """A Snapshot as JSON: tuple keys joined by NUL, sets as sorted lists."""
+
+    def keyed(d: Mapping[Any, Any]) -> dict[str, Any]:
+        return {"\0".join(k): v for k, v in d.items()}
+
+    return {
+        "pg_heads": keyed(snap.pg_heads),
+        "ch_heads": [keyed(d) for d in snap.ch_heads],
+        "ch_embeddings": [keyed(d) for d in snap.ch_embeddings],
+        "pg_docs": keyed(snap.pg_docs),
+        "ch_docs": [keyed(d) for d in snap.ch_docs],
+        "mirror_mismatches": snap.mirror_mismatches,
+        "present": sorted(snap.present),
+        "finds": [f.__dict__ for f in snap.finds],
+        "vectors": [v.__dict__ for v in snap.vectors],
+        "unreadable": snap.unreadable,
+        "residue": snap.residue,
+        "census": snap.census,
+        "markers": snap.markers,
+    }
+
+
+def load(data: Mapping[str, Any]) -> oracle.Snapshot:
+    def keyed(d: Mapping[str, Any], value: Any = tuple) -> dict[Any, Any]:
+        return {tuple(k.split("\0")): value(v) for k, v in d.items()}
+
+    return oracle.Snapshot(
+        pg_heads=keyed(data["pg_heads"]),
+        ch_heads=[keyed(d) for d in data["ch_heads"]],
+        ch_embeddings=[keyed(d) for d in data["ch_embeddings"]],
+        pg_docs=keyed(data["pg_docs"], int),
+        ch_docs=[keyed(d, int) for d in data["ch_docs"]],
+        mirror_mismatches=list(data["mirror_mismatches"]),
+        present=set(data["present"]),
+        finds=[oracle.Find(**f) for f in data["finds"]],
+        vectors=[oracle.VectorRow(**v) for v in data["vectors"]],
+        unreadable=list(data["unreadable"]),
+        residue=dict(data["residue"]),
+        census=dict(data["census"]),
+        markers=int(data["markers"]),
+    )
+
+
+# -- the self-check's plants ----------------------------------------------------------------
+
+
+async def plant(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Three defects the oracle must name: a Postgres head deleted (I1, and R for the
+    ClickHouse rows left without it), one key's ClickHouse rows deleted (R), and a covered
+    sentinel written back into an erased scope (I2)."""
+    from server.settings import settings
+
+    lost, unsent, scope = payload["lost"], payload["unsent"], payload["scope"]
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        await conn.execute(
+            "DELETE FROM loom.memory_current WHERE (org, namespace, agent, user_id, session_id, "
+            "memory_key) = ($1, $2, $3, $4, $5, $6)",
+            *lost,
+        )
+    finally:
+        await conn.close()
+    client = _ch(payload["ch_ports"][0])
+    try:
+        where = (
+            " AND ".join(f"{c} = {{{c}:String}}" for c in _SCOPE_COLUMNS[:5])
+            + " AND memory_key = {memory_key:String}"
+        )
+        params = dict(zip((*_SCOPE_COLUMNS[:5], "memory_key"), unsent, strict=True))
+        client.command(
+            f"DELETE FROM loom.memory WHERE {where}",
+            parameters=params,
+            settings={"mutations_sync": 2},
+        )
+        client.insert(
+            "loom.memory",
+            [
+                [
+                    scope["org"],
+                    scope["namespace"],
+                    "fg",
+                    scope["user_id"],
+                    "-",
+                    "planted",
+                    scope["text"],
+                ]
+            ],
+            column_names=[
+                "org",
+                "namespace",
+                "agent",
+                "user_id",
+                "session_id",
+                "memory_key",
+                "value",
+            ],
+        )
+    finally:
+        client.close()
+    return {"planted": 3}
+
+
+COMMANDS = {"facts": facts, "meetings": meetings, "snapshot": snapshot, "plant": plant}
+
+
+def main(argv: list[str]) -> int:
+    command, src, dst = argv
+    payload = json.loads(Path(src).read_text())
+    result = COMMANDS[command](payload)
+    if asyncio.iscoroutine(result):
+        result = asyncio.run(result)
+    Path(dst).write_text(json.dumps(result, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

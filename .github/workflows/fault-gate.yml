@@ -1,0 +1,93 @@
+name: Fault gate
+
+# The fault gate (scripts/gates/fault_gate.py, docs/architecture/failure-and-recovery.md,
+# "Fault gate"): a Postgres-authority deployment from this checkout, two ClickHouse
+# replicas and three Keeper nodes, a router and three Loom servers, under one fixed
+# timeline of faults, judged on zero violations. The full timeline runs each night and on
+# dispatch. A pull request that changes the gate runs its self-check instead: setup, a short
+# workload, then one planted defect per check, each of which the oracle must name.
+on:
+  schedule:
+    - cron: "41 1 * * *"
+  pull_request:
+    paths:
+      - .github/workflows/fault-gate.yml
+      - dev/ci_start_postgres.sh
+      - dev/docker-compose.ch-replicas-2.yml
+      - scripts/gates/fault_gate.py
+      - scripts/gates/testsupport/fault_gate/**
+      - tests/integration/_fault_proxy.py
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The workload's seed; empty picks one, recorded in the artifact
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fault-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  clickhouse:
+    name: the ClickHouse release this run tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Assigned first: a failed lookup then fails the step instead of writing "image=".
+      - id: resolve
+        run: |
+          image=$(bash dev/clickhouse_release.sh)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  postgres:
+    name: the fault timeline under the Postgres authority
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    # The timeline's budget is 173 minutes (schedule.py); each phase fails the run past its
+    # own bound first.
+    timeout-minutes: 200
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_PG_IMAGE: postgres:16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+      - name: Run the gate
+        env:
+          EVENT: ${{ github.event_name }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          args=(--profile postgres --out "$RUNNER_TEMP/fault-gate" --run-id "${GITHUB_RUN_ID}")
+          if [ "$EVENT" = pull_request ]; then args+=(--self-check); fi
+          if [ -n "${SEED:-}" ]; then args+=(--seed "$SEED"); fi
+          .venv/bin/python -m scripts.gates.fault_gate "${args[@]}"
+      - name: Upload the ledger, the timeline and the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault-gate-postgres
+          path: ${{ runner.temp }}/fault-gate
+          if-no-files-found: ignore

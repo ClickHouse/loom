@@ -1,0 +1,393 @@
+"""The fault gate's fixed schedule: its phases in order with their budgets, the timed steps
+of each fault with the heal that ends it, the seeded op sequence of the workload, and the
+setup rule that holds every enabled worker's pass deadline at 900 s, so the org stop wait
+of F4 (`org_delete.stop_bound_s`) ends within the run.
+
+Pure: no I/O. The gate records the timeline and the seed in its artifact with the build.
+"""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+# The gate's cases: the faults, the three invariants and the two-store reconciliation.
+CASES = ("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b", "I1", "I2", "I3", "R")
+
+JOB_TIMEOUT_MIN = 200
+# A worker pass deadline the org stop wait can wait out within F4.
+MAX_DEADLINE_S = 900.0
+# The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
+LEASE_TTL_S = 24
+# The lane slot TTL (server/memory/app/pg_lanes.py) that F3 stops its sender past, twice.
+LANE_TTL_S = 10.0
+
+ORGS = ("fg-a", "fg-b", "fg-c", "fg-d")
+ADMIN_ORG = "fg-admin"
+# Shared by every org, so a leak has something to find.
+NAMESPACES = ("ns-1", "ns-2", "ns-3", "ns-4")
+USERS = ("u-1", "u-2", "u-3", "u-4")
+SESSIONS = ("s-1", "s-2", "s-3", "s-4")
+KEYS_PER_SCOPE = 64
+
+# Every server's settings, beside the store addresses (deployment.py). The tenant-isolation
+# job's (ci.yml, `tenant-isolation`), with the gate's changes.
+GATE_ENV: dict[str, str] = {
+    "LOOM_ENV_FILE": "",
+    "LOOM_SETTINGS_FILE": "",
+    "LOOM_STORAGE_AUTHORITY": "postgres",
+    "LOOM_AUTH_REQUIRED": "true",
+    "LOOM_JWT_SECRET": "ci-only-fault-gate-jwt-secret-0123456789abcdef",
+    "LOOM_SEALING_SECRET": "ci-only-fault-gate-sealing-root-0123456789abcdef",
+    "LOOM_TRUSTED_CALLERS": "gateway",
+    "LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS": "1",
+    "LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS": "2",
+    "LOOM_LLM_PROVIDER": "fake",
+    "LOOM_LATENCY_BUDGET_MULTIPLIER": "10",
+    "LOOM_ASSISTANT_ENABLED": "true",
+    "LOOM_ASSISTANT_PROVIDER": "fake",
+    "LOOM_CODE_ORG": "ci",
+    "LOOM_CODE_NAMESPACE": "code-ci",
+    "LOOM_CODE_REPO": "example/ci",
+    "LOOM_PG_POOL_MAX_SIZE": "2",
+    "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
+    "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
+    "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
+    "LOOM_PG_DURABILITY": "synchronous",
+    "LOOM_DEPLOYMENT": "1",
+    "LOOM_CH_REPLICATED_MERGETREE": "true",
+    "LOOM_CH_CLUSTER": "default",
+    "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
+    # The stub embedder (embedder.py) answers fake-ngram-1024 vectors.
+    "LOOM_EMBEDDING_PROVIDER": "compatible",
+    "LOOM_EMBEDDING_MODEL": "fault-gate-stub",
+    "LOOM_EMBEDDING_DIM": "1024",
+    "LOOM_SUPERVISOR_LEASE_TTL_S": str(LEASE_TTL_S),
+    # The least the boot accepts beside the 30 s revocation cache and keyring refresh: S.
+    "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "90",
+    "LOOM_ORG_DELETE_GRACE_DAYS": "0",
+    "LOOM_ORG_DELETE_INTERVAL_SECONDS": "600",
+    "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
+    "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+    "LOOM_SHUTDOWN_READY_DELAY_S": "0",
+}
+
+
+@dataclass(frozen=True)
+class Step:
+    """One step of a phase, run in order at `at_s` seconds from the phase's start or later
+    (0: as soon as the step before it ends). `opens` names the fault it starts, `closes` the
+    fault it heals; `after` names an event the step waits for first."""
+
+    name: str
+    at_s: float = 0.0
+    opens: str = ""
+    closes: str = ""
+    after: str = ""
+    args: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Phase:
+    name: str
+    budget_min: float
+    steps: tuple[Step, ...] = ()
+
+
+def _erase(at_s: float, fault: str) -> Step:
+    # Quiet user_id, namespace and session erasures sent while the fault holds (scopes of
+    # their own, `during_scopes`), each with its own cut.
+    return Step("erase_during", at_s, args={"fault": fault})
+
+
+def timeline(seed: int) -> tuple[Phase, ...]:
+    """The run's phases in order. The timeline is fixed; `seed` picks which web worker of
+    server A F5 kills."""
+    victim = random.Random(seed).randrange(2)
+    return (
+        Phase("setup", 20),
+        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        Phase(
+            "F1a",
+            4,
+            (
+                _erase(10, "F1a"),
+                Step("kill_primary", 15, opens="F1a"),
+                Step("promote"),
+                Step("switch_pg"),
+                Step("rebuild_standby", closes="F1a"),
+            ),
+        ),
+        Phase(
+            "F1b",
+            6,
+            (
+                Step("kill_primary", 15, opens="F1b"),
+                Step("promote"),
+                Step("switch_pg"),
+                Step("stop_loom"),
+                Step("wait_two_terms"),
+                Step("read_replay_point"),
+                Step("rebuild_standby"),
+                Step("reconcile"),
+                Step("start_loom", closes="F1b"),
+            ),
+        ),
+        Phase(
+            "F2",
+            5,
+            (
+                Step("ch_delay", 0, opens="F2.outage", args={"match": "INSERT", "delay_s": 60.0}),
+                Step("ch_pass", 60),
+                Step("wait_holds_released", 60, closes="F2.outage", args={"delay_s": 60.0}),
+                Step("ch_delay", 125, opens="F2.late", args={"match": "INSERT", "delay_s": 8.0}),
+                _erase(135, "F2"),
+                Step("ch_pass", 185),
+                Step("wait_holds_released", 185, closes="F2.late", args={"delay_s": 8.0}),
+                Step("drop_delivery_insert", 200, opens="F2.drop"),
+                Step("wait_dropped", closes="F2.drop"),
+                Step("check_late_sends"),
+            ),
+        ),
+        Phase(
+            "F3",
+            3,
+            (
+                Step("hold_publication_response", 0, opens="F3"),
+                Step("stop_sender", after="held"),
+                _erase(1, "F3"),
+                Step("cont_sender", 2 * LANE_TTL_S, closes="F3"),
+            ),
+        ),
+        Phase(
+            "F5",
+            3,
+            (
+                Step("bulk_burst", 0),
+                Step("kill_web_worker", 5, opens="F5.web", args={"worker": victim}),
+                Step("restart_server_a", closes="F5.web"),
+                Step("kill_holder", 60, opens="F5.holder", after="delivery_pass"),
+                Step("restart_killed", closes="F5.holder"),
+            ),
+        ),
+        Phase(
+            "F6",
+            3,
+            (
+                Step("pg_delay_holder", 0, opens="F6", args={"delay_s": 2.0 * LEASE_TTL_S}),
+                Step("stop_holder", 2),
+                Step("wait_new_term"),
+                Step("pg_pass_holder"),
+                Step("cont_holder", closes="F6"),
+                Step("check_stale_term_writes"),
+            ),
+        ),
+        Phase(
+            "F7",
+            3,
+            (
+                Step("embedder_down", 0, opens="F7"),
+                Step("embedder_slow", 60),
+                Step("embedder_ok", 120, closes="F7"),
+            ),
+        ),
+        Phase(
+            "F8",
+            5,
+            (
+                Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
+                Step("switch_b_to_ch1"),
+                _erase(5, "F8a"),
+                Step("start_replica", 60, args={"replica": 2}),
+                Step("switch_b_back", after="replica_answers", closes="F8a"),
+                Step("kill_both_replicas", 150, opens="F8b"),
+                Step("start_both_replicas", 180, closes="F8b"),
+            ),
+        ),
+        Phase("quiesce 1", 10, (Step("quiesce"),)),
+        Phase("oracle 1", 9, (Step("oracle"),)),
+        Phase(
+            "leakage",
+            17,
+            (
+                Step("restart_bc", args={"workers": "off"}),
+                Step("leakage"),
+                Step("restart_bc", args={"workers": "auto"}),
+            ),
+        ),
+        Phase(
+            "F4",
+            55,
+            (
+                Step("workload_start"),
+                Step("registry_required"),
+                Step("wait_holder"),
+                Step("suspend_and_delete_d"),
+                Step("erase_f4", opens="F4.kill"),
+                Step("cut_erasure_statement"),
+                Step("kill_holder", 20),
+                Step("restart_killed", closes="F4.kill"),
+                Step("restart_bc_reclaim", after="org_d_left_wait"),
+                Step("wait_f4_done"),
+            ),
+        ),
+        Phase("quiesce 2", 10, (Step("quiesce"),)),
+        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("teardown", 2),
+    )
+
+
+def total_budget_min(phases: tuple[Phase, ...]) -> float:
+    return sum(p.budget_min for p in phases)
+
+
+# The erasures sent while a fault holds: one quiet user_id, namespace and session scope a
+# fault, each of its own, in orgs A to C (org D is deleted in F4).
+DURING = ("F1a", "F2", "F3", "F8a")
+
+
+def during_scopes(fault: str) -> dict[str, tuple[str, str]]:
+    """Scope type -> (org, value) of the erasures sent during `fault`."""
+    org = ORGS[DURING.index(fault) % 3]
+    tag = fault.lower()
+    return {
+        "user_id": (org, f"q-{tag}-u"),
+        "namespace": (org, f"q-{tag}-n"),
+        "session": (org, f"q-{tag}-s"),
+    }
+
+
+# F4's erasures: user_id and namespace contended and quiet; namespace_list, session and
+# speaker quiet; in orgs A, B and C.
+F4_SCOPES: tuple[tuple[str, str, str, bool], ...] = (
+    ("user_id", "fg-a", "u-1", True),
+    ("namespace", "fg-a", "ns-1", True),
+    ("user_id", "fg-b", "u-2", False),
+    ("namespace", "fg-b", "ns-2", False),
+    ("namespace_list", "fg-c", '["ns-3", "ns-4"]', False),
+    ("session", "fg-c", "s-1", False),
+    ("speaker", "fg-b", "meeting", False),
+)
+
+
+@dataclass(frozen=True)
+class Op:
+    op: str
+    org: str
+    namespace: str
+    user_id: str
+    session_id: str
+    key: str
+
+
+# Writes and reads by share, about 20 a second each over the four orgs.
+WRITE_OPS = (
+    ("memory.set", 40),
+    ("memory.update_by_id", 15),
+    ("memory.delete", 5),
+    ("memory.bulk_set", 10),
+    ("knowledge.upsert", 15),
+    ("conversation.append", 15),
+)
+READ_OPS = (
+    ("memory.get", 35),
+    ("memory.search", 30),
+    ("knowledge.search", 20),
+    ("memory.history", 15),
+)
+
+
+def ops(seed: int, org: str, kind: str) -> Iterator[Op]:
+    """The seeded sequence of `kind` ("write" or "read") ops for `org`, without end."""
+    rng = random.Random(f"{seed}:{org}:{kind}")
+    table = WRITE_OPS if kind == "write" else READ_OPS
+    names = [name for name, _ in table]
+    weights = [weight for _, weight in table]
+    namespaces = NAMESPACES + _extra(org, "namespace")
+    users = USERS + _extra(org, "user_id")
+    sessions = SESSIONS + _extra(org, "session")
+    while True:
+        namespace = rng.choice(namespaces)
+        user = rng.choice(users)
+        session = rng.choice(sessions)
+        key = f"k-{rng.randrange(KEYS_PER_SCOPE)}"
+        yield Op(rng.choices(names, weights)[0], org, namespace, user, session, key)
+
+
+def _extra(org: str, scope_type: str) -> tuple[str, ...]:
+    """The during-fault erasure scopes of `scope_type` that `org` writes into until each is
+    erased."""
+    scopes = (during_scopes(fault)[scope_type] for fault in DURING)
+    return tuple(value for o, value in scopes if o == org)
+
+
+@dataclass
+class WorkerPlan:
+    # Setting name -> the value the gate gives every server.
+    settings: dict[str, Any] = field(default_factory=dict)
+    lowered: list[str] = field(default_factory=list)
+    off: list[str] = field(default_factory=list)
+
+    def env(self) -> dict[str, str]:
+        return {f"LOOM_{k.upper()}": _env_value(v) for k, v in self.settings.items()}
+
+
+def _env_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+class SetupRefused(RuntimeError):
+    """Setup cannot hold a worker's pass deadline at MAX_DEADLINE_S."""
+
+
+def worker_plan(registry: Any, settings: Any) -> WorkerPlan:
+    """The setting changes that hold every enabled worker's pass deadline at MAX_DEADLINE_S,
+    read from `registry` (server.workers.registry) under `settings` as configured: a worker
+    past it gets its max-pass setting lowered to MAX_DEADLINE_S less its headroom and fetch
+    budgets where that is within the setting's bounds, and is turned off otherwise. One
+    with neither refuses setup by name."""
+    plan = WorkerPlan()
+    fields = type(settings).model_fields
+    for row in registry._WORKERS:
+        if not registry._is_enabled(row):
+            continue
+        spec = registry.worker_spec(row.name)
+        if spec.deadline_seconds() <= MAX_DEADLINE_S:
+            continue
+        setting = row.max_pass_setting
+        if setting and row.max_pass_attr is None and row.max_pass_live is None:
+            fetch_s = spec.git_fetch_budgets * float(settings.code_git_fetch_timeout_s)
+            value = MAX_DEADLINE_S - row.max_pass_headroom - fetch_s
+            current = getattr(settings, setting)
+            value = int(value) if isinstance(current, int) else value
+            if _within(fields[setting], value):
+                plan.settings[setting] = value
+                plan.lowered.append(row.name)
+                continue
+        if row.enabled is None:
+            raise SetupRefused(
+                f"worker {row.name}: its pass deadline {spec.deadline_seconds():.0f} s is past "
+                f"{MAX_DEADLINE_S:.0f} s and it has no switch"
+            )
+        plan.settings[row.enabled] = False
+        plan.off.append(row.name)
+    return plan
+
+
+def _within(info: Any, value: float) -> bool:
+    """Whether `value` meets the bounds a settings field declares."""
+    for bound in info.metadata:
+        for name, holds in (
+            ("ge", lambda b: value >= b),
+            ("gt", lambda b: value > b),
+            ("le", lambda b: value <= b),
+            ("lt", lambda b: value < b),
+        ):
+            limit = getattr(bound, name, None)
+            if limit is not None and not holds(limit):
+                return False
+    return True

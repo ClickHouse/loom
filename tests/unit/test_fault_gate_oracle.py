@@ -1,0 +1,414 @@
+"""The fault gate's oracle on synthetic ledgers and store snapshots: one case per violation,
+each failing with the request named, and the clean shapes that must pass."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field, replace
+
+import pytest
+
+from scripts.gates.testsupport.fault_gate.oracle import (
+    Erasure,
+    Find,
+    Hit,
+    Ident,
+    Read,
+    ReadBack,
+    Released,
+    Report,
+    Snapshot,
+    VectorRow,
+    Write,
+    judge,
+)
+
+A = "fg-a"
+NS = "ns-1"
+
+
+def _ident(key: str, *, org: str = A, user: str = "u-1", session: str = "s-1") -> Ident:
+    return (org, NS, "fg", user, session, key)
+
+
+def _set(n: int, key: str, *, at: float = 10.0, version: int | None = None, **kw: object) -> Write:
+    base = {
+        "op": "memory.set",
+        "org": A,
+        "namespace": NS,
+        "key": key,
+        "sentinel": f"fg:{A}:{n}",
+        "user_id": "u-1",
+        "session_id": "s-1",
+        "sent": at,
+        "answered": at + 0.1,
+        "version": n * 100 if version is None else version,
+        "memory_id": f"m-{n}",
+    }
+    base.update(kw)
+    return Write(id=n, **base)  # type: ignore[arg-type]
+
+
+@dataclass
+class World:
+    writes: list[Write] = field(default_factory=list)
+    reads: list[Read] = field(default_factory=list)
+    erasures: list[Erasure] = field(default_factory=list)
+    readback: dict[Ident, ReadBack] = field(default_factory=dict)
+    docs: dict[tuple[str, str, str], ReadBack] = field(default_factory=dict)
+    snapshot: Snapshot = field(default_factory=Snapshot)
+    released: list[Released] = field(default_factory=list)
+
+    def stored(self, w: Write, **kw: object) -> None:
+        """`w` read back as written, and held by both stores."""
+        rb = ReadBack(True, w.version, w.memory_id, w.row_status, (w.sentinel,))
+        self.readback[w.ident()] = replace(rb, **kw)  # type: ignore[arg-type]
+        head = (w.memory_id, w.version, False)
+        self.snapshot.pg_heads[w.ident()] = head
+        for replica in range(2):
+            self.snapshot.ch_heads[replica][w.ident()] = head
+            self.snapshot.ch_embeddings[replica][w.ident()] = (w.version, 1024)
+        self.snapshot.present.add(w.sentinel)
+
+    def judge(self) -> Report:
+        return judge(
+            self.writes,
+            self.reads,
+            self.erasures,
+            self.readback,
+            self.docs,
+            self.snapshot,
+            set(),
+            self.released,
+        )
+
+
+def _world() -> World:
+    world = World(snapshot=Snapshot(ch_heads=[{}, {}], ch_embeddings=[{}, {}], ch_docs=[{}, {}]))
+    for n, key in ((1, "k-1"), (2, "k-2")):
+        w = _set(n, key)
+        world.writes.append(w)
+        world.stored(w)
+    return world
+
+
+def _fails(world: World, invariant: str, ref: str) -> None:
+    report = world.judge()
+    assert report.violations, "the oracle passed a violation"
+    assert any(v.invariant == invariant and ref in v.ref for v in report.violations), [
+        str(v) for v in report.violations
+    ]
+
+
+def _passes(world: World) -> None:
+    report = world.judge()
+    assert not report.violations, [str(v) for v in report.violations]
+
+
+def test_a_clean_ledger_passes() -> None:
+    _passes(_world())
+
+
+def test_an_acknowledged_write_missing_fails() -> None:
+    world = _world()
+    world.readback[_ident("k-1")] = ReadBack(False)
+    _fails(world, "I1", "request 1")
+
+
+def test_an_acknowledged_delete_reads_back_gone_or_tombstoned_and_live_fails() -> None:
+    """A delete answers no version: it is the key's last write by the time it was answered."""
+    world = _world()
+    world.writes.append(_set(3, "k-1", at=20.0, op="memory.delete", sentinel="", version=0))
+    world.readback[_ident("k-1")] = ReadBack(False)
+    world.snapshot.pg_heads[_ident("k-1")] = ("m-1", 100, True)
+    for replica in range(2):
+        world.snapshot.ch_heads[replica][_ident("k-1")] = ("m-1", 100, True)
+    _passes(world)
+    world.readback[_ident("k-1")] = ReadBack(True, 100, "m-1", "tombstoned")
+    _passes(world)
+    world.readback[_ident("k-1")] = ReadBack(True, 100, "m-1", "active", ("fg:fg-a:1",))
+    _fails(world, "I1", "request 3")
+
+
+def test_a_version_gone_back_fails() -> None:
+    world = _world()
+    later = _set(3, "k-1", at=20.0)
+    world.writes.append(later)
+    _fails(world, "I1", "request 3")
+
+
+def test_a_merge_whose_content_is_not_at_its_key_fails_and_one_found_there_passes() -> None:
+    world = _world()
+    merge = _set(3, "k-9", at=20.0, verdict="merge", merged_into="k-2", version=0, memory_id="")
+    world.writes.append(merge)
+    _fails(world, "I1", "request 3")
+    world.readback[_ident("k-2")] = replace(
+        world.readback[_ident("k-2")], sentinels=("fg:fg-a:2", merge.sentinel)
+    )
+    _passes(world)
+
+
+def test_a_duplicate_read_back_under_another_status_fails() -> None:
+    world = _world()
+    dup = _set(3, "k-3", at=20.0, row_status="duplicate")
+    world.writes.append(dup)
+    world.stored(dup, status="active")
+    _fails(world, "I1", "request 3")
+    world.stored(dup)
+    _passes(world)
+
+
+def _bulk(world: World, request: int, keys: list[str], **kw: object) -> list[Write]:
+    entries = []
+    for i, key in enumerate(keys):
+        n = request * 10 + i
+        entry = _set(n, key, at=30.0, op="memory.bulk_set", request=request, **kw)
+        entries.append(entry)
+    world.writes += entries
+    return entries
+
+
+def test_an_unknown_outcome_half_present_fails_and_wholly_either_way_passes() -> None:
+    world = _world()
+    entries = _bulk(world, 7, ["k-5", "k-6"], status=0, version=0, memory_id="")
+    _passes(world)  # wholly absent
+    for e in entries:
+        world.readback[e.ident()] = ReadBack(True, 999, "x", "", (e.sentinel,))
+    world.snapshot.pg_heads.clear()
+    world.snapshot.ch_heads = [{}, {}]
+    world.snapshot.ch_embeddings = [{}, {}]
+    for w in world.writes[:2]:
+        world.stored(w)
+    report = world.judge()
+    assert not [v for v in report.violations if v.invariant == "I1"]  # wholly present
+    world.readback[entries[1].ident()] = ReadBack(False)
+    _fails(world, "I1", "request 7")
+
+
+def test_an_acknowledged_bulk_entry_missing_at_its_key_fails() -> None:
+    world = _world()
+    (entry,) = _bulk(world, 8, ["k-7"])
+    _fails(world, "I1", "request 8")
+    world.stored(entry)
+    _passes(world)
+
+
+def test_skipped_bulk_entries_are_no_writes() -> None:
+    world = _world()
+    _bulk(world, 8, ["k-7"], version=0, memory_id="", verdict="pinned", lists=("skipped_pinned",))
+    _passes(world)
+
+
+def test_a_bulk_identity_duplicate_or_merge_is_read_at_its_keeper() -> None:
+    world = _world()
+    (dup,) = _bulk(world, 9, ["k-8"], version=0, memory_id="", keeper="k-1")
+    _fails(world, "I1", "request 9")
+    rb = world.readback[_ident("k-1")]
+    world.readback[_ident("k-1")] = replace(rb, sentinels=(*rb.sentinels, dup.sentinel))
+    _passes(world)
+    (merged,) = _bulk(
+        world, 11, ["k-9"], version=0, memory_id="", lists=("merged",), peers=("k-2", "k-1")
+    )
+    _fails(world, "I1", "request 11")
+    rb = world.readback[_ident("k-2")]
+    world.readback[_ident("k-2")] = replace(rb, sentinels=(*rb.sentinels, merged.sentinel))
+    _passes(world)
+
+
+@pytest.mark.parametrize("replica", [0, 1])
+def test_a_head_clickhouse_lacks_or_holds_at_another_version_fails(replica: int) -> None:
+    world = _world()
+    del world.snapshot.ch_heads[replica][_ident("k-1")]
+    _fails(world, "R", "fg-a/ns-1/fg/u-1/s-1/k-1")
+    world = _world()
+    world.snapshot.ch_heads[replica][_ident("k-2")] = ("m-2", 1, False)
+    _fails(world, "R", "k-2")
+
+
+def test_a_live_head_without_its_search_document_fails() -> None:
+    world = _world()
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (100, 0)
+    _fails(world, "R", "k-1")
+
+
+def test_a_mirror_mismatch_and_a_document_off_its_head_fail() -> None:
+    world = _world()
+    world.snapshot.mirror_mismatches.append("loom.namespaces fg-a/ns-9: missing on replica 2")
+    _fails(world, "R", "mirror")
+    world = _world()
+    world.snapshot.pg_docs[(A, NS, "doc-1")] = 5
+    world.snapshot.ch_docs[0][(A, NS, "doc-1")] = 5
+    world.snapshot.ch_docs[1][(A, NS, "doc-1")] = 4
+    _fails(world, "R", "doc-1")
+
+
+def _erased(world: World, **kw: object) -> Erasure:
+    base = {
+        "id": 50,
+        "scope_type": "user_id",
+        "org": A,
+        "value": "u-1",
+        "t_send": 100.0,
+        "t_done": 120.0,
+        "state": "completed",
+    }
+    base.update(kw)
+    e = Erasure(**base)  # type: ignore[arg-type]
+    world.erasures.append(e)
+    for w in world.writes:
+        if e.covers(w):
+            world.readback[w.ident()] = ReadBack(False)
+            world.snapshot.pg_heads.pop(w.ident(), None)
+            for replica in range(2):
+                world.snapshot.ch_heads[replica].pop(w.ident(), None)
+    world.snapshot.census["user_id"] = ["loom.memory", "pg:loom.memory_current", "pg:loom.jobs"]
+    world.snapshot.census["session"] = ["loom.conversations", "pg:loom.conversation_threads"]
+    return e
+
+
+def test_a_covered_sentinel_served_after_t_done_fails() -> None:
+    world = _world()
+    _erased(world)
+    hit = Hit(A, NS, "k-1", 100, ("fg:fg-a:1",), user_id="u-1", session_id="s-1")
+    world.reads.append(Read(60, "memory.search", A, 130.0, 130.5, hits=(hit,)))
+    _fails(world, "I2", "request 60")
+
+
+def test_residue_in_a_quiet_scope_fails() -> None:
+    world = _world()
+    _erased(world)
+    world.snapshot.residue["erasure 50"] = {"loom.memory": 2}
+    _fails(world, "I2", "erasure 50")
+
+
+@pytest.mark.parametrize(
+    ("store", "table"), [("postgres", "pg:loom.memory_current"), ("postgres", "pg:loom.jobs")]
+)
+def test_a_covered_sentinel_in_a_sealed_or_plain_postgres_table_fails(
+    store: str, table: str
+) -> None:
+    world = _world()
+    _erased(world)
+    row = {"org": A, "namespace": NS, "user_id": "u-1"}
+    world.snapshot.finds.append(Find(store, table, "fg:fg-a:1", row))
+    _fails(world, "I2", "request 1")
+
+
+def test_a_vector_row_of_a_covered_write_fails() -> None:
+    world = _world()
+    _erased(world)
+    row = {"org": A, "namespace": NS, "user_id": "u-1"}
+    world.snapshot.vectors.append(VectorRow("postgres", "pg:loom.memory_current", row, "m-1", 100))
+    _fails(world, "I2", "request 1")
+
+
+def test_an_unreadable_sealed_row_in_a_plain_table_fails() -> None:
+    world = _world()
+    world.snapshot.unreadable.append("pg:loom.jobs fg-a/7")
+    _fails(world, "I2", "pg:loom.jobs")
+
+
+def _session(world: World, at: float) -> Write:
+    turn = _set(
+        20, "thread-1", at=at, op="conversation.append", version=0, memory_id="", session_id="s-1"
+    )
+    world.writes.append(turn)
+    world.snapshot.present.add(turn.sentinel)
+    scope = json.dumps({"namespace": NS, "session_id": "s-1"})
+    _erased(world, id=51, scope_type="session", value=scope)
+    return turn
+
+
+def test_a_session_turn_extracted_after_t_done_fails_and_before_t_send_is_reported() -> None:
+    world = _world()
+    turn = _session(world, 50.0)
+    memory_row = {"org": A, "namespace": NS, "user_id": "u-1", "session_id": "-"}
+    world.snapshot.finds.append(Find("clickhouse", "loom.memory", turn.sentinel, memory_row, 60))
+    report = world.judge()
+    assert not report.violations and report.derived == {"session:loom.memory": 1}
+    world.snapshot.finds[0].written_at = 130.0
+    _fails(world, "I2", "request 20")
+
+
+def test_a_speaker_line_in_a_meeting_summary_is_reported_not_gated() -> None:
+    world = _world()
+    line = Write(30, "meeting", A, NS, "zoom://m-1", "fg:fg-a:30", speaker="Ada")
+    other = Write(31, "meeting", A, NS, "zoom://m-1", "fg:fg-a:31", speaker="Bo")
+    world.writes += [line, other]
+    world.docs[(A, NS, "zoom://m-1")] = ReadBack(True, 2, sentinels=(other.sentinel,))
+    _erased(world, id=52, scope_type="speaker", value="Ada", meetings=("zoom://m-1",))
+    world.snapshot.census["speaker"] = ["loom.documents"]
+    summary = {"org": A, "namespace": NS, "source_uri": "summary://m-1"}
+    world.snapshot.finds.append(Find("clickhouse", "loom.summaries", line.sentinel, summary))
+    report = world.judge()
+    assert not report.violations and report.derived == {"speaker:loom.summaries": 1}
+    world.docs[(A, NS, "zoom://m-1")] = ReadBack(True, 2, sentinels=())
+    _fails(world, "I1", "request 31")  # the other speaker's line is kept
+
+
+def test_a_contended_saga_failed_for_good_fails() -> None:
+    world = _world()
+    _erased(world, contended=True, t_stop=110.0, state="failed", failure_reason="residue")
+    _fails(world, "I2", "erasure 50")
+
+
+def test_another_orgs_sentinel_in_a_result_fails() -> None:
+    world = _world()
+    hit = Hit(A, NS, "k-1", 100, ("fg:fg-b:7",))
+    world.reads.append(Read(61, "memory.search", A, 20.0, 20.4, hits=(hit,)))
+    _fails(world, "I3", "request 61")
+
+
+def test_overlapping_and_contended_writes_pass_present_or_absent() -> None:
+    world = _world()
+    overlapping = _set(3, "k-3", at=99.9, user_id="u-1")
+    before_stop = _set(4, "k-4", at=105.0, user_id="u-1")
+    after_done = _set(5, "k-5", at=130.0, user_id="u-1")
+    world.writes += [overlapping, before_stop, after_done]
+    world.stored(after_done)
+    _erased(world, contended=True, t_stop=110.0)
+    world.readback[overlapping.ident()] = ReadBack(False)
+    _passes(world)
+    world.stored(overlapping)
+    world.stored(before_stop)
+    world.stored(after_done)
+    _passes(world)
+    world.readback[after_done.ident()] = ReadBack(False)
+    _fails(world, "I1", "request 5")
+
+
+def test_search_reads_that_answered_503_or_reported_a_shortfall_pass() -> None:
+    world = _world()
+    stale = Hit(A, NS, "k-1", 1, ("fg:fg-a:1",), user_id="u-1", session_id="s-1")
+    world.reads += [
+        Read(62, "memory.search", A, 50.0, 50.2, status=503, code="PROJECTION_BEHIND"),
+        Read(63, "memory.search", A, 50.0, 50.2, hits=(stale,), short=True),
+    ]
+    _passes(world)
+    world.reads.append(Read(64, "memory.search", A, 50.0, 50.2, hits=(stale,)))
+    _fails(world, "I1", "request 64")
+
+
+@pytest.mark.parametrize("op", ["memory.get", "memory.history"])
+def test_a_current_get_or_history_answering_an_older_version_fails(op: str) -> None:
+    world = _world()
+    older = Hit(A, NS, "k-1", 50, ("fg:fg-a:1",))
+    world.reads.append(Read(65, op, A, 50.0, 50.2, hits=(older,), asked=_ident("k-1")))
+    _fails(world, "I1", "request 65")
+    world.reads[-1] = Read(
+        65, op, A, 50.0, 50.2, hits=(replace(older, version=100),), asked=_ident("k-1")
+    )
+    _passes(world)
+
+
+def test_a_stale_terms_fenced_write_that_lands_fails() -> None:
+    world = _world()
+    fenced = (
+        "UPDATE loom.erasure_ledger SET x = 1 WHERE ($1::boolean OR EXISTS (SELECT 1 FROM "
+        "loom.leases WHERE name = 'workers_supervisor' AND token = $2::bigint FOR KEY SHARE))"
+    )
+    world.released.append(Released(fenced, "UPDATE 0"))
+    world.released.append(Released("SELECT 1", "SELECT 1"))
+    _passes(world)
+    world.released.append(Released(fenced, "UPDATE 2"))
+    _fails(world, "F6", "UPDATE loom.erasure_ledger")
